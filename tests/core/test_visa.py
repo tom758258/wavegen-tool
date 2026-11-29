@@ -6771,6 +6771,7 @@ def test_trigger_delay_configuration_reports_queued_errors(configure, args, mode
     ("SOURce1:PHASe?", "1e308"),
     ("SOURce1:PHASe?", "9.9e37"),
     ("SOURce1:FREQuency?", "-1"),
+    ("SOURce1:FREQuency?", "1e9"),
     ("SOURce1:VOLTage:UNIT?", "unknown"),
     ("UNIT:ANGLe?", "unknown"),
 ])
@@ -6921,4 +6922,64 @@ def test_sync_readback_cleanup_failure_leaves_queue_and_output_untouched():
         )
     assert session.writes == []
     assert session.error_queue_responses == queued
+    assert session.close_calls == manager.close_calls == 1
+
+
+@pytest.mark.parametrize("low,high,valid", [("-1", "1", True), ("1", "-1", False), ("0", "0.0005", False)])
+def test_independent_output_readback_validates_retained_limit_pair(low, high, valid):
+    replies = {
+        **STATUS_RESPONSES,
+        "OUTPut1:POLarity?": "NORM",
+        "SOURce1:VOLTage:LIMit:LOW?": low,
+        "SOURce1:VOLTage:LIMit:HIGH?": high,
+        "SOURce1:VOLTage:LIMit:STATe?": "0",
+        "SOURce1:VOLTage:RANGe:AUTO?": "1",
+    }
+    session = FakeSession(responses_by_command=replies)
+    manager = FakeManager(session)
+    kwargs = {
+        "support_policy_mode": SUPPORT_POLICY_MODE_VALIDATION,
+        "resource_manager_factory": RecordingFactory(manager),
+    }
+    if valid:
+        result = visa_module.query_output_settings(USB_RESOURCE, **kwargs)
+        assert result.settings["voltage_limits_enabled"] is False
+        assert result.settings["voltage_limit_low"] == -1
+        assert result.settings["voltage_limit_high"] == 1
+    else:
+        with pytest.raises(StatusQueryError):
+            visa_module.query_output_settings(USB_RESOURCE, **kwargs)
+    assert session.writes == []
+    assert "SYSTem:ERRor?" not in session.queries
+    assert session.close_calls == manager.close_calls == 1
+
+
+@pytest.mark.parametrize("depth,valid", [("120", True), ("-1", False), ("9.9e37", False)])
+def test_independent_advanced_prbs_and_am_readable_only_values(depth, valid):
+    replies = {
+        f"SOURce1:{key}:STATe?": "1" if key == "AM" else "0"
+        for key in ("AM", "FM", "PM", "FSKey", "BPSK", "PWM", "SUM", "BURSt")
+    }
+    replies.update({
+        "SOURce1:FREQuency:MODE?": "CW",
+        "SOURce1:AM:SOURce?": "INT",
+        "SOURce1:AM:INTernal:FUNCtion?": "PRBS",
+        "SOURce1:AM:INTernal:FREQuency?": "1234",
+        "SOURce1:AM:DEPTh?": depth,
+        "SOURce1:AM:DSSC?": "0",
+    })
+    session = FakeSession(responses_by_command=replies)
+    manager = FakeManager(session)
+    kwargs = {"resource_manager_factory": RecordingFactory(manager)}
+    if valid:
+        result = visa_module.query_advanced_mode(USB_RESOURCE, **kwargs)
+        assert result.settings["internal_function"] == "prbs"
+        assert result.settings["internal_frequency_hz"] == 1234
+        assert "shape" not in result.settings
+        assert result.settings["depth_percent"] == 120
+    else:
+        with pytest.raises(StatusQueryError):
+            visa_module.query_advanced_mode(USB_RESOURCE, **kwargs)
+    assert session.writes == []
+    assert "SYSTem:ERRor?" not in session.queries
     assert session.close_calls == manager.close_calls == 1

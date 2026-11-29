@@ -1687,7 +1687,9 @@ def test_output_and_sync_readback_preserve_disabled_limits_and_active_outputs(to
 
 
 def test_dbm_readback_and_high_z_output_configuration_keep_status_consistent():
-    state = Simulated33521BState(voltage_unit="DBM", amplitude_vpp=2, output_load="50")
+    state = Simulated33521BState(
+        voltage_unit="DBM", amplitude_vpp=2, offset_v=0.25, output_load="50"
+    )
     factory = SimulatedResourceManagerFactory(state)
     resource = factory.resource_name
     context = {"resource_manager_factory": factory}
@@ -1704,6 +1706,27 @@ def test_dbm_readback_and_high_z_output_configuration_keep_status_consistent():
     waveform = query_waveform_settings(resource, **context)
     assert status.load == waveform.settings["load"] == "high-z"
     assert status.amplitude_unit == waveform.settings["amplitude_unit"] == "VPP"
-    assert status.amplitude == waveform.settings["amplitude"] == 2
+    assert status.amplitude == waveform.settings["amplitude"] == 4
+    assert status.offset_v == waveform.settings["offset_v"] == 0.5
+    assert waveform.settings["high_level_v"] == 2.5
+    assert waveform.settings["low_level_v"] == -1.5
     assert status.output_state == waveform.settings["output_state"] == "off"
     assert state.__dict__ == before
+
+    configure_output(resource, OutputConfig(load="50"), **context)
+    waveform = query_waveform_settings(resource, **context)
+    assert waveform.settings["amplitude"] == 2
+    assert waveform.settings["amplitude_unit"] == "VPP"
+    assert waveform.settings["offset_v"] == 0.25
+
+    # Finite-load termination and explicit waveform configuration use the
+    # same load path; the requested amplitude/offset must win after load.
+    configure_output(resource, OutputConfig(load="1000"), **context)
+    waveform = query_waveform_settings(resource, **context)
+    assert waveform.settings["amplitude"] == pytest.approx(4 / 1.05)
+    assert waveform.settings["offset_v"] == pytest.approx(0.5 / 1.05)
+    configure_sine(resource, 1000, 0.2, offset_v=0.1, load="high-z", **context)
+    waveform = query_waveform_settings(resource, **context)
+    assert waveform.settings["amplitude"] == pytest.approx(0.2)
+    assert waveform.settings["offset_v"] == pytest.approx(0.1)
+    assert waveform.settings["output_state"] == "off"

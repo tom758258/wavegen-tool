@@ -47,7 +47,23 @@ def test_capabilities_json_matches_core_registry(capsys, model_id, canonical_mod
             )
             assert plan.am.source == source
     assert metadata["parameter_choices"]["prbs_pattern"] == list(visa.PRBS_PATTERNS)
-    assert metadata["limits"]["phase_deg"] == [-360, 360]
+    limits = metadata["limits"]
+    assert limits["phase_deg"] == [-360, 360]
+    assert limits["am_depth_percent"] == [0, 100]
+    assert limits["fm_deviation_hz"] == [visa.MODULATION_MIN_FREQUENCY_HZ, visa.FM_MAX_DEVIATION_HZ]
+    assert limits["pm_deviation_deg"] == limits["bpsk_phase_shift_deg"] == [0, 360]
+    assert limits["modulation_frequency_hz_by_shape"]["sine"] == [
+        visa.MODULATION_MIN_FREQUENCY_HZ, core_capabilities.max_sine_square_pulse_noise_frequency_hz,
+    ]
+    assert limits["sweep_time_s_by_spacing"] == {
+        "linear": [0.001, 8000], "logarithmic": [0.001, 500],
+    }
+    assert limits["hold_time_s"] == limits["return_time_s"] == [0, 3600]
+    assert limits["trigger_delay_s"] == [0, 1000]
+    assert limits["trigger_delay_step_s"] == pytest.approx(4e-9)
+    assert metadata["readback_units"]["internal_frequency_hz"] == {
+        "default": "Hz", "by_internal_function": {"prbs": "bit/s"},
+    }
     assert metadata["parameter_units"]["amplitude_vpp"] == "Vpp"
     assert metadata["readable_only_values"]["burst_count"] == ["infinite"]
     assert metadata["readable_only_values"]["sync_mode"] == ["marker"]

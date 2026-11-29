@@ -81,6 +81,10 @@ FREQUENCY_LIST_MIN_FREQUENCY_HZ = 0.000001
 FREQUENCY_LIST_MIN_DWELL_S = 0.000001
 FREQUENCY_LIST_MAX_DWELL_S = 1000.0
 FM_MAX_DEVIATION_HZ = 15_000_000.0
+AM_MAX_CONFIG_DEPTH_PERCENT = 100.0
+AM_MAX_READBACK_DEPTH_PERCENT = 120.0
+PHASE_MODULATION_MAX_DEG = 360.0
+SUM_MAX_AMPLITUDE_PERCENT = 100.0
 MODULATION_MIN_FREQUENCY_HZ = 0.000001
 FSK_MIN_RATE_HZ = 0.000125
 FSK_MAX_RATE_HZ = 1_000_000.0
@@ -106,6 +110,8 @@ BURST_MAX_SINE_SQUARE_FREQUENCY_HZ = 6_000_000.0
 BURST_PERIOD_MARGIN_S = 1e-6
 TRIGGER_MIN_TIMER_S = 1e-6
 TRIGGER_MAX_TIMER_S = 8000.0
+TRIGGER_DELAY_MAX_S = 1000
+TRIGGER_DELAY_STEP_NS = 4
 STATUS_QUERIES = (
     "OUTPut1?",
     "SOURce1:FUNCtion?",
@@ -263,6 +269,7 @@ PULSE_TIMING_ABS_TOLERANCE_S = 100e-12
 PULSE_FREQUENCY_ABS_TOLERANCE_HZ = 1e-6
 DEFAULT_TIMEOUT_MS = 5000
 LIVE_VERIFY_TIMEOUT_MS = 1000
+SINE_SWEEP_MIN_TIME_S = 0.001
 SINE_SWEEP_LINEAR_MAX_TIME_S = 8000.0
 SINE_SWEEP_LOGARITHMIC_MAX_TIME_S = 500.0
 SINE_SWEEP_HOLD_RETURN_MAX_TIME_S = 3600.0
@@ -4175,7 +4182,7 @@ def _prepare_sweep_timing(
         if normalized_spacing == "linear"
         else SINE_SWEEP_LOGARITHMIC_MAX_TIME_S
     )
-    if not 0.001 <= sweep_time <= maximum_sweep_time:
+    if not SINE_SWEEP_MIN_TIME_S <= sweep_time <= maximum_sweep_time:
         raise WaveformParameterError(
             f"{waveform} time must be between 0.001 s and "
             f"{_format_scpi_number(maximum_sweep_time)} s for "
@@ -5284,7 +5291,7 @@ def _prepare_am(
     if am_type not in {"normal", "dssc"}:
         raise WaveformParameterError("AM type must be normal or dssc.")
 
-    if not 0 <= depth <= 100:
+    if not 0 <= depth <= AM_MAX_CONFIG_DEPTH_PERCENT:
         raise WaveformParameterError("AM depth must be between 0% and 100%.")
 
     normalized = AMConfig(
@@ -5375,7 +5382,7 @@ def _prepare_fm(
 
 
 def _validate_pm_deviation(deviation: float) -> None:
-    if not 0 <= deviation <= 360:
+    if not 0 <= deviation <= PHASE_MODULATION_MAX_DEG:
         raise WaveformParameterError(
             "PM deviation must be between 0 and 360 degrees."
         )
@@ -5476,7 +5483,7 @@ def _prepare_fsk(
 
 
 def _validate_bpsk_phase_shift(phase_shift: float) -> None:
-    if not 0 <= phase_shift <= 360:
+    if not 0 <= phase_shift <= PHASE_MODULATION_MAX_DEG:
         raise WaveformParameterError(
             "BPSK phase shift must be between 0 and 360 degrees."
         )
@@ -5601,7 +5608,7 @@ def _prepare_sum(
         "amplitude percent",
         waveform="Sum",
     )
-    if not 0 <= amplitude_percent <= 100:
+    if not 0 <= amplitude_percent <= SUM_MAX_AMPLITUDE_PERCENT:
         raise WaveformParameterError(
             "Sum amplitude must be between 0% and 100%."
         )
@@ -8326,11 +8333,14 @@ def _normalize_trigger_delay(value: object, *, waveform: str) -> float | None:
         exact = Decimal(str(value))
     except InvalidOperation as exc:
         raise WaveformParameterError(f"{waveform} trigger delay must be a finite number.") from exc
-    if not 0 <= exact <= 1000:
+    if not 0 <= exact <= TRIGGER_DELAY_MAX_S:
         raise WaveformParameterError(f"{waveform} trigger delay must be between 0 and 1000 s.")
     # Compare the original input with the nanosecond grid before converting to SCPI.
     grid_value = f"{delay:.9f}"
-    if exact != Decimal(grid_value) or int(grid_value.replace(".", "")) % 4 != 0:
+    if (
+        exact != Decimal(grid_value)
+        or int(grid_value.replace(".", "")) % TRIGGER_DELAY_STEP_NS != 0
+    ):
         raise WaveformParameterError(f"{waveform} trigger delay must use 4 ns increments.")
     return delay or 0.0
 
@@ -9098,8 +9108,13 @@ def query_waveform_settings(
             if settings["high_level_v"] < settings["low_level_v"]:
                 raise StatusQueryError("Waveform high level is below low level.")
         if function in {"SIN", "SQU", "RAMP", "TRI", "PULS"}:
+            maximum_frequency = (
+                RAMP_TRIANGLE_MAX_FREQUENCY_HZ if function in {"RAMP", "TRI"}
+                else _capabilities_for_identity(context.identity).max_sine_square_pulse_noise_frequency_hz
+            )
             settings["frequency_hz"] = _readback_number(
-                session, source + ":FREQuency?", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ
+                session, source + ":FREQuency?",
+                minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ, maximum=maximum_frequency,
             )
             settings["phase_deg"], settings["phase_unit"] = _readback_phase(
                 session, source + ":PHASe?"
@@ -9127,7 +9142,8 @@ def query_waveform_settings(
                 )
         elif function == "NOIS":
             settings["bandwidth_hz"] = _readback_number(
-                session, source + ":FUNCtion:NOISe:BANDwidth?", minimum=0.001
+                session, source + ":FUNCtion:NOISe:BANDwidth?", minimum=0.001,
+                maximum=_capabilities_for_identity(context.identity).max_sine_square_pulse_noise_frequency_hz,
             )
         elif function == "PRBS":
             settings["bit_rate_bps"] = _readback_number(
@@ -9186,6 +9202,9 @@ def query_output_settings(
                 session, source + ":RANGe:AUTO?", _SYNC_STATE_REPLIES
             ) == "on",
         }
+        gap = settings["voltage_limit_high"] - settings["voltage_limit_low"]
+        if gap < 0.001 and not math.isclose(gap, 0.001, rel_tol=0.0, abs_tol=1e-12):
+            raise StatusQueryError("Output voltage limit high must be at least 0.001 V above low.")
         return selected, settings
 
     context, (selected, settings) = _run_on_supported_instrument(
@@ -9305,7 +9324,9 @@ def _read_advanced_mode_session(
             )
         return value.lower()
 
-    def number(header: str) -> float:
+    def number(
+        header: str, *, minimum: float | None = None, maximum: float | None = None,
+    ) -> float:
         try:
             value = float(raw(header))
         except ValueError as exc:
@@ -9321,6 +9342,15 @@ def _read_advanced_mode_session(
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
+            )
+        if (
+            abs(value) >= 9.9e37
+            or (minimum is not None and value < minimum)
+            or (maximum is not None and value > maximum)
+        ):
+            raise StatusQueryError(
+                f"Advanced Mode query {header}? returned an invalid number.",
+                backend=context.backend, transport=context.transport, identity=context.identity,
             )
         return value
 
@@ -9353,8 +9383,11 @@ def _read_advanced_mode_session(
                 shape = _MODULATION_SHAPE_READBACK.get(internal_function.upper())
                 if shape is not None:
                     fields["shape"] = shape
+                # The legacy field is Hz except for PRBS (bit/s). Keep the
+                # field name for compatibility; the contract and metadata
+                # describe the unit according to internal_function.
                 fields["internal_frequency_hz"] = number(
-                    prefix + active + ":INTernal:FREQuency"
+                    prefix + active + ":INTernal:FREQuency", minimum=0.0,
                 )
             else:
                 fields["rate_hz"] = number(
@@ -9370,7 +9403,12 @@ def _read_advanced_mode_session(
             "SUM": ("amplitude_percent", "AMPLitude"),
         }
         field, suffix = specific[active]
-        fields[field] = number(prefix + active + ":" + suffix)
+        # Readback is not limited to our narrower configuration admission.
+        # Trueform AM can report a valid depth above 100%, up to 120%.
+        fields[field] = number(
+            prefix + active + ":" + suffix, minimum=0.0,
+            maximum=AM_MAX_READBACK_DEPTH_PERCENT if active == "AM" else None,
+        )
         if active == "AM":
             dssc = choice(prefix + "AM:DSSC", frozenset({"ON", "OFF"}))
             return selected, "AM-DSSC" if dssc == "on" else "AM", fields
@@ -9441,7 +9479,7 @@ def _read_advanced_mode_session(
                 transport=context.transport,
                 identity=context.identity,
             ) from exc
-        if not values or not all(math.isfinite(x) and x > 0 for x in values):
+        if not values or not all(math.isfinite(x) and 0 < x < 9.9e37 for x in values):
             raise StatusQueryError(
                 "Advanced Mode LIST frequencies are invalid.",
                 backend=context.backend,

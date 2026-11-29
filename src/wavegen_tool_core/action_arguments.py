@@ -450,7 +450,10 @@ def settings_capability_metadata(model_id: str) -> dict[str, object]:
             "sweep": ["immediate", "bus", "timer", "external"],
             "list_sweep": ["immediate", "bus"],
         },
-        "readback_units": {"amplitude": ["VPP", "VRMS", "DBM"], "phase_deg": "degrees", "levels": "V"},
+        "readback_units": {
+            "amplitude": ["VPP", "VRMS", "DBM"], "phase_deg": "degrees", "levels": "V",
+            "internal_frequency_hz": {"default": "Hz", "by_internal_function": {"prbs": "bit/s"}},
+        },
         "parameter_units": {
             "amplitude_vpp": "Vpp", "offset_v": "V", "high_level_v": "V",
             "low_level_v": "V", "voltage_v": "V", "voltage_limit_low": "V",
@@ -489,7 +492,36 @@ def settings_capability_metadata(model_id: str) -> dict[str, object]:
                        "voltage_v": [-peak, peak], "peak_limit_v": peak}
                 for load, (low, high, peak) in visa.VPP_LEVEL_LIMITS_BY_LOAD.items()
             },
+            "am_depth_percent": [0, visa.AM_MAX_CONFIG_DEPTH_PERCENT],
+            "fm_deviation_hz": [visa.MODULATION_MIN_FREQUENCY_HZ, visa.FM_MAX_DEVIATION_HZ],
+            "pm_deviation_deg": [0, visa.PHASE_MODULATION_MAX_DEG],
+            "bpsk_phase_shift_deg": [0, visa.PHASE_MODULATION_MAX_DEG],
+            "sum_amplitude_percent": [0, visa.SUM_MAX_AMPLITUDE_PERCENT],
+            "modulation_frequency_hz_by_shape": {
+                shape: [
+                    visa.MODULATION_MIN_FREQUENCY_HZ,
+                    capabilities.max_sine_square_pulse_noise_frequency_hz
+                    if shape in {"sine", "square"} else visa.RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
+                ]
+                for shape in MODULATION_SHAPES
+            },
+            "fsk_rate_hz": [visa.FSK_MIN_RATE_HZ, visa.FSK_MAX_RATE_HZ],
+            "bpsk_rate_hz": [visa.BPSK_MIN_RATE_HZ, visa.BPSK_MAX_RATE_HZ],
+            "fsk_hop_frequency_hz": [
+                visa.MODULATION_MIN_FREQUENCY_HZ, capabilities.max_sine_square_pulse_noise_frequency_hz,
+            ],
+            "pwm_deviation_s": [0, visa.PWM_MAX_DEVIATION_S],
             "burst_count": [visa.BURST_MIN_COUNT, visa.BURST_MAX_COUNT],
+            "burst_period_s": [visa.BURST_MIN_PERIOD_S, visa.BURST_MAX_PERIOD_S],
+            "trigger_timer_s": [visa.TRIGGER_MIN_TIMER_S, visa.TRIGGER_MAX_TIMER_S],
+            "trigger_delay_s": [0, visa.TRIGGER_DELAY_MAX_S],
+            "trigger_delay_step_s": visa.TRIGGER_DELAY_STEP_NS * 1e-9,
+            "sweep_time_s_by_spacing": {
+                "linear": [visa.SINE_SWEEP_MIN_TIME_S, visa.SINE_SWEEP_LINEAR_MAX_TIME_S],
+                "logarithmic": [visa.SINE_SWEEP_MIN_TIME_S, visa.SINE_SWEEP_LOGARITHMIC_MAX_TIME_S],
+            },
+            "hold_time_s": [0, visa.SINE_SWEEP_HOLD_RETURN_MAX_TIME_S],
+            "return_time_s": [0, visa.SINE_SWEEP_HOLD_RETURN_MAX_TIME_S],
             "pulse_min_width_s": visa.PULSE_MIN_WIDTH_S,
             "list_points": [visa.FREQUENCY_LIST_MIN_POINTS, visa.FREQUENCY_LIST_MAX_POINTS],
             "list_dwell_s": [visa.FREQUENCY_LIST_MIN_DWELL_S, visa.FREQUENCY_LIST_MAX_DWELL_S],

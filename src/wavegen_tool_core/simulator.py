@@ -890,7 +890,6 @@ class SimulatedResource:
             f"OUTPut{prefix_ch}:SYNC:MODE CARRier": ("sync_mode", "CARR"),
             f"OUTPut{prefix_ch}:SYNC:POLarity NORMal": ("sync_polarity", "NORM"),
             f"OUTPut{prefix_ch}:SYNC:POLarity INVerted": ("sync_polarity", "INV"),
-            f"OUTPut{prefix_ch}:LOAD 50": ("output_load", "50"),
             f"OUTPut{prefix_ch}:POLarity NORMal": ("output_polarity", "normal"),
             f"OUTPut{prefix_ch}:POLarity INVerted": ("output_polarity", "inverted"),
             f"SOURce{prefix_ch}:VOLTage:LIMit:STATe OFF": ("voltage_limit_enabled", False),
@@ -999,15 +998,23 @@ class SimulatedResource:
         if command.startswith(load_prefix):
             value = command[len(load_prefix) :].strip()
             if value == "INF":
-                ch_state.output_load = "high-z"
-                # The instrument cannot display dBm into an open circuit.
-                if ch_state.voltage_unit == "DBM":
-                    ch_state.voltage_unit = "VPP"
-                return
-            num = _parse_finite_number(value)
-            if not 1 <= num <= 10000:
-                raise ValueError("Simulated load out of range.")
-            ch_state.output_load = _format_number(num)
+                load = "high-z"
+            else:
+                num = _parse_finite_number(value)
+                if not 1 <= num <= 10000:
+                    raise ValueError("Simulated load out of range.")
+                load = _format_number(num)
+            # The load setting changes the displayed/programmed voltage, not
+            # the source voltage (fixed 50-ohm series output impedance).
+            def load_factor(termination):
+                return 1.0 if termination == "high-z" else 1.0 + 50.0 / float(termination)
+
+            scale = load_factor(ch_state.output_load) / load_factor(load)
+            ch_state.amplitude_vpp *= scale
+            ch_state.offset_v *= scale
+            ch_state.output_load = load
+            if load == "high-z" and ch_state.voltage_unit == "DBM":
+                ch_state.voltage_unit = "VPP"
             return
 
         # Output polarity
