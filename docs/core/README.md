@@ -174,3 +174,7 @@ See the repository [Testing Guidelines](../testing-guidelines.md).
 - [CLI guide](../cli/README.md)
 - [Testing guidelines](../testing-guidelines.md)
 - [Worker contract](../contracts/wavegen-worker-contract.md)
+
+## Independent settings readback
+
+Core exports `query_waveform_settings` (`WaveformSettingsResult`), `query_output_settings` (`OutputSettingsResult`) and `query_sync_settings` (`SyncSettingsResult`). These query current settings independently of the configuration result, without writes, output changes, unit changes, or error-queue draining. Waveform and Output are channel-scoped; Sync is instrument-scoped and returns the actual source channel. Basic waveform readback returns the active function and applicable settings only; amplitude retains its reported unit, voltage levels are in volts, and phase is normalized to degrees. Advanced Mode readback retains its active-only contract and reports Burst phase in degrees. New settings operations are available in simulation and explicit contributor live validation, not Product Live. Existing status, Arbitrary catalog and dual-channel inspection retain their own contracts.

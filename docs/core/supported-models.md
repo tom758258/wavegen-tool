@@ -180,3 +180,7 @@ Worker model admission does not broaden Worker command exposure. Only commands
 listed in the authoritative
 [Worker contract](../contracts/wavegen-worker-contract.md) are accepted; Direct
 Core or CLI command availability must not be used to infer Worker commands.
+
+## Independent settings inspection
+
+`readback-waveform`, `readback-output` and `readback-sync` support registered simulator profiles and explicit contributor live validation only. They do not expand Product Live admission for any model. `readback-advanced`, status, dual-channel status and Arbitrary catalog retain their existing scopes. Offline capabilities metadata describes editor operations and parameter restrictions; Core admission remains authoritative.

@@ -29,7 +29,11 @@ def test_capabilities_json_matches_core_registry(capsys, model_id, canonical_mod
     assert core_capabilities is not None
     assert exit_code == ExitCode.SUCCESS
     assert len(lines) == 1
-    assert json.loads(lines[0]) == {
+    payload = json.loads(lines[0])
+    metadata = payload.pop("settings_metadata")
+    assert metadata["product_live_model"] is (model_id != "keysight-33510b")
+    assert "sine" in metadata["waveforms"]
+    assert payload == {
         "event": "capabilities",
         "schema_version": 2,
         "tool_id": "wavegen",

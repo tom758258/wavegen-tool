@@ -94,3 +94,7 @@ Direct CLI 提供由 Core 支援、較廣泛的波形、調變、Burst、Sweep�
 本機 Worker 在 dry-run 與模擬規劃使用 Core 已註冊型號，實機接收則使用 Core Product 政策。因此 33512B 與 33521B 在既有 Worker 命令介面內為 Product Live，而 33510B 仍僅支援無硬體模式。
 
 Worker 型號接收不會擴大 Worker 命令介面。僅接受權威 [Worker 合約](../contracts/wavegen-worker-contract.md) 所列命令；不得由 Core 或 Direct CLI 命令可用性推斷 Worker 命令。
+
+## 獨立設定檢查
+
+`readback-waveform`、`readback-output`、`readback-sync` 僅支援已註冊模擬 Profile 與明確的貢獻者實機驗證，不擴大任何型號的 Product Live 範圍。`readback-advanced`、status、雙通道狀態及任意波形目錄維持既有範圍。離線 capabilities metadata 描述編輯器操作及參數限制；實際接收仍由 Core 決定。

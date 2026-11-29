@@ -274,6 +274,28 @@ function Assert-FullReadback {
     }
 }
 
+function Assert-SettingsReadback {
+    param($Payload, [hashtable]$Expected, [int]$Channel)
+    if ($null -eq $Payload) { throw 'Settings readback is missing.' }
+    if ($Expected.ContainsKey('output_state')) {
+        Assert-FullReadback -Payload $Payload -Expected @{ output_state = $Expected.output_state } -MainChannel $Channel
+    }
+    foreach ($key in $Expected.Keys) {
+        $property = $Payload.PSObject.Properties[$key]
+        if ($null -eq $property -or $null -eq $property.Value) { throw "Missing settings field: $key" }
+        $actual = $property.Value
+        $wanted = $Expected[$key]
+        if ($wanted -is [bool]) {
+            if ($actual -isnot [bool] -or $actual -ne $wanted) { throw "Settings mismatch: $key" }
+        } elseif ($wanted -is [string]) {
+            if ($actual -cne $wanted) { throw "Settings mismatch: $key" }
+        } else {
+            $difference = [math]::Abs([double]$actual - [double]$wanted)
+            if ($difference -gt [math]::Max(1e-12, 1e-4 * [math]::Abs([double]$wanted))) { throw "Settings mismatch: $key" }
+        }
+    }
+}
+
 function Assert-AdvancedModeReadback {
     param($Payload, $Expected)
     if ($Payload.advanced_mode -cne $Expected.advanced_mode) {
@@ -588,6 +610,14 @@ function Invoke-FullLiveCases {
                     if ('advanced_expected' -in $step.PSObject.Properties.Name) {
                         $advanced = Invoke-FullCommand -Name "$name-advanced-readback" -Arguments @('readback-advanced') -Channel $channel
                         Assert-AdvancedModeReadback -Payload $advanced -Expected $step.advanced_expected
+                    }
+                    if ('settings_expected' -in $step.PSObject.Properties.Name) {
+                        $intent = $step.settings_expected
+                        $readbackChannel = if ($intent.command -eq 'readback-sync') { 0 } else { $channel }
+                        $observed = Invoke-FullCommand -Name "$name-settings-readback" -Arguments @($intent.command) -Channel $readbackChannel
+                        if ($intent.ContainsKey('function') -and $observed.function -cne $intent.function) { throw 'Waveform function mismatch.' }
+                        if ($intent.ContainsKey('source_channel') -and $observed.source_channel -ne $intent.source_channel) { throw 'Sync source mismatch.' }
+                        Assert-SettingsReadback -Payload $observed.settings -Expected $intent.settings -Channel $channel
                     }
                     $expected = @{ output_state = 'off' }
                     foreach ($key in $step.readback.Keys) { $expected[$key] = $step.readback[$key] }

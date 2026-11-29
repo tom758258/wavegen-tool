@@ -106,3 +106,7 @@ Core 測試預設不使用硬體。使用 dry-run、模擬器或 fake VISA 工�
 - [CLI 指南](../cli/README.zh-TW.md)
 - [Testing Guidelines](../testing-guidelines.md)
 - [Worker 合約](../contracts/wavegen-worker-contract.md)
+
+## 獨立設定讀回
+
+Core 匯出 `query_waveform_settings`（`WaveformSettingsResult`）、`query_output_settings`（`OutputSettingsResult`）與 `query_sync_settings`（`SyncSettingsResult`）。這些操作獨立查詢目前設定，不寫入、不改變輸出或單位，也不清空錯誤佇列。Waveform 與 Output 依通道查詢；Sync 為儀器層級，回傳實際來源通道。基本波形僅回傳目前波形及適用設定；振幅保留儀器回報單位，高低電位以伏特表示，相位正規化為度。Advanced Mode 維持僅回報啟用中模式的合約，Burst 相位以度表示。新讀回操作支援模擬與明確的貢獻者實機驗證，不屬於 Product Live。既有 status、任意波形目錄及雙通道檢查維持原有合約。

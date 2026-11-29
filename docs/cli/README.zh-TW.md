@@ -1057,3 +1057,15 @@ Live Runner 的參數：
 不同於一般 CLI/Worker 控制，明確啟動的 Real Live Full 在確認主輸出與 Sync 皆 OFF 後，於**每個獨立案例**前執行有界限的 `*RST`。等待 `*OPC?`、再次關閉 Sync、驗證安全 OFF 狀態並檢查有界限的錯誤佇列。**重設可能短暫啟用 Sync BNC。確認 Real Full 前須檢查接線並斷開敏感設備。** 不安全或失敗的重設會阻止後續案例。
 Real Full 可為允許的觀察案例明確啟用主輸出，這些案例需要示波器觀察與安全 OFF 清理。
 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。只有 Real Live Full 執行此重設。
+
+## 獨立設定讀回
+
+使用 `readback-waveform` 檢查目前基本波形及適用設定，`readback-output` 讀取負載、極性、電壓限制（含停用時儲存值）、自動量程及輸出狀態，`readback-sync` 讀取儀器層級 Sync 狀態、來源通道、模式與極性。Waveform 與 Output 接受 `--channel`，Sync 不接受。
+
+```powershell
+uv run wavegen-tool readback-waveform --simulate --model keysight-33512b --channel 2 --json
+uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel 1 --json
+uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
+```
+
+這些命令皆為唯讀，無 dry-run 回應，僅支援模擬或明確的貢獻者實機驗證。後者須明確提供型號、驗證政策旗標與操作人員選定的 Resource。Worker 模擬會保留各 job 間的狀態，獨立 Direct CLI 模擬程序則不會。離線 `capabilities` 回應新增 `settings_metadata`，描述編輯器操作、參數、單位與支援範圍。Full 驗證在指定設定案例後獨立讀回；Preflight 在這些讀回中保留模擬器狀態。Smoke 維持不變。請參閱 [JSON 合約](../contracts/wavegen-cli-jsonl-contract.md)。

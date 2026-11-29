@@ -527,6 +527,10 @@ def test_full_plan_inventory_and_privacy(
     assert pulse[pulse.index("--leading-edge-s") + 1] == "0.00000004"
     assert pulse[pulse.index("--trailing-edge-s") + 1] == "0.00000006"
     assert "--edge-time-s" not in pulse
+    pulse_settings = next(case for case in primary if case["name"] == "ch1/static-pulse")["steps"][0]["settings_expected"]
+    assert pulse_settings["command"] == "readback-waveform"
+    assert pulse_settings["settings"]["leading_edge_s"] == pytest.approx(4e-8)
+    assert pulse_settings["settings"]["trailing_edge_s"] == pytest.approx(6e-8)
     pwm = next(case for case in primary if case["name"] == "ch1/modulation-pwm")["steps"][0]["arguments"]
     assert pwm[pwm.index("--edge-time-s") + 1] == "0.00000005"
     assert "--leading-edge-s" not in pwm and "--trailing-edge-s" not in pwm
@@ -731,6 +735,8 @@ def test_full_preflight_static_direct_without_hardware(
         assert cases[f"keysight-33521b/ch1/static-sine/step1-{mode}"] == "PASS"
         assert cases[f"keysight-33521b/ch1/static-phase-sync/step1-{mode}"] == "PASS"
     assert not any("/ch1/arbitrary-" in name for name in cases)
+    assert cases["keysight-33521b/ch1/static-sine/independent-readback-simulate"] == "PASS"
+    assert cases["keysight-33521b/ch1/static-pulse/independent-readback-simulate"] == "PASS"
 
 
 @pytest.mark.parametrize("mode,expected,unexpected", [

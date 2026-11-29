@@ -303,6 +303,37 @@ foreach ($targetProfile in $targets) {
                     Add-ValidationCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons -Process $(if ($null -ne $invocation) { $invocation.Process } else { $null })
                 }
             }
+            $readbackSteps = @($recipe.steps | Where-Object {
+                $_.PSObject.Properties['settings_expected'] -or $_.PSObject.Properties['advanced_expected']
+            })
+            if ($readbackSteps.Count -gt 0) {
+                $name = "${modelId}/$($recipe.name)/independent-readback-simulate"
+                $reasons = @()
+                $process = $null
+                try {
+                    $artifactDirectory = Join-Path $targetDirectory (New-SafeCaseName $name)
+                    [void][IO.Directory]::CreateDirectory($artifactDirectory)
+                    $fixture = Join-Path $artifactDirectory 'readback-intent.json'
+                    $steps = @(foreach ($step in $readbackSteps) {
+                        $args = @($step.arguments)
+                        if (Test-ValidationCommandUsesChannel $args[0]) { $args += @('--channel', [string]$recipe.channel) }
+                        $intent = @{ arguments = $args }
+                        foreach ($key in @('settings_expected', 'advanced_expected')) {
+                            if ($step.PSObject.Properties[$key]) { $intent[$key] = $step.$key }
+                        }
+                        $intent
+                    })
+                    Write-Utf8NoBomText -LiteralPath $fixture -Text (ConvertTo-Json -InputObject @{ channel = $recipe.channel; steps = $steps } -Depth 12 -Compress)
+                    $process = Invoke-CapturedCommand -Name $name -FilePath $Python `
+                        -Arguments @((Join-Path $PSScriptRoot '_check_settings_readback.py'), $modelId, $fixture) `
+                        -StdOutPath (Join-Path $artifactDirectory 'stdout.jsonl') -StdErrPath (Join-Path $artifactDirectory 'stderr.txt') `
+                        -WorkingDirectory $repoRoot -CaptureInMemory:(-not $DebugArtifacts) -TimeoutSeconds 30
+                    $process.Remove('stdout_text')
+                    $process.Remove('stderr_text')
+                    if ($process.exit_code -ne 0) { throw 'Independent simulator settings readback failed.' }
+                } catch { $reasons += $_.Exception.Message }
+                Add-ValidationCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons -Process $process
+            }
         }
         if ('basic-workflows' -in $applicableModes) {
             $name = "${modelId}/basic-workflows-worker-lifecycle"

@@ -175,7 +175,9 @@ class Simulated33521BState:
         tracking: str = "OFF",
         error_queue: list[str] | None = None,
         model_id: str = CANONICAL_MODEL_ID,
+        angle_unit: str = "DEG",
     ) -> None:
+        self.angle_unit = angle_unit
         self.sync_enabled = False
         self.sync_source_channel = 1
         self.channels = {
@@ -728,10 +730,12 @@ class SimulatedResource:
                 ):
                     channel.arbitrary_bus_triggers += 1
             return
+        if command == "UNIT:ANGLe DEGree":
+            self.state.angle_unit = "DEG"
+            return
         if command in {
             "SOURce1:FUNCtion:PULSe:HOLD WIDTh",
             "SOURce2:FUNCtion:PULSe:HOLD WIDTh",
-            "UNIT:ANGLe DEGree",
         }:
             # Ensure channel 2 validation check if SOURce2
             if "SOURce2" in command:
@@ -1173,7 +1177,7 @@ class SimulatedResource:
         }:
             return "1" if self.state.voltage_coupling else "0"
         if command == "UNIT:ANGLe?":
-            return "DEG"
+            return self.state.angle_unit
         if command == "RATE:COUPle:STATe?":
             return "0"  # Simulated Arbitrary sample rates are independent.
         if command in {
@@ -1205,6 +1209,8 @@ class SimulatedResource:
             caps = capabilities_for_model_id(self.state.model_id)
             maximum = 200000.0 if ch_state.active_function in {"RAMP", "TRI"} else caps.max_sine_square_pulse_noise_frequency_hz
             return _format_number(maximum)
+        if command == f"{source}:VOLTage?":
+            return _format_number(_readback_amplitude(ch_state))
         if command == f"{source}:VOLTage:LOW?":
             return _format_number(ch_state.offset_v - ch_state.amplitude_vpp / 2)
         if command == f"{source}:VOLTage:HIGH?":
@@ -1255,7 +1261,9 @@ class SimulatedResource:
             f"TRIGger{prefix_ch}:DELay?": _format_number(ch_state.trigger_delay_s),
             f"TRIGger{prefix_ch}:COUNt?": str(ch_state.trigger_count),
             f"INITiate{prefix_ch}:CONTinuous?": "1" if ch_state.continuous_trigger else "0",
-            f"SOURce{prefix_ch}:PHASe?": _format_number(ch_state.phase_deg),
+            f"SOURce{prefix_ch}:PHASe?": _format_number(
+                math.radians(ch_state.phase_deg) if self.state.angle_unit == "RAD" else ch_state.phase_deg
+            ),
             f"SOURce{prefix_ch}:FUNCtion:PULSe:TRANsition? MAXimum": "1e-6",
             f"SOURce{prefix_ch}:FUNCtion:PULSe:TRANsition:LEADing? MAXimum": "1e-6",
             f"SOURce{prefix_ch}:FUNCtion:PULSe:TRANsition:TRAiling? MAXimum": "1e-6",
@@ -1290,7 +1298,6 @@ class SimulatedResource:
                 ch_state.ramp_symmetry_percent
             ),
             f"SOURce{prefix_ch}:VOLTage:UNIT?": ch_state.voltage_unit,
-            f"SOURce{prefix_ch}:VOLTage?": _format_number(ch_state.amplitude_vpp),
             f"SOURce{prefix_ch}:VOLTage:OFFSet?": _format_number(ch_state.offset_v),
             f"OUTPut{prefix_ch}:LOAD?": (
                 "9.9E37"
@@ -1370,13 +1377,42 @@ class SimulatedResource:
                 ch_state.burst_period_s
             ),
             f"SOURce{prefix_ch}:BURSt:PHASe?": _format_number(
-                ch_state.burst_phase_deg
+                math.radians(ch_state.burst_phase_deg)
+                if self.state.angle_unit == "RAD" else ch_state.burst_phase_deg
             ),
         }
         try:
             return responses[command]
         except KeyError as exc:
             raise ValueError("Unsupported simulated SCPI query.") from exc
+
+
+def _readback_amplitude(channel: SimulatedChannelState) -> float:
+    """Return the nominal AC amplitude in the simulated instrument's selected unit."""
+    if channel.voltage_unit == "VPP":
+        return channel.amplitude_vpp
+    function = channel.active_function.upper()
+    if function in {"SIN", "SINUSOID"}:
+        rms = channel.amplitude_vpp / (2 * math.sqrt(2))
+    elif function in {"SQU", "SQUARE", "PULS", "PULSE"}:
+        duty = (
+            channel.square_duty_cycle_percent / 100 if function in {"SQU", "SQUARE"}
+            else channel.pulse_width_s * channel.frequency_hz
+        )
+        rms = channel.amplitude_vpp * math.sqrt(duty * (1 - duty))
+    elif function in {"RAMP", "TRI", "TRIANGLE"}:
+        rms = channel.amplitude_vpp / (2 * math.sqrt(3))
+    elif function in {"NOIS", "NOISE"}:
+        rms = channel.amplitude_vpp / (2 * 4.6)
+    elif function == "PRBS":
+        rms = channel.amplitude_vpp / 2
+    else:
+        raise ValueError("Simulated waveform has no nominal AC RMS conversion.")
+    if channel.voltage_unit == "VRMS":
+        return rms
+    if channel.voltage_unit == "DBM" and channel.output_load != "high-z":
+        return 10 * math.log10(rms ** 2 / float(channel.output_load) / 0.001)
+    raise ValueError("Unsupported simulated amplitude unit or load.")
 
 
 def _parse_finite_number(value: str) -> float:

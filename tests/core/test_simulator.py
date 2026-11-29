@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
+import math
 
 import pytest
 
@@ -38,6 +40,11 @@ from wavegen_tool_core import (
     identify_instrument,
     list_resources,
     query_advanced_mode,
+    query_waveform_settings,
+    query_output_settings,
+    query_sync_settings,
+    configure_sync,
+    SyncConfig,
     query_status,
     send_bus_trigger,
     set_output,
@@ -1579,3 +1586,95 @@ def test_trigger_delay_is_retained_across_modes_and_read_back_per_channel():
     listed = query_advanced_mode(resource, channel=2, resource_manager_factory=factory)
     assert listed.advanced_mode == "LIST"
     assert "trigger_delay_s" not in listed.settings
+
+
+@pytest.mark.parametrize("model_id,channel", [
+    ("keysight-33510b", 1), ("keysight-33510b", 2),
+    ("keysight-33512b", 1), ("keysight-33512b", 2), ("keysight-33521b", 1),
+])
+@pytest.mark.parametrize("configure,function,arguments,extra", [
+    (configure_sine, "SIN", {}, {}),
+    (configure_square, "SQU", {"duty_cycle_percent": 30}, {"duty_cycle_percent": 30}),
+    (configure_ramp, "RAMP", {"symmetry_percent": 30}, {"symmetry_percent": 30}),
+    (configure_triangle, "TRI", {}, {}),
+    (configure_pulse, "PULS", {"pulse_width_s": 0.0001, "leading_edge_s": 4e-8,
+                                "trailing_edge_s": 6e-8},
+     {"pulse_width_s": 0.0001, "leading_edge_s": 4e-8, "trailing_edge_s": 6e-8}),
+    (configure_dc, "DC", {"voltage_v": 0.125}, {"voltage_v": 0.125}),
+    (configure_noise, "NOIS", {"bandwidth_hz": 10000}, {"bandwidth_hz": 10000}),
+    (configure_prbs, "PRBS", {"bit_rate_bps": 10000, "pattern": "PN9", "edge_time_s": 5e-8},
+     {"bit_rate_bps": 10000, "pattern": "PN9", "edge_time_s": 5e-8}),
+])
+def test_independent_basic_settings_readback(model_id, channel, configure, function, arguments, extra):
+    state = Simulated33521BState(model_id=model_id)
+    factory = SimulatedResourceManagerFactory(state)
+    kwargs = dict(arguments, channel=channel, resource_manager_factory=factory)
+    expected = {"load": "50", "output_state": "off"}
+    if function == "DC":
+        expected["offset_v"] = 0.125
+    else:
+        kwargs.update(amplitude_vpp=0.1, offset_v=0.025)
+        expected.update(amplitude=0.1, amplitude_unit="VPP", offset_v=0.025,
+                        high_level_v=0.075, low_level_v=-0.025)
+        if function not in {"NOIS", "PRBS"}:
+            kwargs.update(frequency_hz=1000, phase_deg=45)
+            expected.update(frequency_hz=1000, phase_deg=45, phase_unit="DEG")
+    configure(factory.resource_name, **kwargs)
+    expected.update(extra)
+    before = deepcopy(state.__dict__)
+    result = query_waveform_settings(
+        factory.resource_name, channel=channel, resource_manager_factory=factory
+    )
+    assert result.channel == channel
+    assert result.function == function
+    assert result.settings.keys() == expected.keys()
+    for key, value in expected.items():
+        if isinstance(value, (int, float)):
+            assert result.settings[key] == pytest.approx(value)
+        else:
+            assert result.settings[key] == value
+    assert state.__dict__ == before
+
+
+def test_settings_readback_preserves_units_and_output():
+    state = Simulated33521BState(
+        voltage_unit="VRMS", amplitude_vpp=2, phase_deg=90, output_enabled=True
+    )
+    state.angle_unit = "RAD"
+    factory = SimulatedResourceManagerFactory(state)
+    before = deepcopy(state.__dict__)
+    result = query_waveform_settings(factory.resource_name, resource_manager_factory=factory)
+    assert result.settings["amplitude"] == pytest.approx(1 / math.sqrt(2))
+    assert result.settings["amplitude_unit"] == "VRMS"
+    assert result.settings["phase_deg"] == pytest.approx(90)
+    assert result.settings["phase_unit"] == "RAD"
+    assert result.settings["high_level_v"] == 1
+    assert result.settings["output_state"] == "on"
+    assert state.__dict__ == before
+
+
+def test_output_and_sync_readback_preserve_disabled_limits_and_active_outputs():
+    state = Simulated33521BState(model_id="keysight-33512b")
+    factory = SimulatedResourceManagerFactory(state)
+    resource = factory.resource_name
+    context = {"resource_manager_factory": factory}
+    configure_output(resource, OutputConfig(
+        load="1000", polarity="inverted", voltage_limit_low=-1, voltage_limit_high=1,
+        voltage_limits_enabled=False, autorange_enabled=False,
+    ), channel=2, **context)
+    configure_sync(resource, SyncConfig(2, "carrier", "inverted"), **context)
+    state.ch2.output_enabled = True
+    state.sync_enabled = True
+    before = deepcopy(state.__dict__)
+    result = query_output_settings(resource, channel=2, **context)
+    assert result.settings == {
+        "load": "1000", "polarity": "inverted", "output_state": "on",
+        "voltage_limit_low": -1, "voltage_limit_high": 1,
+        "voltage_limits_enabled": False, "autorange_enabled": False,
+    }
+    sync = query_sync_settings(resource, **context)
+    assert sync.source_channel == 2
+    assert sync.settings == {
+        "sync_state": "on", "sync_mode": "carrier", "polarity": "inverted"
+    }
+    assert state.__dict__ == before

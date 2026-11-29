@@ -1022,3 +1022,21 @@ def test_worker_dual_channel_scope_and_group_output():
         with pytest.raises(WorkerRequestValidationError):
             validate_worker_command_request(_payload("output", arguments, context=context),
                                             worker_mode=worker_mode, allow_output_writes=True)
+
+
+@pytest.mark.parametrize("command", ["readback-waveform", "readback-output", "readback-sync"])
+def test_new_readback_commands_are_simulation_only_in_worker(command):
+    validated = validate_worker_command_request(
+        _payload(command, context={"mode": "simulate", "planning_model_id": "keysight-33521b"}),
+        worker_mode="simulate", allow_output_writes=False,
+    )
+    assert validated.command == command
+    for mode, worker_mode in [("live", "live"), ("dry_run", "simulate")]:
+        context = {"mode": mode}
+        if mode == "dry_run":
+            context["planning_model_id"] = "keysight-33521b"
+        with pytest.raises(WorkerRequestValidationError):
+            validate_worker_command_request(
+                _payload(command, context=context),
+                worker_mode=worker_mode, allow_output_writes=True,
+            )

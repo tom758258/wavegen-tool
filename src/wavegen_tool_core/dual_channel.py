@@ -508,12 +508,7 @@ def _check_burst_settings(session, context, ch, carrier, rate):
     # Noise can use gated Burst, but its start phase has no effect.
     phase = 0.0
     if carrier != "noise":
-        unit = _query(session, "UNIT:ANGLe?")
         phase = settings["phase_deg"]
-        if unit in {"RAD", "RADIAN"}:
-            phase = math.degrees(phase)
-        elif unit not in {"DEG", "DEGREE"}:
-            raise WaveformVerificationError("Unknown phase angle unit.")
         # Convert a numeric readback to the programmed 0.1-degree grid,
         # allowing only floating-point noise (including radians conversion).
         rounded_phase = round(phase, 1)

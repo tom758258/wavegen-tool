@@ -6762,3 +6762,49 @@ def test_trigger_delay_configuration_reports_queued_errors(configure, args, mode
         final_check = session.events.index(("query", queue_query), first_check + 1)
         assert first_check < write_off < enable_mode < final_check
     assert session.close_calls == manager.close_calls == 1
+
+
+@pytest.mark.parametrize("bad_reply", [None, "nan", "unknown"])
+def test_independent_waveform_readback_never_writes_even_on_query_failure(bad_reply):
+    replies = {
+        **STATUS_RESPONSES,
+        "OUTPut1?": "1",
+        "SOURce1:VOLTage:UNIT?": "VRMS",
+        "SOURce1:VOLTage?": "0.25",
+        "SOURce1:VOLTage:HIGH?": "0.5",
+        "SOURce1:VOLTage:LOW?": "-0.5",
+        "UNIT:ANGLe?": "RAD",
+        "SOURce1:PHASe?": "1.5707963267948966",
+    }
+    if bad_reply is not None:
+        replies["SOURce1:PHASe?"] = bad_reply
+    session = FakeSession(responses_by_command=replies)
+    manager = FakeManager(session)
+    kwargs = dict(
+        support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+        expected_model_id="keysight-33521b",
+        resource_manager_factory=lambda _: manager,
+    )
+    if bad_reply is None:
+        result = visa_module.query_waveform_settings(USB_RESOURCE, **kwargs)
+        assert result.settings["phase_deg"] == pytest.approx(90)
+        assert result.settings["amplitude"] == 0.25
+        assert result.settings["load"] == "high-z"
+        assert result.settings["output_state"] == "on"
+    else:
+        with pytest.raises(StatusQueryError):
+            visa_module.query_waveform_settings(USB_RESOURCE, **kwargs)
+    assert session.writes == []
+    assert "SYSTem:ERRor?" not in session.queries
+    assert session.close_calls == 1
+
+
+@pytest.mark.parametrize("operation", [
+    visa_module.query_waveform_settings, visa_module.query_output_settings,
+    visa_module.query_sync_settings,
+])
+def test_settings_readback_product_live_scope_rejects_before_visa(operation):
+    factory = Mock()
+    with pytest.raises(UnsupportedInstrumentError):
+        operation(USB_RESOURCE, resource_manager_factory=factory)
+    factory.assert_not_called()

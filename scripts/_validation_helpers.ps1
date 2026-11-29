@@ -597,7 +597,7 @@ function New-ArbitraryValidationFixtures {
 
 function Test-ValidationCommandUsesChannel {
     param([string]$Command)
-    return $Command -notin @('trigger', 'configure-sync', 'sync-output', 'run-software-sequence', 'phase-sync')
+    return $Command -notin @('trigger', 'configure-sync', 'sync-output', 'readback-sync', 'run-software-sequence', 'phase-sync')
 }
 
 function Get-SoftwareSequenceIntent {
@@ -1012,7 +1012,8 @@ function Get-FullValidationInventory {
         $args = @("configure-$wave") + $voltage
         $readback = @{ function = $functions[$wave]; offset_v = 0; load = '50' }
         if ($wave -eq 'dc') {
-            $args = @('configure-dc', '--voltage-v', '0', '--load', '50')
+            $args = @('configure-dc', '--voltage-v', '0.125', '--load', '50')
+            $readback.offset_v = 0.125
         } else {
             $readback.amplitude = 0.1
             $readback.amplitude_unit = 'VPP'
@@ -1047,7 +1048,27 @@ function Get-FullValidationInventory {
             $args += '--verify-waveform-readback'
             $result.waveform_readback_verified = $true
         }
-        Add-Recipe "static-$wave" 'static' @((New-Step $args $readback $result)) ($wave -eq 'sine')
+        $step = New-Step $args $readback $result
+        $settings = $readback.Clone()
+        $settings.Remove('function')
+        $settings.output_state = 'off'
+        if ($wave -eq 'dc') {
+            $settings.voltage_v = $readback.offset_v
+        } else {
+            $settings.high_level_v = $readback.offset_v + $readback.amplitude / 2
+            $settings.low_level_v = $readback.offset_v - $readback.amplitude / 2
+        }
+        foreach ($key in @('phase_deg', 'duty_cycle_percent', 'symmetry_percent', 'pattern', 'edge_time_s')) {
+            if ($result.ContainsKey($key)) { $settings[$key] = $result[$key] }
+        }
+        if ($result.ContainsKey('phase_deg')) { $settings.phase_unit = 'DEG' }
+        if ($wave -eq 'pulse') {
+            $settings.pulse_width_s = [double](Get-AdvancedOption $args '--pulse-width-s')
+            $settings.leading_edge_s = [double](Get-AdvancedOption $args '--leading-edge-s')
+            $settings.trailing_edge_s = [double](Get-AdvancedOption $args '--trailing-edge-s')
+        }
+        $step | Add-Member -NotePropertyName settings_expected -NotePropertyValue @{ command = 'readback-waveform'; function = $readback.function; settings = $settings }
+        Add-Recipe "static-$wave" 'static' @($step) ($wave -eq 'sine')
     }
     $prbsReadback = @{ function = 'PRBS'; bit_rate_bps = 10000; amplitude = 0.1; amplitude_unit = 'VPP'; offset_v = 0; load = '50' }
     foreach ($pattern in @('PN7', 'PN11', 'PN15', 'PN20', 'PN23')) {
@@ -1357,6 +1378,16 @@ function Get-FullValidationInventory {
             $last | Add-Member -NotePropertyName advanced_expected -NotePropertyValue (Get-AdvancedReadbackExpectation -Arguments $last.arguments)
         }
     }
+    foreach ($recipe in $recipes) {
+        if ($recipe.family -eq 'output-config') {
+            $settings = @{ output_state = 'off' }
+            foreach ($step in $recipe.steps) {
+                foreach ($key in $step.readback.Keys) { $settings[$key] = $step.readback[$key] }
+                foreach ($key in $step.result.Keys) { $settings[$key] = $step.result[$key] }
+                $step | Add-Member -NotePropertyName settings_expected -NotePropertyValue @{ command = 'readback-output'; settings = $settings.Clone() }
+            }
+        }
+    }
     foreach ($channel in $Channels) {
         if ($channel -eq 1 -and 'basic-workflows' -in $Modes) {
             Get-BasicWorkflowValidationRecipes -Channel $channel -FixtureDirectory $SequenceFixtureDirectory
@@ -1439,10 +1470,15 @@ function Get-FullValidationInventory {
                 }
                 $steps = @(foreach ($configuration in $configurations) {
                     $syncMode, $polarity = $configuration.Split('/')
-                    New-Step @('configure-sync', '--source-channel', [string]$channel, '--mode', $syncMode, '--polarity', $polarity) @{} @{
+                    $step = New-Step @('configure-sync', '--source-channel', [string]$channel, '--mode', $syncMode, '--polarity', $polarity) @{} @{
                         source_channel = $channel; sync_mode = $syncMode; polarity = $polarity
                         sync_state = 'off'; readback_verified = $true
                     }
+                    $step | Add-Member -NotePropertyName settings_expected -NotePropertyValue @{
+                        command = 'readback-sync'; source_channel = $channel
+                        settings = @{ sync_mode = $syncMode; polarity = $polarity; sync_state = 'off' }
+                    }
+                    $step
                 })
             }
             [pscustomobject]@{

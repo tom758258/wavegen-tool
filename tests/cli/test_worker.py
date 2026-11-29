@@ -2015,3 +2015,37 @@ def test_worker_tracked_waveform_preserves_nested_burst_precision(monkeypatch, c
     finally:
         runtime.request_stop()
         assert runtime.wait(5)
+
+
+def test_worker_independent_settings_readback_preserves_simulator():
+    runtime = WorkerRuntime(_worker_config())
+    runtime.start()
+    try:
+        sequence = [
+            ("configure-square", {"frequency_hz": 1234, "amplitude_vpp": 0.1,
+                                  "duty_cycle_percent": 30, "phase_deg": 45}),
+            ("readback-waveform", {}),
+            ("readback-output", {}),
+            ("readback-sync", {}),
+        ]
+        for index, (command, arguments) in enumerate(sequence):
+            code, accepted = _request(
+                runtime, "POST", "/command",
+                _payload(command, arguments, job_id=f"settings-{index}"),
+            )
+            assert code == 202
+            result = _wait_for_job(runtime, accepted["worker_job_id"], "succeeded")["result"]
+            if command == "readback-waveform":
+                assert result["function"] == "SQU"
+                assert result["settings"]["frequency_hz"] == 1234
+                assert result["settings"]["duty_cycle_percent"] == 30
+                assert result["settings"]["phase_deg"] == 45
+            elif command == "readback-output":
+                assert result["settings"]["output_state"] == "off"
+            elif command == "readback-sync":
+                assert result["source_channel"] == 1
+                assert result["settings"]["sync_state"] == "off"
+        assert runtime.simulator_state.ch1.output_enabled is False
+    finally:
+        runtime.request_stop()
+        assert runtime.wait(timeout=2.0)

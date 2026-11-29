@@ -8964,6 +8964,241 @@ def _run_on_supported_instrument(
 
 
 @dataclass(frozen=True)
+class WaveformSettingsResult:
+    """Independently queried settings of the active basic waveform."""
+
+    resource: str
+    backend: str
+    transport: str
+    identity: InstrumentIdentity
+    channel: int
+    function: str
+    settings: dict[str, object]
+
+
+@dataclass(frozen=True)
+class OutputSettingsResult:
+    """Independently queried selected-channel output settings."""
+
+    resource: str
+    backend: str
+    transport: str
+    identity: InstrumentIdentity
+    channel: int
+    settings: dict[str, object]
+
+
+@dataclass(frozen=True)
+class SyncSettingsResult:
+    """Independently queried instrument-wide Sync settings."""
+
+    resource: str
+    backend: str
+    transport: str
+    identity: InstrumentIdentity
+    source_channel: int
+    settings: dict[str, object]
+
+
+def _readback_query(session: VisaSession, command: str) -> str:
+    try:
+        response = session.query(command)
+    except Exception as exc:
+        raise StatusQueryError(f"Settings query {command} failed or timed out.") from exc
+    return _parse_status_text(response, command)
+
+
+def _readback_choice(session: VisaSession, command: str, choices: dict[str, str]) -> str:
+    value = _readback_query(session, command).upper()
+    try:
+        return choices[value]
+    except KeyError as exc:
+        raise StatusQueryError(f"Settings query {command} returned an unknown value.") from exc
+
+
+def _readback_number(session: VisaSession, command: str) -> float:
+    return _parse_status_number(_readback_query(session, command), command)
+
+
+def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
+    unit = _readback_choice(session, "UNIT:ANGLe?", {
+        "DEG": "DEG", "DEGREE": "DEG", "RAD": "RAD", "RADIAN": "RAD",
+    })
+    value = _readback_number(session, command)
+    return (math.degrees(value) if unit == "RAD" else value), unit
+
+
+_BASIC_READBACK_FUNCTIONS = {
+    "SIN": "SIN", "SINUSOID": "SIN", "SQU": "SQU", "SQUARE": "SQU",
+    "RAMP": "RAMP", "TRI": "TRI", "TRIANGLE": "TRI",
+    "PULS": "PULS", "PULSE": "PULS", "DC": "DC",
+    "NOIS": "NOIS", "NOISE": "NOIS", "PRBS": "PRBS",
+}
+
+
+def query_waveform_settings(
+    resource: str,
+    backend: str | None = None,
+    *,
+    channel: int = 1,
+    support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
+    expected_model_id: str | None = None,
+    resource_manager_factory: ResourceManagerFactory | None = None,
+) -> WaveformSettingsResult:
+    """Read the active basic waveform without altering instrument state or units."""
+
+    def operation(session: VisaSession, context: IdentificationResult):
+        selected = _validate_channel(
+            channel, _capabilities_for_identity(context.identity), context.identity.model
+        )
+        source = f"SOURce{selected}"
+        output = f"OUTPut{selected}"
+        function = _readback_choice(session, source + ":FUNCtion?", _BASIC_READBACK_FUNCTIONS)
+        settings: dict[str, object] = {
+            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
+            "offset_v": _readback_number(session, source + ":VOLTage:OFFSet?"),
+        }
+        if function == "DC":
+            settings["voltage_v"] = settings["offset_v"]
+        else:
+            settings.update(
+                amplitude_unit=_parse_status_unit(
+                    _readback_query(session, source + ":VOLTage:UNIT?")
+                ),
+                amplitude=_readback_number(session, source + ":VOLTage?"),
+                high_level_v=_readback_number(session, source + ":VOLTage:HIGH?"),
+                low_level_v=_readback_number(session, source + ":VOLTage:LOW?"),
+            )
+        if function in {"SIN", "SQU", "RAMP", "TRI", "PULS"}:
+            settings["frequency_hz"] = _readback_number(session, source + ":FREQuency?")
+            settings["phase_deg"], settings["phase_unit"] = _readback_phase(
+                session, source + ":PHASe?"
+            )
+        if function == "SQU":
+            settings["duty_cycle_percent"] = _readback_number(
+                session, source + ":FUNCtion:SQUare:DCYCle?"
+            )
+        elif function == "RAMP":
+            settings["symmetry_percent"] = _readback_number(
+                session, source + ":FUNCtion:RAMP:SYMMetry?"
+            )
+        elif function == "PULS":
+            for field, suffix in (
+                ("pulse_width_s", "WIDTh"),
+                ("leading_edge_s", "TRANsition:LEADing"),
+                ("trailing_edge_s", "TRANsition:TRAiling"),
+            ):
+                settings[field] = _readback_number(session, source + ":FUNCtion:PULSe:" + suffix + "?")
+        elif function == "NOIS":
+            settings["bandwidth_hz"] = _readback_number(session, source + ":FUNCtion:NOISe:BANDwidth?")
+        elif function == "PRBS":
+            settings["bit_rate_bps"] = _readback_number(session, source + ":FUNCtion:PRBS:BRATe?")
+            settings["pattern"] = _readback_choice(session, source + ":FUNCtion:PRBS:DATA?", {
+                pattern: pattern for pattern in ("PN7", "PN9", "PN11", "PN15", "PN20", "PN23")
+            })
+            settings["edge_time_s"] = _readback_number(
+                session, source + ":FUNCtion:PRBS:TRANsition:BOTH?"
+            )
+        return selected, function, settings
+
+    context, (selected, function, settings) = _run_on_supported_instrument(
+        resource, backend, operation,
+        resource_manager_factory=resource_manager_factory,
+        support_policy_mode=support_policy_mode,
+        expected_model_id=expected_model_id,
+        validation_only_feature="Waveform settings readback",
+    )
+    return WaveformSettingsResult(
+        context.resource, context.backend, context.transport, context.identity,
+        selected, function, settings,
+    )
+
+
+def query_output_settings(
+    resource: str,
+    backend: str | None = None,
+    *,
+    channel: int = 1,
+    support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
+    expected_model_id: str | None = None,
+    resource_manager_factory: ResourceManagerFactory | None = None,
+) -> OutputSettingsResult:
+    """Read selected-channel output settings, including disabled limits."""
+
+    def operation(session: VisaSession, context: IdentificationResult):
+        selected = _validate_channel(
+            channel, _capabilities_for_identity(context.identity), context.identity.model
+        )
+        source = f"SOURce{selected}:VOLTage"
+        output = f"OUTPut{selected}"
+        settings = {
+            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
+            "polarity": _readback_choice(session, output + ":POLarity?", _SYNC_POLARITY_REPLIES),
+            "voltage_limit_low": _readback_number(session, source + ":LIMit:LOW?"),
+            "voltage_limit_high": _readback_number(session, source + ":LIMit:HIGH?"),
+            "voltage_limits_enabled": _readback_choice(
+                session, source + ":LIMit:STATe?", _SYNC_STATE_REPLIES
+            ) == "on",
+            "autorange_enabled": _readback_choice(
+                session, source + ":RANGe:AUTO?", _SYNC_STATE_REPLIES
+            ) == "on",
+        }
+        return selected, settings
+
+    context, (selected, settings) = _run_on_supported_instrument(
+        resource, backend, operation,
+        resource_manager_factory=resource_manager_factory,
+        support_policy_mode=support_policy_mode,
+        expected_model_id=expected_model_id,
+        validation_only_feature="Output settings readback",
+    )
+    return OutputSettingsResult(
+        context.resource, context.backend, context.transport, context.identity, selected, settings
+    )
+
+
+def query_sync_settings(
+    resource: str,
+    backend: str | None = None,
+    *,
+    support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
+    expected_model_id: str | None = None,
+    resource_manager_factory: ResourceManagerFactory | None = None,
+) -> SyncSettingsResult:
+    """Read Sync state and its actual source-channel settings without writes."""
+
+    def operation(session: VisaSession, context: IdentificationResult):
+        source = _readback_choice(
+            session, "OUTPut:SYNC:SOURce?", {"CH1": "1", "CH2": "2"}
+        )
+        selected = _validate_channel(
+            int(source), _capabilities_for_identity(context.identity), context.identity.model
+        )
+        prefix = f"OUTPut{selected}:SYNC"
+        settings = {
+            "sync_state": _readback_choice(session, _SYNC_STATE_QUERY, _SYNC_STATE_REPLIES),
+            "sync_mode": _readback_choice(
+                session, prefix + ":MODE?", {**_SYNC_MODE_REPLIES, "MARK": "marker", "MARKER": "marker"}
+            ),
+            "polarity": _readback_choice(session, prefix + ":POLarity?", _SYNC_POLARITY_REPLIES),
+        }
+        return selected, settings
+
+    context, (selected, settings) = _run_on_supported_instrument(
+        resource, backend, operation,
+        resource_manager_factory=resource_manager_factory,
+        support_policy_mode=support_policy_mode,
+        expected_model_id=expected_model_id,
+        validation_only_feature="Sync settings readback",
+    )
+    return SyncSettingsResult(
+        context.resource, context.backend, context.transport, context.identity, selected, settings
+    )
+
+
+@dataclass(frozen=True)
 class AdvancedModeReadbackResult:
     """Current effective Advanced Mode settings, independently queried."""
 
@@ -9105,22 +9340,24 @@ def _read_advanced_mode_session(
             prefix + "BURSt:MODE", frozenset({"TRIGGERED", "GATED"})
         )
         fields["burst_mode"] = "counted" if burst_mode == "triggered" else "gated"
-        fields["phase_deg"] = number(prefix + "BURSt:PHASe")
+        fields["phase_deg"], _ = _readback_phase(session, prefix + "BURSt:PHASe?")
         if burst_mode == "gated":
             fields["gate_polarity"] = choice(
                 prefix + "BURSt:GATE:POLarity",
                 frozenset({"NORMAL", "INVERTED"}),
             )
         else:
-            count = number(prefix + "BURSt:NCYCles")
-            if count < 1 or not count.is_integer():
-                raise StatusQueryError(
-                    "Advanced Mode Burst cycle count is not a positive integer.",
-                    backend=context.backend,
-                    transport=context.transport,
-                    identity=context.identity,
-                )
-            fields["count"] = int(count)
+            count_reply = raw(prefix + "BURSt:NCYCles")
+            if count_reply.upper() in {"INF", "INFINITY", "+INF", "+INFINITY"}:
+                fields["count"] = "infinite"
+            else:
+                count = _parse_status_number(count_reply, "Burst cycle count")
+                if count == 9.9e37:
+                    fields["count"] = "infinite"
+                elif BURST_MIN_COUNT <= count <= BURST_MAX_COUNT and count.is_integer():
+                    fields["count"] = int(count)
+                else:
+                    raise StatusQueryError("Advanced Mode Burst cycle count is invalid.")
             trigger = choice(
                 f"TRIGger{selected}:SOURce",
                 frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
