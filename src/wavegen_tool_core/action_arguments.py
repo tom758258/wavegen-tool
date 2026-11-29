@@ -435,7 +435,13 @@ def settings_capability_metadata(model_id: str) -> dict[str, object]:
         },
         "modulation_shapes": list(MODULATION_SHAPES),
         "modulation_sources": {
-            "configurable": ["internal"] + (["other_channel"] if capabilities.channel_count == 2 else []),
+            "configurable": ["internal"] + (["ch1", "ch2"] if capabilities.channel_count == 2 else []),
+            "configurable_by_channel": {
+                str(channel): ["internal"] + (
+                    [f"ch{3 - channel}"] if capabilities.channel_count == 2 else []
+                )
+                for channel in range(1, capabilities.channel_count + 1)
+            },
             "readable_only": ["external"],
             "fsk_bpsk_configurable": ["internal"],
         },
@@ -445,8 +451,44 @@ def settings_capability_metadata(model_id: str) -> dict[str, object]:
             "list_sweep": ["immediate", "bus"],
         },
         "readback_units": {"amplitude": ["VPP", "VRMS", "DBM"], "phase_deg": "degrees", "levels": "V"},
+        "parameter_units": {
+            "amplitude_vpp": "Vpp", "offset_v": "V", "high_level_v": "V",
+            "low_level_v": "V", "voltage_v": "V", "voltage_limit_low": "V",
+            "voltage_limit_high": "V", "frequency_hz": "Hz", "bandwidth_hz": "Hz",
+            "start_frequency_hz": "Hz", "stop_frequency_hz": "Hz", "frequencies_hz": "Hz",
+            "bit_rate_bps": "bit/s", "phase_deg": "degrees", "start_phase_deg": "degrees",
+            "duty_cycle_percent": "%", "symmetry_percent": "%", "depth_percent": "%",
+            "amplitude_percent": "%", "pulse_width_s": "s", "edge_time_s": "s",
+            "leading_edge_s": "s", "trailing_edge_s": "s", "sweep_time_s": "s",
+            "hold_time_s": "s", "return_time_s": "s", "dwell_s": "s", "period_s": "s",
+            "trigger_timer_s": "s", "trigger_delay_s": "s", "deviation_s": "s",
+            "modulation_frequency_hz": "Hz", "rate_hz": "Hz", "deviation_hz": "Hz",
+            "hop_frequency_hz": "Hz", "deviation_deg": "degrees", "phase_shift_deg": "degrees",
+        },
+        "parameter_choices": {
+            "waveform_load": ["50", "high-z"], "prbs_pattern": list(visa.PRBS_PATTERNS),
+            "sync_mode": list(visa._SYNC_MODES), "polarity": list(visa._SYNC_POLARITIES),
+            "source_channel": list(range(1, capabilities.channel_count + 1)),
+        },
+        "readable_only_values": {
+            "burst_count": ["infinite"], "sync_mode": ["marker"],
+            "modulation_source": ["external"],
+            "internal_function": ["noise", "prbs", "arb"],
+        },
         "limits": {
+            "frequency_hz": [visa.FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+                             capabilities.max_sine_square_pulse_noise_frequency_hz],
             "ramp_triangle_max_frequency_hz": visa.RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
+            "phase_deg": [-visa.PHASE_MAX_ABS_DEG, visa.PHASE_MAX_ABS_DEG],
+            "duty_cycle_percent": list(visa.SQUARE_DUTY_RANGE_PERCENT),
+            "symmetry_percent": list(visa.RAMP_SYMMETRY_RANGE_PERCENT),
+            "prbs_bit_rate_bps": list(visa.PRBS_BIT_RATE_RANGE_BPS),
+            "edge_time_s": list(visa.EDGE_TIME_RANGE_S),
+            "voltage_by_load": {
+                load: {"amplitude_vpp": [low, high], "offset_v": [-peak, peak],
+                       "voltage_v": [-peak, peak], "peak_limit_v": peak}
+                for load, (low, high, peak) in visa.VPP_LEVEL_LIMITS_BY_LOAD.items()
+            },
             "burst_count": [visa.BURST_MIN_COUNT, visa.BURST_MAX_COUNT],
             "pulse_min_width_s": visa.PULSE_MIN_WIDTH_S,
             "list_points": [visa.FREQUENCY_LIST_MIN_POINTS, visa.FREQUENCY_LIST_MAX_POINTS],

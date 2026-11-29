@@ -33,6 +33,24 @@ def test_capabilities_json_matches_core_registry(capsys, model_id, canonical_mod
     metadata = payload.pop("settings_metadata")
     assert metadata["product_live_model"] is (model_id != "keysight-33510b")
     assert "sine" in metadata["waveforms"]
+    sources = metadata["modulation_sources"]
+    assert sources["configurable_by_channel"]["1"] == (
+        ["internal", "ch2"] if core_capabilities.channel_count == 2 else ["internal"]
+    )
+    if core_capabilities.channel_count == 2:
+        assert sources["configurable_by_channel"]["2"] == ["internal", "ch1"]
+        for receiver in (1, 2):
+            source = sources["configurable_by_channel"][str(receiver)][1]
+            plan = visa.dry_run_sine(
+                model_id, 1000, 0.1, channel=receiver,
+                am=visa.AMConfig(source=source, depth_percent=20),
+            )
+            assert plan.am.source == source
+    assert metadata["parameter_choices"]["prbs_pattern"] == list(visa.PRBS_PATTERNS)
+    assert metadata["limits"]["phase_deg"] == [-360, 360]
+    assert metadata["parameter_units"]["amplitude_vpp"] == "Vpp"
+    assert metadata["readable_only_values"]["burst_count"] == ["infinite"]
+    assert metadata["readable_only_values"]["sync_mode"] == ["marker"]
     assert payload == {
         "event": "capabilities",
         "schema_version": 2,

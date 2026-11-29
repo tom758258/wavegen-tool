@@ -531,6 +531,12 @@ def test_full_plan_inventory_and_privacy(
     assert pulse_settings["command"] == "readback-waveform"
     assert pulse_settings["settings"]["leading_edge_s"] == pytest.approx(4e-8)
     assert pulse_settings["settings"]["trailing_edge_s"] == pytest.approx(6e-8)
+    output_steps = next(case for case in primary if case["name"] == "ch1/configure-output")["steps"]
+    retained = output_steps[-1]["settings_expected"]["settings"]
+    assert retained["voltage_limits_enabled"] is False
+    assert retained["voltage_limit_low"] == -1
+    assert retained["voltage_limit_high"] == 1
+    assert output_steps[-2]["settings_expected"]["settings"]["voltage_limits_enabled"] is True
     pwm = next(case for case in primary if case["name"] == "ch1/modulation-pwm")["steps"][0]["arguments"]
     assert pwm[pwm.index("--edge-time-s") + 1] == "0.00000005"
     assert "--leading-edge-s" not in pwm and "--trailing-edge-s" not in pwm
@@ -1571,3 +1577,47 @@ Write-Output ('RESULT:' + (@{
     assert result["cleanupCalled"] is True
     assert result["sequenceCalls"] == (1 if observation == "confirmed" else 0)
     assert result["case"]["status"] == ("PASS" if observation == "confirmed" else "FAIL")
+
+
+@pytest.mark.parametrize("expected_low,success", [(-1, True), (-2, False)])
+def test_independent_settings_preflight_detects_retained_limit_mismatch(
+    artifact_root, expected_low, success,
+):
+    intent = {
+        "channel": 1,
+        "steps": [
+            {
+                "arguments": [
+                    "configure-output", "--voltage-limit-low", "-1",
+                    "--voltage-limit-high", "1", "--voltage-limits", "on",
+                ],
+                "settings_expected": {
+                    "command": "readback-output",
+                    "settings": {"voltage_limits_enabled": True},
+                },
+            },
+            {
+                "arguments": ["configure-output", "--voltage-limits", "off"],
+                "settings_expected": {
+                    "command": "readback-output",
+                    "settings": {
+                        "voltage_limits_enabled": False,
+                        "voltage_limit_low": expected_low, "voltage_limit_high": 1,
+                    },
+                },
+            },
+        ],
+    }
+    fixture = artifact_root / "readback-intent.json"
+    fixture.write_text(json.dumps(intent), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "_check_settings_readback.py"),
+         "keysight-33521b", str(fixture)],
+        cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8",
+        check=False, timeout=30,
+    )
+    if success:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {"success": True, "checks": 2}
+    else:
+        assert result.returncode != 0

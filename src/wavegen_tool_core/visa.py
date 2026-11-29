@@ -88,6 +88,13 @@ BPSK_MIN_RATE_HZ = 0.001
 BPSK_MAX_RATE_HZ = 1_000_000.0
 PWM_MAX_DEVIATION_S = 500_000.0
 PULSE_MIN_WIDTH_S = 16e-9
+PHASE_MAX_ABS_DEG = 360.0
+SQUARE_DUTY_RANGE_PERCENT = (0.01, 99.99)
+RAMP_SYMMETRY_RANGE_PERCENT = (0, 100)
+PRBS_PATTERNS = ("PN7", "PN9", "PN11", "PN15", "PN20", "PN23")
+PRBS_BIT_RATE_RANGE_BPS = (0.001, 50_000_000)
+EDGE_TIME_RANGE_S = (8.4e-9, 1e-6)
+VPP_LEVEL_LIMITS_BY_LOAD = {"50": (0.001, 10.0, 5.0), "high-z": (0.002, 20.0, 10.0)}
 BURST_MIN_COUNT = 1
 BURST_MAX_COUNT = 100_000_000
 BURST_MIN_PERIOD_S = 1e-6
@@ -6035,8 +6042,8 @@ def _prepare_square(
         if duty_cycle_validation_frequency_hz is None
         else duty_cycle_validation_frequency_hz
     )
-    minimum_duty = max(0.01, 100 * 16e-9 * duty_frequency)
-    maximum_duty = min(99.99, 100 * (1 - 16e-9 * duty_frequency))
+    minimum_duty = max(SQUARE_DUTY_RANGE_PERCENT[0], 100 * PULSE_MIN_WIDTH_S * duty_frequency)
+    maximum_duty = min(SQUARE_DUTY_RANGE_PERCENT[1], 100 * (1 - PULSE_MIN_WIDTH_S * duty_frequency))
     below_minimum = duty_cycle < minimum_duty and not math.isclose(
         duty_cycle,
         minimum_duty,
@@ -6400,7 +6407,7 @@ def _prepare_ramp(
         raise WaveformParameterError(
             "Ramp frequency must be between 0.000001 Hz and 200000 Hz."
         )
-    if not 0 <= symmetry <= 100:
+    if not RAMP_SYMMETRY_RANGE_PERCENT[0] <= symmetry <= RAMP_SYMMETRY_RANGE_PERCENT[1]:
         raise WaveformParameterError(
             "Ramp symmetry must be between 0% and 100%."
         )
@@ -7813,7 +7820,7 @@ def _prepare_prbs(
     )
     normalized_load = _normalize_load(load, waveform="PRBS")
 
-    if not 0.001 <= bit_rate <= 50_000_000:
+    if not PRBS_BIT_RATE_RANGE_BPS[0] <= bit_rate <= PRBS_BIT_RATE_RANGE_BPS[1]:
         raise WaveformParameterError(
             "PRBS bit rate must be between 0.001 bit/s and 50000000 bit/s."
         )
@@ -7822,11 +7829,11 @@ def _prepare_prbs(
             "PRBS pattern must be PN7, PN9, PN11, PN15, PN20, or PN23."
         )
     normalized_pattern = pattern.strip().upper()
-    if normalized_pattern not in {"PN7", "PN9", "PN11", "PN15", "PN20", "PN23"}:
+    if normalized_pattern not in PRBS_PATTERNS:
         raise WaveformParameterError(
             "PRBS pattern must be PN7, PN9, PN11, PN15, PN20, or PN23."
         )
-    if not 8.4e-9 <= edge_time <= 1e-6:
+    if not EDGE_TIME_RANGE_S[0] <= edge_time <= EDGE_TIME_RANGE_S[1]:
         raise WaveformParameterError(
             "PRBS edge time must be between 8.4e-9 s and 1e-6 s."
         )
@@ -8292,7 +8299,7 @@ def _normalize_finite_number(
 
 def _normalize_phase_deg(value: object, *, waveform: str) -> float:
     phase = _normalize_finite_number(value, "phase", waveform=waveform)
-    if not -360.0 <= phase <= 360.0:
+    if not -PHASE_MAX_ABS_DEG <= phase <= PHASE_MAX_ABS_DEG:
         raise WaveformParameterError(
             f"{waveform} phase must be between -360 and 360 degrees."
         )
@@ -8430,7 +8437,7 @@ def _normalize_pulse_edges(
 
 
 def _validate_pulse_edge_range(edge_time: float, label: str) -> None:
-    if 8.4e-9 <= edge_time <= 1e-6:
+    if EDGE_TIME_RANGE_S[0] <= edge_time <= EDGE_TIME_RANGE_S[1]:
         return
     edge_label = f" {label}" if label else ""
     raise WaveformParameterError(
@@ -8694,10 +8701,9 @@ def _validate_vpp_levels(
     load: str,
     waveform: str,
 ) -> None:
-    if load == "50":
-        amplitude_min, amplitude_max, voltage_limit = 0.001, 10.0, 5.0
-    else:
-        amplitude_min, amplitude_max, voltage_limit = 0.002, 20.0, 10.0
+    amplitude_min, amplitude_max, voltage_limit = VPP_LEVEL_LIMITS_BY_LOAD[
+        "50" if load == "50" else "high-z"
+    ]
     if not amplitude_min <= amplitude <= amplitude_max:
         raise WaveformParameterError(
             f"{waveform} amplitude for {load} load must be between "
@@ -9016,8 +9022,20 @@ def _readback_choice(session: VisaSession, command: str, choices: dict[str, str]
         raise StatusQueryError(f"Settings query {command} returned an unknown value.") from exc
 
 
-def _readback_number(session: VisaSession, command: str) -> float:
-    return _parse_status_number(_readback_query(session, command), command)
+def _readback_number(
+    session: VisaSession, command: str, *,
+    minimum: float | None = None, maximum: float | None = None,
+) -> float:
+    value = _parse_status_number(_readback_query(session, command), command)
+    # SCPI special numeric replies are not ordinary settings. Load and
+    # infinite Burst count have their own explicit sentinel handling.
+    if (
+        abs(value) >= 9.9e37
+        or (minimum is not None and value < minimum)
+        or (maximum is not None and value > maximum)
+    ):
+        raise StatusQueryError(f"Settings query {command} returned an invalid number.")
+    return value
 
 
 def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
@@ -9025,7 +9043,11 @@ def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
         "DEG": "DEG", "DEGREE": "DEG", "RAD": "RAD", "RADIAN": "RAD",
     })
     value = _readback_number(session, command)
-    return (math.degrees(value) if unit == "RAD" else value), unit
+    phase = math.degrees(value) if unit == "RAD" else value
+    if not math.isfinite(phase) or abs(phase) > PHASE_MAX_ABS_DEG + 1e-9:
+        raise StatusQueryError(f"Settings query {command} returned an invalid phase.")
+    # Allow harmless conversion rounding at the +/-360 degree endpoints.
+    return max(-PHASE_MAX_ABS_DEG, min(PHASE_MAX_ABS_DEG, phase)), unit
 
 
 _BASIC_READBACK_FUNCTIONS = {
@@ -9062,26 +9084,35 @@ def query_waveform_settings(
         if function == "DC":
             settings["voltage_v"] = settings["offset_v"]
         else:
+            unit = _parse_status_unit(_readback_query(session, source + ":VOLTage:UNIT?"))
             settings.update(
-                amplitude_unit=_parse_status_unit(
-                    _readback_query(session, source + ":VOLTage:UNIT?")
+                amplitude_unit=unit,
+                amplitude=_readback_number(
+                    session, source + ":VOLTage?",
+                    minimum=None if unit == "DBM" else 0.0,
+                    maximum=None if unit == "DBM" else 20.0,
                 ),
-                amplitude=_readback_number(session, source + ":VOLTage?"),
                 high_level_v=_readback_number(session, source + ":VOLTage:HIGH?"),
                 low_level_v=_readback_number(session, source + ":VOLTage:LOW?"),
             )
+            if settings["high_level_v"] < settings["low_level_v"]:
+                raise StatusQueryError("Waveform high level is below low level.")
         if function in {"SIN", "SQU", "RAMP", "TRI", "PULS"}:
-            settings["frequency_hz"] = _readback_number(session, source + ":FREQuency?")
+            settings["frequency_hz"] = _readback_number(
+                session, source + ":FREQuency?", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ
+            )
             settings["phase_deg"], settings["phase_unit"] = _readback_phase(
                 session, source + ":PHASe?"
             )
         if function == "SQU":
             settings["duty_cycle_percent"] = _readback_number(
-                session, source + ":FUNCtion:SQUare:DCYCle?"
+                session, source + ":FUNCtion:SQUare:DCYCle?",
+                minimum=SQUARE_DUTY_RANGE_PERCENT[0], maximum=SQUARE_DUTY_RANGE_PERCENT[1],
             )
         elif function == "RAMP":
             settings["symmetry_percent"] = _readback_number(
-                session, source + ":FUNCtion:RAMP:SYMMetry?"
+                session, source + ":FUNCtion:RAMP:SYMMetry?",
+                minimum=RAMP_SYMMETRY_RANGE_PERCENT[0], maximum=RAMP_SYMMETRY_RANGE_PERCENT[1],
             )
         elif function == "PULS":
             for field, suffix in (
@@ -9089,16 +9120,26 @@ def query_waveform_settings(
                 ("leading_edge_s", "TRANsition:LEADing"),
                 ("trailing_edge_s", "TRANsition:TRAiling"),
             ):
-                settings[field] = _readback_number(session, source + ":FUNCtion:PULSe:" + suffix + "?")
+                settings[field] = _readback_number(
+                    session, source + ":FUNCtion:PULSe:" + suffix + "?",
+                    minimum=PULSE_MIN_WIDTH_S if field == "pulse_width_s" else EDGE_TIME_RANGE_S[0],
+                    maximum=None if field == "pulse_width_s" else EDGE_TIME_RANGE_S[1],
+                )
         elif function == "NOIS":
-            settings["bandwidth_hz"] = _readback_number(session, source + ":FUNCtion:NOISe:BANDwidth?")
+            settings["bandwidth_hz"] = _readback_number(
+                session, source + ":FUNCtion:NOISe:BANDwidth?", minimum=0.001
+            )
         elif function == "PRBS":
-            settings["bit_rate_bps"] = _readback_number(session, source + ":FUNCtion:PRBS:BRATe?")
+            settings["bit_rate_bps"] = _readback_number(
+                session, source + ":FUNCtion:PRBS:BRATe?",
+                minimum=PRBS_BIT_RATE_RANGE_BPS[0], maximum=PRBS_BIT_RATE_RANGE_BPS[1],
+            )
             settings["pattern"] = _readback_choice(session, source + ":FUNCtion:PRBS:DATA?", {
-                pattern: pattern for pattern in ("PN7", "PN9", "PN11", "PN15", "PN20", "PN23")
+                pattern: pattern for pattern in PRBS_PATTERNS
             })
             settings["edge_time_s"] = _readback_number(
-                session, source + ":FUNCtion:PRBS:TRANsition:BOTH?"
+                session, source + ":FUNCtion:PRBS:TRANsition:BOTH?",
+                minimum=EDGE_TIME_RANGE_S[0], maximum=EDGE_TIME_RANGE_S[1],
             )
         return selected, function, settings
 
@@ -9340,7 +9381,10 @@ def _read_advanced_mode_session(
             prefix + "BURSt:MODE", frozenset({"TRIGGERED", "GATED"})
         )
         fields["burst_mode"] = "counted" if burst_mode == "triggered" else "gated"
-        fields["phase_deg"], _ = _readback_phase(session, prefix + "BURSt:PHASe?")
+        # Noise gated Burst has no effective start phase. Do not query or
+        # expose a retained phase setting as an active parameter.
+        if burst_mode != "gated" or _canonical_readback_enum(raw(prefix + "FUNCtion")) != "NOISE":
+            fields["phase_deg"], _ = _readback_phase(session, prefix + "BURSt:PHASe?")
         if burst_mode == "gated":
             fields["gate_polarity"] = choice(
                 prefix + "BURSt:GATE:POLarity",

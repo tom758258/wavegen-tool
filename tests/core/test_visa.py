@@ -6764,8 +6764,17 @@ def test_trigger_delay_configuration_reports_queued_errors(configure, args, mode
     assert session.close_calls == manager.close_calls == 1
 
 
-@pytest.mark.parametrize("bad_reply", [None, "nan", "unknown"])
-def test_independent_waveform_readback_never_writes_even_on_query_failure(bad_reply):
+@pytest.mark.parametrize(("bad_command", "bad_reply"), [
+    (None, None),
+    ("SOURce1:PHASe?", "nan"),
+    ("SOURce1:PHASe?", "unknown"),
+    ("SOURce1:PHASe?", "1e308"),
+    ("SOURce1:PHASe?", "9.9e37"),
+    ("SOURce1:FREQuency?", "-1"),
+    ("SOURce1:VOLTage:UNIT?", "unknown"),
+    ("UNIT:ANGLe?", "unknown"),
+])
+def test_independent_waveform_readback_never_writes_even_on_query_failure(bad_command, bad_reply):
     replies = {
         **STATUS_RESPONSES,
         "OUTPut1?": "1",
@@ -6776,8 +6785,8 @@ def test_independent_waveform_readback_never_writes_even_on_query_failure(bad_re
         "UNIT:ANGLe?": "RAD",
         "SOURce1:PHASe?": "1.5707963267948966",
     }
-    if bad_reply is not None:
-        replies["SOURce1:PHASe?"] = bad_reply
+    if bad_command is not None:
+        replies[bad_command] = bad_reply
     session = FakeSession(responses_by_command=replies)
     manager = FakeManager(session)
     kwargs = dict(
@@ -6808,3 +6817,108 @@ def test_settings_readback_product_live_scope_rejects_before_visa(operation):
     with pytest.raises(UnsupportedInstrumentError):
         operation(USB_RESOURCE, resource_manager_factory=factory)
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("count_reply,expected", [
+    ("9.9E37", "infinite"), ("INFinity", "infinite"), ("3", 3), ("-1", None),
+])
+def test_independent_burst_readback_infinite_and_negative_radians(count_reply, expected):
+    replies = {
+        f"SOURce1:{key}:STATe?": "1" if key == "BURSt" else "0"
+        for key in ("AM", "FM", "PM", "FSKey", "BPSK", "PWM", "SUM", "BURSt")
+    }
+    replies.update({
+        "SOURce1:FREQuency:MODE?": "CW",
+        "SOURce1:BURSt:MODE?": "TRIG",
+        "UNIT:ANGLe?": "RAD",
+        "SOURce1:BURSt:PHASe?": "-1.5707963267948966",
+        "SOURce1:BURSt:NCYCles?": count_reply,
+        "TRIGger1:SOURce?": "BUS",
+        "TRIGger1:DELay?": "0",
+    })
+    session = FakeSession(responses_by_command=replies)
+    manager = FakeManager(session)
+    if expected is None:
+        with pytest.raises(StatusQueryError):
+            visa_module.query_advanced_mode(USB_RESOURCE, resource_manager_factory=RecordingFactory(manager))
+    else:
+        result = visa_module.query_advanced_mode(USB_RESOURCE, resource_manager_factory=RecordingFactory(manager))
+        assert result.settings["count"] == expected
+        assert result.settings["phase_deg"] == pytest.approx(-90)
+    assert session.writes == []
+    assert session.close_calls == manager.close_calls == 1
+
+
+def test_noise_gated_burst_does_not_read_ineffective_phase():
+    replies = {
+        f"SOURce1:{key}:STATe?": "1" if key == "BURSt" else "0"
+        for key in ("AM", "FM", "PM", "FSKey", "BPSK", "PWM", "SUM", "BURSt")
+    }
+    replies.update({
+        "SOURce1:FREQuency:MODE?": "CW",
+        "SOURce1:BURSt:MODE?": "GAT",
+        "SOURce1:FUNCtion?": "NOIS",
+        "SOURce1:BURSt:GATE:POLarity?": "NORM",
+    })
+    session = FakeSession(responses_by_command=replies)
+    result = visa_module.query_advanced_mode(
+        USB_RESOURCE, resource_manager_factory=RecordingFactory(FakeManager(session))
+    )
+    assert result.settings == {"burst_mode": "gated", "gate_polarity": "normal"}
+    assert "SOURce1:BURSt:PHASe?" not in session.queries
+    assert "UNIT:ANGLe?" not in session.queries
+    assert session.writes == []
+
+
+@pytest.mark.parametrize("operation,command", [
+    (visa_module.query_output_settings, "OUTPut1?"),
+    (visa_module.query_sync_settings, "OUTPut:SYNC:SOURce?"),
+])
+def test_settings_readback_timeout_preserves_state(operation, command):
+    session = FakeSession(query_errors_by_command={command: TimeoutError()})
+    manager = FakeManager(session)
+    with pytest.raises(StatusQueryError):
+        operation(USB_RESOURCE, support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+                  expected_model_id="keysight-33521b", resource_manager_factory=RecordingFactory(manager))
+    assert session.writes == []
+    assert "SYSTem:ERRor?" not in session.queries
+    assert session.close_calls == manager.close_calls == 1
+
+
+@pytest.mark.parametrize("kwargs,error", [
+    ({"channel": 2, "expected_model_id": "keysight-33521b"}, WaveformParameterError),
+    ({"expected_model_id": "keysight-33512b"}, UnsupportedInstrumentError),
+])
+def test_settings_readback_rejects_channel_or_model_before_settings_queries(kwargs, error):
+    session = FakeSession()
+    manager = FakeManager(session)
+    with pytest.raises(error):
+        visa_module.query_waveform_settings(
+            USB_RESOURCE, support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+            resource_manager_factory=RecordingFactory(manager), **kwargs,
+        )
+    assert session.queries == [IDN_QUERY]
+    assert session.writes == []
+    assert session.close_calls == manager.close_calls == 1
+
+
+def test_sync_readback_cleanup_failure_leaves_queue_and_output_untouched():
+    queued = ['-222,"Data out of range"']
+    session = FakeErrorQueueSession(
+        queued, close_error=RuntimeError("close failed"),
+        responses_by_command={
+            "OUTPut:SYNC:SOURce?": "CH1",
+            "OUTPut:SYNC?": "1",
+            "OUTPut1:SYNC:MODE?": "CARR",
+            "OUTPut1:SYNC:POLarity?": "NORM",
+        },
+    )
+    manager = FakeManager(session)
+    with pytest.raises(VisaCleanupError):
+        visa_module.query_sync_settings(
+            USB_RESOURCE, support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+            expected_model_id="keysight-33521b", resource_manager_factory=RecordingFactory(manager),
+        )
+    assert session.writes == []
+    assert session.error_queue_responses == queued
+    assert session.close_calls == manager.close_calls == 1

@@ -1122,7 +1122,8 @@ function Get-FullValidationInventory {
     Add-Recipe 'configure-output' 'output-config' @(
         (New-Step @('configure-output', '--load', 'high-z', '--polarity', 'inverted', '--voltage-limits', 'off', '--autorange', 'off') @{ load = 'high-z' } @{ polarity = 'inverted'; voltage_limits_enabled = $false; autorange_enabled = $false }),
         (New-Step @('configure-output', '--load', '1000', '--voltage-limits', 'off') @{ load = '1000' } @{ load = '1000' }),
-        (New-Step @('configure-output', '--load', '50', '--polarity', 'normal', '--voltage-limit-low', '-1', '--voltage-limit-high', '1', '--voltage-limits', 'on', '--autorange', 'on') @{ load = '50' } @{ polarity = 'normal'; voltage_limit_low = -1; voltage_limit_high = 1; voltage_limits_enabled = $true; autorange_enabled = $true })
+        (New-Step @('configure-output', '--load', '50', '--polarity', 'normal', '--voltage-limit-low', '-1', '--voltage-limit-high', '1', '--voltage-limits', 'on', '--autorange', 'on') @{ load = '50' } @{ polarity = 'normal'; voltage_limit_low = -1; voltage_limit_high = 1; voltage_limits_enabled = $true; autorange_enabled = $true }),
+        (New-Step @('configure-output', '--voltage-limits', 'off') @{ load = '50' } @{ voltage_limits_enabled = $false })
     ) $true
 
     $burstPulse = @('configure-pulse', '--frequency-hz', '1', '--pulse-width-s', '0.2') + $voltage

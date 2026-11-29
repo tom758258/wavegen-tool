@@ -891,7 +891,6 @@ class SimulatedResource:
             f"OUTPut{prefix_ch}:SYNC:POLarity NORMal": ("sync_polarity", "NORM"),
             f"OUTPut{prefix_ch}:SYNC:POLarity INVerted": ("sync_polarity", "INV"),
             f"OUTPut{prefix_ch}:LOAD 50": ("output_load", "50"),
-            f"OUTPut{prefix_ch}:LOAD INF": ("output_load", "high-z"),
             f"OUTPut{prefix_ch}:POLarity NORMal": ("output_polarity", "normal"),
             f"OUTPut{prefix_ch}:POLarity INVerted": ("output_polarity", "inverted"),
             f"SOURce{prefix_ch}:VOLTage:LIMit:STATe OFF": ("voltage_limit_enabled", False),
@@ -1001,6 +1000,9 @@ class SimulatedResource:
             value = command[len(load_prefix) :].strip()
             if value == "INF":
                 ch_state.output_load = "high-z"
+                # The instrument cannot display dBm into an open circuit.
+                if ch_state.voltage_unit == "DBM":
+                    ch_state.voltage_unit = "VPP"
                 return
             num = _parse_finite_number(value)
             if not 1 <= num <= 10000:

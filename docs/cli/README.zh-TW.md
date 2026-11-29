@@ -1068,4 +1068,4 @@ uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel
 uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
 ```
 
-這些命令皆為唯讀，無 dry-run 回應，僅支援模擬或明確的貢獻者實機驗證。後者須明確提供型號、驗證政策旗標與操作人員選定的 Resource。Worker 模擬會保留各 job 間的狀態，獨立 Direct CLI 模擬程序則不會。離線 `capabilities` 回應新增 `settings_metadata`，描述編輯器操作、參數、單位與支援範圍。Full 驗證在指定設定案例後獨立讀回；Preflight 在這些讀回中保留模擬器狀態。Smoke 維持不變。請參閱 [JSON 合約](../contracts/wavegen-cli-jsonl-contract.md)。
+這些命令皆為唯讀，無 dry-run 回應，僅支援模擬或明確的貢獻者實機驗證。後者須明確提供型號、驗證政策旗標與操作人員選定的 Resource。Worker 模擬會保留各 job 間的狀態，獨立 Direct CLI 模擬程序則不會。離線 `capabilities` 回應新增 `settings_metadata`，描述編輯器操作、參數、單位、選項、基本限制與支援範圍。使用 `modulation_sources.configurable_by_channel` 取得各接收通道實際接受的來源值；`readable_only_values` 標示無法透過設定操作指定的狀態。以 Core 驗證為準。Gated Noise 的 Burst 起始相位無效，因此省略該欄位。Full 驗證在指定設定案例後獨立讀回；Preflight 在這些讀回中保留模擬器狀態。Smoke 維持不變。請參閱 [JSON 合約](../contracts/wavegen-cli-jsonl-contract.md)。

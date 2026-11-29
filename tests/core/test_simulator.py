@@ -1653,7 +1653,8 @@ def test_settings_readback_preserves_units_and_output():
     assert state.__dict__ == before
 
 
-def test_output_and_sync_readback_preserve_disabled_limits_and_active_outputs():
+@pytest.mark.parametrize("topology", ["coupling", "tracking"])
+def test_output_and_sync_readback_preserve_disabled_limits_and_active_outputs(topology):
     state = Simulated33521BState(model_id="keysight-33512b")
     factory = SimulatedResourceManagerFactory(state)
     resource = factory.resource_name
@@ -1665,6 +1666,11 @@ def test_output_and_sync_readback_preserve_disabled_limits_and_active_outputs():
     configure_sync(resource, SyncConfig(2, "carrier", "inverted"), **context)
     state.ch2.output_enabled = True
     state.sync_enabled = True
+    if topology == "coupling":
+        state.frequency_coupling = True
+    else:
+        state.tracking = "INV"
+    state.error_queue = ['-222,"Data out of range"']
     before = deepcopy(state.__dict__)
     result = query_output_settings(resource, channel=2, **context)
     assert result.settings == {
@@ -1677,4 +1683,27 @@ def test_output_and_sync_readback_preserve_disabled_limits_and_active_outputs():
     assert sync.settings == {
         "sync_state": "on", "sync_mode": "carrier", "polarity": "inverted"
     }
+    assert state.__dict__ == before
+
+
+def test_dbm_readback_and_high_z_output_configuration_keep_status_consistent():
+    state = Simulated33521BState(voltage_unit="DBM", amplitude_vpp=2, output_load="50")
+    factory = SimulatedResourceManagerFactory(state)
+    resource = factory.resource_name
+    context = {"resource_manager_factory": factory}
+    before = deepcopy(state.__dict__)
+    status = query_status(resource, **context)
+    waveform = query_waveform_settings(resource, **context)
+    assert status.amplitude_unit == waveform.settings["amplitude_unit"] == "DBM"
+    assert status.amplitude == pytest.approx(10)
+    assert waveform.settings["amplitude"] == pytest.approx(status.amplitude)
+    assert state.__dict__ == before
+    configure_output(resource, OutputConfig(load="high-z"), **context)
+    before = deepcopy(state.__dict__)
+    status = query_status(resource, **context)
+    waveform = query_waveform_settings(resource, **context)
+    assert status.load == waveform.settings["load"] == "high-z"
+    assert status.amplitude_unit == waveform.settings["amplitude_unit"] == "VPP"
+    assert status.amplitude == waveform.settings["amplitude"] == 2
+    assert status.output_state == waveform.settings["output_state"] == "off"
     assert state.__dict__ == before
