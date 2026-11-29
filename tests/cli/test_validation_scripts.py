@@ -647,6 +647,7 @@ def _assert_full_recipe_details(report, readiness):
             f"ch1/sync-configuration/step{step}-{execution}": "PASS"
             for step in (1, 2, 3) for execution in ("dry-run", "simulate")
         },
+        "ch1/sync-configuration/independent-readback-simulate": "PASS",
         "ch1/sync-control/step1-simulate": "PASS",
         "ch1/sync-control/step2-simulate": "PASS",
     }
@@ -668,6 +669,7 @@ def _assert_full_recipe_details(report, readiness):
             f"{name}/step1-dry-run": "PASS",
             f"{name}/step1-simulate": "PASS",
             f"{name}/step2-simulate": "PASS",
+            f"{name}/independent-readback-simulate": "PASS",
         }
 
     recipes = {
