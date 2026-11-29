@@ -81,6 +81,10 @@ FREQUENCY_LIST_MIN_FREQUENCY_HZ = 0.000001
 FREQUENCY_LIST_MIN_DWELL_S = 0.000001
 FREQUENCY_LIST_MAX_DWELL_S = 1000.0
 FM_MAX_DEVIATION_HZ = 15_000_000.0
+AM_MAX_CONFIG_DEPTH_PERCENT = 100.0
+AM_MAX_READBACK_DEPTH_PERCENT = 120.0
+PHASE_MODULATION_MAX_DEG = 360.0
+SUM_MAX_AMPLITUDE_PERCENT = 100.0
 MODULATION_MIN_FREQUENCY_HZ = 0.000001
 FSK_MIN_RATE_HZ = 0.000125
 FSK_MAX_RATE_HZ = 1_000_000.0
@@ -88,6 +92,13 @@ BPSK_MIN_RATE_HZ = 0.001
 BPSK_MAX_RATE_HZ = 1_000_000.0
 PWM_MAX_DEVIATION_S = 500_000.0
 PULSE_MIN_WIDTH_S = 16e-9
+PHASE_MAX_ABS_DEG = 360.0
+SQUARE_DUTY_RANGE_PERCENT = (0.01, 99.99)
+RAMP_SYMMETRY_RANGE_PERCENT = (0, 100)
+PRBS_PATTERNS = ("PN7", "PN9", "PN11", "PN15", "PN20", "PN23")
+PRBS_BIT_RATE_RANGE_BPS = (0.001, 50_000_000)
+EDGE_TIME_RANGE_S = (8.4e-9, 1e-6)
+VPP_LEVEL_LIMITS_BY_LOAD = {"50": (0.001, 10.0, 5.0), "high-z": (0.002, 20.0, 10.0)}
 BURST_MIN_COUNT = 1
 BURST_MAX_COUNT = 100_000_000
 BURST_MIN_PERIOD_S = 1e-6
@@ -99,6 +110,8 @@ BURST_MAX_SINE_SQUARE_FREQUENCY_HZ = 6_000_000.0
 BURST_PERIOD_MARGIN_S = 1e-6
 TRIGGER_MIN_TIMER_S = 1e-6
 TRIGGER_MAX_TIMER_S = 8000.0
+TRIGGER_DELAY_MAX_S = 1000
+TRIGGER_DELAY_STEP_NS = 4
 STATUS_QUERIES = (
     "OUTPut1?",
     "SOURce1:FUNCtion?",
@@ -256,6 +269,7 @@ PULSE_TIMING_ABS_TOLERANCE_S = 100e-12
 PULSE_FREQUENCY_ABS_TOLERANCE_HZ = 1e-6
 DEFAULT_TIMEOUT_MS = 5000
 LIVE_VERIFY_TIMEOUT_MS = 1000
+SINE_SWEEP_MIN_TIME_S = 0.001
 SINE_SWEEP_LINEAR_MAX_TIME_S = 8000.0
 SINE_SWEEP_LOGARITHMIC_MAX_TIME_S = 500.0
 SINE_SWEEP_HOLD_RETURN_MAX_TIME_S = 3600.0
@@ -4168,7 +4182,7 @@ def _prepare_sweep_timing(
         if normalized_spacing == "linear"
         else SINE_SWEEP_LOGARITHMIC_MAX_TIME_S
     )
-    if not 0.001 <= sweep_time <= maximum_sweep_time:
+    if not SINE_SWEEP_MIN_TIME_S <= sweep_time <= maximum_sweep_time:
         raise WaveformParameterError(
             f"{waveform} time must be between 0.001 s and "
             f"{_format_scpi_number(maximum_sweep_time)} s for "
@@ -5277,7 +5291,7 @@ def _prepare_am(
     if am_type not in {"normal", "dssc"}:
         raise WaveformParameterError("AM type must be normal or dssc.")
 
-    if not 0 <= depth <= 100:
+    if not 0 <= depth <= AM_MAX_CONFIG_DEPTH_PERCENT:
         raise WaveformParameterError("AM depth must be between 0% and 100%.")
 
     normalized = AMConfig(
@@ -5368,7 +5382,7 @@ def _prepare_fm(
 
 
 def _validate_pm_deviation(deviation: float) -> None:
-    if not 0 <= deviation <= 360:
+    if not 0 <= deviation <= PHASE_MODULATION_MAX_DEG:
         raise WaveformParameterError(
             "PM deviation must be between 0 and 360 degrees."
         )
@@ -5469,7 +5483,7 @@ def _prepare_fsk(
 
 
 def _validate_bpsk_phase_shift(phase_shift: float) -> None:
-    if not 0 <= phase_shift <= 360:
+    if not 0 <= phase_shift <= PHASE_MODULATION_MAX_DEG:
         raise WaveformParameterError(
             "BPSK phase shift must be between 0 and 360 degrees."
         )
@@ -5594,7 +5608,7 @@ def _prepare_sum(
         "amplitude percent",
         waveform="Sum",
     )
-    if not 0 <= amplitude_percent <= 100:
+    if not 0 <= amplitude_percent <= SUM_MAX_AMPLITUDE_PERCENT:
         raise WaveformParameterError(
             "Sum amplitude must be between 0% and 100%."
         )
@@ -6035,8 +6049,8 @@ def _prepare_square(
         if duty_cycle_validation_frequency_hz is None
         else duty_cycle_validation_frequency_hz
     )
-    minimum_duty = max(0.01, 100 * 16e-9 * duty_frequency)
-    maximum_duty = min(99.99, 100 * (1 - 16e-9 * duty_frequency))
+    minimum_duty = max(SQUARE_DUTY_RANGE_PERCENT[0], 100 * PULSE_MIN_WIDTH_S * duty_frequency)
+    maximum_duty = min(SQUARE_DUTY_RANGE_PERCENT[1], 100 * (1 - PULSE_MIN_WIDTH_S * duty_frequency))
     below_minimum = duty_cycle < minimum_duty and not math.isclose(
         duty_cycle,
         minimum_duty,
@@ -6400,7 +6414,7 @@ def _prepare_ramp(
         raise WaveformParameterError(
             "Ramp frequency must be between 0.000001 Hz and 200000 Hz."
         )
-    if not 0 <= symmetry <= 100:
+    if not RAMP_SYMMETRY_RANGE_PERCENT[0] <= symmetry <= RAMP_SYMMETRY_RANGE_PERCENT[1]:
         raise WaveformParameterError(
             "Ramp symmetry must be between 0% and 100%."
         )
@@ -7813,7 +7827,7 @@ def _prepare_prbs(
     )
     normalized_load = _normalize_load(load, waveform="PRBS")
 
-    if not 0.001 <= bit_rate <= 50_000_000:
+    if not PRBS_BIT_RATE_RANGE_BPS[0] <= bit_rate <= PRBS_BIT_RATE_RANGE_BPS[1]:
         raise WaveformParameterError(
             "PRBS bit rate must be between 0.001 bit/s and 50000000 bit/s."
         )
@@ -7822,11 +7836,11 @@ def _prepare_prbs(
             "PRBS pattern must be PN7, PN9, PN11, PN15, PN20, or PN23."
         )
     normalized_pattern = pattern.strip().upper()
-    if normalized_pattern not in {"PN7", "PN9", "PN11", "PN15", "PN20", "PN23"}:
+    if normalized_pattern not in PRBS_PATTERNS:
         raise WaveformParameterError(
             "PRBS pattern must be PN7, PN9, PN11, PN15, PN20, or PN23."
         )
-    if not 8.4e-9 <= edge_time <= 1e-6:
+    if not EDGE_TIME_RANGE_S[0] <= edge_time <= EDGE_TIME_RANGE_S[1]:
         raise WaveformParameterError(
             "PRBS edge time must be between 8.4e-9 s and 1e-6 s."
         )
@@ -8292,7 +8306,7 @@ def _normalize_finite_number(
 
 def _normalize_phase_deg(value: object, *, waveform: str) -> float:
     phase = _normalize_finite_number(value, "phase", waveform=waveform)
-    if not -360.0 <= phase <= 360.0:
+    if not -PHASE_MAX_ABS_DEG <= phase <= PHASE_MAX_ABS_DEG:
         raise WaveformParameterError(
             f"{waveform} phase must be between -360 and 360 degrees."
         )
@@ -8319,11 +8333,14 @@ def _normalize_trigger_delay(value: object, *, waveform: str) -> float | None:
         exact = Decimal(str(value))
     except InvalidOperation as exc:
         raise WaveformParameterError(f"{waveform} trigger delay must be a finite number.") from exc
-    if not 0 <= exact <= 1000:
+    if not 0 <= exact <= TRIGGER_DELAY_MAX_S:
         raise WaveformParameterError(f"{waveform} trigger delay must be between 0 and 1000 s.")
     # Compare the original input with the nanosecond grid before converting to SCPI.
     grid_value = f"{delay:.9f}"
-    if exact != Decimal(grid_value) or int(grid_value.replace(".", "")) % 4 != 0:
+    if (
+        exact != Decimal(grid_value)
+        or int(grid_value.replace(".", "")) % TRIGGER_DELAY_STEP_NS != 0
+    ):
         raise WaveformParameterError(f"{waveform} trigger delay must use 4 ns increments.")
     return delay or 0.0
 
@@ -8430,7 +8447,7 @@ def _normalize_pulse_edges(
 
 
 def _validate_pulse_edge_range(edge_time: float, label: str) -> None:
-    if 8.4e-9 <= edge_time <= 1e-6:
+    if EDGE_TIME_RANGE_S[0] <= edge_time <= EDGE_TIME_RANGE_S[1]:
         return
     edge_label = f" {label}" if label else ""
     raise WaveformParameterError(
@@ -8694,10 +8711,9 @@ def _validate_vpp_levels(
     load: str,
     waveform: str,
 ) -> None:
-    if load == "50":
-        amplitude_min, amplitude_max, voltage_limit = 0.001, 10.0, 5.0
-    else:
-        amplitude_min, amplitude_max, voltage_limit = 0.002, 20.0, 10.0
+    amplitude_min, amplitude_max, voltage_limit = VPP_LEVEL_LIMITS_BY_LOAD[
+        "50" if load == "50" else "high-z"
+    ]
     if not amplitude_min <= amplitude <= amplitude_max:
         raise WaveformParameterError(
             f"{waveform} amplitude for {load} load must be between "
@@ -8964,6 +8980,285 @@ def _run_on_supported_instrument(
 
 
 @dataclass(frozen=True)
+class WaveformSettingsResult:
+    """Independently queried settings of the active basic waveform."""
+
+    resource: str
+    backend: str
+    transport: str
+    identity: InstrumentIdentity
+    channel: int
+    function: str
+    settings: dict[str, object]
+
+
+@dataclass(frozen=True)
+class OutputSettingsResult:
+    """Independently queried selected-channel output settings."""
+
+    resource: str
+    backend: str
+    transport: str
+    identity: InstrumentIdentity
+    channel: int
+    settings: dict[str, object]
+
+
+@dataclass(frozen=True)
+class SyncSettingsResult:
+    """Independently queried instrument-wide Sync settings."""
+
+    resource: str
+    backend: str
+    transport: str
+    identity: InstrumentIdentity
+    source_channel: int
+    settings: dict[str, object]
+
+
+def _readback_query(session: VisaSession, command: str) -> str:
+    try:
+        response = session.query(command)
+    except Exception as exc:
+        raise StatusQueryError(f"Settings query {command} failed or timed out.") from exc
+    return _parse_status_text(response, command)
+
+
+def _readback_choice(session: VisaSession, command: str, choices: dict[str, str]) -> str:
+    value = _readback_query(session, command).upper()
+    try:
+        return choices[value]
+    except KeyError as exc:
+        raise StatusQueryError(f"Settings query {command} returned an unknown value.") from exc
+
+
+def _readback_number(
+    session: VisaSession, command: str, *,
+    minimum: float | None = None, maximum: float | None = None,
+) -> float:
+    value = _parse_status_number(_readback_query(session, command), command)
+    # SCPI special numeric replies are not ordinary settings. Load and
+    # infinite Burst count have their own explicit sentinel handling.
+    if (
+        abs(value) >= 9.9e37
+        or (minimum is not None and value < minimum)
+        or (maximum is not None and value > maximum)
+    ):
+        raise StatusQueryError(f"Settings query {command} returned an invalid number.")
+    return value
+
+
+def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
+    unit = _readback_choice(session, "UNIT:ANGLe?", {
+        "DEG": "DEG", "DEGREE": "DEG", "RAD": "RAD", "RADIAN": "RAD",
+    })
+    value = _readback_number(session, command)
+    phase = math.degrees(value) if unit == "RAD" else value
+    if not math.isfinite(phase) or abs(phase) > PHASE_MAX_ABS_DEG + 1e-9:
+        raise StatusQueryError(f"Settings query {command} returned an invalid phase.")
+    # Allow harmless conversion rounding at the +/-360 degree endpoints.
+    return max(-PHASE_MAX_ABS_DEG, min(PHASE_MAX_ABS_DEG, phase)), unit
+
+
+_BASIC_READBACK_FUNCTIONS = {
+    "SIN": "SIN", "SINUSOID": "SIN", "SQU": "SQU", "SQUARE": "SQU",
+    "RAMP": "RAMP", "TRI": "TRI", "TRIANGLE": "TRI",
+    "PULS": "PULS", "PULSE": "PULS", "DC": "DC",
+    "NOIS": "NOIS", "NOISE": "NOIS", "PRBS": "PRBS",
+}
+
+
+def query_waveform_settings(
+    resource: str,
+    backend: str | None = None,
+    *,
+    channel: int = 1,
+    support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
+    expected_model_id: str | None = None,
+    resource_manager_factory: ResourceManagerFactory | None = None,
+) -> WaveformSettingsResult:
+    """Read the active basic waveform without altering instrument state or units."""
+
+    def operation(session: VisaSession, context: IdentificationResult):
+        selected = _validate_channel(
+            channel, _capabilities_for_identity(context.identity), context.identity.model
+        )
+        source = f"SOURce{selected}"
+        output = f"OUTPut{selected}"
+        function = _readback_choice(session, source + ":FUNCtion?", _BASIC_READBACK_FUNCTIONS)
+        settings: dict[str, object] = {
+            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
+            "offset_v": _readback_number(session, source + ":VOLTage:OFFSet?"),
+        }
+        if function == "DC":
+            settings["voltage_v"] = settings["offset_v"]
+        else:
+            unit = _parse_status_unit(_readback_query(session, source + ":VOLTage:UNIT?"))
+            settings.update(
+                amplitude_unit=unit,
+                amplitude=_readback_number(
+                    session, source + ":VOLTage?",
+                    minimum=None if unit == "DBM" else 0.0,
+                    maximum=None if unit == "DBM" else 20.0,
+                ),
+                high_level_v=_readback_number(session, source + ":VOLTage:HIGH?"),
+                low_level_v=_readback_number(session, source + ":VOLTage:LOW?"),
+            )
+            if settings["high_level_v"] < settings["low_level_v"]:
+                raise StatusQueryError("Waveform high level is below low level.")
+        if function in {"SIN", "SQU", "RAMP", "TRI", "PULS"}:
+            maximum_frequency = (
+                RAMP_TRIANGLE_MAX_FREQUENCY_HZ if function in {"RAMP", "TRI"}
+                else _capabilities_for_identity(context.identity).max_sine_square_pulse_noise_frequency_hz
+            )
+            settings["frequency_hz"] = _readback_number(
+                session, source + ":FREQuency?",
+                minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ, maximum=maximum_frequency,
+            )
+            settings["phase_deg"], settings["phase_unit"] = _readback_phase(
+                session, source + ":PHASe?"
+            )
+        if function == "SQU":
+            settings["duty_cycle_percent"] = _readback_number(
+                session, source + ":FUNCtion:SQUare:DCYCle?",
+                minimum=SQUARE_DUTY_RANGE_PERCENT[0], maximum=SQUARE_DUTY_RANGE_PERCENT[1],
+            )
+        elif function == "RAMP":
+            settings["symmetry_percent"] = _readback_number(
+                session, source + ":FUNCtion:RAMP:SYMMetry?",
+                minimum=RAMP_SYMMETRY_RANGE_PERCENT[0], maximum=RAMP_SYMMETRY_RANGE_PERCENT[1],
+            )
+        elif function == "PULS":
+            for field, suffix in (
+                ("pulse_width_s", "WIDTh"),
+                ("leading_edge_s", "TRANsition:LEADing"),
+                ("trailing_edge_s", "TRANsition:TRAiling"),
+            ):
+                settings[field] = _readback_number(
+                    session, source + ":FUNCtion:PULSe:" + suffix + "?",
+                    minimum=PULSE_MIN_WIDTH_S if field == "pulse_width_s" else EDGE_TIME_RANGE_S[0],
+                    maximum=None if field == "pulse_width_s" else EDGE_TIME_RANGE_S[1],
+                )
+        elif function == "NOIS":
+            settings["bandwidth_hz"] = _readback_number(
+                session, source + ":FUNCtion:NOISe:BANDwidth?", minimum=0.001,
+                maximum=_capabilities_for_identity(context.identity).max_sine_square_pulse_noise_frequency_hz,
+            )
+        elif function == "PRBS":
+            settings["bit_rate_bps"] = _readback_number(
+                session, source + ":FUNCtion:PRBS:BRATe?",
+                minimum=PRBS_BIT_RATE_RANGE_BPS[0], maximum=PRBS_BIT_RATE_RANGE_BPS[1],
+            )
+            settings["pattern"] = _readback_choice(session, source + ":FUNCtion:PRBS:DATA?", {
+                pattern: pattern for pattern in PRBS_PATTERNS
+            })
+            settings["edge_time_s"] = _readback_number(
+                session, source + ":FUNCtion:PRBS:TRANsition:BOTH?",
+                minimum=EDGE_TIME_RANGE_S[0], maximum=EDGE_TIME_RANGE_S[1],
+            )
+        return selected, function, settings
+
+    context, (selected, function, settings) = _run_on_supported_instrument(
+        resource, backend, operation,
+        resource_manager_factory=resource_manager_factory,
+        support_policy_mode=support_policy_mode,
+        expected_model_id=expected_model_id,
+        validation_only_feature="Waveform settings readback",
+    )
+    return WaveformSettingsResult(
+        context.resource, context.backend, context.transport, context.identity,
+        selected, function, settings,
+    )
+
+
+def query_output_settings(
+    resource: str,
+    backend: str | None = None,
+    *,
+    channel: int = 1,
+    support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
+    expected_model_id: str | None = None,
+    resource_manager_factory: ResourceManagerFactory | None = None,
+) -> OutputSettingsResult:
+    """Read selected-channel output settings, including disabled limits."""
+
+    def operation(session: VisaSession, context: IdentificationResult):
+        selected = _validate_channel(
+            channel, _capabilities_for_identity(context.identity), context.identity.model
+        )
+        source = f"SOURce{selected}:VOLTage"
+        output = f"OUTPut{selected}"
+        settings = {
+            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
+            "polarity": _readback_choice(session, output + ":POLarity?", _SYNC_POLARITY_REPLIES),
+            "voltage_limit_low": _readback_number(session, source + ":LIMit:LOW?"),
+            "voltage_limit_high": _readback_number(session, source + ":LIMit:HIGH?"),
+            "voltage_limits_enabled": _readback_choice(
+                session, source + ":LIMit:STATe?", _SYNC_STATE_REPLIES
+            ) == "on",
+            "autorange_enabled": _readback_choice(
+                session, source + ":RANGe:AUTO?", _SYNC_STATE_REPLIES
+            ) == "on",
+        }
+        gap = settings["voltage_limit_high"] - settings["voltage_limit_low"]
+        if gap < 0.001 and not math.isclose(gap, 0.001, rel_tol=0.0, abs_tol=1e-12):
+            raise StatusQueryError("Output voltage limit high must be at least 0.001 V above low.")
+        return selected, settings
+
+    context, (selected, settings) = _run_on_supported_instrument(
+        resource, backend, operation,
+        resource_manager_factory=resource_manager_factory,
+        support_policy_mode=support_policy_mode,
+        expected_model_id=expected_model_id,
+        validation_only_feature="Output settings readback",
+    )
+    return OutputSettingsResult(
+        context.resource, context.backend, context.transport, context.identity, selected, settings
+    )
+
+
+def query_sync_settings(
+    resource: str,
+    backend: str | None = None,
+    *,
+    support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
+    expected_model_id: str | None = None,
+    resource_manager_factory: ResourceManagerFactory | None = None,
+) -> SyncSettingsResult:
+    """Read Sync state and its actual source-channel settings without writes."""
+
+    def operation(session: VisaSession, context: IdentificationResult):
+        source = _readback_choice(
+            session, "OUTPut:SYNC:SOURce?", {"CH1": "1", "CH2": "2"}
+        )
+        selected = _validate_channel(
+            int(source), _capabilities_for_identity(context.identity), context.identity.model
+        )
+        prefix = f"OUTPut{selected}:SYNC"
+        settings = {
+            "sync_state": _readback_choice(session, _SYNC_STATE_QUERY, _SYNC_STATE_REPLIES),
+            "sync_mode": _readback_choice(
+                session, prefix + ":MODE?", {**_SYNC_MODE_REPLIES, "MARK": "marker", "MARKER": "marker"}
+            ),
+            "polarity": _readback_choice(session, prefix + ":POLarity?", _SYNC_POLARITY_REPLIES),
+        }
+        return selected, settings
+
+    context, (selected, settings) = _run_on_supported_instrument(
+        resource, backend, operation,
+        resource_manager_factory=resource_manager_factory,
+        support_policy_mode=support_policy_mode,
+        expected_model_id=expected_model_id,
+        validation_only_feature="Sync settings readback",
+    )
+    return SyncSettingsResult(
+        context.resource, context.backend, context.transport, context.identity, selected, settings
+    )
+
+
+@dataclass(frozen=True)
 class AdvancedModeReadbackResult:
     """Current effective Advanced Mode settings, independently queried."""
 
@@ -9029,7 +9324,9 @@ def _read_advanced_mode_session(
             )
         return value.lower()
 
-    def number(header: str) -> float:
+    def number(
+        header: str, *, minimum: float | None = None, maximum: float | None = None,
+    ) -> float:
         try:
             value = float(raw(header))
         except ValueError as exc:
@@ -9045,6 +9342,15 @@ def _read_advanced_mode_session(
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
+            )
+        if (
+            abs(value) >= 9.9e37
+            or (minimum is not None and value < minimum)
+            or (maximum is not None and value > maximum)
+        ):
+            raise StatusQueryError(
+                f"Advanced Mode query {header}? returned an invalid number.",
+                backend=context.backend, transport=context.transport, identity=context.identity,
             )
         return value
 
@@ -9077,8 +9383,11 @@ def _read_advanced_mode_session(
                 shape = _MODULATION_SHAPE_READBACK.get(internal_function.upper())
                 if shape is not None:
                     fields["shape"] = shape
+                # The legacy field is Hz except for PRBS (bit/s). Keep the
+                # field name for compatibility; the contract and metadata
+                # describe the unit according to internal_function.
                 fields["internal_frequency_hz"] = number(
-                    prefix + active + ":INTernal:FREQuency"
+                    prefix + active + ":INTernal:FREQuency", minimum=0.0,
                 )
             else:
                 fields["rate_hz"] = number(
@@ -9094,7 +9403,12 @@ def _read_advanced_mode_session(
             "SUM": ("amplitude_percent", "AMPLitude"),
         }
         field, suffix = specific[active]
-        fields[field] = number(prefix + active + ":" + suffix)
+        # Readback is not limited to our narrower configuration admission.
+        # Trueform AM can report a valid depth above 100%, up to 120%.
+        fields[field] = number(
+            prefix + active + ":" + suffix, minimum=0.0,
+            maximum=AM_MAX_READBACK_DEPTH_PERCENT if active == "AM" else None,
+        )
         if active == "AM":
             dssc = choice(prefix + "AM:DSSC", frozenset({"ON", "OFF"}))
             return selected, "AM-DSSC" if dssc == "on" else "AM", fields
@@ -9105,22 +9419,27 @@ def _read_advanced_mode_session(
             prefix + "BURSt:MODE", frozenset({"TRIGGERED", "GATED"})
         )
         fields["burst_mode"] = "counted" if burst_mode == "triggered" else "gated"
-        fields["phase_deg"] = number(prefix + "BURSt:PHASe")
+        # Noise gated Burst has no effective start phase. Do not query or
+        # expose a retained phase setting as an active parameter.
+        if burst_mode != "gated" or _canonical_readback_enum(raw(prefix + "FUNCtion")) != "NOISE":
+            fields["phase_deg"], _ = _readback_phase(session, prefix + "BURSt:PHASe?")
         if burst_mode == "gated":
             fields["gate_polarity"] = choice(
                 prefix + "BURSt:GATE:POLarity",
                 frozenset({"NORMAL", "INVERTED"}),
             )
         else:
-            count = number(prefix + "BURSt:NCYCles")
-            if count < 1 or not count.is_integer():
-                raise StatusQueryError(
-                    "Advanced Mode Burst cycle count is not a positive integer.",
-                    backend=context.backend,
-                    transport=context.transport,
-                    identity=context.identity,
-                )
-            fields["count"] = int(count)
+            count_reply = raw(prefix + "BURSt:NCYCles")
+            if count_reply.upper() in {"INF", "INFINITY", "+INF", "+INFINITY"}:
+                fields["count"] = "infinite"
+            else:
+                count = _parse_status_number(count_reply, "Burst cycle count")
+                if count == 9.9e37:
+                    fields["count"] = "infinite"
+                elif BURST_MIN_COUNT <= count <= BURST_MAX_COUNT and count.is_integer():
+                    fields["count"] = int(count)
+                else:
+                    raise StatusQueryError("Advanced Mode Burst cycle count is invalid.")
             trigger = choice(
                 f"TRIGger{selected}:SOURce",
                 frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
@@ -9160,7 +9479,7 @@ def _read_advanced_mode_session(
                 transport=context.transport,
                 identity=context.identity,
             ) from exc
-        if not values or not all(math.isfinite(x) and x > 0 for x in values):
+        if not values or not all(math.isfinite(x) and 0 < x < 9.9e37 for x in values):
             raise StatusQueryError(
                 "Advanced Mode LIST frequencies are invalid.",
                 backend=context.backend,

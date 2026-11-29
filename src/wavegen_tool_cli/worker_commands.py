@@ -8,6 +8,7 @@ from wavegen_tool_core.action_arguments import (
     ACTION_COMMANDS,
     CONFIGURE_COMMANDS,
     DRY_RUN_COMMANDS,
+    SETTINGS_READBACK_COMMANDS,
     MODULATION_FIELDS,
     ActionArgumentError,
     canonicalize_voltage_arguments,
@@ -171,6 +172,10 @@ def validate_worker_command_request(
             request_mode, command, arguments, allow_output_writes=allow_output_writes
         )
 
+    if request_mode == "live" and command in SETTINGS_READBACK_COMMANDS:
+        raise WorkerRequestValidationError(
+            "unsupported_command", "Settings readback is outside Product Live feature scope."
+        )
     if request_mode == "live" and (is_dual_action(command, arguments) or uses_other_channel_modulation(arguments)):
         raise WorkerRequestValidationError("unsupported_command", "Dual channel operations are outside Product Live feature scope.")
     if is_dual_action(command, arguments):

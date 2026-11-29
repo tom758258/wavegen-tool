@@ -5168,3 +5168,24 @@ def test_tracked_waveform_preserves_exact_burst_json(field, token, accepted, mon
         assert payload["error"].startswith("waveform_parameter_error:")
         increment = "0.1-degree increments" if field == "start_phase_deg" else "4 ns increments"
         assert increment in payload["error"]
+
+
+@pytest.mark.parametrize("command", ["readback-waveform", "readback-output", "readback-sync"])
+def test_independent_settings_cli_json(command, capsys):
+    args = [command, "--simulate", "--model", "keysight-33512b", "--json"]
+    if command != "readback-sync":
+        args += ["--channel", "2"]
+    assert main(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] is True
+    assert payload["action"] == command
+    assert payload["model"] == "33512B"
+    assert payload["mode"] == "simulate"
+    assert isinstance(payload["settings"], dict)
+    if command == "readback-sync":
+        assert payload["source_channel"] == 1
+    else:
+        assert payload["channel"] == 2
+    with pytest.raises(SystemExit) as error:
+        main([command, "--dry-run", "--json"])
+    assert error.value.code == 2

@@ -6,6 +6,7 @@ import argparse
 import json
 from dataclasses import asdict
 
+from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.identity import model_info_for_model_id
 
@@ -46,6 +47,7 @@ def build_capabilities_response(model_id: str) -> dict[str, object]:
             "display_name": model_info.display_name,
         },
         "capabilities": asdict(capabilities),
+        "settings_metadata": settings_capability_metadata(model_id),
     }
 
 

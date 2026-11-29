@@ -175,7 +175,7 @@ The dry-run `commands` show Output ON before LIST and Immediate initiation.
 The public Direct CLI machine surface includes:
 
 - `manifest`, `capabilities`, and `list-resources`;
-- `identify`, `status`, `readback-advanced`, and `read-errors`;
+- `identify`, `status`, `readback-advanced`, `readback-waveform`, `readback-output`, `readback-sync`, and `read-errors`;
 - `configure-sine`, `configure-square`, `configure-ramp`,
   `configure-triangle`, `configure-pulse`, `configure-dc`,
   `configure-noise`, and `configure-prbs`;
@@ -263,3 +263,13 @@ Failures also include `ok: false` and `exit_code`.
 Argument-parser failures may write usage to stderr before structured output is
 available. Machine callers must treat any non-zero process exit as failure even
 when a JSON object was emitted.
+
+## Independent settings readback results
+
+`readback-waveform`, `readback-output` and `readback-sync` return the existing Direct CLI success/error envelope with `action`, backend, transport, manufacturer, model, and `settings` on success. Waveform and Output include `channel`; Waveform also includes `function` (SIN, SQU, RAMP, TRI, PULS, DC, NOIS, PRBS). Sync instead includes `source_channel`.
+
+Waveform `settings` contains `output_state`, `load`, `offset_v`; DC adds `voltage_v`, other functions include `amplitude`, `amplitude_unit` (VPP, VRMS, DBM), `high_level_v`, `low_level_v`. Periodic functions include `frequency_hz`, `phase_deg` and reported `phase_unit` (DEG or RAD). Square adds `duty_cycle_percent`; Ramp adds `symmetry_percent`; Pulse adds `pulse_width_s`, `leading_edge_s`, `trailing_edge_s`; Noise adds `bandwidth_hz`; PRBS adds `bit_rate_bps`, `pattern`, `edge_time_s`. Inapplicable keys are omitted. Levels describe programmed voltage settings, not physical measurements.
+
+Output settings contain `output_state`, `load`, `polarity`, `voltage_limit_low`, `voltage_limit_high`, `voltage_limits_enabled`, `autorange_enabled`. Sync settings contain `sync_state`, `sync_mode`, `polarity`. Errors return `settings: null` and the existing error/exit behavior. No dry-run result or verification claim is emitted. These new operations are simulation/contributor-validation only. Advanced Mode remains active-only; Burst phase is in degrees (omitted for gated Noise, where it has no effect) and an infinite cycle count is represented by the string `"infinite"`. For internal PRBS modulation, the existing `internal_frequency_hz` key carries bit rate in bit/s rather than Hz; `internal_function: "prbs"` identifies this read-only state. A valid AM depth up to 120% may be read even though configuration accepts only 0–100%.
+
+The schema-version-2 offline capabilities event adds `settings_metadata`; existing capability fields are unchanged. Metadata is descriptive, not permission to execute an operation. `modulation_sources.configurable_by_channel` provides actual source tokens for each receiver channel. `parameter_units`, `parameter_choices`, `limits`, and `readable_only_values` describe editor parameters and read-only states; limits are nominal configuration bounds, subject to the existing Core cross-field validators. Advanced nominal limits include shape-dependent internal modulation frequency, modulation rate/deviation/depth, Burst period, timer/delay and Sweep times by spacing; narrower carrier, total-time and timing-grid constraints still apply. `readback_units.internal_frequency_hz` describes the conditional PRBS unit.

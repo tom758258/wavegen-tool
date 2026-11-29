@@ -63,6 +63,9 @@ from wavegen_tool_core import (
     identify_instrument,
     normalize_backend,
     query_advanced_mode,
+    query_waveform_settings,
+    query_output_settings,
+    query_sync_settings,
     query_status,
     read_error_queue,
     set_output,
@@ -590,6 +593,12 @@ class WorkerRuntime:
             return query_advanced_mode(
                 resource, backend, channel=arguments["channel"], **core_kwargs
             )
+        if job.command == "readback-waveform":
+            return query_waveform_settings(resource, backend, channel=arguments["channel"], **core_kwargs)
+        if job.command == "readback-output":
+            return query_output_settings(resource, backend, channel=arguments["channel"], **core_kwargs)
+        if job.command == "readback-sync":
+            return query_sync_settings(resource, backend, **core_kwargs)
         if job.command == "read-errors":
             return read_error_queue(
                 resource,

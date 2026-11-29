@@ -29,7 +29,45 @@ def test_capabilities_json_matches_core_registry(capsys, model_id, canonical_mod
     assert core_capabilities is not None
     assert exit_code == ExitCode.SUCCESS
     assert len(lines) == 1
-    assert json.loads(lines[0]) == {
+    payload = json.loads(lines[0])
+    metadata = payload.pop("settings_metadata")
+    assert metadata["product_live_model"] is (model_id != "keysight-33510b")
+    assert "sine" in metadata["waveforms"]
+    sources = metadata["modulation_sources"]
+    assert sources["configurable_by_channel"]["1"] == (
+        ["internal", "ch2"] if core_capabilities.channel_count == 2 else ["internal"]
+    )
+    if core_capabilities.channel_count == 2:
+        assert sources["configurable_by_channel"]["2"] == ["internal", "ch1"]
+        for receiver in (1, 2):
+            source = sources["configurable_by_channel"][str(receiver)][1]
+            plan = visa.dry_run_sine(
+                model_id, 1000, 0.1, channel=receiver,
+                am=visa.AMConfig(source=source, depth_percent=20),
+            )
+            assert plan.am.source == source
+    assert metadata["parameter_choices"]["prbs_pattern"] == list(visa.PRBS_PATTERNS)
+    limits = metadata["limits"]
+    assert limits["phase_deg"] == [-360, 360]
+    assert limits["am_depth_percent"] == [0, 100]
+    assert limits["fm_deviation_hz"] == [visa.MODULATION_MIN_FREQUENCY_HZ, visa.FM_MAX_DEVIATION_HZ]
+    assert limits["pm_deviation_deg"] == limits["bpsk_phase_shift_deg"] == [0, 360]
+    assert limits["modulation_frequency_hz_by_shape"]["sine"] == [
+        visa.MODULATION_MIN_FREQUENCY_HZ, core_capabilities.max_sine_square_pulse_noise_frequency_hz,
+    ]
+    assert limits["sweep_time_s_by_spacing"] == {
+        "linear": [0.001, 8000], "logarithmic": [0.001, 500],
+    }
+    assert limits["hold_time_s"] == limits["return_time_s"] == [0, 3600]
+    assert limits["trigger_delay_s"] == [0, 1000]
+    assert limits["trigger_delay_step_s"] == pytest.approx(4e-9)
+    assert metadata["readback_units"]["internal_frequency_hz"] == {
+        "default": "Hz", "by_internal_function": {"prbs": "bit/s"},
+    }
+    assert metadata["parameter_units"]["amplitude_vpp"] == "Vpp"
+    assert metadata["readable_only_values"]["burst_count"] == ["infinite"]
+    assert metadata["readable_only_values"]["sync_mode"] == ["marker"]
+    assert payload == {
         "event": "capabilities",
         "schema_version": 2,
         "tool_id": "wavegen",

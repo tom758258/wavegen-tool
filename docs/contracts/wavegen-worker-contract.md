@@ -76,6 +76,9 @@ Supported commands are:
 - `status`
 - `read-errors`
 - `readback-advanced`
+- `readback-waveform`
+- `readback-output`
+- `readback-sync`
 - `configure-sine`
 - `configure-square`
 - `configure-ramp`
@@ -579,3 +582,7 @@ timeout errors use exit code `3`.
 
 These clients do not provide `wait-job`, cancellation, artifacts, automatic
 busy retry, process termination, resource discovery, or remote URL support.
+
+## Independent settings readback commands
+
+`readback-waveform` and `readback-output` accept optional `channel` (default 1); `readback-sync` takes empty arguments and returns the instrument-wide source channel. All three are async jobs in simulate context, require no output-write authorization, and reject live and dry_run contexts. Terminal results carry Core structured settings and identity. See the [Direct CLI JSON contract](wavegen-cli-jsonl-contract.md#independent-settings-readback-results) for the settings keys. These do not alter Worker lifecycle status or existing Software Sequence operations.

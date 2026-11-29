@@ -10,6 +10,7 @@ import sys
 from enum import IntEnum
 from typing import Any, Sequence
 
+from wavegen_tool_core.action_arguments import SETTINGS_READBACK_COMMANDS
 from wavegen_tool_core.dual_channel import DUAL_CHANNEL_COMMANDS, run_dual_channel
 from wavegen_tool_core.basic_workflows import (
     BASIC_WORKFLOW_COMMANDS,
@@ -101,6 +102,9 @@ from wavegen_tool_core import (
     list_resources,
     normalize_serial_baud_rate,
     query_advanced_mode,
+    query_waveform_settings,
+    query_output_settings,
+    query_sync_settings,
     query_status,
     read_error_queue,
     resolve_voltage_inputs,
@@ -975,6 +979,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     readback_parser.add_argument("--backend", default="system")
     readback_parser.add_argument("--json", action="store_true", dest="json_output")
+
+    for command in sorted(SETTINGS_READBACK_COMMANDS):
+        settings_parser = subparsers.add_parser(
+            command, help="Read current instrument settings without changing the instrument.",
+        )
+        _add_simulate_argument(settings_parser)
+        if command != "readback-sync":
+            _add_channel_argument(settings_parser)
+        _add_validation_only_live_arguments(settings_parser)
+        settings_parser.add_argument(
+            "--resource",
+            help="Explicit VISA resource; defaults to WAVEGEN_TOOL_RESOURCE for live use.",
+        )
+        settings_parser.add_argument("--backend", default="system")
+        settings_parser.add_argument("--json", action="store_true", dest="json_output")
 
     read_errors_parser = subparsers.add_parser(
         "read-errors",
@@ -2277,10 +2296,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "output",
         "sync-output",
         "trigger",
-    }
+    } | SETTINGS_READBACK_COMMANDS
     standalone_simulator_model_commands = {
         "status", "readback-advanced", "output", "sync-output", "trigger",
-    }
+    } | SETTINGS_READBACK_COMMANDS
     if (
         args.command in waveform_commands
         and args.dry_run
@@ -2417,6 +2436,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_status(args)
     if args.command == "readback-advanced":
         return _run_readback_advanced(args)
+    if args.command in SETTINGS_READBACK_COMMANDS:
+        return _run_settings_readback(args)
     if args.command == "read-errors":
         return _run_read_errors(args)
     return _run_identify(args)
@@ -4166,6 +4187,62 @@ def _run_readback_advanced(args: argparse.Namespace) -> int:
             + (f"\n{settings}" if settings else ""), args.simulate
         ))
     return int(ExitCode.SUCCESS)
+
+
+def _run_settings_readback(args: argparse.Namespace) -> int:
+    resource, factory = (
+        _simulated_target(args.model or CANONICAL_MODEL_ID)
+        if args.simulate else (args.resource, None)
+    )
+    operation = {
+        "readback-waveform": query_waveform_settings,
+        "readback-output": query_output_settings,
+        "readback-sync": query_sync_settings,
+    }[args.command]
+    channel = {} if args.command == "readback-sync" else {"channel": args.channel}
+    try:
+        result = operation(
+            resource, args.backend, **channel,
+            **_validation_live_injection(args),
+            **_factory_injection(args.simulate, factory),
+        )
+    except WavegenError as exc:
+        payload = {
+            "success": False, "action": args.command, **channel,
+            "settings": None, "error": _error_text(exc),
+        }
+        message, exit_code = _human_error(exc), _exit_code_for_error(exc)
+    except Exception:
+        payload = {
+            "success": False, "action": args.command, **channel,
+            "settings": None, "error": "internal_error: unexpected internal failure",
+        }
+        message, exit_code = "Error [internal_error]: unexpected internal failure.", ExitCode.INTERNAL_ERROR
+    else:
+        payload = {
+            "success": True, "action": args.command,
+            "backend": result.backend, "transport": result.transport,
+            "manufacturer": result.identity.manufacturer, "model": result.identity.model,
+            "settings": result.settings, "error": None,
+        }
+        if args.command == "readback-sync":
+            payload["source_channel"] = result.source_channel
+        else:
+            payload["channel"] = result.channel
+        if args.command == "readback-waveform":
+            payload["function"] = result.function
+        message = f"{args.command}: " + ", ".join(
+            f"{key}={value}" for key, value in result.settings.items()
+        )
+        exit_code = ExitCode.SUCCESS
+    if args.json_output:
+        print(json.dumps(
+            _with_simulation_fields(payload, args.simulate), separators=(",", ":")
+        ))
+    else:
+        print(_with_simulation_notice(message, args.simulate),
+              file=sys.stdout if payload["success"] else sys.stderr)
+    return int(exit_code)
 
 
 def _run_read_errors(args: argparse.Namespace) -> int:

@@ -1501,3 +1501,15 @@ Real Full can explicitly turn main output on for permitted observation cases,
 which require a scope observation and safe-off cleanup.
 The dedicated Sync control case checks Sync ON then OFF by instrument readback.
 Only Real Live Full performs this reset.
+
+## Independent settings readback
+
+Use `readback-waveform` to inspect the active basic waveform and its applicable settings, `readback-output` for load, polarity, voltage limits (including disabled limits), autorange and output state, and `readback-sync` for instrument-wide Sync state, source channel, mode and polarity. Waveform and Output accept `--channel`; Sync does not.
+
+```powershell
+uv run wavegen-tool readback-waveform --simulate --model keysight-33512b --channel 2 --json
+uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel 1 --json
+uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
+```
+
+Each command is read-only, has no dry-run result, and is restricted to simulation or explicit contributor live validation. For the latter use the explicit model, validation-policy flag, and operator-selected resource. Worker simulation retains state between jobs; separate Direct CLI simulator processes do not. The offline `capabilities` response includes additive `settings_metadata` for editor operations, parameters, units, choices, nominal limits and support scope. Use `modulation_sources.configurable_by_channel` for actual source tokens; `readable_only_values` identifies states not accepted by configuration. Core validation remains authoritative. For internal PRBS modulation, `internal_frequency_hz` means bit/s, not Hz; use `internal_function` and `readback_units` to interpret it. Valid instrument AM depth up to 120% can be read, but configuration remains limited to 0–100%. Gated Noise has no effective Burst start phase, so that field is omitted. Full validation uses independent reads after selected configuration cases; Preflight retains simulator state for those reads. Smoke remains unchanged. See the [JSON contract](../contracts/wavegen-cli-jsonl-contract.md).

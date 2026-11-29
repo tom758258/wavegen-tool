@@ -1822,6 +1822,14 @@ def test_joint_burst_phase_uses_current_angle_unit(joint, monkeypatch):
     assert not writes
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
+    # A readable infinite count does not expand the joint output admission.
+    state.ch2.burst_phase_deg = 45.1
+    state.ch2.burst_count = "INFinity"
+    with pytest.raises(WavegenError):
+        run("output", channel="all", enabled=True)
+    assert not writes
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
 
 @pytest.mark.parametrize("fail_recovery", [False, True])
 def test_group_on_teardown_failure_reports_confirmed_off(fail_recovery):

@@ -7,6 +7,10 @@ from decimal import Decimal
 from pathlib import Path
 
 from .arbitrary import ARBITRARY_COMMANDS
+from .capabilities import capabilities_for_model_id
+from .identity import product_live_model_supported
+from ._modulation_shapes import MODULATION_SHAPES
+from . import visa
 from .errors import WaveformParameterError
 from .dual_channel import DUAL_CHANNEL_COMMANDS, is_dual_action, plan_dual_channel
 from .visa import (
@@ -51,8 +55,10 @@ CONFIGURE_COMMANDS = (
     | frozenset(_STATIC_ADVANCED_FIELDS)
     | {"configure-dc", "configure-noise", "configure-output", "configure-sync"}
 )
+SETTINGS_READBACK_COMMANDS = frozenset({"readback-waveform", "readback-output", "readback-sync"})
 ACTION_COMMANDS = (
-    CONFIGURE_COMMANDS
+    SETTINGS_READBACK_COMMANDS
+    | CONFIGURE_COMMANDS
     | ARBITRARY_COMMANDS
     | DUAL_CHANNEL_COMMANDS
     | {
@@ -69,6 +75,8 @@ DRY_RUN_COMMANDS = CONFIGURE_COMMANDS | ARBITRARY_COMMANDS | DUAL_CHANNEL_COMMAN
 _CHANNEL_COMMANDS = ((CONFIGURE_COMMANDS | ARBITRARY_COMMANDS) - {"configure-sync"}) | {
     "status",
     "readback-advanced",
+    "readback-waveform",
+    "readback-output",
     "output",
 }
 
@@ -106,6 +114,9 @@ _ARGUMENT_FIELDS: dict[str, frozenset[str]] = {
     "clear-arbitrary-memory": frozenset({"confirm_clear"}),
     "status": frozenset(),
     "readback-advanced": frozenset(),
+    "readback-waveform": frozenset(),
+    "readback-output": frozenset(),
+    "readback-sync": frozenset(),
     "read-errors": frozenset({"max_reads"}),
     "configure-sine": frozenset(
         {
@@ -368,6 +379,161 @@ for _command in _SWEEP_COMMANDS:
 
 for _command, _fields in _STATIC_ADVANCED_FIELDS.items():
     _ARGUMENT_FIELDS[_command] |= _fields | {"verify_readback"}
+
+
+def settings_capability_metadata(model_id: str) -> dict[str, object]:
+    """Describe current editor operations; Core validators remain authoritative."""
+    capabilities = capabilities_for_model_id(model_id)
+    if capabilities is None:
+        raise WaveformParameterError("Unsupported settings metadata model.")
+    model_live = product_live_model_supported(model_id)
+    operations = set(ACTION_COMMANDS)
+    if capabilities.max_arbitrary_sample_rate_hz is None:
+        operations -= ARBITRARY_COMMANDS
+    if capabilities.channel_count == 1:
+        operations -= DUAL_CHANNEL_COMMANDS - {"phase-sync"}
+    validation_only = (
+        SETTINGS_READBACK_COMMANDS | ARBITRARY_COMMANDS | DUAL_CHANNEL_COMMANDS
+        | {"configure-sync"}
+    )
+    scopes = {}
+    for operation in sorted(operations):
+        if not model_live or operation in validation_only:
+            product = "not_admitted"
+        elif operation.startswith("configure-") or operation == "sync-output":
+            product = "parameter_restricted"
+        else:
+            product = "admitted"
+        scopes[operation] = {
+            "simulate": True, "contributor_live": True, "product_live": product,
+        }
+    basic = ("sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs")
+    modes = {}
+    for waveform in basic:
+        command = "configure-" + waveform
+        supported = sorted(_STATIC_ADVANCED_FIELDS.get(command, ()))
+        if "am" in supported:
+            supported.append("am-dssc")
+        if command + "-sweep" in CONFIGURE_COMMANDS:
+            supported.extend(("sweep", "list-sweep"))
+        modes[waveform] = supported
+    parameters = {
+        command: sorted(_ARGUMENT_FIELDS[command] | ({"channel"} if command in _CHANNEL_COMMANDS else set()))
+        for command in sorted(operations & _ARGUMENT_FIELDS.keys())
+    }
+    return {
+        "waveforms": list(basic),
+        "advanced_modes_by_waveform": modes,
+        "operations": scopes,
+        "parameters": parameters,
+        "advanced_parameters": {
+            name: sorted(config.__dataclass_fields__)
+            for name, config in _MODULATION_CONFIGS.items()
+        } | {
+            "counted_burst": sorted(CountedBurstConfig.__dataclass_fields__),
+            "gated_burst": sorted(GatedBurstConfig.__dataclass_fields__),
+        },
+        "modulation_shapes": list(MODULATION_SHAPES),
+        "modulation_sources": {
+            "configurable": ["internal"] + (["ch1", "ch2"] if capabilities.channel_count == 2 else []),
+            "configurable_by_channel": {
+                str(channel): ["internal"] + (
+                    [f"ch{3 - channel}"] if capabilities.channel_count == 2 else []
+                )
+                for channel in range(1, capabilities.channel_count + 1)
+            },
+            "readable_only": ["external"],
+            "fsk_bpsk_configurable": ["internal"],
+        },
+        "trigger_sources": {
+            "counted_burst": ["immediate", "bus", "timer", "external"],
+            "sweep": ["immediate", "bus", "timer", "external"],
+            "list_sweep": ["immediate", "bus"],
+        },
+        "readback_units": {
+            "amplitude": ["VPP", "VRMS", "DBM"], "phase_deg": "degrees", "levels": "V",
+            "internal_frequency_hz": {"default": "Hz", "by_internal_function": {"prbs": "bit/s"}},
+        },
+        "parameter_units": {
+            "amplitude_vpp": "Vpp", "offset_v": "V", "high_level_v": "V",
+            "low_level_v": "V", "voltage_v": "V", "voltage_limit_low": "V",
+            "voltage_limit_high": "V", "frequency_hz": "Hz", "bandwidth_hz": "Hz",
+            "start_frequency_hz": "Hz", "stop_frequency_hz": "Hz", "frequencies_hz": "Hz",
+            "bit_rate_bps": "bit/s", "phase_deg": "degrees", "start_phase_deg": "degrees",
+            "duty_cycle_percent": "%", "symmetry_percent": "%", "depth_percent": "%",
+            "amplitude_percent": "%", "pulse_width_s": "s", "edge_time_s": "s",
+            "leading_edge_s": "s", "trailing_edge_s": "s", "sweep_time_s": "s",
+            "hold_time_s": "s", "return_time_s": "s", "dwell_s": "s", "period_s": "s",
+            "trigger_timer_s": "s", "trigger_delay_s": "s", "deviation_s": "s",
+            "modulation_frequency_hz": "Hz", "rate_hz": "Hz", "deviation_hz": "Hz",
+            "hop_frequency_hz": "Hz", "deviation_deg": "degrees", "phase_shift_deg": "degrees",
+        },
+        "parameter_choices": {
+            "waveform_load": ["50", "high-z"], "prbs_pattern": list(visa.PRBS_PATTERNS),
+            "sync_mode": list(visa._SYNC_MODES), "polarity": list(visa._SYNC_POLARITIES),
+            "source_channel": list(range(1, capabilities.channel_count + 1)),
+        },
+        "readable_only_values": {
+            "burst_count": ["infinite"], "sync_mode": ["marker"],
+            "modulation_source": ["external"],
+            "internal_function": ["noise", "prbs", "arb"],
+        },
+        "limits": {
+            "frequency_hz": [visa.FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+                             capabilities.max_sine_square_pulse_noise_frequency_hz],
+            "ramp_triangle_max_frequency_hz": visa.RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
+            "phase_deg": [-visa.PHASE_MAX_ABS_DEG, visa.PHASE_MAX_ABS_DEG],
+            "duty_cycle_percent": list(visa.SQUARE_DUTY_RANGE_PERCENT),
+            "symmetry_percent": list(visa.RAMP_SYMMETRY_RANGE_PERCENT),
+            "prbs_bit_rate_bps": list(visa.PRBS_BIT_RATE_RANGE_BPS),
+            "edge_time_s": list(visa.EDGE_TIME_RANGE_S),
+            "voltage_by_load": {
+                load: {"amplitude_vpp": [low, high], "offset_v": [-peak, peak],
+                       "voltage_v": [-peak, peak], "peak_limit_v": peak}
+                for load, (low, high, peak) in visa.VPP_LEVEL_LIMITS_BY_LOAD.items()
+            },
+            "am_depth_percent": [0, visa.AM_MAX_CONFIG_DEPTH_PERCENT],
+            "fm_deviation_hz": [visa.MODULATION_MIN_FREQUENCY_HZ, visa.FM_MAX_DEVIATION_HZ],
+            "pm_deviation_deg": [0, visa.PHASE_MODULATION_MAX_DEG],
+            "bpsk_phase_shift_deg": [0, visa.PHASE_MODULATION_MAX_DEG],
+            "sum_amplitude_percent": [0, visa.SUM_MAX_AMPLITUDE_PERCENT],
+            "modulation_frequency_hz_by_shape": {
+                shape: [
+                    visa.MODULATION_MIN_FREQUENCY_HZ,
+                    capabilities.max_sine_square_pulse_noise_frequency_hz
+                    if shape in {"sine", "square"} else visa.RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
+                ]
+                for shape in MODULATION_SHAPES
+            },
+            "fsk_rate_hz": [visa.FSK_MIN_RATE_HZ, visa.FSK_MAX_RATE_HZ],
+            "bpsk_rate_hz": [visa.BPSK_MIN_RATE_HZ, visa.BPSK_MAX_RATE_HZ],
+            "fsk_hop_frequency_hz": [
+                visa.MODULATION_MIN_FREQUENCY_HZ, capabilities.max_sine_square_pulse_noise_frequency_hz,
+            ],
+            "pwm_deviation_s": [0, visa.PWM_MAX_DEVIATION_S],
+            "burst_count": [visa.BURST_MIN_COUNT, visa.BURST_MAX_COUNT],
+            "burst_period_s": [visa.BURST_MIN_PERIOD_S, visa.BURST_MAX_PERIOD_S],
+            "trigger_timer_s": [visa.TRIGGER_MIN_TIMER_S, visa.TRIGGER_MAX_TIMER_S],
+            "trigger_delay_s": [0, visa.TRIGGER_DELAY_MAX_S],
+            "trigger_delay_step_s": visa.TRIGGER_DELAY_STEP_NS * 1e-9,
+            "sweep_time_s_by_spacing": {
+                "linear": [visa.SINE_SWEEP_MIN_TIME_S, visa.SINE_SWEEP_LINEAR_MAX_TIME_S],
+                "logarithmic": [visa.SINE_SWEEP_MIN_TIME_S, visa.SINE_SWEEP_LOGARITHMIC_MAX_TIME_S],
+            },
+            "hold_time_s": [0, visa.SINE_SWEEP_HOLD_RETURN_MAX_TIME_S],
+            "return_time_s": [0, visa.SINE_SWEEP_HOLD_RETURN_MAX_TIME_S],
+            "pulse_min_width_s": visa.PULSE_MIN_WIDTH_S,
+            "list_points": [visa.FREQUENCY_LIST_MIN_POINTS, visa.FREQUENCY_LIST_MAX_POINTS],
+            "list_dwell_s": [visa.FREQUENCY_LIST_MIN_DWELL_S, visa.FREQUENCY_LIST_MAX_DWELL_S],
+        },
+        "product_live_model": model_live,
+        "product_live_parameter_restrictions": {
+            "modulation_shape": ["sine"], "modulation_source": ["internal"],
+            "burst_start_phase_deg": 0, "explicit_trigger_delay": False,
+            "sweep_trigger_sources": ["immediate", "bus", "timer"],
+            "sync_output": ["off"],
+        },
+    }
 
 
 def validate_action_arguments(

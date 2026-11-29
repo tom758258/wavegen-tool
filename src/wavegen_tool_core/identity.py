@@ -140,6 +140,11 @@ def model_info_for_model_id(model_id: str) -> ModelInfo | None:
     return _MODEL_REGISTRY.get(model_id)
 
 
+def product_live_model_supported(model_id: str) -> bool:
+    """Report model admission only; individual operations still require policy checks."""
+    return model_id in _LIVE_SUPPORTED_MODEL_IDS
+
+
 def registered_model_ids() -> tuple[str, ...]:
     """Return exact registered model IDs in stable registry order."""
 
