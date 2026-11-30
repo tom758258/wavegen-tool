@@ -111,7 +111,8 @@ def _open_regular(path: str, flags: int) -> int:
 def _read_samples(path: object) -> array:
     samples = array("f")
     try:
-        with open(path, "rb", opener=_open_regular) as stream:
+        # Reject integer descriptors before open can bypass the regular-file opener.
+        with open(os.fspath(path), "rb", opener=_open_regular) as stream:
             while line := stream.readline(_MAX_CSV_ROW_BYTES + 1):
                 if len(samples) == _MAX_POINTS:
                     raise WaveformParameterError("Arbitrary CSV exceeds the 16 MSa input limit.")

@@ -772,19 +772,26 @@ def test_failed_joint_configuration_without_output_on_cleans_affected_channels(
     assert state.phase_sync_count == (1 if len(affected_channels) == 1 else 0)
 
 
-def test_workflow_progress_reports_completed_steps_and_loops(fake_instrument, monkeypatch):
+@pytest.mark.parametrize("observer_fails", [False, True])
+def test_workflow_progress_reports_completed_steps_and_loops(fake_instrument, monkeypatch, observer_fails):
     from wavegen_tool_core import run_basic_workflow
 
     state, writes, _ = fake_instrument
     monkeypatch.setattr("wavegen_tool_core.software_sequence.time.sleep", lambda _: None)
     events = []
+
+    def observer(progress):
+        events.append(progress)
+        if observer_fails:
+            raise RuntimeError("observer failed")
+
     request = {"on_s": 1, "off_s": 1, "cycles": 2}
     baseline = run_basic_workflow("run-output-cycle", request, resource=state.resource_name)
     baseline_writes = writes.copy()
     writes.clear()
     result = run_basic_workflow(
         "run-output-cycle", request, resource=state.resource_name,
-        progress_callback=events.append,
+        progress_callback=observer,
     )
     assert result == baseline
     assert writes == baseline_writes
@@ -925,22 +932,30 @@ def test_basic_workflow_cancel_before_preflight_and_initial_on_rejection(fake_in
     state, writes, queries = fake_instrument
     event = Event()
     event.set()
+    events = []
     arguments = {"on_s": 1, "off_s": 1, "cycles": 2}
     with pytest.raises(SoftwareSequenceError) as caught:
         run_basic_workflow(
             "run-output-cycle", arguments, resource=state.resource_name, cancel_event=event,
+            progress_callback=events.append,
         )
     assert isinstance(caught.value.cause, SoftwareSequenceCancelled)
     assert caught.value.details["cleanup"] is None
     assert not writes and not queries
+    assert [(e.phase, e.checkpoint) for e in events] == [("preflight", "started")]
+    assert events[0].completed_step_executions == 0
     event.clear()
+    events.clear()
     state.ch1.output_enabled = True
     with pytest.raises(SoftwareSequenceError) as caught:
         run_basic_workflow(
             "run-output-cycle", arguments, resource=state.resource_name, cancel_event=event,
+            progress_callback=events.append,
         )
     assert caught.value.details["cleanup"] is None
     assert not writes and state.ch1.output_enabled
+    assert [(e.phase, e.checkpoint) for e in events] == [("preflight", "started")]
+    assert events[0].completed_step_executions == 0
 
 
 def test_cancel_after_final_step_does_not_replace_completed_result(fake_instrument):

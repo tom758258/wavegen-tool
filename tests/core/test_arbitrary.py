@@ -1,3 +1,5 @@
+from contextlib import suppress
+import os
 import struct
 
 import pytest
@@ -579,6 +581,14 @@ def test_csv_inspection_is_hardware_free_and_matches_upload(csv_path, monkeypatc
     plan = run_arbitrary("upload-arbitrary", {"name": "WAVE", "path": csv_path}, model=MODEL)
     assert plan["sample_count"] == result.sample_count and not plan["executed"]
 
+    # Exercise Float32 rounding and allocation across the 128-point boundary.
+    csv_path.write_text("0.1\n" * 129, encoding="utf-8")
+    rounded = struct.unpack("f", struct.pack("f", 0.1))[0]
+    result = inspect_arbitrary_csv(str(csv_path))
+    assert result.sample_count == 129 and result.allocation_points == 256
+    assert result.min_sample == result.max_sample == rounded
+    assert result.preview == tuple(enumerate([rounded] * 129))
+
 
 def test_csv_inspection_bounded_preview_preserves_endpoints_and_extrema(tmp_path):
     path = tmp_path / "large.csv"
@@ -620,9 +630,20 @@ def test_csv_inspection_file_errors_match_parser(tmp_path, monkeypatch):
     }
     for name, content in cases.items():
         (tmp_path / name).write_bytes(content)
-    for path in [*(tmp_path / name for name in cases), tmp_path / "missing.csv", tmp_path]:
-        with pytest.raises(WaveformParameterError) as upload:
-            run_arbitrary("upload-arbitrary", {"name": "WAVE", "path": path}, model=MODEL)
-        with pytest.raises(WaveformParameterError) as inspection:
-            inspect_arbitrary_csv(path)
-        assert str(inspection.value) == str(upload.value)
+    # A descriptor must not bypass regular-file admission or be consumed/closed.
+    read_fd, write_fd = os.pipe()
+    try:
+        try:
+            os.write(write_fd, b"0\n" * 8)
+        finally:
+            os.close(write_fd)
+        for path in [*(tmp_path / name for name in cases), tmp_path / "missing.csv", tmp_path, read_fd]:
+            with pytest.raises(WaveformParameterError) as upload:
+                run_arbitrary("upload-arbitrary", {"name": "WAVE", "path": path}, model=MODEL)
+            with pytest.raises(WaveformParameterError) as inspection:
+                inspect_arbitrary_csv(path)
+            assert str(inspection.value) == str(upload.value)
+        assert os.read(read_fd, 16) == b"0\n" * 8
+    finally:
+        with suppress(OSError):
+            os.close(read_fd)
