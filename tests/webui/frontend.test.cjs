@@ -20,6 +20,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
 
   let currentJobs = job ? [job] : [];
   let detailMissing = false;
+  const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
   const field = { name: "frequency_hz", value: "1000", defaultValue: "1000" };
@@ -87,6 +88,10 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       payload = { ...context };
     }
     else if (url === "/api/context") payload = { ...context };
+    else if (jobDetails.has(url)) {
+      payload = jobDetails.get(url);
+      if (payload === null) return { ok: false, status: 404, json: async () => ({ error: { code: "job_not_found" } }) };
+    }
     else if (url === "/api/jobs/" + job?.job_id) {
       if (detailFailures > 0) {
         detailFailures--;
@@ -107,6 +112,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     get: id => document.getElementById(id),
     document, context, requests, sources, peer, posted, field, inspect,
     setJobs: jobs => { currentJobs = jobs; },
+    setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     expireDetail: () => { detailMissing = true; },
   };
 }
@@ -335,6 +341,8 @@ test("current Scan resources recover without discovery or selecting a device", a
     ui.setJobs([newer, done]);
     ui.peer.get("focus")();
     await settled();
+    assert.deepEqual(choices(ui), [""]);
+    assert.equal(ui.get("resources").disabled, true);
     // Switching backend also invalidates the former discovery list.
     ui.context.backend = "@py";
     ui.context.revision++;
@@ -360,4 +368,91 @@ test("current Scan resources recover without discovery or selecting a device", a
   await settled();
   assert.deepEqual(choices(stale), [""]);
   assert.ok(stale.requests.every(r => r.method === "GET"));
+});
+
+test("closed SSE reopens retained active job once and recovers on focus", async () => {
+  for (const detailFailures of [0, 1]) {
+    const ui = browser({ job: running, detailFailures });
+    await settled();
+    const original = ui.sources[0];
+    original.readyState = 2;
+    await original.onerror();
+    await settled();
+    assert.equal(original.closed, true);
+    assert.equal(ui.sources.length, 2);
+    assert.equal(ui.sources[1].url, original.url);
+    assert.equal(ui.get("apply").disabled, true);
+    // If the replacement is also permanently closed, no automatic loop.
+    const replacement = ui.sources[1];
+    replacement.readyState = 2;
+    await replacement.onerror();
+    await settled();
+    assert.equal(ui.sources.length, 2);
+    ui.peer.get("focus")();
+    await settled();
+    assert.equal(replacement.closed, true);
+    assert.equal(ui.sources.length, 3);
+    assert.equal(ui.get("apply").disabled, true);
+    const recovered = ui.sources[2];
+    recovered.onopen();
+    recovered.emit("started", running);
+    assert.equal(ui.get("job-status").textContent, "Running");
+    ui.context.active_job = null;
+    ui.setJobs([finished]);
+    ui.setDetail(running.job_id, completed);
+    original.emit("finished", finished);
+    recovered.emit("finished", finished);
+    recovered.emit("finished", finished);
+    await settled();
+    assert.equal(recovered.closed, true);
+    assert.equal(ui.get("history").children.length, 1);
+    assert.deepEqual(JSON.parse(ui.get("result").textContent), { executed: true });
+    assert.equal(ui.get("apply").disabled, false);
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
+});
+
+test("latest terminal Scan reconciles peer and reload choices without stale resources", async () => {
+  const scan = { ...running, action: "scan", mode: "live" };
+  const done = { ...scan, status: "finished", revision: 3 };
+  const oldResource = "TCPIP::fixture-old::INSTR";
+  const newResource = "TCPIP::fixture-new::INSTR";
+  const complete = { ...done, result: { resources: [{ resource: oldResource, model: "33521B" }] } };
+  const choices = ui => ui.get("resources").children.map(option => option.value);
+  for (const outcome of ["finished", "empty", "failed", "cancelled", "unavailable"]) {
+    const ui = browser({ job: done, complete, activeJob: null, selection: { mode: "live" } });
+    await settled();
+    assert.deepEqual(choices(ui), ["", oldResource]);
+    assert.equal(ui.get("resources").value, "");
+    const newer = { ...done, job_id: "newer-scan",
+      status: ["failed", "cancelled"].includes(outcome) ? outcome : "finished" };
+    ui.setJobs([newer, done]);
+    ui.setDetail(newer.job_id, outcome === "unavailable" ? null : {
+      ...newer, result: { resources: outcome === "finished" ? [{ resource: newResource }] : [] },
+    });
+    ui.peer.get("message")();
+    assert.equal(ui.get("resources").disabled, true);
+    await settled();
+    assert.deepEqual(choices(ui), outcome === "finished" ? ["", newResource] : [""]);
+    assert.equal(ui.get("resources").disabled, outcome !== "finished");
+    assert.equal(ui.get("resources").value, "");
+    assert.equal(ui.context.resource, "");
+    const beforeHistory = choices(ui);
+    ui.get("history").children[1].children[0].listeners.get("click")();
+    await settled();
+    assert.deepEqual(choices(ui), beforeHistory);
+    if (outcome === "unavailable") {
+      ui.setDetail(newer.job_id, { ...newer, result: { resources: [{ resource: newResource }] } });
+      ui.peer.get("focus")();
+      await settled();
+      assert.deepEqual(choices(ui), ["", newResource]);
+      assert.equal(ui.get("resources").disabled, false);
+    }
+    ui.context.revision++;
+    ui.peer.get("focus")();
+    await settled();
+    assert.deepEqual(choices(ui), [""]);
+    assert.equal(ui.get("resources").disabled, true);
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
 });

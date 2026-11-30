@@ -70,6 +70,7 @@ let context;
 let models = [];
 let discovered = [];
 let scanJobId = null;
+let scanResourcesLoaded = false;
 let draftKey;
 let active;
 let pending = false;
@@ -187,9 +188,20 @@ function isCurrentScan(job, selection = context) {
     && job.context_revision === selection.revision;
 }
 
+function selectScan(job) {
+  const jobId = job?.job_id ?? null;
+  if (scanJobId === jobId) return;
+  scanJobId = jobId;
+  scanResourcesLoaded = false;
+  discovered = [];
+  renderResourceOptions();
+  updateButtons();
+}
+
 function restoreScanResources(job) {
   if (!isCurrentScan(job) || job.job_id !== scanJobId || job.status !== "finished"
     || !Array.isArray(job.result?.resources)) return;
+  scanResourcesLoaded = true;
   discovered = job.result.resources;
   renderResourceOptions();
   updateButtons();
@@ -209,7 +221,8 @@ function renderPreferences() {
 function renderContext(next) {
   const previous = context;
   context = next;
-  if (previous && (previous.backend !== next.backend || previous.mode !== next.mode)) discovered = [];
+  if (previous && (previous.revision !== next.revision || previous.backend !== next.backend
+    || previous.mode !== next.mode)) selectScan(null);
   $("mode").value = next.mode;
   $("backend").value = next.backend;
   $("resource").value = next.resource;
@@ -281,7 +294,7 @@ function releaseUnavailableJob(subscription) {
   return true;
 }
 
-async function refreshContext() {
+async function refreshContext(skipScanDetail = null) {
   const ticket = ++syncRevision;
   syncing = true;
   contextUncertain = true;
@@ -297,7 +310,8 @@ async function refreshContext() {
     const resourceDraft = context?.revision === next.revision ? $("resource").value : next.resource;
     renderContext(next);
     $("resource").value = resourceDraft;
-    scanJobId = [next.active_job, ...jobs].find(job => isCurrentScan(job, next))?.job_id ?? null;
+    const latestScan = [next.active_job, ...jobs].find(job => isCurrentScan(job, next));
+    selectScan(latestScan);
     if (next.active_job) watch(next.active_job);
     const watched = activeStream;
     const observed = jobs.find(job => job.job_id === watched?.jobId);
@@ -336,6 +350,25 @@ async function refreshContext() {
         }
       }
     }
+    // A peer or a reload may first observe a Scan that is already terminal.
+    // Recover only its current detail, never a new discovery operation.
+    if (latestScan?.status === "finished" && latestScan.job_id === scanJobId
+      && !scanResourcesLoaded && activeStream?.jobId !== scanJobId) {
+      const cached = history.get(scanJobId);
+      if (Array.isArray(cached?.result?.resources)) {
+        restoreScanResources(cached);
+      } else if (scanJobId !== skipScanDetail) {
+        try {
+          const detail = await api("/api/jobs/" + latestScan.job_id);
+          if (ticket !== syncRevision) return;
+          rememberJob(detail);
+          restoreScanResources(detail);
+        } catch (error) {
+          if (ticket !== syncRevision) return;
+          if (latestScan.job_id === scanJobId) showError(error);
+        }
+      }
+    }
     renderHistory();
     contextUncertain = false;
   } finally {
@@ -366,10 +399,16 @@ async function showDetail(jobId, supplied = null) {
 }
 
 function watch(job) {
-  if (isCurrentScan(job)) scanJobId = job.job_id;
-  if (activeStream?.jobId === job.job_id) {
-    activeStream.receive(job).catch(showError);
-    return;
+  if (isCurrentScan(job)) selectScan(job);
+  const replacing = activeStream?.jobId === job.job_id;
+  if (replacing) {
+    if (activeStream.source.readyState !== EventSource.CLOSED || terminal.has(active?.status)) {
+      activeStream.receive(job).catch(showError);
+      return;
+    }
+    // A CLOSED EventSource will never reconnect itself. watch() receives a
+    // current host snapshot here, so reopen observation of the existing job.
+    if (active?.job_id === job.job_id && active.revision > job.revision) job = active;
   }
   activeStream?.source.close();
   const source = new EventSource("/api/events?job_id=" + encodeURIComponent(job.job_id));
@@ -423,7 +462,8 @@ function watch(job) {
         active = null;
         activeStream = null;
         renderStatus();
-        await refreshContext();
+        // Do not immediately repeat an exhausted terminal detail retry.
+        await refreshContext(next.action === "scan" ? next.job_id : null);
       }
     }
   }
@@ -453,8 +493,12 @@ function watch(job) {
       if (error.status === 404 && releaseUnavailableJob(subscription)) {
         refreshContext().catch(showError);
       }
-      // Native EventSource reconnects; a transient detail failure is not a job failure.
+      // Native EventSource reconnects unless permanently CLOSED.
     }
+    // Permit one automatic reconciliation for the original subscription.
+    // A failed replacement waits for focus/peer recovery instead of looping.
+    if (!replacing && activeStream === subscription && source.readyState === EventSource.CLOSED
+      && !terminal.has(active?.status)) requestSync();
   };
   receive(job).catch(showError);
 }
