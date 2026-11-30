@@ -25,6 +25,7 @@ const en = {
   unsupported_instrument: "The detected instrument is unsupported or differs from the expected model.",
   unsupported_connection_scope: "This VISA backend does not support the selected connection.",
   invalid_request: "Check the request fields.", job_not_cancellable: "This job cannot be cancelled now.",
+  job_not_found: "The job record is no longer available.",
   readback_failed: "Status readback failed.", readbackPartial: "Some status values could not be read.",
 };
 const zh = {
@@ -52,6 +53,7 @@ const zh = {
   unsupported_instrument: "不支援偵測到的儀器，或型號與預期不符。",
   unsupported_connection_scope: "此 VISA 後端不支援選取的連線。",
   invalid_request: "請檢查請求欄位。", job_not_cancellable: "目前無法取消這筆作業。",
+  job_not_found: "已無法取得這筆作業紀錄。",
   readback_failed: "讀取狀態失敗。", readbackPartial: "部分狀態無法讀取。",
 };
 
@@ -67,6 +69,7 @@ let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : 
 let context;
 let models = [];
 let discovered = [];
+let scanJobId = null;
 let draftKey;
 let active;
 let pending = false;
@@ -169,10 +172,27 @@ function renderModelOptions() {
   const choices = models.map((model) => [model.model_id, model.display_name]);
   replaceOptions($("planning-model"), choices, context?.planning_model);
   replaceOptions($("expected-model"), [["", t("auto")], ...choices], context?.expected_model ?? "");
+  renderResourceOptions();
+}
+
+function renderResourceOptions() {
   const selected = $("resources").value;
   replaceOptions($("resources"), [["", t("selectResource")], ...discovered.map((entry) => [
     entry.resource, entry.model ? entry.resource + " · " + entry.model : entry.resource,
   ])], selected);
+}
+
+function isCurrentScan(job, selection = context) {
+  return selection?.mode === "live" && job?.action === "scan"
+    && job.context_revision === selection.revision;
+}
+
+function restoreScanResources(job) {
+  if (!isCurrentScan(job) || job.job_id !== scanJobId || job.status !== "finished"
+    || !Array.isArray(job.result?.resources)) return;
+  discovered = job.result.resources;
+  renderResourceOptions();
+  updateButtons();
 }
 
 function renderPreferences() {
@@ -249,6 +269,18 @@ function requestSync() {
   }
 }
 
+function releaseUnavailableJob(subscription) {
+  if (activeStream !== subscription || terminal.has(active?.status)) return false;
+  subscription.source.close();
+  activeStream = null;
+  active = null;
+  contextUncertain = true;
+  statusKey = "unknown";
+  errorKey = "job_not_found";
+  renderStatus();
+  return true;
+}
+
 async function refreshContext() {
   const ticket = ++syncRevision;
   syncing = true;
@@ -265,10 +297,25 @@ async function refreshContext() {
     const resourceDraft = context?.revision === next.revision ? $("resource").value : next.resource;
     renderContext(next);
     $("resource").value = resourceDraft;
+    scanJobId = [next.active_job, ...jobs].find(job => isCurrentScan(job, next))?.job_id ?? null;
     if (next.active_job) watch(next.active_job);
-    const observed = jobs.find(job => job.job_id === activeStream?.jobId);
+    const watched = activeStream;
+    const observed = jobs.find(job => job.job_id === watched?.jobId);
     if (observed && terminal.has(observed.status)) {
-      activeStream.receive(observed).catch(showError);
+      watched.receive(observed).catch(showError);
+    } else if (watched && !next.active_job && !observed && !terminal.has(active?.status)) {
+      // History is bounded, and the two snapshots can race a completion.
+      // Confirm the missing record rather than inferring a terminal outcome.
+      try {
+        const detail = await api("/api/jobs/" + watched.jobId);
+        if (ticket !== syncRevision) return;
+        await watched.receive(detail, detail);
+        if (ticket !== syncRevision) return;
+      } catch (error) {
+        if (ticket !== syncRevision) return;
+        if (error.status !== 404) throw error;
+        releaseUnavailableJob(watched);
+      }
     }
     // A job may finish between the history and context responses.
     for (const job of jobs) {
@@ -277,7 +324,10 @@ async function refreshContext() {
       try {
         const detail = await api("/api/jobs/" + job.job_id);
         if (ticket !== syncRevision) return;
-        if (terminal.has(detail.status)) rememberJob(detail);
+        if (terminal.has(detail.status)) {
+          rememberJob(detail);
+          restoreScanResources(detail);
+        }
       } catch (error) {
         if (ticket !== syncRevision) return;
         if (error.status !== 404) {
@@ -306,6 +356,7 @@ async function showDetail(jobId, supplied = null) {
   if (terminal.has(job.status)) {
     rememberJob(job);
     renderHistory();
+    restoreScanResources(job);
   }
   const result = { ...job.result };
   if (job.error) result.error = job.error;
@@ -315,6 +366,7 @@ async function showDetail(jobId, supplied = null) {
 }
 
 function watch(job) {
+  if (isCurrentScan(job)) scanJobId = job.job_id;
   if (activeStream?.jobId === job.job_id) {
     activeStream.receive(job).catch(showError);
     return;
@@ -360,9 +412,7 @@ function watch(job) {
       if (shownJob === selectedDetail && detailRequest === selectedDetailRequest) {
         await showDetail(complete.job_id, complete);
       }
-      if (complete.action === "scan" && complete.context_revision === context.revision) {
-        discovered = complete.result?.resources ?? [];
-      }
+      restoreScanResources(complete);
       if (complete.error) errorKey = complete.error.code;
       else if (complete.result?.refresh?.ok === false) errorKey = "refreshFailed";
       else if (complete.action === "read-status" && complete.result?.ok === false) errorKey = "readbackPartial";
@@ -391,7 +441,8 @@ function watch(job) {
     }
   };
   source.onerror = async () => {
-    if (activeStream !== subscription || disconnected || terminal.has(active?.status)) return;
+    if (activeStream !== subscription || terminal.has(active?.status)
+      || (disconnected && source.readyState !== EventSource.CLOSED)) return;
     disconnected = true;
     statusKey = "reconnecting";
     renderStatus();
@@ -399,13 +450,8 @@ function watch(job) {
       const detail = await api("/api/jobs/" + job.job_id);
       await receive(detail, detail);
     } catch (error) {
-      if (error.status === 404 && activeStream === subscription) {
-        source.close();
-        activeStream = null;
-        active = null;
-        statusKey = "";
+      if (error.status === 404 && releaseUnavailableJob(subscription)) {
         refreshContext().catch(showError);
-        showError(error);
       }
       // Native EventSource reconnects; a transient detail failure is not a job failure.
     }

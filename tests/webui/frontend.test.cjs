@@ -19,6 +19,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   };
 
   let currentJobs = job ? [job] : [];
+  let detailMissing = false;
   const peer = new Map();
   const posted = [];
   const field = { name: "frequency_hz", value: "1000", defaultValue: "1000" };
@@ -52,14 +53,16 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     constructor(label, value) { this.label = label; this.value = value; }
   }
   class EventSource {
+    static CLOSED = 2;
     constructor(url) {
       this.url = url;
       this.listeners = new Map();
       this.closed = false;
+      this.readyState = 0;
       sources.push(this);
     }
     addEventListener(name, callback) { this.listeners.set(name, callback); }
-    close() { this.closed = true; }
+    close() { this.closed = true; this.readyState = EventSource.CLOSED; }
     emit(name, data) { this.listeners.get(name)({ data: JSON.stringify(data) }); }
   }
   const localStorage = { getItem: () => null, setItem() {} };
@@ -89,6 +92,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         detailFailures--;
         throw new Error("Fixture detail disconnect");
       }
+      if (detailMissing) return { ok: false, status: 404, json: async () => ({ error: { code: "job_not_found" } }) };
       payload = complete ?? job;
     }
     else throw new Error("Unexpected request: " + url);
@@ -103,6 +107,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     get: id => document.getElementById(id),
     document, context, requests, sources, peer, posted, field, inspect,
     setJobs: jobs => { currentJobs = jobs; },
+    expireDetail: () => { detailMissing = true; },
   };
 }
 
@@ -267,4 +272,92 @@ test("focus reconciliation recovers a terminal snapshot while SSE is disconnecte
   assert.deepEqual(JSON.parse(ui.get("result").textContent), { executed: true });
   assert.equal(ui.get("apply").disabled, false);
   assert.ok(ui.requests.every(r => r.method === "GET"));
+});
+
+test("expired watched job releases stale subscription only after reconciliation", async () => {
+  for (const recovery of ["focus", "closed-stream", "new-active"]) {
+    const ui = browser({ job: running, detailFailures: 1 });
+    await settled();
+    const source = ui.sources[0];
+    await source.onerror();
+    assert.equal(ui.get("job-status").textContent, "Reconnecting");
+    const newer = { ...running, job_id: "new-active" };
+    ui.context.active_job = recovery === "new-active" ? newer : null;
+    ui.setJobs(recovery === "new-active" ? [newer] : []);
+    ui.expireDetail();
+    if (recovery === "closed-stream") {
+      source.readyState = 2;
+      await source.onerror();
+    } else ui.peer.get("focus")();
+    await settled();
+    assert.equal(source.closed, true);
+    assert.equal(ui.get("history").children.length, 0);
+    if (recovery === "new-active") {
+      assert.equal(ui.sources.length, 2);
+      assert.equal(ui.get("apply").disabled, true);
+      assert.equal(ui.get("job-status").textContent, "Running");
+    } else {
+      assert.equal(ui.sources.length, 1);
+      assert.equal(ui.get("apply").disabled, false);
+      assert.equal(ui.get("job-status").textContent, "Unknown");
+      assert.equal(ui.get("error").hidden, false);
+      assert.equal(ui.requests.filter(r => r.url === "/api/jobs/fixture-job").length, 2);
+    }
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
+});
+
+test("current Scan resources recover without discovery or selecting a device", async () => {
+  const scan = { ...running, action: "scan", mode: "live" };
+  const done = { ...scan, status: "finished", revision: 3 };
+  const resource = "TCPIP::fixture::INSTR";
+  const complete = { ...done, result: { resources: [{ resource, model: "33521B" }] } };
+  const choices = ui => ui.get("resources").children.map(option => option.value);
+  for (const detailFailures of [0, 2]) {
+    const ui = browser({ job: scan, complete, detailFailures, selection: { mode: "live" } });
+    await settled();
+    ui.context.active_job = null;
+    ui.setJobs([done]);
+    ui.sources[0].emit("finished", done);
+    await settled();
+    if (detailFailures) {
+      assert.deepEqual(choices(ui), [""]);
+      ui.get("history").children[0].children[0].listeners.get("click")();
+      await settled();
+    }
+    assert.deepEqual(choices(ui), ["", resource]);
+    assert.equal(ui.get("resources").disabled, false);
+    assert.equal(ui.get("resources").value, "");
+    assert.equal(ui.context.resource, "");
+    assert.equal(ui.get("apply").disabled, true);
+    // A newer Scan in the same context supersedes the old result.
+    const newer = { ...done, job_id: "newer-scan" };
+    ui.setJobs([newer, done]);
+    ui.peer.get("focus")();
+    await settled();
+    // Switching backend also invalidates the former discovery list.
+    ui.context.backend = "@py";
+    ui.context.revision++;
+    ui.peer.get("focus")();
+    await settled();
+    assert.deepEqual(choices(ui), [""]);
+    ui.get("history").children[1].children[0].listeners.get("click")();
+    await settled();
+    assert.deepEqual(choices(ui), [""]);
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
+  const raced = browser({ job: scan, complete, activeJob: null, selection: { mode: "live" } });
+  await settled();
+  assert.deepEqual(choices(raced), ["", resource]);
+  assert.equal(raced.get("resources").disabled, false);
+  assert.equal(raced.context.resource, "");
+  assert.ok(raced.requests.every(r => r.method === "GET"));
+  const stale = browser({ job: scan, complete, activeJob: null, selection: { mode: "live" } });
+  // The newer Scan is present before initialization's history request.
+  stale.setJobs([{ ...done, job_id: "newer-scan" }, done]);
+  await settled();
+  stale.get("history").children[1].children[0].listeners.get("click")();
+  await settled();
+  assert.deepEqual(choices(stale), [""]);
+  assert.ok(stale.requests.every(r => r.method === "GET"));
 });
