@@ -1,14 +1,16 @@
 # Wavegen WebUI
 
-Run the local browser interface from a repository checkout using Python 3.10
-or later. Install the project and the WebUI runtime into your development
-environment:
+The WebUI requires Python 3.10 or later. From a repository checkout, sync
+the locked WebUI dependencies and start the server:
 
 ```sh
-python -m pip install -e .
-python -m pip install fastapi uvicorn
-python -m wavegen_tool_webui.server
+uv sync --locked --extra webui
+uv run --locked --extra webui python -m wavegen_tool_webui.server
 ```
+
+For a pip installation from the checkout, run `python -m pip install ".[webui]"`
+and start it with `python -m wavegen_tool_webui.server`. The Python distribution
+includes the browser assets.
 
 Open the loopback URL printed by Uvicorn. The default port is 8030 and
 `--port` can select another local port. The page starts in Live mode with no
@@ -24,10 +26,9 @@ The browser observes jobs through
 A notification that a job finished and its detailed result come from the
 same job record. Disconnecting from the stream leaves the operation running.
 
-For WebUI development, install HTTPX in the same development environment
-and run the focused tests from the repository root:
+Use the `dev` and `webui` extras together for focused tests from the
+repository root:
 
 ```sh
-python -m pip install httpx
-python -m pytest tests/webui tests/architecture
+uv run --locked --extra dev --extra webui pytest tests/webui tests/architecture
 ```
