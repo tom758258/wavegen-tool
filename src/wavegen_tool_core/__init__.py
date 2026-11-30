@@ -160,9 +160,14 @@ from wavegen_tool_core.visa import (
     set_sync_output,
 )
 
-from wavegen_tool_core.arbitrary import read_arbitrary_sequence_file, run_arbitrary
+from wavegen_tool_core.arbitrary import (
+    ArbitraryCsvInspection,
+    inspect_arbitrary_csv,
+    read_arbitrary_sequence_file,
+    run_arbitrary,
+)
 
-from wavegen_tool_core.software_sequence import run_software_sequence
+from wavegen_tool_core.software_sequence import WorkflowProgress, run_software_sequence
 from wavegen_tool_core.basic_workflows import run_basic_workflow
 from wavegen_tool_core.visa import update_sine_amplitude
 
@@ -171,10 +176,13 @@ from wavegen_tool_core.dual_channel import plan_dual_channel, run_dual_channel
 __all__ = [
     "plan_dual_channel",
     "run_dual_channel",
+    "WorkflowProgress",
     "run_software_sequence",
     "run_basic_workflow",
     "update_sine_amplitude",
     "MODULATION_SHAPES",
+    "ArbitraryCsvInspection",
+    "inspect_arbitrary_csv",
     "read_arbitrary_sequence_file",
     "run_arbitrary",
     "AMConfig",

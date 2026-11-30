@@ -1,8 +1,17 @@
+from contextlib import suppress
+import os
 import struct
 
 import pytest
 
-from wavegen_tool_core import Simulated33521BState, run_arbitrary, send_bus_trigger, set_output
+from wavegen_tool_core import (
+    ArbitraryCsvInspection,
+    Simulated33521BState,
+    inspect_arbitrary_csv,
+    run_arbitrary,
+    send_bus_trigger,
+    set_output,
+)
 from wavegen_tool_core import visa
 from wavegen_tool_core.errors import (
     UnsupportedInstrumentError,
@@ -299,8 +308,11 @@ def test_upload_failure_reports_uncertain_memory_without_clearing(
 def test_invalid_csv_rejected_before_visa(tmp_path, row):
     path = tmp_path / "invalid.csv"
     path.write_text("0\n" * 8 + row + "\n", encoding="utf-8")
-    with pytest.raises(WaveformParameterError, match="CSV"):
+    with pytest.raises(WaveformParameterError, match="CSV") as upload_error:
         run_arbitrary("upload-arbitrary", {"name": "WAVE", "path": path}, model=MODEL)
+    with pytest.raises(WaveformParameterError) as inspection_error:
+        inspect_arbitrary_csv(path)
+    assert str(inspection_error.value) == str(upload_error.value)
 
 
 def test_file_bounds_and_model_admission(tmp_path, csv_path, fake_visa, monkeypatch):
@@ -553,3 +565,85 @@ def test_simulator_sequence_capacity_is_shared_per_channel_and_reset_by_clear(fa
     run("configure-arbitrary-sequence", document=extra, channel=2)
     assert "EXTRA.seq" in run("list-arbitrary-memory", channel=1)["names"]
     assert "EXTRA.seq" in run("list-arbitrary-memory", channel=2)["names"]
+
+
+def test_csv_inspection_is_hardware_free_and_matches_upload(csv_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Inspection opened VISA")
+
+    monkeypatch.setattr(visa, "create_resource_manager", forbidden)
+    result = inspect_arbitrary_csv(csv_path)
+    assert isinstance(result, ArbitraryCsvInspection)
+    assert result.sample_count == 8
+    assert (result.min_sample, result.max_sample, result.allocation_points) == (-1, 1, 128)
+    assert result.preview_representation == "samples"
+    assert result.preview == tuple(enumerate(SAMPLES))
+    plan = run_arbitrary("upload-arbitrary", {"name": "WAVE", "path": csv_path}, model=MODEL)
+    assert plan["sample_count"] == result.sample_count and not plan["executed"]
+
+    # Exercise Float32 rounding and allocation across the 128-point boundary.
+    csv_path.write_text("0.1\n" * 129, encoding="utf-8")
+    rounded = struct.unpack("f", struct.pack("f", 0.1))[0]
+    result = inspect_arbitrary_csv(str(csv_path))
+    assert result.sample_count == 129 and result.allocation_points == 256
+    assert result.min_sample == result.max_sample == rounded
+    assert result.preview == tuple(enumerate([rounded] * 129))
+
+
+def test_csv_inspection_bounded_preview_preserves_endpoints_and_extrema(tmp_path):
+    path = tmp_path / "large.csv"
+    samples = [0.0] * 10001
+    samples[0], samples[-1] = 0.25, -0.25
+    samples[31], samples[9991] = -1.0, 1.0
+    samples[401], samples[402] = 0.75, -0.75
+    path.write_text("\n".join(map(str, samples)), encoding="utf-8-sig")
+    result = inspect_arbitrary_csv(path, preview_max_points=101)
+    assert result.sample_count == 10001 and result.allocation_points == 10112
+    assert result.preview_representation == "min-max"
+    assert len(result.preview) <= 101
+    assert result.preview[0] == (0, 0.25) and result.preview[-1] == (10000, -0.25)
+    assert (31, -1.0) in result.preview and (9991, 1.0) in result.preview
+    assert (401, 0.75) in result.preview and (402, -0.75) in result.preview
+    assert [i for i, _ in result.preview] == sorted({i for i, _ in result.preview})
+    assert all(samples[i] == value for i, value in result.preview)
+    minimal = inspect_arbitrary_csv(path, preview_max_points=4)
+    assert minimal.preview == ((0, 0.25), (31, -1.0), (9991, 1.0), (10000, -0.25))
+    stats = inspect_arbitrary_csv(path, preview_max_points=0)
+    assert stats.preview_representation == "none" and stats.preview == ()
+    assert (stats.min_sample, stats.max_sample) == (-1.0, 1.0)
+
+
+@pytest.mark.parametrize("budget", [True, -1, 1, 3, 4.0, 10001])
+def test_csv_inspection_rejects_invalid_preview_budget(csv_path, budget):
+    with pytest.raises(WaveformParameterError):
+        inspect_arbitrary_csv(csv_path, preview_max_points=budget)
+
+
+def test_csv_inspection_file_errors_match_parser(tmp_path, monkeypatch):
+    from wavegen_tool_core import arbitrary
+
+    monkeypatch.setattr(arbitrary, "_MAX_POINTS", 8)
+    cases = {
+        "short.csv": b"0\n" * 7,
+        "too-many.csv": b"0\n" * 9,
+        "invalid-utf8.csv": b"0\n" * 7 + b"\xff",
+    }
+    for name, content in cases.items():
+        (tmp_path / name).write_bytes(content)
+    # A descriptor must not bypass regular-file admission or be consumed/closed.
+    read_fd, write_fd = os.pipe()
+    try:
+        try:
+            os.write(write_fd, b"0\n" * 8)
+        finally:
+            os.close(write_fd)
+        for path in [*(tmp_path / name for name in cases), tmp_path / "missing.csv", tmp_path, read_fd]:
+            with pytest.raises(WaveformParameterError) as upload:
+                run_arbitrary("upload-arbitrary", {"name": "WAVE", "path": path}, model=MODEL)
+            with pytest.raises(WaveformParameterError) as inspection:
+                inspect_arbitrary_csv(path)
+            assert str(inspection.value) == str(upload.value)
+        assert os.read(read_fd, 16) == b"0\n" * 8
+    finally:
+        with suppress(OSError):
+            os.close(read_fd)

@@ -67,15 +67,25 @@ def artifact_root() -> Path:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_target_profiles_and_resolution_match_core_registry() -> None:
+@pytest.fixture(scope="module")
+def target_resolution():
+    # These are helper calls, not CLI exit-code tests. Reuse one process;
+    # the script-level unknown-target rejection is still tested separately.
     result = _run_powershell(
         _dot_source(HELPERS_PATH, PRIVACY_PATH)
+        + "$unknownError = $null; "
+        + "try { Resolve-ValidationTarget -Target 'keysight-unknown' | Out-Null } "
+        + "catch { $unknownError = $_.Exception.Message }; "
         + "@{ loaded = 'loaded'; profiles = @($script:ValidationTargetProfiles); "
         + "known = (Resolve-ValidationTarget -Target 'keysight-33521b'); "
-        + "all_targets = @(Resolve-ValidationTargets -Target 'all') "
-        + "} | ConvertTo-Json -Depth 5 -Compress"
+        + "all_targets = @(Resolve-ValidationTargets -Target 'all'); "
+        + "unknown_error = $unknownError } | ConvertTo-Json -Depth 5 -Compress"
     )
-    data = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def test_target_profiles_and_resolution_match_core_registry(target_resolution) -> None:
+    data = target_resolution
     assert data["loaded"] == "loaded"
     profiles = data["profiles"]
     expected_ids = registered_model_ids()
@@ -94,26 +104,28 @@ def test_target_profiles_and_resolution_match_core_registry() -> None:
     assert [item["model_id"] for item in data["all_targets"]] == list(expected_ids)
 
 
-def test_target_resolution_unknown_fails_closed() -> None:
-    result = _run_powershell(
-        _dot_source(HELPERS_PATH)
-        + "Resolve-ValidationTarget -Target 'keysight-unknown' | Out-Null",
-        check=False,
-    )
 
-    assert result.returncode != 0
-    assert "Unsupported target" in result.stderr
+def test_target_resolution_unknown_fails_closed(target_resolution) -> None:
+    assert target_resolution["unknown_error"] is not None
+    assert "Unsupported target" in target_resolution["unknown_error"]
 
 
-def test_run_directory_layout_is_created_under_tmp_tests(artifact_root: Path) -> None:
+def test_run_directory_layout_and_path_safety(artifact_root: Path) -> None:
+    outside = REPO_ROOT / "outside-validation-artifacts"
     result = _run_powershell(
         _dot_source(HELPERS_PATH)
         + f"Assert-PathUnderRoot -RootPath {_ps_quote(REPO_ROOT / '.tmp_tests')} "
         + f"-Path {_ps_quote(artifact_root / 'inside')}; "
-        + f"New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
-        + f"-BaseRoot {_ps_quote(artifact_root)} | ConvertTo-Json -Compress"
+        + f"$paths = New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
+        + f"-BaseRoot {_ps_quote(artifact_root)}; "
+        + "$outsideError = $null; "
+        + f"try {{ New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
+        + f"-BaseRoot {_ps_quote(outside)} | Out-Null }} "
+        + "catch { $outsideError = $_.Exception.Message }; "
+        + "@{ paths = $paths; outside_error = $outsideError } | ConvertTo-Json -Depth 5 -Compress"
     )
-    paths = json.loads(result.stdout)
+    data = json.loads(result.stdout)
+    paths = data["paths"]
     run_root = Path(paths["Root"])
 
     assert run_root.name.startswith("run_")
@@ -122,16 +134,8 @@ def test_run_directory_layout_is_created_under_tmp_tests(artifact_root: Path) ->
     assert Path(paths["Shareable"]).is_dir()
     assert REPO_ROOT / ".tmp_tests" in run_root.parents
 
-
-def test_path_safety_rejects_outside() -> None:
-    outside = REPO_ROOT / "outside-validation-artifacts"
-    rejected = _run_powershell(
-        _dot_source(HELPERS_PATH)
-        + f"New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
-        + f"-BaseRoot {_ps_quote(outside)} | Out-Null",
-        check=False,
-    )
-    assert rejected.returncode != 0
+    assert data["outside_error"] is not None
+    assert "outside .tmp_tests" in data["outside_error"]
     assert not outside.exists()
 
 
@@ -459,14 +463,27 @@ def test_publication_failure_removes_partial_evidence(artifact_root: Path) -> No
     assert "synthetic" not in files[0].read_text(encoding="utf-8")
 
 
-def test_full_mode_resolution_and_family_filtering() -> None:
+@pytest.fixture(scope="module")
+def mode_inventory_results():
+    # Generate both read-only inventory views in one process, keeping each
+    # contract assertion independent. No Preflight or CLI replay is needed.
     result = _run_powershell(
         _dot_source(HELPERS_PATH)
         + "$selected = @(Resolve-SelectedValidationModes -Suite full -Modes @('output,burst', 'static,sweep,modulation', 'burst') -Specified $true); "
         + "$recipes = @(Get-FullValidationInventory -Channels @(1,2) -Modes $selected); "
-        + "@{ modes = $selected; recipes = $recipes } | ConvertTo-Json -Depth 12 -Compress"
+        + "$m = @(Resolve-SelectedValidationModes -Suite full); "
+        + "$dual = @(Get-FullValidationInventory -Channels @(1,2) -Modes dual-channel); "
+        + "$single = @(Get-FullValidationInventory -Channels @(1) -Modes static); "
+        + "$filtered = @(Get-ApplicableValidationModes -Modes $m -Capabilities @{channel_count=1;max_arbitrary_sample_rate_hz=250000000}); "
+        + "@{ selected = @{ modes = $selected; recipes = $recipes }; "
+        + "capability = @{ modes = $m; dual = $dual; single = $single; filtered = $filtered } } "
+        + "| ConvertTo-Json -Depth 14 -Compress"
     )
-    data = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def test_full_mode_resolution_and_family_filtering(mode_inventory_results) -> None:
+    data = mode_inventory_results["selected"]
     assert data["modes"] == ["static", "modulation", "burst", "sweep", "output"]
     assert {recipe["family"] for recipe in data["recipes"]} == {
         "inspection", "static", "modulation", "burst", "sweep", "output-config", "output-control",
@@ -604,16 +621,8 @@ def test_full_mode_subsets_and_sequence_fixtures(artifact_root: Path) -> None:
     assert bus["steps"][0]["waveform"] != external["steps"][0]["waveform"]
 
 
-def test_dual_channel_inventory_model_filter():
-    result = _run_powershell(
-        _dot_source(HELPERS_PATH)
-        + "$m = @(Resolve-SelectedValidationModes -Suite full); "
-        + "$dual = @(Get-FullValidationInventory -Channels @(1,2) -Modes dual-channel); "
-        + "$single = @(Get-FullValidationInventory -Channels @(1) -Modes static); "
-        + "$filtered = @(Get-ApplicableValidationModes -Modes $m -Capabilities @{channel_count=1;max_arbitrary_sample_rate_hz=250000000}); "
-        + "@{ modes=$m; dual=$dual; single=$single; filtered=$filtered } | ConvertTo-Json -Depth 12 -Compress"
-    )
-    data = json.loads(result.stdout)
+def test_dual_channel_inventory_model_filter(mode_inventory_results):
+    data = mode_inventory_results["capability"]
     assert len(data["modes"]) == 11 and data["modes"][-1] == "dual-channel"
     assert "dual-channel" not in data["filtered"]
     assert len([case for case in data["dual"] if case["family"] == "dual-channel"]) == 13

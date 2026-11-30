@@ -104,6 +104,16 @@ Group OFF confirms both outputs without changing topology. Software sequences
 use the same operations and confirm affected outputs OFF on cleanup without
 silently disabling coupling, tracking or Combine.
 
+## Workflow Observation and CSV Inspection
+
+The public `run_software_sequence` and `run_basic_workflow` APIs accept an
+optional `progress_callback` receiving immutable `WorkflowProgress` snapshots
+at actual preflight, step and cleanup checkpoints. This is observation only;
+the existing result, exception and cancel event remain authoritative.
+`inspect_arbitrary_csv` returns immutable `ArbitraryCsvInspection` statistics
+and bounded indexed samples from the existing upload parser without VISA.
+See [Core integration](integration.md) for the callback and preview contracts.
+
 ## Dry-run, Simulator, and Live Modes
 
 Dry-run validates a registered planning model, selected channel, requested
