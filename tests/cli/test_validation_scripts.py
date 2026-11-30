@@ -409,14 +409,8 @@ def _preflight_diagnostics(artifact_root: Path) -> str:
     return " preflight failures=" + json.dumps(failures[:16], ensure_ascii=False)
 
 
-@pytest.mark.parametrize("model,channels,connection,resource,private_token", [
-    ("33521b", [1], "tcpip", TCPIP_RESOURCE, TCPIP_HOST),
-    ("33512b", [1, 2], "usb", USB_RESOURCE, USB_SERIAL),
-    ("33510b", [1, 2], "usb", USB_RESOURCE, USB_SERIAL),
-])
-def test_full_plan_inventory_and_privacy(
-    artifact_root, monkeypatch, fake_git, model, channels, connection, resource, private_token,
-):
+@pytest.fixture
+def no_visa_guard(artifact_root, monkeypatch):
     # This integration checks inventory, command execution, cleanup and evidence,
     # not elapsed wall-clock time. Preserve declared waits and results, using a
     # no-op sleep only in one-shot simulated software-sequence processes.
@@ -436,12 +430,13 @@ def test_full_plan_inventory_and_privacy(
         "    time.sleep = lambda seconds: None\n", encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(guard))
-    result = _run_script(
-        LIVE_SCRIPT, artifact_root, "-Target", f"keysight-{model}", "-Suite", "full",
-        "-Connection", connection, "-Backend", "system", "-Resource", resource, "-PlanOnly",
-    )
+    return marker
+
+
+def _assert_full_plan_report(
+    artifact_root, result, model, channels, connection, resource, private_token, *, complete,
+):
     assert result.returncode == 0, result.stdout + result.stderr + _preflight_diagnostics(artifact_root)
-    assert not marker.exists()
     run = _only_run(artifact_root)
     report = _read_report(run)
     assert report["suite"] == "full"
@@ -460,6 +455,51 @@ def test_full_plan_inventory_and_privacy(
     assert f"explicit {connection.upper()} resource" in report["reference_environment"]
     assert "system VISA" in report["reference_environment"]
     inventory = report["full_inventory"]
+    assert len(report["planned_cases"]) == len(inventory) + 5 + 2 * len(channels)
+    assert {case["name"] for case in inventory} <= set(report["planned_cases"])
+    assert all(case["required"] for case in inventory)
+    assert {case["channel"] for case in inventory} == set(channels)
+    assert {case["name"] for case in inventory if case["observation"]}.isdisjoint(
+        case["name"] for case in report["cases"]
+    )
+    text = "\n".join(path.read_text(encoding="utf-8") for path in (run / "shareable").rglob("*") if path.is_file())
+    for private in (resource, private_token, str(REPO_ROOT), str(run)):
+        assert private not in text
+    assert resource not in result.stdout
+    assert private_token not in result.stdout
+    assert _read_report(run, "shareable")["promotes_live_support"] is False
+    preflight = next((artifact_root / "_preflight").glob("run_*/shareable/report.json"))
+    readiness = json.loads(preflight.read_text(encoding="utf-8"))
+    assert readiness["suite"] == "full" and readiness["status"] == "PASS"
+    assert readiness["hardware_touched"] is False
+    assert readiness["visa_io_performed"] is False
+    assert readiness["git_head"] == report["git_head"]
+    assert readiness["git_clean"] is True
+    assert report["complete_mode_selection"] is complete
+    assert readiness["complete_mode_selection"] is complete
+    assert readiness["selected_modes"] == report["selected_modes"]
+    return report, readiness
+
+
+def test_full_plan_inventory_and_privacy(artifact_root, fake_git, no_visa_guard):
+    # The broadest registered profile covers shared Full recipes, CH2 parity
+    # and joint operations in an actual runner. Other profiles retain exact
+    # inventory checks and representative real CLI subprocess integration.
+    model = "33512b"
+    result = _run_script(
+        LIVE_SCRIPT, artifact_root, "-Target", f"keysight-{model}", "-Suite", "full",
+        "-Connection", "usb", "-Backend", "system", "-Resource", USB_RESOURCE, "-PlanOnly",
+    )
+    assert not no_visa_guard.exists()
+    report, readiness = _assert_full_plan_report(
+        artifact_root, result, model, [1, 2], "usb", USB_RESOURCE, USB_SERIAL, complete=True,
+    )
+    _assert_full_inventory(report["full_inventory"], model, [1, 2])
+    _assert_full_recipe_details(report, readiness)
+    _assert_basic_workflow_details(report, readiness)
+
+
+def _assert_full_inventory(inventory, model, channels):
     expected_primary = {
         "status",
         "static-sine", "static-square", "static-ramp", "static-triangle",
@@ -522,7 +562,6 @@ def test_full_plan_inventory_and_privacy(
     assert {case["name"] for case in secondary} == (
         {f"ch2/{name}" for name in expected_parity} if 2 in channels else set()
     )
-    assert len(report["planned_cases"]) == len(inventory) + 5 + 2 * len(channels)
     pulse = next(case for case in primary if case["name"] == "ch1/static-pulse")["steps"][0]["arguments"]
     assert pulse[pulse.index("--leading-edge-s") + 1] == "0.00000004"
     assert pulse[pulse.index("--trailing-edge-s") + 1] == "0.00000006"
@@ -541,8 +580,8 @@ def test_full_plan_inventory_and_privacy(
     assert pwm[pwm.index("--edge-time-s") + 1] == "0.00000005"
     assert "--leading-edge-s" not in pwm and "--trailing-edge-s" not in pwm
     assert {case["channel"] for case in inventory} == set(channels)
+    assert len({case["name"] for case in inventory}) == len(inventory)
     assert all(case["required"] for case in inventory)
-    assert {case["name"] for case in inventory} <= set(report["planned_cases"])
     assert "readback-advanced" not in {case["name"] for case in inventory}
     for case in inventory:
         for step in case["steps"]:
@@ -595,29 +634,47 @@ def test_full_plan_inventory_and_privacy(
             "modulation-pm", "modulation-pwm", "modulation-sum", "combine-ch1", "combine-ch2",
         )),
     } if 2 in channels else {"ch1/static-phase-sync"})
-    assert observed.isdisjoint(case["name"] for case in report["cases"])
-    text = "\n".join(path.read_text(encoding="utf-8") for path in (run / "shareable").rglob("*") if path.is_file())
-    for private in (resource, private_token, str(REPO_ROOT), str(run)):
-        assert private not in text
-    assert resource not in result.stdout
-    assert private_token not in result.stdout
-    assert _read_report(run, "shareable")["promotes_live_support"] is False
-    preflight = next((artifact_root / "_preflight").glob("run_*/shareable/report.json"))
-    readiness = json.loads(preflight.read_text(encoding="utf-8"))
-    assert readiness["suite"] == "full" and readiness["status"] == "PASS"
-    assert readiness["hardware_touched"] is False
-    assert readiness["visa_io_performed"] is False
-    assert readiness["git_head"] == report["git_head"]
-    assert readiness["git_clean"] is True
-    assert report["complete_mode_selection"] is True
-    assert readiness["complete_mode_selection"] is True
-    assert readiness["selected_modes"] == report["selected_modes"]
-    if model == "33521b":
-        _assert_full_recipe_details(report, readiness)
+
+
+def test_full_inventory_for_other_capability_profiles(artifact_root):
+    # Reuse the production inventory/filter helpers in one PowerShell process.
+    # No synthetic PASS reports, CLI replay or change to the actual Full suite.
+    from wavegen_tool_core.capabilities import capabilities_for_model_id
+
+    profiles = {}
+    for model, channels in (("33521b", [1]), ("33510b", [1, 2])):
+        capability = capabilities_for_model_id(f"keysight-{model}")
+        assert capability is not None
+        assert capability.channel_count == len(channels)
+        profiles[model] = {
+            "channel_count": capability.channel_count,
+            "max_arbitrary_sample_rate_hz": capability.max_arbitrary_sample_rate_hz,
+        }
+    result = _run_powershell_test(artifact_root, r'''
+$profiles = 'PROFILES_JSON' | ConvertFrom-Json
+$root = 'ARTIFACT_ROOT'
+$inventories = @{}
+foreach ($entry in $profiles.PSObject.Properties) {
+    $capability = $entry.Value
+    $modes = @(Get-ApplicableValidationModes -Modes $script:FullValidationModes -Capabilities $capability)
+    $directory = Join-Path $root $entry.Name
+    $fixtures = if ($null -ne $capability.max_arbitrary_sample_rate_hz) {
+        New-ArbitraryValidationFixtures -Directory $directory
+    } else { $null }
+    $inventories[$entry.Name] = @(Get-FullValidationInventory -Channels @(1..($capability.channel_count)) `
+        -Modes $modes -ArbitraryFixtures $fixtures -SequenceFixtureDirectory $directory)
+}
+Write-Output ('RESULT:' + ($inventories | ConvertTo-Json -Depth 12 -Compress))
+'''.replace("PROFILES_JSON", json.dumps(profiles)).replace(
+        "ARTIFACT_ROOT", str(artifact_root).replace("'", "''"),
+    ))
+    assert set(result) == set(profiles)
+    _assert_full_inventory(result["33521b"], "33521b", [1])
+    _assert_full_inventory(result["33510b"], "33510b", [1, 2])
 
 
 def _assert_full_recipe_details(report, readiness):
-    # Reuse the complete single-channel run for recipe-level assertions. Subset
+    # Reuse the complete dual-channel run for recipe-level assertions. Subset
     # selection itself is covered by the inventory helper and representative runners.
     recipes = {recipe["name"]: recipe for recipe in report["full_inventory"]}
     for name, phase in (
@@ -684,7 +741,8 @@ def _assert_full_recipe_details(report, readiness):
     }
     assert set(recipes) == {
         "ch1/software-sequence-basic", "ch1/software-sequence-advanced",
-        "ch1/software-sequence-arbitrary",
+        "ch1/software-sequence-arbitrary", "ch1/software-sequence-dual-channel",
+        "ch2/software-sequence-advanced",
     }
     for recipe in recipes.values():
         step, = recipe["steps"]
@@ -699,7 +757,7 @@ def _assert_full_recipe_details(report, readiness):
     cases = {case["name"]: case["status"] for case in readiness["cases"]}
     for name in recipes:
         for execution_mode in ("dry-run", "simulate"):
-            assert cases[f"keysight-33521b/{name}/step1-{execution_mode}"] == "PASS"
+            assert cases[f"{report['expected_model']}/{name}/step1-{execution_mode}"] == "PASS"
 
     negative = next(
         case for case in report["full_inventory"] if case["name"] == "ch1/sequence-external-negative"
@@ -747,34 +805,61 @@ def test_full_preflight_static_direct_without_hardware(
     assert cases["keysight-33521b/ch1/static-pulse/independent-readback-simulate"] == "PASS"
 
 
-@pytest.mark.parametrize("mode,expected,unexpected", [
-    ("burst,output", "ch1/burst-bus", "ch1/static-sine"),
-    ("arbitrary", "ch1/arbitrary-builtin-select", "ch1/sequence-bus"),
-    ("basic-workflows", "ch1/amplitude-ramp", "ch1/software-sequence-basic"),
+def _assert_basic_workflow_details(report, readiness):
+    recipes = {
+        recipe["name"]: recipe for recipe in report["full_inventory"]
+        if recipe["family"] == "basic-workflows"
+    }
+    assert set(recipes) == {f"ch1/{name}" for name in (
+        "timed-output", "amplitude-ramp", "output-cycle",
+        "waveform-sequence", "frequency-step", "quick-output-preset",
+        "amplitude-ramp-descending", "frequency-step-descending",
+        "quick-output-preset-sine", "quick-output-preset-triangle",
+    )}
+    for name, recipe in recipes.items():
+        step, = recipe["steps"]
+        turns_on = not name.startswith("ch1/quick-output-preset")
+        assert step["workflow_intent"]["output_on"] is turns_on
+        assert bool(recipe["observation"]) is turns_on
+    cases = {case["name"]: case["status"] for case in readiness["cases"]}
+    for name in recipes:
+        for execution_mode in ("dry-run", "simulate"):
+            assert cases[f"{report['expected_model']}/{name}/step1-{execution_mode}"] == "PASS"
+    assert cases[f"{report['expected_model']}/basic-workflows-worker-lifecycle"] == "PASS"
+
+
+@pytest.mark.parametrize("model,channels,connection,resource,private_token,mode,expected,unexpected", [
+    ("33510b", [1, 2], "usb", USB_RESOURCE, USB_SERIAL,
+     "burst,output", "ch1/burst-bus", "ch1/static-sine"),
+    ("33521b", [1], "tcpip", TCPIP_RESOURCE, TCPIP_HOST,
+     "arbitrary", "ch1/arbitrary-builtin-select", "ch1/sequence-bus"),
 ])
 def test_full_plan_filters_modes_and_propagates_to_preflight(
-    artifact_root, fake_git, mode, expected, unexpected,
+    artifact_root, fake_git, no_visa_guard, model, channels, connection, resource, private_token,
+    mode, expected, unexpected,
 ):
+    # Each remaining profile exercises a distinct real runner boundary: dual-channel
+    # USB without Arbitrary, and single-channel LAN with debug artifact publication.
     extra_args = ("-DebugArtifacts",) if mode == "arbitrary" else ()
     result = _run_script(
-        LIVE_SCRIPT, artifact_root, "-Target", "keysight-33521b",
-        "-Suite", "full", "-Modes", mode, "-Connection", "usb",
-        "-Backend", "system", "-Resource", USB_RESOURCE, "-PlanOnly", *extra_args,
+        LIVE_SCRIPT, artifact_root, "-Target", f"keysight-{model}",
+        "-Suite", "full", "-Modes", mode, "-Connection", connection,
+        "-Backend", "system", "-Resource", resource, "-PlanOnly", *extra_args,
     )
-    assert result.returncode == 0, result.stdout + result.stderr + _preflight_diagnostics(artifact_root)
-    report = _read_report(_only_run(artifact_root))
+    assert not no_visa_guard.exists()
+    report, readiness = _assert_full_plan_report(
+        artifact_root, result, model, channels, connection, resource, private_token, complete=False,
+    )
     assert expected in report["planned_cases"]
     assert unexpected not in report["planned_cases"]
-    assert report["complete_mode_selection"] is False
     assert report["selected_modes"] in (mode, mode.split(","))
-    assert report["hardware_touched"] is False
-    assert report["visa_io_performed"] is False
     if mode == "burst,output":
         assert {
             "ch1/burst-counted-start-phase", "ch1/burst-gated-start-phase",
             "ch1/sync-control", "ch1/sync-configuration", "ch1/output-control",
-            "ch1/configure-output",
+            "ch1/configure-output", "ch2/configure-output", "ch2/output-control",
         } <= set(report["planned_cases"])
+        assert not any(case["family"] in {"arbitrary", "sequence"} for case in report["full_inventory"])
     if mode == "arbitrary":
         assert {"ch1/arbitrary-upload-configure", "ch1/arbitrary-clear"} <= set(report["planned_cases"])
         private_report = _read_report(_only_run(artifact_root), "private")
@@ -793,44 +878,16 @@ def test_full_plan_filters_modes_and_propagates_to_preflight(
             name = select["result"]["name"]
             assert select["readback"]["output_state"] == "off"
             assert catalog["result"]["names"] == [rf"INT:\BUILTIN\{name}.ARB"]
-    preflight = next((artifact_root / "_preflight").glob("run_*/shareable/report.json"))
-    readiness = json.loads(preflight.read_text(encoding="utf-8"))
-    assert readiness["status"] == "PASS"
-    if mode == "basic-workflows":
-        recipes = {
-            recipe["name"]: recipe for recipe in report["full_inventory"]
-            if recipe["family"] != "inspection"
-        }
-        assert set(recipes) == {f"ch1/{name}" for name in (
-            "timed-output", "amplitude-ramp", "output-cycle",
-            "waveform-sequence", "frequency-step", "quick-output-preset",
-            "amplitude-ramp-descending", "frequency-step-descending",
-            "quick-output-preset-sine", "quick-output-preset-triangle",
-        )}
-        for name, recipe in recipes.items():
-            step, = recipe["steps"]
-            turns_on = not name.startswith("ch1/quick-output-preset")
-            assert step["workflow_intent"]["output_on"] is turns_on
-            assert bool(recipe["observation"]) is turns_on
-        cases = {case["name"]: case["status"] for case in readiness["cases"]}
-        for name in recipes:
-            for execution_mode in ("dry-run", "simulate"):
-                assert cases[f"keysight-33521b/{name}/step1-{execution_mode}"] == "PASS"
-        assert cases["keysight-33521b/basic-workflows-worker-lifecycle"] == "PASS"
-    assert readiness["hardware_touched"] is False
-    assert readiness["selected_modes"] == report["selected_modes"]
-    assert readiness["complete_mode_selection"] is False
-    assert readiness["visa_io_performed"] is False
     case_names = {case["name"] for case in readiness["cases"]}
-    assert any(name.startswith(f"keysight-33521b/{expected}/") for name in case_names)
-    assert not any(name.startswith(f"keysight-33521b/{unexpected}/") for name in case_names)
+    assert any(name.startswith(f"keysight-{model}/{expected}/") for name in case_names)
+    assert not any(name.startswith(f"keysight-{model}/{unexpected}/") for name in case_names)
     if mode == "burst,output":
-        assert "keysight-33521b/ch1/sync-control/step2-simulate" in case_names
+        assert f"keysight-{model}/ch1/sync-control/step2-simulate" in case_names
     if mode == "arbitrary":
         cases = {case["name"]: case["status"] for case in readiness["cases"]}
         for step in (1, 3):
             for execution in ("dry-run", "simulate"):
-                assert cases[f"keysight-33521b/ch1/arbitrary-builtin-select/step{step}-{execution}"] == "PASS"
+                assert cases[f"keysight-{model}/ch1/arbitrary-builtin-select/step{step}-{execution}"] == "PASS"
 
 
 def test_invalid_full_modes_fail_without_artifacts(artifact_root, fake_git):
@@ -956,7 +1013,7 @@ def test_full_publish_provenance_failure_retains_shareable_evidence(artifact_roo
         "        ' M tracked-source.py'\n"
         "    }\n"
         "}\n"
-        f"& '{script_path}' -Target keysight-33521b -Suite full -Modes static -Connection usb "
+        f"& '{script_path}' -Target keysight-33521b -Suite full -Modes list-sweep -Connection usb "
         f"-Backend system -Resource '{USB_RESOURCE}' -PlanOnly -DebugArtifacts -Python $Python -OutputRoot $OutputRoot\n"
         "exit $LASTEXITCODE\n",
         encoding="utf-8",
