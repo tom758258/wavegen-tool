@@ -1,5 +1,5 @@
 import json
-from threading import Event
+from threading import Event, Thread
 
 import pytest
 
@@ -280,8 +280,9 @@ def test_live_coupling_guard_precedes_writes(fake_instrument, monkeypatch):
     assert writes == []
 
 
+@pytest.mark.parametrize("interrupt_after_cleanup", [False, True])
 def test_failed_on_is_cleaned_up_and_original_and_cleanup_errors_survive(
-    fake_instrument, monkeypatch
+    fake_instrument, monkeypatch, interrupt_after_cleanup,
 ):
     state, writes, _ = fake_instrument
     original = SimulatedResource.write
@@ -295,10 +296,25 @@ def test_failed_on_is_cleaned_up_and_original_and_cleanup_errors_survive(
 
     monkeypatch.setattr(SimulatedResource, "write", fail_after_on)
     events = []
+
+    def observer(progress):
+        events.append(progress)
+        if interrupt_after_cleanup and (progress.phase, progress.checkpoint) == ("cleanup", "completed"):
+            raise KeyboardInterrupt
+
     with pytest.raises(SoftwareSequenceError) as caught:
         run_software_sequence(
-            _document(ON, SINE), resource=state.resource_name, progress_callback=events.append,
+            _document(ON, SINE), resource=state.resource_name, progress_callback=observer,
         )
+    if interrupt_after_cleanup:
+        assert caught.value.code == "interrupted"
+        original_error = caught.value.__cause__
+        assert isinstance(original_error, SoftwareSequenceError)
+        assert original_error.code == "visa_write_error"
+        assert original_error.details == caught.value.details
+        assert original_error.cleanup_errors == caught.value.cleanup_errors
+    else:
+        assert caught.value.code == "visa_write_error"
     assert [(e.phase, e.checkpoint) for e in events] == [
         ("preflight", "started"), ("preflight", "completed"),
         ("execution", "started"), ("cleanup", "started"), ("cleanup", "completed"),
@@ -836,10 +852,13 @@ def test_basic_workflow_cancel_during_wait(
 
     state, writes, _ = fake_instrument
     observed = []
+    real_wait = action == "run-timed-output"
+    wait_entered = Event()
+    wake_results = []
     sine = SINE
     square = _step("configure-square", frequency_hz=2000, amplitude_vpp=0.1)
     arguments = {
-        "run-timed-output": {"waveform": sine, "duration_s": 1},
+        "run-timed-output": {"waveform": sine, "duration_s": 10},
         "run-output-cycle": {"on_s": 1, "off_s": 1, "cycles": 2},
         "run-waveform-sequence": {"waveforms": [
             {"waveform": sine, "duration_s": 1}, {"waveform": square, "duration_s": 1},
@@ -849,16 +868,40 @@ def test_basic_workflow_cancel_during_wait(
     class CancelDuringWait(Event):
         def wait(self, timeout=None):
             observed.append(state.ch1.output_enabled)
+            if real_wait:
+                # Use the real Event wait in one representative workflow.
+                # The other thread requests cancellation at wait entry.
+                wait_entered.set()
+                result = super().wait(timeout)
+                wake_results.append(result)
+                return result
             if len(observed) == cancel_wait:
                 self.set()
             return super().wait(0)
 
+    cancel_event = CancelDuringWait()
+
+    def cancel_from_thread():
+        if wait_entered.wait(10):
+            cancel_event.set()
+
+    canceller = Thread(target=cancel_from_thread) if real_wait else None
     events = []
-    with pytest.raises(SoftwareSequenceError) as caught:
-        run_basic_workflow(
-            action, arguments, resource=state.resource_name,
-            cancel_event=CancelDuringWait(), progress_callback=events.append,
-        )
+    if canceller is not None:
+        canceller.start()
+    try:
+        with pytest.raises(SoftwareSequenceError) as caught:
+            run_basic_workflow(
+                action, arguments, resource=state.resource_name,
+                cancel_event=cancel_event, progress_callback=events.append,
+            )
+    finally:
+        if canceller is not None:
+            wait_entered.set()
+            canceller.join(10)
+            assert not canceller.is_alive()
+    if real_wait:
+        assert wake_results == [True]
     assert isinstance(caught.value.cause, SoftwareSequenceCancelled)
     details = caught.value.details
     assert details["completed_step_executions"] == completed
@@ -874,6 +917,38 @@ def test_basic_workflow_cancel_during_wait(
         ("cleanup", "started"), ("cleanup", "completed"),
     ]
     assert events[-1].completed_step_executions == completed
+
+
+def test_cancel_at_output_started_checkpoint_prevents_on(fake_instrument):
+    from wavegen_tool_core import run_basic_workflow
+
+    state, writes, _ = fake_instrument
+    event = Event()
+    events = []
+
+    def observer(progress):
+        events.append(progress)
+        if (progress.phase, progress.checkpoint, progress.current_action) == (
+            "execution", "started", "output",
+        ):
+            event.set()
+
+    with pytest.raises(SoftwareSequenceError) as caught:
+        run_basic_workflow(
+            "run-output-cycle", {"on_s": 1, "off_s": 1, "cycles": 2},
+            resource=state.resource_name, cancel_event=event, progress_callback=observer,
+        )
+    assert event.is_set()
+    assert isinstance(caught.value.cause, SoftwareSequenceCancelled)
+    details = caught.value.details
+    assert details["completed_step_executions"] == details["completed_loops"] == 0
+    assert details["failed_step"]["action"] == "output"
+    assert details["failed_step"]["step"] == details["failed_step"]["loop"] == 1
+    assert "OUTPut1 ON" not in writes
+    assert details["cleanup"]["confirmed_off_channels"] == [1]
+    assert not details["cleanup"]["errors"] and not state.ch1.output_enabled
+    execution = [e for e in events if e.phase == "execution"]
+    assert [(e.current_action, e.checkpoint) for e in execution] == [("output", "started")]
 
 
 def test_cancel_and_observer_failure_do_not_hide_failed_cleanup(fake_instrument, monkeypatch):
