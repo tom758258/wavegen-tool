@@ -113,6 +113,22 @@ def test_session_and_sse_snapshot_after_fast_completion():
                 assert json.loads(payload)["job_id"] == job["job_id"]
                 assert "result" not in json.loads(payload)
             assert len((await client.get("/api/jobs")).json()) == 1
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["active_job"] is None
+            assert observation["jobs"] == [{
+                key: value for key, value in job.items() if key not in {"result", "error"}
+            }]
+            assert observation["scan_job_id"] is None
+            # Observation shares the existing local session and generation gates.
+            for headers in (
+                {"host": "wrong.example"},
+                {"origin": "http://wrong.example"},
+                {"sec-fetch-site": "cross-site"},
+                {"cookie": "unexpected=1"},
+                {"X-Wavegen-Host": "old-host"},
+            ):
+                rejected = await client.get("/api/observation", headers=headers)
+                assert rejected.status_code in {400, 403, 409}
 
     asyncio.run(scenario())
 
@@ -128,13 +144,20 @@ def test_simulator_uses_per_model_state_and_dry_run_does_not_mutate_it():
             assert configured["created_at"] <= configured["completed_at"]
             assert configured["result"]["output_state"] == "off"
             assert configured["result"]["refresh"]["ok"]
-            assert (await context(client))["readback"]["1:basic"]["data"]["frequency_hz"] == 1234
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["readback"]["1:basic"]["data"]["frequency_hz"] == 1234
+            assert observation["context"]["active_job"] is None
+            assert observation["jobs"][0]["job_id"] == configured["job_id"]
+            assert observation["jobs"][0]["status"] == "finished"
 
             await select(client, mode="dry-run")
-            assert (await run(client, "configure-sine", frequency_hz=5678))["result"][
-                "executed"
-            ] is False
-            assert (await context(client))["readback"] == {}
+            plan = await run(client, "configure-sine", frequency_hz=5678)
+            assert plan["result"]["executed"] is False
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["readback"] == {}
+            assert observation["context"]["active_job"] is None
+            assert observation["jobs"][0]["job_id"] == plan["job_id"]
+            assert observation["jobs"][0]["mode"] == "dry-run"
             await select(client, mode="simulate", planning_model="keysight-33512b")
             other = await run(client, "configure-sine", frequency_hz=2222)
             assert other["result"]["refresh"]["sources"]["2:basic"]["state"] == "available"
@@ -244,12 +267,22 @@ def test_live_context_policy_authorization_and_refresh_failure():
             old_detail = (await client.get("/api/jobs/" + scan["job_id"])).json()
             assert "scan_resources" not in old_detail
             assert old_detail["result"] == {"resource_count": 1}
+            opens = list(visa.opens)
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["active_job"] is None
+            assert observation["scan_job_id"] == newer["job_id"]
+            assert [job["job_id"] for job in observation["jobs"]] == [
+                newer["job_id"], scan["job_id"],
+            ]
+            assert FAKE_RESOURCE not in json.dumps(observation)
+            assert visa.opens == opens
             scan = newer
 
             await select(client, resource=FAKE_RESOURCE, expected_model="keysight-33512b")
             assert "scan_resources" not in (await client.get(
                 "/api/jobs/" + scan["job_id"]
             )).json()
+            assert (await client.get("/api/observation")).json()["scan_job_id"] is None
             assert (await run(client, "identify"))["error"]["code"] == "unsupported_instrument"
             await select(client, expected_model=None)
             for model in ("UNREGISTERED", "33510B"):
@@ -341,13 +374,19 @@ def test_two_tabs_share_slot_through_cooperative_stop():
                     assert rejected.json()["error"]["code"] == "stopping"
                     assert (await second.get("/api/health")).json()["status"] == "stopping"
                     assert (await context(second))["active_job"]["job_id"] == job_id
+                    observation = (await second.get("/api/observation")).json()
+                    assert observation["context"]["active_job"] == observation["jobs"][0]
+                    assert observation["jobs"][0]["status"] == "cancel_requested"
                 finally:
                     visa.release_read.set()
                 cancelled = await detail(first, job_id)
                 assert cancelled["status"] == "cancelled"
                 assert cancelled["result"]["ok"] is False
                 assert cancelled["result"]["complete"] is False
-                assert (await context(second))["active_job"] is None
+                observation = (await second.get("/api/observation")).json()
+                assert observation["context"]["active_job"] is None
+                assert observation["jobs"][0]["job_id"] == job_id
+                assert observation["jobs"][0]["status"] == "cancelled"
                 assert not visa.writes
 
     asyncio.run(scenario())
@@ -587,6 +626,10 @@ def test_mutation_fence_invalidates_late_admission_without_stopping_active_job()
                 assert fenced.status_code == 200
                 epoch = fenced.json()["mutation_epoch"]
                 assert epoch == old["mutation_epoch"] + 1
+                observation = (await client.get("/api/observation")).json()
+                assert observation["context"]["mutation_epoch"] == epoch
+                assert observation["context"]["active_job"] == observation["jobs"][0]
+                assert observation["jobs"][0]["job_id"] == job_id
                 repeated = await client.post("/api/reconcile", json={}, headers=epoch_header)
                 assert repeated.json()["mutation_epoch"] == epoch
                 selection = {

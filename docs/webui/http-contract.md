@@ -35,6 +35,12 @@ unadmitted requests from that epoch; affected tabs reconcile rather than replay.
   `configure-sine`. It returns HTTP 202 and a job snapshot. Context changes
   and new jobs get HTTP 409 while a job is active. A busy or stopping job owns
   the slot through Core cleanup and any requested readback.
+- `GET /api/observation` captures `context`, bounded recent `jobs` (newest
+  first), and the current retained `scan_job_id` (or null) together on the
+  owning event loop without yielding. The active job, history, readback and
+  Scan identifier are one point-in-time observation. It contains no transient
+  Scan resource list or generic job result/error details. The browser uses it
+  for initialization and reconciliation instead of combining separate reads.
 - `GET /api/jobs` lists recent job snapshots.
 - `GET /api/jobs/{job_id}` returns the current snapshot and result.
   `POST /api/jobs/{job_id}/cancel` requests cancellation for queued jobs
@@ -90,8 +96,13 @@ browser observes any active job without replaying the original POST. A failed
 fence or reconciliation keeps the
 controls locked until event-driven recovery; a peer job is not attributed to
 the uncertain submission. On initialization,
-focus and cross-tab state notifications, the client reconciles history and
-context snapshots; it marks cached readback uncertain during reconciliation.
+focus and cross-tab state notifications, the client reconciles a single
+authoritative observation snapshot; it marks cached readback uncertain during
+reconciliation. A snapshot is coherent at capture, not a guarantee that no
+peer can change state afterward. The current Scan identifier selects the only
+eligible detail for discovery choices. A mismatched identifier or a current
+detail without selection data invalidates cached choices; subsequent state
+notifications recover the latest retained selection without scanning again.
 Same-origin tabs exchange change notifications only, not instrument data or
 write authorization. These checks are event-driven, not periodic polling.
 Clearing a selected resource changes the context without identifying or scanning.

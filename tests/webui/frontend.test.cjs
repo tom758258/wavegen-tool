@@ -21,6 +21,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   };
 
   let currentJobs = job ? [job] : [];
+  let beforeObservation = null;
+  let afterObservation = null;
   let detailMissing = false;
   let responseLost = false;
   let lateEpoch = null;
@@ -98,7 +100,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       return { ok: false, status: 409, json: async () => ({ error: { code: "stale_mutation" } }) };
     }
     if (responseLost && failRecovery && options.method !== "POST"
-      && ["/api/context", "/api/jobs"].includes(url)) throw new Error("Fixture recovery unavailable");
+      && url === "/api/observation") throw new Error("Fixture recovery unavailable");
     if (url === lostPath && options.method === "POST") {
       if (rejectMutation) return { ok: false, status: 422, json: async () => ({ error: { code: "invalid_request" } }) };
       const body = JSON.parse(options.body);
@@ -135,6 +137,22 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1 },
     }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 } }];
+    else if (url === "/api/observation") {
+      if (beforeObservation) {
+        const callback = beforeObservation;
+        beforeObservation = null;
+        callback();
+      }
+      const currentScan = context.mode === "live" ? currentJobs.find(item =>
+        item.action === "scan" && item.context_revision === context.revision) : null;
+      payload = { context: { ...context }, jobs: currentJobs.slice(),
+        scan_job_id: currentScan?.job_id ?? null };
+      if (afterObservation) {
+        const callback = afterObservation;
+        afterObservation = null;
+        callback();
+      }
+    }
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
@@ -173,6 +191,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     document, context, requests, sources, peer, posted, field, inspect,
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
+    beforeObservation: callback => { beforeObservation = callback; },
+    afterObservation: callback => { afterObservation = callback; },
     recover: () => { responseLost = false; },
     lateRejected: () => lateEpoch !== null && lateEpoch < context.mutation_epoch,
     expireDetail: () => { detailMissing = true; },
@@ -268,7 +288,7 @@ test("same revision reconnect and completion during initialization", async () =>
   source.emit("started", running);
   await settled();
   assert.equal(ui.get("job-status").textContent, "Running");
-  const raced = browser({ job: running, complete: completed, activeJob: null });
+  const raced = browser({ job: finished, complete: completed, activeJob: null });
   await settled();
   assert.equal(raced.get("history").children.length, 1);
   assert.equal(raced.sources.length, 0);
@@ -417,13 +437,13 @@ test("current Scan resources recover without discovery or selecting a device", a
     assert.deepEqual(choices(ui), [""]);
     assert.ok(ui.requests.every(r => r.method === "GET"));
   }
-  const raced = browser({ job: scan, complete, activeJob: null, selection: { mode: "live" } });
+  const raced = browser({ job: done, complete, activeJob: null, selection: { mode: "live" } });
   await settled();
   assert.deepEqual(choices(raced), ["", resource]);
   assert.equal(raced.get("resources").disabled, false);
   assert.equal(raced.context.resource, "");
   assert.ok(raced.requests.every(r => r.method === "GET"));
-  const stale = browser({ job: scan, complete, activeJob: null, selection: { mode: "live" } });
+  const stale = browser({ job: done, complete, activeJob: null, selection: { mode: "live" } });
   // The newer Scan is present before initialization's history request.
   stale.setJobs([{ ...done, job_id: "newer-scan" }, done]);
   await settled();
@@ -650,7 +670,7 @@ test("uncertain mutation is fenced before observation; lost fence acknowledgemen
     assert.ok(ui.lateRejected());
     const submitted = ui.requests.findIndex(r => r.method === "POST" && r.url === "/api/jobs");
     assert.equal(ui.requests[submitted + 1].url, "/api/reconcile");
-    assert.equal(ui.requests[submitted + 2].url, "/api/jobs");
+    assert.equal(ui.requests[submitted + 2].url, "/api/observation");
     assert.equal(ui.requests.filter(r => r.method === "POST" && r.url === "/api/jobs").length, 1);
     assert.equal(ui.sources.length, 0);
   }
@@ -721,4 +741,130 @@ test("history preserves safe provenance and order while browsing older results",
   assert.equal(result.job.channel, 1);
   assert.equal(result.job.created_at, old.created_at);
   assert.equal(ui.context.planning_model, "keysight-33521b");
+});
+
+test("one authoritative observation reconciles every implemented action and current Scan", async () => {
+  const resource = "TCPIP::fixture-old::INSTR";
+  const newResource = "TCPIP::fixture-new::INSTR";
+  const live = { mode: "live", resource: "TCPIP::fixture::INSTR",
+    detected_model: "keysight-33521b", authorized: true };
+  const old = { ...finished, mode: "live", action: "scan", job_id: "old-scan", sequence: 1 };
+  const choices = ui => ui.get("resources").children.map(option => option.value);
+  const readback = frequency_hz => ({
+    "1:basic": { state: "available", data: { function: "SIN", frequency_hz, output_state: "off" } },
+  });
+
+  for (const outcome of ["finished", "empty", "failed", "cancelled", "running", "missing"]) {
+    const ui = browser({ job: old, activeJob: null, selection: live,
+      complete: { ...old, result: { resource_count: 1 }, scan_resources: [{ resource }] } });
+    await settled();
+    assert.deepEqual(choices(ui), ["", resource]);
+    const newer = { ...old, job_id: "new-scan", sequence: 2,
+      status: ["empty", "missing"].includes(outcome) ? "finished" : outcome,
+      revision: outcome === "running" ? 2 : 3 };
+    ui.beforeObservation(() => {
+      ui.setJobs([newer, old]);
+      ui.context.active_job = outcome === "running" ? newer : null;
+      ui.setDetail(old.job_id, { ...old, result: { resource_count: 1 } });
+      ui.setDetail(newer.job_id, outcome === "missing" ? null : {
+        ...newer, result: { resource_count: outcome === "finished" ? 1 : 0 },
+        ...(["finished", "empty"].includes(outcome)
+          ? { scan_resources: outcome === "finished" ? [{ resource: newResource }] : [] } : {}),
+      });
+    });
+    const before = ui.requests.length;
+    ui.peer.get("focus")();
+    assert.equal(ui.get("resources").disabled, true);
+    await settled();
+    assert.deepEqual(choices(ui), outcome === "finished" ? ["", newResource] : [""]);
+    assert.equal(ui.get("resources").disabled, outcome !== "finished");
+    assert.equal(ui.get("resources").value, "");
+    assert.equal(ui.get("history").children.length, outcome === "running" ? 1 : 2);
+    assert.equal(ui.sources.length, outcome === "running" ? 1 : 0);
+    const requests = ui.requests.slice(before);
+    assert.equal(requests.filter(r => r.url === "/api/observation").length, 1);
+    assert.ok(requests.every(r => r.method === "GET" && r.url !== "/api/jobs" && r.url !== "/api/context"));
+    ui.get("history").children.at(-1).children[0].listeners.get("click")();
+    await settled();
+    assert.deepEqual(choices(ui), outcome === "finished" ? ["", newResource] : [""]);
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
+
+  // Cover the other supported action/mode combinations through the same path.
+  for (const [mode, actions] of [["live", ["identify", "read-status", "configure-sine"]],
+    ["simulate", ["read-status", "configure-sine"]], ["dry-run", ["configure-sine"]]]) {
+    for (const action of actions) {
+      for (const status of ["finished", "failed", "running"]) {
+        const ui = browser({ selection: { ...(mode === "live" ? live : { mode }),
+          readback: mode === "dry-run" ? {} : readback(1000) } });
+        await settled();
+        const newer = { ...finished, job_id: "peer-job", sequence: 1, mode, action, status,
+          revision: status === "running" ? 2 : 3, cancellable: status === "running" && action === "read-status" };
+        ui.beforeObservation(() => {
+          ui.setJobs([newer]);
+          ui.context.active_job = status === "running" ? newer : null;
+          if (status === "finished" && mode !== "dry-run") ui.context.readback = readback(4321);
+        });
+        const before = ui.requests.length;
+        ui.peer.get("message")();
+        await settled();
+        assert.equal(ui.get("history").children.length, status === "running" ? 0 : 1);
+        assert.equal(ui.sources.length, status === "running" ? 1 : 0);
+        assert.equal(ui.get("apply").disabled, status === "running");
+        if (status === "finished" && mode !== "dry-run") {
+          assert.ok(ui.get("readback").children[0].textContent.includes("4321 Hz"));
+        }
+        const requests = ui.requests.slice(before);
+        assert.deepEqual(requests.map(r => r.url), ["/api/observation"]);
+        assert.ok(requests.every(r => r.method === "GET"));
+      }
+    }
+  }
+});
+
+test("a Scan detail invalidated after observation cannot retain or restore old choices", async () => {
+  const resource = "TCPIP::fixture-old::INSTR";
+  const old = { ...finished, action: "scan", mode: "live", job_id: "old-scan", sequence: 1 };
+  const newer = { ...old, job_id: "new-scan", sequence: 2 };
+  const choices = ui => ui.get("resources").children.map(option => option.value);
+  const ui = browser({ job: old, activeJob: null, selection: { mode: "live" },
+    complete: { ...old, result: { resource_count: 1 }, scan_resources: [{ resource }] } });
+  await settled();
+  assert.deepEqual(choices(ui), ["", resource]);
+  ui.afterObservation(() => {
+    ui.setJobs([newer, old]);
+    ui.setDetail(old.job_id, { ...old, result: { resource_count: 1 } });
+    ui.setDetail(newer.job_id, { ...newer, result: { resource_count: 0 }, scan_resources: [] });
+  });
+  ui.peer.get("focus")();
+  await settled();
+  // The completed snapshot was valid when captured. A subsequent old detail
+  // explicitly lacking selection data must invalidate the displayed choices.
+  ui.get("history").children[0].children[0].listeners.get("click")();
+  await settled();
+  assert.deepEqual(choices(ui), [""]);
+  assert.equal(ui.get("resources").disabled, true);
+  ui.peer.get("message")();
+  await settled();
+  assert.equal(ui.get("history").children.length, 2);
+  assert.deepEqual(choices(ui), [""]);
+  assert.ok(ui.requests.every(r => r.method === "GET"));
+
+  // A reload captures the old terminal Scan, but its detail is invalidated
+  // before the response is fetched. It must not restore stale selection data.
+  const reload = browser({ job: old, activeJob: null, selection: { mode: "live" },
+    complete: { ...old, result: { resource_count: 1 }, scan_resources: [{ resource }] } });
+  reload.afterObservation(() => {
+    reload.setJobs([newer, old]);
+    reload.setDetail(old.job_id, { ...old, result: { resource_count: 1 } });
+    reload.setDetail(newer.job_id, { ...newer, result: { resource_count: 0 }, scan_resources: [] });
+  });
+  await settled();
+  assert.deepEqual(choices(reload), [""]);
+  assert.equal(reload.get("resources").disabled, true);
+  reload.peer.get("focus")();
+  await settled();
+  assert.equal(reload.get("history").children.length, 2);
+  assert.deepEqual(choices(reload), [""]);
+  assert.ok(reload.requests.every(r => r.method === "GET"));
 });

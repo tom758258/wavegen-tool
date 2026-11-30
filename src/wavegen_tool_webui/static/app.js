@@ -269,19 +269,27 @@ function isCurrentScan(job, selection = context) {
     && job.context_revision === selection.revision;
 }
 
-function selectScan(job) {
-  const jobId = job?.job_id ?? null;
-  if (scanJobId === jobId) return;
-  scanJobId = jobId;
+function clearScanResources() {
   scanResourcesLoaded = false;
   discovered = [];
   renderResourceOptions();
   updateButtons();
 }
 
+function selectScan(job) {
+  const jobId = job?.job_id ?? null;
+  if (scanJobId === jobId) return;
+  scanJobId = jobId;
+  clearScanResources();
+}
+
 function restoreScanResources(job) {
-  if (!isCurrentScan(job) || job.job_id !== scanJobId || job.status !== "finished"
-    || !Array.isArray(job.scan_resources)) return;
+  if (!isCurrentScan(job) || job.job_id !== scanJobId || job.status !== "finished") return;
+  if (!Array.isArray(job.scan_resources)) {
+    // A newer Scan or context may have invalidated this detail since observation.
+    clearScanResources();
+    return;
+  }
   scanResourcesLoaded = true;
   discovered = job.scan_resources;
   renderResourceOptions();
@@ -394,9 +402,13 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
       uncertainEpoch = null;
       notifyTabs();
     }
-    const jobs = await api("/api/jobs");
-    const next = await api("/api/context");
+    const observation = await api("/api/observation");
     if (ticket !== syncRevision) return;
+    const { context: next, jobs, scan_job_id: currentScanId } = observation;
+    if (!next || !Array.isArray(jobs)
+      || !(currentScanId === null || typeof currentScanId === "string")) {
+      throw new Error("requestFailed");
+    }
     if (next.host_id !== hostId) {
       invalidateHost();
       return;
@@ -407,7 +419,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
     const resourceDraft = context?.revision === next.revision ? $("resource").value : next.resource;
     renderContext(next);
     $("resource").value = resourceDraft;
-    const latestScan = [next.active_job, ...jobs].find(job => isCurrentScan(job, next));
+    const latestScan = jobs.find(job => job.job_id === currentScanId && isCurrentScan(job, next));
     selectScan(latestScan);
     if (next.active_job) watch(next.active_job, !observeOnly);
     const watched = activeStream;
@@ -415,7 +427,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
     if (observed && terminal.has(observed.status)) {
       watched.receive(observed).catch(showError);
     } else if (watched && !next.active_job && !observed && !terminal.has(active?.status)) {
-      // History is bounded, and the two snapshots can race a completion.
+      // A previously watched job can expire from bounded history.
       // Confirm the missing record rather than inferring a terminal outcome.
       try {
         const detail = await api("/api/jobs/" + watched.jobId);
@@ -426,25 +438,6 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
         if (ticket !== syncRevision) return;
         if (error.status !== 404) throw error;
         releaseUnavailableJob(watched);
-      }
-    }
-    // A job may finish between the history and context responses.
-    for (const job of jobs) {
-      if (terminal.has(job.status) || job.job_id === next.active_job?.job_id
-        || job.job_id === activeStream?.jobId || terminal.has(history.get(job.job_id)?.status)) continue;
-      try {
-        const detail = await api("/api/jobs/" + job.job_id);
-        if (ticket !== syncRevision) return;
-        if (terminal.has(detail.status)) {
-          rememberJob(detail);
-          restoreScanResources(detail);
-        }
-      } catch (error) {
-        if (ticket !== syncRevision) return;
-        if (error.status !== 404) {
-          rememberJob({ ...job, status: "unknown" });
-          showError(error);
-        }
       }
     }
     // A peer or a reload may first observe a Scan that is already terminal.
@@ -459,7 +452,10 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
           restoreScanResources(detail);
         } catch (error) {
           if (ticket !== syncRevision) return;
-          if (latestScan.job_id === scanJobId) showError(error);
+          if (latestScan.job_id === scanJobId) {
+            clearScanResources();
+            showError(error);
+          }
         }
       }
     }
@@ -478,7 +474,15 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
 
 async function showDetail(jobId, supplied = null) {
   const request = ++detailRequest;
-  const job = supplied ?? await api("/api/jobs/" + jobId);
+  let job;
+  try {
+    job = supplied ?? await api("/api/jobs/" + jobId);
+  } catch (error) {
+    if (request === detailRequest && jobId === scanJobId && error.status === 404) {
+      clearScanResources();
+    }
+    throw error;
+  }
   if (request !== detailRequest) return;
   shownJob = jobId;
   if (terminal.has(job.status)) {

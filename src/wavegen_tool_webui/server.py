@@ -232,9 +232,22 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             mutation_epoch += 1
         return {"host_id": host_id, "mutation_epoch": mutation_epoch}
 
+    def recent_jobs() -> list[dict]:
+        return [job.snapshot() for job in reversed(jobs.recent.values())]
+
+    @app.get("/api/observation")
+    async def observation():
+        # All state is owned by the ASGI loop; capture it without yielding.
+        # No instrument calls or transient discovery resource names here.
+        return {
+            "context": current_context(),
+            "jobs": recent_jobs(),
+            "scan_job_id": jobs.scan_job_id if jobs.scan_job_id in jobs.recent else None,
+        }
+
     @app.get("/api/jobs")
     async def job_history():
-        return [job.snapshot() for job in reversed(jobs.recent.values())]
+        return recent_jobs()
 
     @app.post("/api/jobs", status_code=202)
     async def submit(data: JobRequest, request: Request):
