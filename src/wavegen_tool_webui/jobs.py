@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from threading import Event
 from uuid import uuid4
 
@@ -35,6 +36,9 @@ class Job:
     action: Action
     context: Context
     sine: SineSettings | None
+    sequence: int = 0
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    completed_at: str | None = None
     job_id: str = field(default_factory=lambda: uuid4().hex)
     status: str = "queued"
     revision: int = 1
@@ -50,8 +54,20 @@ class Job:
         )
 
     def snapshot(self) -> dict:
+        selection = self.context.selection
+        model_id = (self.context.detected_model if selection.mode == "live"
+                    else selection.planning_model)
+        if self.action == "scan":
+            model_id = None
+        elif self.action == "identify":
+            model_id = (self.result or {}).get("model_id")
         return {
             "job_id": self.job_id,
+            "sequence": self.sequence,
+            "created_at": self.created_at,
+            "completed_at": self.completed_at,
+            "model_id": model_id,
+            "channel": self.sine.channel if self.sine else None,
             "action": self.action,
             "mode": self.context.selection.mode,
             "context_revision": self.context.revision,
@@ -62,6 +78,8 @@ class Job:
 
     def publish(self, status: str) -> None:
         self.status = status
+        if status in TERMINAL:
+            self.completed_at = datetime.now(timezone.utc).isoformat()
         self.revision += 1
         previous = self.updated
         self.updated = asyncio.Event()
@@ -79,6 +97,9 @@ class Jobs:
         self.active: Job | None = None
         self.task: asyncio.Task | None = None
         self.closing = False
+        self.sequence = 0
+        self.scan_job_id: str | None = None
+        self.scan_resources: list[dict] | None = None
 
     @property
     def availability(self) -> str:
@@ -93,12 +114,17 @@ class Jobs:
         if revision != self.context.revision:
             raise Rejected("stale_context")
 
+    def clear_scan(self) -> None:
+        self.scan_job_id = None
+        self.scan_resources = None
+
     def select(self, selection: Selection, revision: int) -> None:
         self.check_available(revision)
         chosen = self.context.select(selection)
         if chosen != self.context:
             self.context = chosen
             self.readback = {}
+            self.clear_scan()
 
     def authorize(self, authorized: bool, revision: int) -> None:
         self.check_available(revision)
@@ -111,6 +137,7 @@ class Jobs:
             needs_reauthorization=not authorized and current.needs_reauthorization,
             revision=current.revision + 1,
         )
+        self.clear_scan()
 
     def submit(self, action: Action, revision: int, sine: SineSettings | None) -> Job:
         self.check_available(revision)
@@ -128,7 +155,11 @@ class Jobs:
             if action != "identify" and not context.detected_model:
                 raise Rejected("identify_required", 409)
 
-        job = Job(action, context, sine)
+        self.sequence += 1
+        job = Job(action, context, sine, sequence=self.sequence)
+        if action == "scan":
+            self.clear_scan()
+            self.scan_job_id = job.job_id
         self.recent[job.job_id] = job
         if len(self.recent) > 32:
             del self.recent[next(iter(self.recent))]
@@ -165,6 +196,10 @@ class Jobs:
                 outcome = Outcome(error={"code": "internal_error"})
 
         self.update_readback(job, outcome)
+        if self.context.revision != job.context.revision:
+            self.clear_scan()
+        if job.job_id == self.scan_job_id and not outcome.error:
+            self.scan_resources = outcome.scan_resources
         job.result, job.error = outcome.result, outcome.error
         if outcome.cancelled and not outcome.error:
             job.publish("cancelled")

@@ -15,6 +15,7 @@ from wavegen_tool_core.simulator import (  # noqa: E402
     Simulated33521BState,
     SimulatedResourceManagerFactory,
 )
+from wavegen_tool_webui.device import Context, Device, Selection  # noqa: E402
 from wavegen_tool_webui.server import ForegroundServer, create_app  # noqa: E402
 
 ORIGIN = "http://127.0.0.1:8030"
@@ -32,7 +33,9 @@ async def browser(factory=None):
             assert page.status_code == 200
             assert "HttpOnly" in page.headers["set-cookie"]
             client.headers["Origin"] = ORIGIN
-            client.headers["X-Wavegen-Host"] = (await client.get("/api/health")).json()["host_id"]
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Host"] = health["host_id"]
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
             yield client, app
 
 
@@ -120,6 +123,9 @@ def test_simulator_uses_per_model_state_and_dry_run_does_not_mutate_it():
             await select(client, mode="simulate")
             configured = await run(client, "configure-sine", frequency_hz=1234)
             assert configured["result"]["executed"] is True
+            assert configured["model_id"] == "keysight-33521b"
+            assert configured["channel"] == 1
+            assert configured["created_at"] <= configured["completed_at"]
             assert configured["result"]["output_state"] == "off"
             assert configured["result"]["refresh"]["ok"]
             assert (await context(client))["readback"]["1:basic"]["data"]["frequency_hz"] == 1234
@@ -132,6 +138,11 @@ def test_simulator_uses_per_model_state_and_dry_run_does_not_mutate_it():
             await select(client, mode="simulate", planning_model="keysight-33512b")
             other = await run(client, "configure-sine", frequency_hz=2222)
             assert other["result"]["refresh"]["sources"]["2:basic"]["state"] == "available"
+            assert other["model_id"] == "keysight-33512b"
+            assert other["sequence"] > configured["sequence"]
+            prior = (await client.get("/api/jobs/" + configured["job_id"])).json()
+            assert prior["model_id"] == configured["model_id"]
+            assert prior["created_at"] == configured["created_at"]
             await select(client, planning_model="keysight-33521b")
             await run(client, "read-status")
             readback = (await context(client))["readback"]
@@ -223,10 +234,22 @@ def test_live_context_policy_authorization_and_refresh_failure():
                 await client.post("/api/authorization", json={"revision": 0, "authorized": True})
             ).status_code == 400
             scan = await run(client, "scan")
-            assert scan["result"]["resources"][0]["resource"] == FAKE_RESOURCE
+            assert scan["scan_resources"][0]["resource"] == FAKE_RESOURCE
+            assert scan["result"] == {"resource_count": 1}
+            assert FAKE_RESOURCE not in json.dumps(scan["result"])
+            assert FAKE_RESOURCE not in json.dumps((await client.get("/api/jobs")).json())
             assert (await context(client))["resource"] == ""
+            newer = await run(client, "scan")
+            assert newer["scan_resources"][0]["resource"] == FAKE_RESOURCE
+            old_detail = (await client.get("/api/jobs/" + scan["job_id"])).json()
+            assert "scan_resources" not in old_detail
+            assert old_detail["result"] == {"resource_count": 1}
+            scan = newer
 
             await select(client, resource=FAKE_RESOURCE, expected_model="keysight-33512b")
+            assert "scan_resources" not in (await client.get(
+                "/api/jobs/" + scan["job_id"]
+            )).json()
             assert (await run(client, "identify"))["error"]["code"] == "unsupported_instrument"
             await select(client, expected_model=None)
             for model in ("UNREGISTERED", "33510B"):
@@ -320,7 +343,10 @@ def test_two_tabs_share_slot_through_cooperative_stop():
                     assert (await context(second))["active_job"]["job_id"] == job_id
                 finally:
                     visa.release_read.set()
-                assert (await detail(first, job_id))["status"] == "cancelled"
+                cancelled = await detail(first, job_id)
+                assert cancelled["status"] == "cancelled"
+                assert cancelled["result"]["ok"] is False
+                assert cancelled["result"]["complete"] is False
                 assert (await context(second))["active_job"] is None
                 assert not visa.writes
 
@@ -494,8 +520,10 @@ def test_socket_shutdown_stops_admission_before_stream_drain(action, subscriber)
                 async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
                     assert (await client.get("/")).status_code == 200
                     client.headers["Origin"] = origin
-                    host = (await client.get("/api/health")).json()["host_id"]
+                    health = (await client.get("/api/health")).json()
+                    host = health["host_id"]
                     client.headers["X-Wavegen-Host"] = host
+                    client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
                     await select(client, resource=FAKE_RESOURCE)
                     assert (await run(client, "identify"))["status"] == "finished"
                     visa.block_read = action == "read-status"
@@ -539,3 +567,113 @@ def test_socket_shutdown_stops_admission_before_stream_drain(action, subscriber)
                 await asyncio.wait_for(asyncio.shield(task), 10)
 
     asyncio.run(scenario())
+
+
+def test_mutation_fence_invalidates_late_admission_without_stopping_active_job():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            old = await context(client)
+            epoch_header = {"X-Wavegen-Mutation-Epoch": str(old["mutation_epoch"])}
+            visa.block_read = True
+            submitted = await submit(client, "read-status")
+            assert submitted.status_code == 202
+            job_id = submitted.json()["job_id"]
+            try:
+                assert await asyncio.to_thread(visa.read_started.wait, 3)
+                fenced = await client.post("/api/reconcile", json={})
+                assert fenced.status_code == 200
+                epoch = fenced.json()["mutation_epoch"]
+                assert epoch == old["mutation_epoch"] + 1
+                repeated = await client.post("/api/reconcile", json={}, headers=epoch_header)
+                assert repeated.json()["mutation_epoch"] == epoch
+                selection = {
+                    key: old[key] for key in (
+                        "revision", "mode", "resource", "backend",
+                        "expected_model", "planning_model",
+                    )
+                }
+                for path, body in [
+                    ("/api/context", selection),
+                    ("/api/authorization", {"revision": old["revision"], "authorized": False}),
+                    ("/api/jobs", {"action": "scan", "revision": old["revision"]}),
+                    ("/api/jobs", {"action": "identify", "revision": old["revision"]}),
+                    ("/api/jobs", {"action": "read-status", "revision": old["revision"]}),
+                    ("/api/jobs", {
+                        "action": "configure-sine", "revision": old["revision"],
+                        "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+                    }),
+                    ("/api/jobs/" + job_id + "/cancel", {}),
+                ]:
+                    rejected = await client.post(path, json=body, headers=epoch_header)
+                    assert rejected.status_code == 409
+                    assert rejected.json()["error"]["code"] == "stale_mutation"
+                assert (await context(client))["active_job"]["status"] == "running"
+                client.headers["X-Wavegen-Mutation-Epoch"] = str(epoch)
+                cancelled = await client.post("/api/jobs/" + job_id + "/cancel", json={})
+                assert cancelled.status_code == 202
+            finally:
+                visa.release_read.set()
+            result = await detail(client, job_id)
+            assert result["status"] == "cancelled"
+            assert not result["result"]["ok"]
+            assert not visa.writes
+            assert (await context(client))["revision"] == old["revision"]
+            assert (await context(client))["active_job"] is None
+            assert len((await client.get("/api/jobs")).json()) == 2
+            late = await client.post("/api/jobs", json={
+                "action": "configure-sine", "revision": old["revision"],
+                "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+            }, headers=epoch_header)
+            assert late.status_code == 409
+            assert late.json()["error"]["code"] == "stale_mutation"
+            assert not visa.writes
+            # New epoch accepts a new explicit operation after cleanup.
+            assert (await run(client, "read-status"))["status"] == "finished"
+
+    asyncio.run(scenario())
+
+
+def test_inactive_selection_cannot_restore_live_write_authorization():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            current = await context(client)
+            revoked = await client.post(
+                "/api/authorization",
+                json={"revision": current["revision"], "authorized": False},
+            )
+            assert revoked.status_code == 200
+            before = revoked.json()
+            other = await select(client, planning_model="keysight-33512b")
+            assert other == before
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert not (await context(client))["authorized"]
+            assert (await submit(client, "configure-sine")).status_code == 403
+            assert not visa.writes
+            # Expected model and mode are meaningful context changes; inactive
+            # fields in a planning context do not modify saved Live settings.
+            planned = await select(client, mode="simulate")
+            unchanged = await select(client, resource="TCPIP::other-fixture::INSTR", backend="@py")
+            assert unchanged == planned
+            live = await select(client, mode="live")
+            assert live["resource"] == FAKE_RESOURCE
+            assert live["backend"] == "system"
+            assert live["authorized"]
+
+    asyncio.run(scenario())
+
+
+def test_read_status_stopped_before_first_source_is_not_complete():
+    stop = Event()
+    stop.set()
+    outcome = Device(never_open).execute(
+        "read-status", Context(selection=Selection(mode="simulate")), None, stop,
+    )
+    assert outcome.cancelled
+    assert outcome.error is None
+    assert outcome.result == {"complete": False, "ok": False, "sources": {}}

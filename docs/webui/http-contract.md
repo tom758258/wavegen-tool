@@ -12,6 +12,17 @@ browser pins its generation on startup and requires a page reload after
 host/session loss; old results, authorization and subscriptions are discarded,
 not carried over.
 
+Health and context include a host-wide monotonic `mutation_epoch`. Every POST
+also carries `X-Wavegen-Mutation-Epoch`; admission checks it in the endpoint
+before changing state, with no intervening await. A stale epoch returns 409
+`stale_mutation`. `POST /api/reconcile` fences the supplied epoch: if current,
+it advances the epoch, if already older it returns the current epoch unchanged.
+The fence is idempotent for an old epoch, needs the same local session and host
+checks, and is permitted during an active job. It neither cancels an admitted
+job nor changes context revision or instrument state. A delayed POST from a
+fenced epoch cannot subsequently be admitted. It also invalidates any other
+unadmitted requests from that epoch; affected tabs reconcile rather than replay.
+
 ## Device and job requests
 
 - `GET /api/health` reports application identity, version, and foreground
@@ -35,8 +46,13 @@ Live authorization belongs to the current context. Live with a nonempty
 resource defaults to authorized on selection. Changing the backend requires
 explicit reauthorization. Live configuration also requires successful
 identification. Expected model is a Core mismatch guard. Explicit discovery
-returns a selectable resource list through job detail and does not select a
-device. Simulation keeps one model-specific state per host. Dry-run generates
+returns a selectable resource list through a separate `scan_resources` field
+on the latest current-context Scan detail. It is transient local selection data,
+not a generic historical result; historical Scan results retain only the count.
+A new Scan or context revision discards the previous selection data. No Scan
+automatically selects a device. Inactive selection fields are ignored for context
+changes, including the planning model in Live and Live connection fields in
+planning modes; they cannot silently restore revoked authorization. Simulation keeps one model-specific state per host. Dry-run generates
 a plan only.
 
 Successful Live identification and successful Simulate or Live Sine
@@ -44,9 +60,14 @@ configuration request status readback in the same job. Operation and refresh
 outcomes are distinct. A refresh cleanup failure fails the job without erasing
 successful operation evidence. Readback sources retain last attempt and last
 success timestamps separately, with context revisions; failed refreshes retain
-previous data only as stale. Known identity loss invalidates current identity,
+previous data only as stale. Aggregate readback `complete` means the batch
+finished, and `ok` additionally requires all sources to succeed; cancelled
+or zero-source batches cannot report `ok=true`. Known identity loss invalidates current identity,
 authorization and readback even when cancellation was requested. Recent job records are bounded and held in memory for
-the lifetime of the host.
+the lifetime of the host. Job snapshots retain safe model/channel provenance,
+monotonic creation sequence and UTC creation/completion timestamps; browsing
+history does not change execution order or current context. A Scan has no
+selected model/channel; Identify reports its resolved model only if available.
 
 ## Server-Sent Events
 
@@ -61,8 +82,12 @@ The client retains terminal notifications and fetches the JSON job detail
 for results and errors. A failed detail request can be retried against the
 existing job record, without resubmitting the operation. A lost or undecodable
 mutation response is an uncertain outcome, not proof of rejection. The browser
-marks cached state uncertain, reconciles existing host snapshots and observes
-any active job without replaying the POST. A failed reconciliation keeps the
+marks cached state uncertain and fences the original mutation epoch before
+reconciling existing host snapshots. If the fence response is lost, retrying
+only the same fence is safe; a successful fence excludes subsequent admission
+of the uncertain POST, but does not identify it as accepted or rejected. The
+browser observes any active job without replaying the original POST. A failed
+fence or reconciliation keeps the
 controls locked until event-driven recovery; a peer job is not attributed to
 the uncertain submission. On initialization,
 focus and cross-tab state notifications, the client reconciles history and

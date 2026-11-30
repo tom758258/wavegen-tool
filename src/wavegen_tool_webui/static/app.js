@@ -19,6 +19,7 @@ const en = {
   helpText: "Choose Dry-run to see a Sine command plan or Simulate to apply settings to a virtual instrument. Live requires an explicit resource and recognized device. Sine configuration leaves the selected output off.",
   requestFailed: "Request failed", busy: "Another job is active.", stopping: "Waiting for the active job to stop.",
   stale_context: "Device settings changed in another tab. Check the current selection and retry.",
+  stale_mutation: "Request admission changed. Check the current status before retrying.",
   live_resource_required: "Select an explicit VISA resource.",
   live_write_not_authorized: "Enable Live write authorization in Device options.",
   identify_required: "Identify the selected instrument first.",
@@ -49,6 +50,7 @@ const zh = {
   helpText: "選擇「僅規劃」查看正弦波指令計畫，或選擇「模擬」將設定套用至虛擬儀器。實機操作需明確指定資源並完成辨識。設定正弦波後，所選通道的輸出維持關閉。",
   requestFailed: "請求失敗", busy: "已有作業在執行。", stopping: "正在等待作業停止。",
   stale_context: "其他分頁已變更裝置設定。請確認目前選項後重試。",
+  stale_mutation: "請求受理狀態已變更。請確認目前狀態後再試。",
   live_resource_required: "請明確選取 VISA 資源。",
   live_write_not_authorized: "請在裝置設定中授權寫入實機。",
   identify_required: "請先辨識選取的儀器。",
@@ -74,6 +76,8 @@ let context;
 let hostId;
 let hostInvalid = false;
 let mutationUncertain = false;
+let mutationEpoch = 0;
+let uncertainEpoch = null;
 let models = [];
 let discovered = [];
 let scanJobId = null;
@@ -99,6 +103,7 @@ function t(key) {
 function invalidateHost() {
   hostInvalid = true;
   mutationUncertain = false;
+  uncertainEpoch = null;
   contextUncertain = true;
   ++syncRevision;
   syncing = false;
@@ -126,18 +131,20 @@ function invalidateHost() {
   updateButtons();
 }
 
-function uncertainMutation() {
+function uncertainMutation(epoch) {
   const error = new Error("mutation_outcome_unknown");
   error.ambiguous = true;
+  error.epoch = epoch;
   return error;
 }
 
-async function api(path, body) {
+async function api(path, body, epoch = mutationEpoch) {
   if (hostInvalid) throw new Error("stale_host");
   const mutation = body !== undefined;
   const headers = hostId ? { "X-Wavegen-Host": hostId } : {};
   const request = mutation ? {
-    method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+    method: "POST", headers: { ...headers, "Content-Type": "application/json",
+      "X-Wavegen-Mutation-Epoch": String(epoch) },
     body: JSON.stringify(body),
   } : { headers };
   let response, payload;
@@ -145,7 +152,7 @@ async function api(path, body) {
     response = await fetch(path, request);
     payload = await response.json();
   } catch (error) {
-    if (mutation) throw uncertainMutation();
+    if (mutation) throw uncertainMutation(epoch);
     throw error;
   }
   if (hostInvalid) throw new Error("stale_host");
@@ -155,18 +162,22 @@ async function api(path, body) {
       invalidateHost();
       throw new Error("stale_host");
     }
-    if (mutation && (response.status >= 500 || !code)) throw uncertainMutation();
+    if (mutation && (response.status >= 500 || !code)) throw uncertainMutation(epoch);
     const error = new Error(code ?? "requestFailed");
     error.status = response.status;
     throw error;
   }
   if (mutation) {
     const contextReply = path === "/api/context" || path === "/api/authorization";
-    const valid = contextReply
-      ? payload?.host_id === hostId && Number.isInteger(payload.revision)
-      : typeof payload?.job_id === "string" && Number.isInteger(payload.revision)
+    const valid = path === "/api/reconcile"
+      ? payload?.host_id === hostId && Number.isSafeInteger(payload.mutation_epoch)
+        && payload.mutation_epoch > epoch
+      : contextReply
+        ? payload?.host_id === hostId && Number.isInteger(payload.revision)
+          && Number.isSafeInteger(payload.mutation_epoch)
+        : typeof payload?.job_id === "string" && Number.isInteger(payload.revision)
         && ["queued", "running", "cancel_requested", ...terminal].includes(payload.status);
-    if (!valid) throw uncertainMutation();
+    if (!valid) throw uncertainMutation(epoch);
   }
   return payload;
 }
@@ -180,7 +191,9 @@ function renderHistory() {
   $("history").replaceChildren(...Array.from(history.values(), (job) => {
     const item = document.createElement("li");
     const button = document.createElement("button");
-    button.textContent = [job.action, job.mode, job.status].map(t).join(" · ");
+    button.textContent = [job.action, job.mode, job.status].map(t).concat([
+      job.model_id, job.channel ? "CH" + job.channel : null, job.created_at,
+    ].filter(Boolean)).join(" · ");
     button.addEventListener("click", () => showDetail(job.job_id).catch(showError));
     item.append(button);
     return item;
@@ -268,9 +281,9 @@ function selectScan(job) {
 
 function restoreScanResources(job) {
   if (!isCurrentScan(job) || job.job_id !== scanJobId || job.status !== "finished"
-    || !Array.isArray(job.result?.resources)) return;
+    || !Array.isArray(job.scan_resources)) return;
   scanResourcesLoaded = true;
-  discovered = job.result.resources;
+  discovered = job.scan_resources;
   renderResourceOptions();
   updateButtons();
 }
@@ -289,6 +302,7 @@ function renderPreferences() {
 function renderContext(next) {
   const previous = context;
   context = next;
+  mutationEpoch = Math.max(mutationEpoch, next.mutation_epoch ?? 0);
   if (previous && (previous.revision !== next.revision || previous.backend !== next.backend
     || previous.mode !== next.mode)) selectScan(null);
   $("mode").value = next.mode;
@@ -326,12 +340,14 @@ function rememberJob(job) {
   const previous = history.get(job.job_id);
   if (previous && terminal.has(previous.status)
     && (!terminal.has(job.status) || previous.revision > job.revision)) return;
-  const entry = { ...previous, ...job };
-  history.delete(job.job_id);
-  const older = [...history];
+  const { scan_resources: _selection, ...safeJob } = job;
+  const entry = { ...previous, ...safeJob };
+  const records = previous
+    ? [...history].map(([id, item]) => [id, id === job.job_id ? entry : item])
+    : [[job.job_id, entry], ...history];
+  records.sort((left, right) => (right[1].sequence ?? 0) - (left[1].sequence ?? 0));
   history.clear();
-  history.set(job.job_id, entry);
-  for (const [id, item] of older.slice(0, 31)) history.set(id, item);
+  for (const [id, item] of records.slice(0, 32)) history.set(id, item);
 }
 
 function notifyTabs() {
@@ -371,6 +387,13 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
   renderReadback();
   updateButtons();
   try {
+    if (uncertainEpoch !== null) {
+      const fenced = await api("/api/reconcile", {}, uncertainEpoch);
+      if (ticket !== syncRevision) return;
+      mutationEpoch = Math.max(mutationEpoch, fenced.mutation_epoch);
+      uncertainEpoch = null;
+      notifyTabs();
+    }
     const jobs = await api("/api/jobs");
     const next = await api("/api/context");
     if (ticket !== syncRevision) return;
@@ -428,10 +451,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
     // Recover only its current detail, never a new discovery operation.
     if (latestScan?.status === "finished" && latestScan.job_id === scanJobId
       && !scanResourcesLoaded && activeStream?.jobId !== scanJobId) {
-      const cached = history.get(scanJobId);
-      if (Array.isArray(cached?.result?.resources)) {
-        restoreScanResources(cached);
-      } else if (scanJobId !== skipScanDetail) {
+      if (scanJobId !== skipScanDetail) {
         try {
           const detail = await api("/api/jobs/" + latestScan.job_id);
           if (ticket !== syncRevision) return;
@@ -467,6 +487,11 @@ async function showDetail(jobId, supplied = null) {
     restoreScanResources(job);
   }
   const result = { ...job.result };
+  if (job.created_at) {
+    result.job = { job_id: job.job_id, mode: job.mode, model_id: job.model_id,
+      channel: job.channel, context_revision: job.context_revision, status: job.status,
+      created_at: job.created_at, completed_at: job.completed_at };
+  }
   if (job.error) result.error = job.error;
   $("result").textContent = JSON.stringify(result, null, 2);
   $("result-panel").hidden = false;
@@ -594,6 +619,7 @@ async function perform(operation) {
     if (hostInvalid) return;
     if (error.ambiguous) {
       mutationUncertain = true;
+      uncertainEpoch = error.epoch;
       contextUncertain = true;
       statusKey = "unknown";
       renderStatus();
@@ -733,6 +759,7 @@ window.addEventListener("focus", requestSync);
 api("/api/health")
   .then(async (health) => {
     hostId = health.host_id;
+    mutationEpoch = health.mutation_epoch ?? 0;
     if (!hostId) throw new Error("stale_host");
     $("version").textContent = health.version;
     models = await api("/api/models");

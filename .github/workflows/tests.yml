@@ -245,6 +245,7 @@ jobs:
       needs.detect-changes.outputs.core == 'true' ||
       needs.detect-changes.outputs.cli == 'true' ||
       needs.detect-changes.outputs.worker == 'true' ||
+      needs.detect-changes.outputs.webui == 'true' ||
       needs.detect-changes.outputs.packaging == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
@@ -305,6 +306,11 @@ jobs:
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-worker-compat
           tests/cli/test_worker_commands.py tests/cli/test_lifecycle_client.py
+      - name: WebUI backend contracts (Windows primary Python)
+        if: needs.detect-changes.outputs.webui == 'true' && matrix.python-version == '3.13'
+        run: >-
+          .\.venv\Scripts\python.exe -m pytest -q -rs --strict-markers -p no:cacheprovider
+          -m "not frontend_node" --basetemp .tmp_tests/ci-windows-webui tests/webui
       - name: Core and adapter import boundaries
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider

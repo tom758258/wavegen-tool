@@ -50,7 +50,16 @@ class Context:
     needs_reauthorization: bool = False
 
     def select(self, selection: Selection) -> Context:
-        if selection == self.selection:
+        # Disabled controls cannot create a new authorization context.
+        previous = self.selection
+        if selection.mode == "live":
+            selection = replace(selection, planning_model=previous.planning_model)
+        else:
+            selection = replace(
+                selection, resource=previous.resource, backend=previous.backend,
+                expected_model=previous.expected_model,
+            )
+        if selection == previous:
             return self
         backend_changed = selection.backend != self.selection.backend
         locked = self.needs_reauthorization or backend_changed
@@ -89,6 +98,7 @@ class Outcome:
     readback: dict | None = None
     detected_model: str | None = None
     cancelled: bool = False
+    scan_resources: list[dict] | None = None
 
 
 def models() -> list[dict]:
@@ -147,9 +157,12 @@ def read_status(connection: dict, model: str, stop: Event | None = None) -> tupl
     return sources, False
 
 
-def refresh_details(sources: dict) -> dict:
+def refresh_details(sources: dict, *, cancelled: bool = False) -> dict:
     return {
-        "ok": all(entry["state"] == "available" for entry in sources.values()),
+        "complete": not cancelled and bool(sources),
+        "ok": not cancelled and bool(sources) and all(
+            entry["state"] == "available" for entry in sources.values()
+        ),
         "sources": sources,
     }
 
@@ -197,7 +210,10 @@ class Device:
             result = list_resources(
                 selection.backend, live_only=True, resource_manager_factory=self.live_factory
             )
-            return Outcome(result={"resources": [asdict(entry) for entry in result.resources]})
+            return Outcome(
+                result={"resource_count": len(result.resources)},
+                scan_resources=[asdict(entry) for entry in result.resources],
+            )
 
         if action == "identify":
             connection = self.connection(context)
@@ -221,7 +237,7 @@ class Device:
         model = connection["expected_model_id"]
         if action == "read-status":
             readback, cancelled = read_status(connection, model, stop)
-            result = refresh_details(readback)
+            result = refresh_details(readback, cancelled=cancelled)
             errors = [entry["error"] for entry in readback.values() if entry["state"] == "error"]
             cleanup_error = readback_cleanup_error(readback)
             failed = errors and len(errors) == len(readback)

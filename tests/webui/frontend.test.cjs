@@ -9,19 +9,22 @@ const appSource = fs.readFileSync(
 
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
-  failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false } = {}) {
+  failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
+  loseFence = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
   const context = {
     mode: "simulate", backend: "system", resource: "", expected_model: null,
     planning_model: "keysight-33521b", detected_model: null, authorized: false,
-    host_id: "fixture-host", revision: 1, readback: {}, active_job: activeJob, ...selection,
+    host_id: "fixture-host", mutation_epoch: 0, revision: 1, readback: {}, active_job: activeJob, ...selection,
   };
 
   let currentJobs = job ? [job] : [];
   let detailMissing = false;
   let responseLost = false;
+  let lateEpoch = null;
+  let fenceLost = false;
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
@@ -81,11 +84,28 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     if (header && header !== context.host_id) {
       return { ok: false, status: 409, json: async () => ({ error: { code: "stale_host" } }) };
     }
+    const epoch = Number(options.headers?.["X-Wavegen-Mutation-Epoch"]);
+    if (url === "/api/reconcile" && options.method === "POST") {
+      if (epoch === context.mutation_epoch) context.mutation_epoch++;
+      if (loseFence && !fenceLost) {
+        fenceLost = true;
+        throw new Error("Fixture lost fence response");
+      }
+      return { ok: true, json: async () => ({ host_id: context.host_id,
+        mutation_epoch: context.mutation_epoch }) };
+    }
+    if (options.method === "POST" && epoch !== context.mutation_epoch) {
+      return { ok: false, status: 409, json: async () => ({ error: { code: "stale_mutation" } }) };
+    }
     if (responseLost && failRecovery && options.method !== "POST"
       && ["/api/context", "/api/jobs"].includes(url)) throw new Error("Fixture recovery unavailable");
     if (url === lostPath && options.method === "POST") {
       if (rejectMutation) return { ok: false, status: 422, json: async () => ({ error: { code: "invalid_request" } }) };
       const body = JSON.parse(options.body);
+      if (lostResponse === "delayed") {
+        lateEpoch = epoch;
+        throw new Error("Fixture loss before admission");
+      }
       if (url === "/api/jobs") {
         const accepted = { job_id: peerJob ? "peer-job" : "lost-response", action: body.action, mode: context.mode,
           context_revision: context.revision, status: fastTerminal ? "finished" : "running",
@@ -109,7 +129,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       if (lostResponse === "server") return { ok: false, status: 503, json: async () => ({ error: { code: "internal_error" } }) };
       throw new Error("Fixture lost mutation response");
     }
-    if (url === "/api/health") payload = { version: "fixture", host_id: context.host_id };
+    if (url === "/api/health") payload = { version: "fixture", host_id: context.host_id,
+      mutation_epoch: context.mutation_epoch };
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1 },
@@ -135,6 +156,10 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       payload = complete ?? job;
     }
     else throw new Error("Unexpected request: " + url);
+    if (Array.isArray(payload?.result?.resources)) {
+      const resources = payload.result.resources;
+      payload = { ...payload, scan_resources: resources, result: { resource_count: resources.length } };
+    }
     return { ok: true, json: async () => payload };
   }
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
@@ -149,6 +174,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     recover: () => { responseLost = false; },
+    lateRejected: () => lateEpoch !== null && lateEpoch < context.mutation_epoch,
     expireDetail: () => { detailMissing = true; },
   };
 }
@@ -371,6 +397,7 @@ test("current Scan resources recover without discovery or selecting a device", a
     assert.equal(ui.get("resources").disabled, false);
     assert.equal(ui.get("resources").value, "");
     assert.equal(ui.context.resource, "");
+    assert.ok(!ui.get("result").textContent.includes(resource));
     assert.equal(ui.get("apply").disabled, true);
     // A newer Scan in the same context supersedes the old result.
     const newer = { ...done, job_id: "newer-scan" };
@@ -521,7 +548,7 @@ test("ambiguous Job admission reconciles all actions without replay, including f
     await settled();
     assert.equal(ui.get("apply").disabled, !!options.failRecovery);
     assert.equal(ui.get("history").children.length, options.fastTerminal ? 1 : 0);
-    assert.equal(ui.requests.filter(r => r.method === "POST").length, 1);
+    assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
     if (options.failRecovery) {
       ui.recover();
       ui.peer.get("focus")();
@@ -547,7 +574,7 @@ test("ambiguous Job admission reconciles all actions without replay, including f
   await settled();
   assert.equal(peer.get("history").children.length, 1);
   assert.equal(peer.get("result").textContent, "");
-  assert.equal(peer.requests.filter(r => r.method === "POST").length, 1);
+  assert.equal(peer.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
 });
 
 test("ambiguous context, authorization and cancel reconcile without repeating mutations", async () => {
@@ -574,7 +601,7 @@ test("ambiguous context, authorization and cancel reconcile without repeating mu
     assert.equal(ui.get("authorized").checked, ui.context.authorized);
     assert.equal(ui.get("expected-model").value, ui.context.expected_model ?? "");
     assert.equal(ui.get("planning-model").value, ui.context.planning_model);
-    assert.equal(ui.requests.filter(r => r.method === "POST").length, 1);
+    assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
   }
   const job = { ...running, action: "read-status", mode: "live", cancellable: true };
   const ui = browser({ selection: live, job, lostPath: "/api/jobs/" + job.job_id + "/cancel" });
@@ -585,7 +612,7 @@ test("ambiguous context, authorization and cancel reconcile without repeating mu
   assert.equal(ui.get("job-status").textContent, "Stopping");
   assert.equal(ui.get("cancel").hidden, true);
   assert.equal(ui.get("apply").disabled, true);
-  assert.equal(ui.requests.filter(r => r.method === "POST").length, 1);
+  assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
 });
 
 test("host replacement with same revision discards previous observation and locks old page", async () => {
@@ -607,4 +634,91 @@ test("host replacement with same revision discards previous observation and lock
   await settled();
   assert.equal(ui.get("history").children.length, 0);
   assert.ok(ui.requests.every(r => r.method === "GET"));
+});
+
+
+test("uncertain mutation is fenced before observation; lost fence acknowledgement is retryable", async () => {
+  for (const action of ["scan", "identify", "read-status", "configure-sine"]) {
+    const ui = browser({ selection: { mode: "live", resource: "TCPIP::fixture::INSTR",
+      detected_model: "keysight-33521b", authorized: true },
+      lostPath: "/api/jobs", lostResponse: "delayed" });
+    await settled();
+    if (action === "identify") ui.get("device-form").listeners.get("submit")({ preventDefault() {} });
+    else if (action === "configure-sine") ui.get("sine-form").listeners.get("submit")({ preventDefault() {} });
+    else ui.get(action).listeners.get("click")();
+    await settled();
+    assert.ok(ui.lateRejected());
+    const submitted = ui.requests.findIndex(r => r.method === "POST" && r.url === "/api/jobs");
+    assert.equal(ui.requests[submitted + 1].url, "/api/reconcile");
+    assert.equal(ui.requests[submitted + 2].url, "/api/jobs");
+    assert.equal(ui.requests.filter(r => r.method === "POST" && r.url === "/api/jobs").length, 1);
+    assert.equal(ui.sources.length, 0);
+  }
+  const live = { mode: "live", resource: "TCPIP::fixture::INSTR",
+    detected_model: "keysight-33521b", authorized: true };
+  for (const [id, value] of [["mode", "simulate"], ["backend", "@py"],
+    ["expected-model", "keysight-33512b"], ["planning-model", "keysight-33512b"],
+    ["resource", "TCPIP::other-fixture::INSTR"], ["clear-resource", ""], ["authorized", false]]) {
+    const ui = browser({ selection: live, lostResponse: "delayed",
+      lostPath: id === "authorized" ? "/api/authorization" : "/api/context" });
+    await settled();
+    if (id === "clear-resource") ui.get(id).listeners.get("click")();
+    else if (id === "resource") {
+      ui.get(id).value = value;
+      ui.get("device-form").listeners.get("submit")({ preventDefault() {} });
+    } else {
+      if (id === "authorized") ui.get(id).checked = value;
+      else ui.get(id).value = value;
+      ui.get(id).listeners.get("change")();
+    }
+    await settled();
+    assert.ok(ui.lateRejected());
+    assert.equal(ui.context.revision, 1);
+    assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
+  }
+  const job = { ...running, action: "read-status", mode: "live", cancellable: true };
+  const cancel = browser({ selection: live, job, lostResponse: "delayed",
+    lostPath: "/api/jobs/" + job.job_id + "/cancel" });
+  await settled();
+  cancel.get("cancel").listeners.get("click")();
+  await settled();
+  assert.ok(cancel.lateRejected());
+  assert.equal(cancel.context.active_job.status, "running");
+  assert.equal(cancel.get("apply").disabled, true);
+  assert.equal(cancel.get("cancel").hidden, false);
+  const ui = browser({ lostPath: "/api/jobs", lostResponse: "delayed", loseFence: true });
+  await settled();
+  ui.get("read-status").listeners.get("click")();
+  await settled();
+  assert.equal(ui.get("apply").disabled, true);
+  ui.peer.get("focus")();
+  await settled();
+  assert.equal(ui.get("apply").disabled, false);
+  assert.ok(ui.lateRejected());
+  assert.equal(ui.context.mutation_epoch, 1);
+  assert.equal(ui.requests.filter(r => r.url === "/api/reconcile").length, 2);
+  assert.equal(ui.requests.filter(r => r.method === "POST" && r.url === "/api/jobs").length, 1);
+});
+
+test("history preserves safe provenance and order while browsing older results", async () => {
+  const old = { ...finished, job_id: "old", sequence: 1, model_id: "keysight-33521b",
+    channel: 1, created_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:01Z" };
+  const recent = { ...old, job_id: "recent", sequence: 2, model_id: "keysight-33512b", channel: 2,
+    created_at: "2026-01-01T00:01:00Z", completed_at: "2026-01-01T00:01:01Z" };
+  const ui = browser();
+  ui.setJobs([recent, old]);
+  ui.setDetail(old.job_id, { ...old, result: { executed: true } });
+  await settled();
+  const labels = () => ui.get("history").children.map(row => row.children[0].textContent);
+  const before = labels();
+  assert.ok(before[0].includes(recent.model_id));
+  assert.ok(before[1].includes(old.model_id));
+  ui.get("history").children[1].children[0].listeners.get("click")();
+  await settled();
+  assert.deepEqual(labels(), before);
+  const result = JSON.parse(ui.get("result").textContent);
+  assert.equal(result.job.model_id, old.model_id);
+  assert.equal(result.job.channel, 1);
+  assert.equal(result.job.created_at, old.created_at);
+  assert.equal(ui.context.planning_model, "keysight-33521b");
 });

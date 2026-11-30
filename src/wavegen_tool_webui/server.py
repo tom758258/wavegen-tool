@@ -93,6 +93,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     session_token = secrets.token_urlsafe(32).encode()
     host_id = secrets.token_hex(16)
     jobs = Jobs(Device(live_factory))
+    mutation_epoch = 0
     application_version = version("wavegen-tool")
 
     @asynccontextmanager
@@ -140,11 +141,23 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     async def invalid_request(_request: Request, _exc: RequestValidationError):
         return error("invalid_request", 422)
 
+    def request_epoch(request: Request) -> int:
+        values = request.headers.getlist("x-wavegen-mutation-epoch")
+        if (len(values) != 1 or not values[0].isascii()
+                or not values[0].isdecimal() or len(values[0]) > 20):
+            raise Rejected("invalid_request", 422)
+        return int(values[0])
+
+    def check_epoch(request: Request) -> None:
+        if request_epoch(request) != mutation_epoch:
+            raise Rejected("stale_mutation")
+
     def current_context() -> dict:
         context = jobs.context
         selection = context.selection
         return {
             "host_id": host_id,
+            "mutation_epoch": mutation_epoch,
             "mode": selection.mode,
             "resource": selection.resource,
             "backend": selection.backend,
@@ -170,6 +183,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         return {
             "application": "wavegen-tool-webui",
             "host_id": host_id,
+            "mutation_epoch": mutation_epoch,
             "version": application_version,
             "status": jobs.availability,
         }
@@ -183,7 +197,8 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         return current_context()
 
     @app.post("/api/context")
-    async def set_context(data: ContextRequest):
+    async def set_context(data: ContextRequest, request: Request):
+        check_epoch(request)
         for model in (data.planning_model, data.expected_model):
             if model is not None and capabilities_for_model_id(model) is None:
                 raise Rejected("unknown_model", 400)
@@ -200,16 +215,30 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         return current_context()
 
     @app.post("/api/authorization")
-    async def set_authorization(data: AuthorizationRequest):
+    async def set_authorization(data: AuthorizationRequest, request: Request):
+        check_epoch(request)
         jobs.authorize(data.authorized, data.revision)
         return current_context()
+
+    @app.post("/api/reconcile")
+    async def reconcile(request: Request):
+        # Fence late admissions without cancelling an already admitted job.
+        # Repeating the same old epoch is harmless if the reply was lost.
+        nonlocal mutation_epoch
+        epoch = request_epoch(request)
+        if epoch > mutation_epoch:
+            raise Rejected("stale_mutation")
+        if epoch == mutation_epoch:
+            mutation_epoch += 1
+        return {"host_id": host_id, "mutation_epoch": mutation_epoch}
 
     @app.get("/api/jobs")
     async def job_history():
         return [job.snapshot() for job in reversed(jobs.recent.values())]
 
     @app.post("/api/jobs", status_code=202)
-    async def submit(data: JobRequest):
+    async def submit(data: JobRequest, request: Request):
+        check_epoch(request)
         sine = (
             SineSettings(**data.arguments.model_dump())
             if isinstance(data, ConfigureRequest)
@@ -221,10 +250,15 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     @app.get("/api/jobs/{job_id}")
     async def get_job(job_id: str):
         job = jobs.get(job_id)
-        return {**job.snapshot(), "result": job.result, "error": job.error}
+        detail = {**job.snapshot(), "result": job.result, "error": job.error}
+        if (job.job_id == jobs.scan_job_id and jobs.scan_resources is not None
+                and job.context.revision == jobs.context.revision):
+            detail["scan_resources"] = jobs.scan_resources
+        return detail
 
     @app.post("/api/jobs/{job_id}/cancel", status_code=202)
-    async def cancel(job_id: str):
+    async def cancel(job_id: str, request: Request):
+        check_epoch(request)
         job = jobs.get(job_id)
         jobs.cancel(job)
         return job.snapshot()
