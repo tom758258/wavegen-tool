@@ -25,6 +25,7 @@ jobs:
       worker: ${{ steps.filter.outputs.worker }}
       validation: ${{ steps.filter.outputs.validation }}
       packaging: ${{ steps.filter.outputs.packaging }}
+      webui: ${{ steps.filter.outputs.webui }}
     steps:
       - uses: actions/checkout@v6
       - name: Select directly affected tests and integration boundaries
@@ -75,6 +76,14 @@ jobs:
               - 'pyproject.toml'
               - 'uv.lock'
               - '.github/workflows/tests.yml'
+            webui:
+              - 'src/wavegen_tool_webui/**'
+              - 'src/wavegen_tool_core/**'
+              - 'tests/webui/**'
+              - 'docs/webui/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.github/workflows/tests.yml'
             packaging:
               - 'src/**'
               - 'tests/architecture/**'
@@ -94,6 +103,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
       - name: Install uv
         run: python -m pip install --upgrade uv
       - name: Install locked dependencies
@@ -124,6 +136,23 @@ jobs:
           git diff --check "$EMPTY_TREE" "$HEAD_SHA" --
       - name: Run Ruff
         run: ./.venv/bin/python -m ruff check src tests
+      - name: Check tracked WebUI JavaScript
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git ls-files 'src/wavegen_tool_webui/static/*.js')
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No tracked WebUI JavaScript files found."
+            exit 1
+          fi
+          for file in "${files[@]}"; do
+            node --check "$file"
+          done
+      - name: Run WebUI Node runtime tests
+        run: |
+          node --version
+          ./.venv/bin/python -c "import fastapi, httpx, pydantic, uvicorn"
+          mkdir -p .tmp_tests
+          ./.venv/bin/python -m pytest -q -rs --strict-markers -p no:cacheprovider -m frontend_node --basetemp .tmp_tests/ci-quality-webui tests/webui
 
   pytest-linux:
     name: Linux Python ${{ matrix.python-version }}
@@ -132,7 +161,8 @@ jobs:
       needs.detect-changes.outputs.core == 'true' ||
       needs.detect-changes.outputs.cli == 'true' ||
       needs.detect-changes.outputs.worker == 'true' ||
-      needs.detect-changes.outputs.packaging == 'true'
+      needs.detect-changes.outputs.packaging == 'true' ||
+      needs.detect-changes.outputs.webui == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -191,6 +221,11 @@ jobs:
           ./.venv/bin/python -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-linux-worker-compat
           tests/cli/test_worker_commands.py tests/cli/test_lifecycle_client.py
+      - name: Run WebUI backend contracts
+        if: needs.detect-changes.outputs.webui == 'true'
+        run: |
+          ./.venv/bin/python -c "import fastapi, httpx, pydantic, uvicorn"
+          ./.venv/bin/python -m pytest -q -rs --strict-markers -p no:cacheprovider -m "not frontend_node" --basetemp .tmp_tests/ci-linux-webui tests/webui
       - name: Core and adapter import boundaries
         run: >-
           ./.venv/bin/python -m pytest -q -rs -p no:cacheprovider
@@ -210,6 +245,7 @@ jobs:
       needs.detect-changes.outputs.core == 'true' ||
       needs.detect-changes.outputs.cli == 'true' ||
       needs.detect-changes.outputs.worker == 'true' ||
+      needs.detect-changes.outputs.webui == 'true' ||
       needs.detect-changes.outputs.packaging == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
@@ -270,6 +306,11 @@ jobs:
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-worker-compat
           tests/cli/test_worker_commands.py tests/cli/test_lifecycle_client.py
+      - name: WebUI backend contracts (Windows primary Python)
+        if: needs.detect-changes.outputs.webui == 'true' && matrix.python-version == '3.13'
+        run: >-
+          .\.venv\Scripts\python.exe -m pytest -q -rs --strict-markers -p no:cacheprovider
+          -m "not frontend_node" --basetemp .tmp_tests/ci-windows-webui tests/webui
       - name: Core and adapter import boundaries
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider

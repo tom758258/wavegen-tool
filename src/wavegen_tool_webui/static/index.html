@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wavegen Tool</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header class="page-head">
+    <div><h1>Wavegen Tool</h1> <span id="version"></span></div>
+    <div class="row">
+      <label><span data-text="theme">Theme</span>
+        <select id="theme">
+          <option value="system" data-text="systemTheme">System</option>
+          <option value="light" data-text="light">Light</option>
+          <option value="dark" data-text="dark">Dark</option>
+        </select>
+      </label>
+      <label><span data-text="language">Language</span>
+        <select id="language"><option value="en">English</option><option value="zh-TW">繁體中文</option></select>
+      </label>
+      <button id="help" type="button" data-text="help">Help</button>
+    </div>
+  </header>
+  <main>
+    <section aria-labelledby="device-heading">
+      <div class="section-head">
+        <h2 id="device-heading" data-text="device">Device / Resource</h2>
+        <div class="row">
+          <button id="supported" type="button" data-text="supported">Supported devices</button>
+          <button id="device-options" class="icon" type="button" aria-controls="options" aria-expanded="false"
+            aria-label="Device options" data-label="options">⚙</button>
+        </div>
+      </div>
+      <div class="options" id="options" hidden>
+        <label><span data-text="mode">Execution mode</span>
+          <select id="mode">
+            <option value="live" data-text="live">Live</option>
+            <option value="simulate" data-text="simulate">Simulate</option>
+            <option value="dry-run" data-text="dry-run">Dry-run</option>
+          </select>
+        </label>
+        <label><span data-text="backend">VISA backend</span>
+          <select id="backend"><option value="system">System VISA</option><option value="@py">PyVISA-py (@py)</option></select>
+        </label>
+        <label><span data-text="planningModel">Planning model</span><select id="planning-model"></select></label>
+        <label class="checkbox"><input id="authorized" type="checkbox"><span data-text="authorized">Authorize Live writes</span></label>
+      </div>
+      <form id="device-form">
+        <div class="fields">
+          <label><span data-text="resource">VISA resource</span>
+            <input id="resource" type="text" maxlength="1024" autocomplete="off" spellcheck="false">
+          </label>
+          <label><span data-text="liveResources">Discovered resources</span><select id="resources"></select></label>
+          <label><span data-text="expectedModel">Expected model</span><select id="expected-model"></select></label>
+          <div><span data-text="detectedModel">Detected model</span><output id="detected-model">—</output></div>
+        </div>
+        <div class="row actions">
+          <button type="submit" id="identify" data-text="identify">Identify</button>
+          <button type="button" id="clear-resource" data-text="clearResource">Clear resource</button>
+          <button type="button" id="scan" data-text="scan">Scan device</button>
+          <button type="button" id="read-status" data-text="read-status">Read status</button>
+        </div>
+      </form>
+      <ul id="readback" class="readback" aria-live="polite"></ul>
+    </section>
+    <section aria-labelledby="sine-heading">
+      <h2 id="sine-heading" data-text="sine">Sine</h2>
+      <form id="sine-form">
+        <div class="fields">
+          <label><span data-text="channel">Channel</span><select id="channel" name="channel"><option value="1">CH1</option></select></label>
+          <label><span data-text="frequency">Frequency (Hz)</span><input name="frequency_hz" type="number" step="any" value="1000" required></label>
+          <label><span data-text="amplitude">Amplitude (Vpp)</span><input name="amplitude_vpp" type="number" step="any" value="0.1" required></label>
+          <label><span data-text="offset">Offset (V)</span><input name="offset_v" type="number" step="any" value="0" required></label>
+          <label><span data-text="phase">Phase (°)</span><input name="phase_deg" type="number" step="any" value="0" required></label>
+          <label><span data-text="load">Load</span><select name="load"><option value="50">50 Ω</option><option value="high-z">High Z</option></select></label>
+        </div>
+        <div class="row actions">
+          <button type="submit" class="primary" id="apply" data-text="apply">Apply</button>
+          <button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button>
+          <p id="job-status" role="status"></p>
+        </div>
+      </form>
+      <p id="error" role="alert" hidden></p>
+    </section>
+    <section aria-labelledby="results-heading">
+      <h2 id="results-heading" data-text="results">Job results</h2>
+      <ul id="history"></ul>
+      <details id="result-panel" hidden>
+        <summary data-text="resultDetail">Result detail</summary>
+        <pre id="result" tabindex="0"></pre>
+      </details>
+    </section>
+  </main>
+  <dialog id="info">
+    <h2 id="info-title"></h2>
+    <div id="info-content"></div>
+    <form method="dialog"><button data-text="close">Close</button></form>
+  </dialog>
+</body>
+</html>

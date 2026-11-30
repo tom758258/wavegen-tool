@@ -15,8 +15,14 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "build",
+    "httpx>=0.28",
     "pytest>=8",
     "ruff",
+]
+webui = [
+    "fastapi>=0.115",
+    "pydantic>=2",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
@@ -33,10 +39,14 @@ include = [
     "wavegen_tool_webui*",
 ]
 
+[tool.setuptools.package-data]
+wavegen_tool_webui = ["static/*.html", "static/*.css", "static/*.js"]
+
 [tool.pytest.ini_options]
 addopts = "--basetemp=.tmp_pytest"
 pythonpath = ["src"]
 testpaths = ["tests"]
+markers = ["frontend_node: WebUI frontend runtime tests requiring Node.js"]
 
 [tool.ruff]
 line-length = 100

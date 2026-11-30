@@ -1,0 +1,722 @@
+"""Foreground HTTP/SSE and public Core integration, without instrument hardware."""
+
+import asyncio
+import json
+import socket
+from contextlib import asynccontextmanager
+from threading import Event
+
+import pytest
+
+pytest.importorskip("fastapi")
+httpx = pytest.importorskip("httpx")
+
+from wavegen_tool_core.simulator import (  # noqa: E402
+    Simulated33521BState,
+    SimulatedResourceManagerFactory,
+)
+from wavegen_tool_webui.device import Context, Device, Selection  # noqa: E402
+from wavegen_tool_webui.server import ForegroundServer, create_app  # noqa: E402
+
+ORIGIN = "http://127.0.0.1:8030"
+FAKE_RESOURCE = "TCPIP::fixture::INSTR"
+
+
+@asynccontextmanager
+async def browser(factory=None):
+    app = create_app(live_factory=factory)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            page = await client.get("/")
+            assert page.status_code == 200
+            assert "HttpOnly" in page.headers["set-cookie"]
+            client.headers["Origin"] = ORIGIN
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Host"] = health["host_id"]
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+            yield client, app
+
+
+async def context(client):
+    return (await client.get("/api/context")).json()
+
+
+async def select(client, **changes):
+    current = await context(client)
+    data = {
+        field: current[field]
+        for field in ("revision", "mode", "resource", "backend", "expected_model", "planning_model")
+    }
+    response = await client.post("/api/context", json={**data, **changes})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def submit(client, action, **args):
+    payload = {"revision": (await context(client))["revision"], "action": action}
+    if action == "configure-sine":
+        payload["arguments"] = {"frequency_hz": 1000, "amplitude_vpp": 0.1, **args}
+    return await client.post("/api/jobs", json=payload)
+
+
+async def detail(client, job_id):
+    for _ in range(250):
+        job = (await client.get("/api/jobs/" + job_id)).json()
+        if job["status"] in {"finished", "failed", "cancelled"}:
+            return job
+        await asyncio.sleep(0.01)
+    pytest.fail("Job did not finish")
+
+
+async def run(client, action, **args):
+    submitted = await submit(client, action, **args)
+    assert submitted.status_code == 202, submitted.text
+    return await detail(client, submitted.json()["job_id"])
+
+
+def never_open(_backend):
+    raise AssertionError("This request must make no Live VISA calls")
+
+
+def test_session_and_sse_snapshot_after_fast_completion():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            health = (await client.get("/api/health")).json()
+            assert health["application"] == "wavegen-tool-webui"
+            assert health["version"]
+            await select(client, mode="dry-run")
+            job = await run(client, "configure-sine")
+            assert job["result"]["executed"] is False
+            assert job["result"]["commands"]
+
+            url = "/api/events?job_id=" + job["job_id"] + "&host=" + health["host_id"]
+            for headers in (
+                {"host": "wrong.example"},
+                {"origin": "http://wrong.example"},
+                {"sec-fetch-site": "cross-site"},
+                {"cookie": "unexpected=1"},
+            ):
+                assert (await client.get(url, headers=headers)).status_code in {400, 403}
+            absent_origin = await client.post(
+                "/api/jobs", json={"action": "scan", "revision": 0}, headers={"origin": ""}
+            )
+            assert absent_origin.status_code == 403
+            for headers in ({}, {"Last-Event-ID": str(job["revision"])}):
+                stream = await client.get(url, headers=headers)
+                assert stream.headers["content-type"].startswith("text/event-stream")
+                assert "event: finished\n" in stream.text
+                (payload,) = (
+                    line[6:] for line in stream.text.splitlines() if line.startswith("data: ")
+                )
+                assert json.loads(payload)["job_id"] == job["job_id"]
+                assert "result" not in json.loads(payload)
+            assert len((await client.get("/api/jobs")).json()) == 1
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["active_job"] is None
+            assert observation["jobs"] == [{
+                key: value for key, value in job.items() if key not in {"result", "error"}
+            }]
+            assert observation["scan_job_id"] is None
+            # Observation shares the existing local session and generation gates.
+            for headers in (
+                {"host": "wrong.example"},
+                {"origin": "http://wrong.example"},
+                {"sec-fetch-site": "cross-site"},
+                {"cookie": "unexpected=1"},
+                {"X-Wavegen-Host": "old-host"},
+            ):
+                rejected = await client.get("/api/observation", headers=headers)
+                assert rejected.status_code in {400, 403, 409}
+
+    asyncio.run(scenario())
+
+
+def test_simulator_uses_per_model_state_and_dry_run_does_not_mutate_it():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate")
+            configured = await run(client, "configure-sine", frequency_hz=1234)
+            assert configured["result"]["executed"] is True
+            assert configured["model_id"] == "keysight-33521b"
+            assert configured["channel"] == 1
+            assert configured["created_at"] <= configured["completed_at"]
+            assert configured["result"]["output_state"] == "off"
+            assert configured["result"]["refresh"]["ok"]
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["readback"]["1:basic"]["data"]["frequency_hz"] == 1234
+            assert observation["context"]["active_job"] is None
+            assert observation["jobs"][0]["job_id"] == configured["job_id"]
+            assert observation["jobs"][0]["status"] == "finished"
+
+            await select(client, mode="dry-run")
+            plan = await run(client, "configure-sine", frequency_hz=5678)
+            assert plan["result"]["executed"] is False
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["readback"] == {}
+            assert observation["context"]["active_job"] is None
+            assert observation["jobs"][0]["job_id"] == plan["job_id"]
+            assert observation["jobs"][0]["mode"] == "dry-run"
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            other = await run(client, "configure-sine", frequency_hz=2222)
+            assert other["result"]["refresh"]["sources"]["2:basic"]["state"] == "available"
+            assert other["model_id"] == "keysight-33512b"
+            assert other["sequence"] > configured["sequence"]
+            prior = (await client.get("/api/jobs/" + configured["job_id"])).json()
+            assert prior["model_id"] == configured["model_id"]
+            assert prior["created_at"] == configured["created_at"]
+            await select(client, planning_model="keysight-33521b")
+            await run(client, "read-status")
+            readback = (await context(client))["readback"]
+            assert readback["1:basic"]["data"]["frequency_hz"] == 1234
+            assert "2:basic" not in readback
+
+    asyncio.run(scenario())
+
+
+class FakeVisa:
+    def __init__(self):
+        self.simulator = SimulatedResourceManagerFactory(Simulated33521BState())
+        self.idn = self.simulator.state.idn_response
+        self.opens = []
+        self.writes = []
+        self.block_read = False
+        self.fail_read = False
+        self.fail_read_cleanup = False
+        self.fail_write_cleanup = False
+        self.fail_write = False
+        self.block_idn = False
+        self.read_started = Event()
+        self.release_read = Event()
+
+    def __call__(self, library):
+        owner = self
+        manager = self.simulator(library)
+
+        class Manager:
+            def open_resource(self, address, **kwargs):
+                owner.opens.append(address)
+                real = manager.open_resource(owner.simulator.resource_name, **kwargs)
+
+                class Session:
+                    timeout = None
+                    read_output = False
+                    wrote = False
+
+                    def query(self, command):
+                        if command == "*IDN?":
+                            if owner.block_idn:
+                                owner.read_started.set()
+                                if not owner.release_read.wait(5):
+                                    raise RuntimeError("Timed out waiting for IDN release")
+                            return owner.idn
+                        if command == "OUTPut1?":
+                            self.read_output = True
+                        if owner.block_read and command == "OUTPut1?":
+                            owner.read_started.set()
+                            if not owner.release_read.wait(5):
+                                raise RuntimeError("Timed out waiting for the test to release VISA")
+                        if owner.fail_read and command == "OUTPut1?":
+                            raise RuntimeError("Fixture read failure")
+                        return real.query(command)
+
+                    def write(self, command):
+                        self.wrote = True
+                        owner.writes.append(command)
+                        if owner.fail_write and command != "OUTPut1 OFF":
+                            raise RuntimeError("Fixture write failure")
+                        return real.write(command)
+
+                    def close(self):
+                        real.close()
+                        if owner.fail_read_cleanup and self.read_output and not self.wrote:
+                            raise RuntimeError("Fixture read session cleanup failure")
+                        if owner.fail_write_cleanup and self.wrote:
+                            raise RuntimeError("Fixture write session cleanup failure")
+
+                return Session()
+
+            def list_resources(self):
+                return (FAKE_RESOURCE,)
+
+            def close(self):
+                manager.close()
+
+        return Manager()
+
+
+def test_live_context_policy_authorization_and_refresh_failure():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            denied = await submit(client, "configure-sine")
+            assert denied.json()["error"]["code"] == "live_resource_required"
+            assert visa.opens == []
+            assert (
+                await client.post("/api/authorization", json={"revision": 0, "authorized": True})
+            ).status_code == 400
+            scan = await run(client, "scan")
+            assert scan["scan_resources"][0]["resource"] == FAKE_RESOURCE
+            assert scan["result"] == {"resource_count": 1}
+            assert FAKE_RESOURCE not in json.dumps(scan["result"])
+            assert FAKE_RESOURCE not in json.dumps((await client.get("/api/jobs")).json())
+            assert (await context(client))["resource"] == ""
+            newer = await run(client, "scan")
+            assert newer["scan_resources"][0]["resource"] == FAKE_RESOURCE
+            old_detail = (await client.get("/api/jobs/" + scan["job_id"])).json()
+            assert "scan_resources" not in old_detail
+            assert old_detail["result"] == {"resource_count": 1}
+            opens = list(visa.opens)
+            observation = (await client.get("/api/observation")).json()
+            assert observation["context"]["active_job"] is None
+            assert observation["scan_job_id"] == newer["job_id"]
+            assert [job["job_id"] for job in observation["jobs"]] == [
+                newer["job_id"], scan["job_id"],
+            ]
+            assert FAKE_RESOURCE not in json.dumps(observation)
+            assert visa.opens == opens
+            scan = newer
+
+            await select(client, resource=FAKE_RESOURCE, expected_model="keysight-33512b")
+            assert "scan_resources" not in (await client.get(
+                "/api/jobs/" + scan["job_id"]
+            )).json()
+            assert (await client.get("/api/observation")).json()["scan_job_id"] is None
+            assert (await run(client, "identify"))["error"]["code"] == "unsupported_instrument"
+            await select(client, expected_model=None)
+            for model in ("UNREGISTERED", "33510B"):
+                visa.idn = "Keysight Technologies," + model + ",fixture,1"
+                assert (await run(client, "identify"))["status"] == "failed"
+            assert visa.writes == []
+            visa.idn = visa.simulator.state.idn_response
+            assert (await run(client, "identify"))["status"] == "finished"
+            current = await select(client, backend="@py")
+            assert not current["authorized"]
+            assert (await run(client, "identify"))["status"] == "finished"
+            current = await context(client)
+            assert not current["authorized"]
+            assert (await submit(client, "configure-sine")).status_code == 403
+            bypass = await client.post(
+                "/api/jobs",
+                json={
+                    "revision": current["revision"],
+                    "action": "configure-sine",
+                    "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+                    "authorized": True,
+                },
+            )
+            assert bypass.status_code == 422
+            await client.post(
+                "/api/authorization",
+                json={
+                    "revision": current["revision"],
+                    "authorized": True,
+                },
+            )
+            previous = (await context(client))["readback"]["1:basic"]
+            visa.fail_read = True
+            operation = await run(client, "configure-sine")
+            assert operation["status"] == "finished"
+            assert operation["result"]["executed"] is True
+            assert operation["result"]["refresh"]["ok"] is False
+            stale = (await context(client))["readback"]["1:basic"]
+            assert stale["state"] == "stale"
+            assert stale["last_success_at"] == previous["last_success_at"]
+            assert stale["last_success_revision"] == previous["last_success_revision"]
+            assert stale["attempted_at"] >= previous["attempted_at"]
+            assert stale["context_revision"] == (await context(client))["revision"]
+            assert visa.writes
+            assert not visa.simulator.state.output_enabled
+            assert FAKE_RESOURCE not in json.dumps(operation)
+
+            # Core checks the physical identity again for each Live write request.
+            writes = list(visa.writes)
+            visa.idn = "Keysight Technologies,33512B,fixture,1"
+            assert (await run(client, "configure-sine"))["error"][
+                "code"
+            ] == "unsupported_instrument"
+            assert visa.writes == writes
+            assert (await context(client))["detected_model"] is None
+
+    asyncio.run(scenario())
+
+
+def test_two_tabs_share_slot_through_cooperative_stop():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (first, app):
+            await select(first, resource=FAKE_RESOURCE)
+            assert (await run(first, "identify"))["status"] == "finished"
+            assert not visa.writes
+            visa.block_read = True
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url=ORIGIN,
+                cookies=first.cookies,
+                headers=first.headers,
+            ) as second:
+                try:
+                    replies = await asyncio.gather(
+                        submit(first, "read-status"), submit(second, "read-status")
+                    )
+                    accepted, rejected = sorted(replies, key=lambda item: item.status_code)
+                    assert accepted.status_code == 202
+                    assert rejected.status_code == 409
+                    assert rejected.json()["error"]["code"] == "busy"
+                    job_id = accepted.json()["job_id"]
+                    assert await asyncio.to_thread(visa.read_started.wait, 3)
+                    stopped = await second.post("/api/jobs/" + job_id + "/cancel", json={})
+                    assert stopped.status_code == 202
+                    assert stopped.json()["status"] == "cancel_requested"
+                    rejected = await submit(first, "read-status")
+                    assert rejected.status_code == 409
+                    assert rejected.json()["error"]["code"] == "stopping"
+                    assert (await second.get("/api/health")).json()["status"] == "stopping"
+                    assert (await context(second))["active_job"]["job_id"] == job_id
+                    observation = (await second.get("/api/observation")).json()
+                    assert observation["context"]["active_job"] == observation["jobs"][0]
+                    assert observation["jobs"][0]["status"] == "cancel_requested"
+                finally:
+                    visa.release_read.set()
+                cancelled = await detail(first, job_id)
+                assert cancelled["status"] == "cancelled"
+                assert cancelled["result"]["ok"] is False
+                assert cancelled["result"]["complete"] is False
+                observation = (await second.get("/api/observation")).json()
+                assert observation["context"]["active_job"] is None
+                assert observation["jobs"][0]["job_id"] == job_id
+                assert observation["jobs"][0]["status"] == "cancelled"
+                assert not visa.writes
+
+    asyncio.run(scenario())
+
+
+def test_refresh_cleanup_failure_preserves_operation_result():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            visa.fail_read_cleanup = True
+            identified = await run(client, "identify")
+            assert identified["status"] == "failed"
+            assert identified["result"]["model_id"] == "keysight-33521b"
+            assert identified["error"]["cleanup_failed"] is True
+            assert not identified["result"]["refresh"]["ok"]
+            assert (await context(client))["detected_model"] == "keysight-33521b"
+            operation = await run(client, "configure-sine", frequency_hz=4321)
+            assert operation["status"] == "failed"
+            assert operation["result"]["executed"] is True
+            assert operation["error"]["cleanup_failed"] is True
+            assert operation["error"]["stage"] == "readback"
+            assert operation["error"]["channel"] == 1
+            assert not operation["result"]["refresh"]["ok"]
+            assert not visa.simulator.state.output_enabled
+            writes = list(visa.writes)
+            read = await run(client, "read-status")
+            assert read["status"] == "failed"
+            assert read["error"]["cleanup_failed"] is True
+            assert visa.writes == writes
+            visa.fail_read_cleanup = False
+            assert (await run(client, "read-status"))["status"] == "finished"
+            source = (await context(client))["readback"]["1:basic"]
+            assert source["state"] == "available"
+            assert source["data"]["frequency_hz"] == 4321
+            assert "error" not in source
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_read_invalidates_known_identity_loss():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            visa.idn = "Keysight Technologies,UNREGISTERED,fixture,1"
+            visa.block_idn = True
+            submitted = await submit(client, "read-status")
+            job_id = submitted.json()["job_id"]
+            try:
+                assert await asyncio.to_thread(visa.read_started.wait, 3)
+                response = await client.post("/api/jobs/" + job_id + "/cancel", json={})
+                assert response.status_code == 202
+                assert (await client.get("/api/health")).json()["status"] == "stopping"
+            finally:
+                visa.release_read.set()
+            assert (await detail(client, job_id))["status"] == "failed"
+            current = await context(client)
+            assert current["detected_model"] is None
+            assert not current["authorized"]
+            assert current["readback"] == {}
+            assert current["active_job"] is None
+            assert (await submit(client, "configure-sine")).status_code == 403
+            assert not visa.writes
+
+    asyncio.run(scenario())
+
+
+def test_host_generation_rejects_old_context_even_with_new_session():
+    async def scenario():
+        first_visa, second_visa = FakeVisa(), FakeVisa()
+        async with browser(first_visa) as (first, _app):
+            await select(first, resource=FAKE_RESOURCE)
+            assert (await run(first, "identify"))["status"] == "finished"
+            old = await context(first)
+        async with browser(second_visa) as (second, _app):
+            await select(second, resource="TCPIP::replacement-fixture::INSTR")
+            assert (await run(second, "identify"))["status"] == "finished"
+            current = await context(second)
+            assert current["revision"] == old["revision"]
+            assert current["host_id"] != old["host_id"]
+            opens = list(second_visa.opens)
+            old_header = {"X-Wavegen-Host": old["host_id"]}
+            selection = {
+                key: old[key] for key in (
+                    "revision", "mode", "resource", "backend", "expected_model", "planning_model"
+                )
+            }
+            requests = [
+                ("/api/context", selection),
+                ("/api/jobs", {
+                    "revision": old["revision"], "action": "configure-sine",
+                    "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+                }),
+                ("/api/authorization", {"revision": old["revision"], "authorized": False}),
+                ("/api/jobs/expired/cancel", {}),
+            ]
+            for path, payload in requests:
+                rejected = await second.post(path, json=payload, headers=old_header)
+                assert rejected.status_code == 409
+                assert rejected.json()["error"]["code"] == "stale_host"
+            del second.headers["X-Wavegen-Host"]
+            missing = await second.post("/api/jobs", json=requests[1][1])
+            assert missing.status_code == 409
+            second.headers["X-Wavegen-Host"] = current["host_id"]
+            assert (await second.get("/api/context", headers=old_header)).status_code == 409
+            assert (await second.get(
+                "/api/events", params={"job_id": "expired", "host": old["host_id"]}
+            )).status_code == 409
+            assert second_visa.opens == opens
+            assert not second_visa.writes
+            assert (await context(second))["revision"] == current["revision"]
+
+    asyncio.run(scenario())
+
+
+def test_operation_error_preserves_only_safe_core_evidence():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            # Invalid parameters and partial write failure must not invent an OFF observation.
+            invalid = await run(client, "configure-sine", frequency_hz=-1)
+            assert invalid["status"] == "failed"
+            assert invalid["error"]["output_state"] is None
+            assert not visa.writes
+            visa.fail_write = True
+            failed = await run(client, "configure-sine")
+            assert failed["status"] == "failed"
+            assert failed["error"]["stage"] == "operation"
+            assert failed["error"]["channel"] == 1
+            assert failed["error"]["output_state"] is None
+            assert visa.writes[0] == "OUTPut1 OFF"
+            visa.fail_write = False
+            visa.fail_write_cleanup = True
+            cleanup = await run(client, "configure-sine")
+            assert cleanup["status"] == "failed"
+            assert cleanup["error"]["cleanup_failed"] is True
+            assert cleanup["error"]["stage"] == "operation"
+            assert cleanup["error"]["channel"] == 1
+            assert cleanup["error"]["output_state"] == "off"
+            assert FAKE_RESOURCE not in json.dumps(cleanup)
+            assert "Fixture write session cleanup failure" not in json.dumps(cleanup)
+            assert not visa.simulator.state.output_enabled
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("action", "subscriber"), [
+    ("read-status", False), ("read-status", True), ("identify", True),
+])
+def test_socket_shutdown_stops_admission_before_stream_drain(action, subscriber):
+    async def scenario():
+        visa = FakeVisa()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            app = create_app(port=port, live_factory=visa)
+            server = ForegroundServer(app, port=port)
+            task = asyncio.create_task(server.serve(sockets=[listener]))
+            origin = f"http://127.0.0.1:{port}"
+            try:
+                for _ in range(300):
+                    if server.started:
+                        break
+                    await asyncio.sleep(0.01)
+                assert server.started
+                async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
+                    assert (await client.get("/")).status_code == 200
+                    client.headers["Origin"] = origin
+                    health = (await client.get("/api/health")).json()
+                    host = health["host_id"]
+                    client.headers["X-Wavegen-Host"] = host
+                    client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+                    await select(client, resource=FAKE_RESOURCE)
+                    assert (await run(client, "identify"))["status"] == "finished"
+                    visa.block_read = action == "read-status"
+                    visa.block_idn = action == "identify"
+                    submitted = await submit(client, action)
+                    assert submitted.status_code == 202
+                    job_id = submitted.json()["job_id"]
+                    assert await asyncio.to_thread(visa.read_started.wait, 3)
+
+                    async def stop_and_release():
+                        server.should_exit = True
+                        for _ in range(200):
+                            if app.state.jobs.availability == "stopping":
+                                break
+                            await asyncio.sleep(0.01)
+                        assert app.state.jobs.availability == "stopping"
+                        assert app.state.jobs.active is not None
+                        assert app.state.jobs.active.stop.is_set() == (action == "read-status")
+                        assert not task.done()
+                        visa.release_read.set()
+
+                    if subscriber:
+                        async with client.stream(
+                            "GET", "/api/events", params={"job_id": job_id, "host": host}
+                        ) as response:
+                            assert response.status_code == 200
+                            lines = response.aiter_lines()
+                            assert await asyncio.wait_for(anext(lines), 3)
+                            await stop_and_release()
+                            remaining = [line async for line in lines]
+                            expected = "cancelled" if action == "read-status" else "finished"
+                            assert f"event: {expected}" in remaining
+                    else:
+                        await stop_and_release()
+                    await asyncio.wait_for(asyncio.shield(task), 5)
+                    assert app.state.jobs.active is None
+                    assert not visa.writes
+            finally:
+                visa.release_read.set()
+                server.should_exit = True
+                await asyncio.wait_for(asyncio.shield(task), 10)
+
+    asyncio.run(scenario())
+
+
+def test_mutation_fence_invalidates_late_admission_without_stopping_active_job():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            old = await context(client)
+            epoch_header = {"X-Wavegen-Mutation-Epoch": str(old["mutation_epoch"])}
+            visa.block_read = True
+            submitted = await submit(client, "read-status")
+            assert submitted.status_code == 202
+            job_id = submitted.json()["job_id"]
+            try:
+                assert await asyncio.to_thread(visa.read_started.wait, 3)
+                fenced = await client.post("/api/reconcile", json={})
+                assert fenced.status_code == 200
+                epoch = fenced.json()["mutation_epoch"]
+                assert epoch == old["mutation_epoch"] + 1
+                observation = (await client.get("/api/observation")).json()
+                assert observation["context"]["mutation_epoch"] == epoch
+                assert observation["context"]["active_job"] == observation["jobs"][0]
+                assert observation["jobs"][0]["job_id"] == job_id
+                repeated = await client.post("/api/reconcile", json={}, headers=epoch_header)
+                assert repeated.json()["mutation_epoch"] == epoch
+                selection = {
+                    key: old[key] for key in (
+                        "revision", "mode", "resource", "backend",
+                        "expected_model", "planning_model",
+                    )
+                }
+                for path, body in [
+                    ("/api/context", selection),
+                    ("/api/authorization", {"revision": old["revision"], "authorized": False}),
+                    ("/api/jobs", {"action": "scan", "revision": old["revision"]}),
+                    ("/api/jobs", {"action": "identify", "revision": old["revision"]}),
+                    ("/api/jobs", {"action": "read-status", "revision": old["revision"]}),
+                    ("/api/jobs", {
+                        "action": "configure-sine", "revision": old["revision"],
+                        "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+                    }),
+                    ("/api/jobs/" + job_id + "/cancel", {}),
+                ]:
+                    rejected = await client.post(path, json=body, headers=epoch_header)
+                    assert rejected.status_code == 409
+                    assert rejected.json()["error"]["code"] == "stale_mutation"
+                assert (await context(client))["active_job"]["status"] == "running"
+                client.headers["X-Wavegen-Mutation-Epoch"] = str(epoch)
+                cancelled = await client.post("/api/jobs/" + job_id + "/cancel", json={})
+                assert cancelled.status_code == 202
+            finally:
+                visa.release_read.set()
+            result = await detail(client, job_id)
+            assert result["status"] == "cancelled"
+            assert not result["result"]["ok"]
+            assert not visa.writes
+            assert (await context(client))["revision"] == old["revision"]
+            assert (await context(client))["active_job"] is None
+            assert len((await client.get("/api/jobs")).json()) == 2
+            late = await client.post("/api/jobs", json={
+                "action": "configure-sine", "revision": old["revision"],
+                "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+            }, headers=epoch_header)
+            assert late.status_code == 409
+            assert late.json()["error"]["code"] == "stale_mutation"
+            assert not visa.writes
+            # New epoch accepts a new explicit operation after cleanup.
+            assert (await run(client, "read-status"))["status"] == "finished"
+
+    asyncio.run(scenario())
+
+
+def test_inactive_selection_cannot_restore_live_write_authorization():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            current = await context(client)
+            revoked = await client.post(
+                "/api/authorization",
+                json={"revision": current["revision"], "authorized": False},
+            )
+            assert revoked.status_code == 200
+            before = revoked.json()
+            other = await select(client, planning_model="keysight-33512b")
+            assert other == before
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert not (await context(client))["authorized"]
+            assert (await submit(client, "configure-sine")).status_code == 403
+            assert not visa.writes
+            # Expected model and mode are meaningful context changes; inactive
+            # fields in a planning context do not modify saved Live settings.
+            planned = await select(client, mode="simulate")
+            unchanged = await select(client, resource="TCPIP::other-fixture::INSTR", backend="@py")
+            assert unchanged == planned
+            live = await select(client, mode="live")
+            assert live["resource"] == FAKE_RESOURCE
+            assert live["backend"] == "system"
+            assert live["authorized"]
+
+    asyncio.run(scenario())
+
+
+def test_read_status_stopped_before_first_source_is_not_complete():
+    stop = Event()
+    stop.set()
+    outcome = Device(never_open).execute(
+        "read-status", Context(selection=Selection(mode="simulate")), None, stop,
+    )
+    assert outcome.cancelled
+    assert outcome.error is None
+    assert outcome.result == {"complete": False, "ok": False, "sources": {}}
