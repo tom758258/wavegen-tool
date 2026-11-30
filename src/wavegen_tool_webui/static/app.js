@@ -1,0 +1,433 @@
+const en = {
+  theme: "Theme", systemTheme: "System", light: "Light", dark: "Dark", language: "Language",
+  help: "Help", device: "Device / Resource", supported: "Supported devices",
+  options: "Device options", mode: "Execution mode", live: "Live", simulate: "Simulate",
+  "dry-run": "Dry-run", backend: "VISA backend", resource: "VISA resource",
+  liveResources: "Discovered resources", expectedModel: "Expected model",
+  detectedModel: "Detected model", planningModel: "Planning model", auto: "Auto",
+  selectResource: "Select a resource", authorized: "Authorize Live writes",
+  identify: "Identify", scan: "Scan device", "read-status": "Read status",
+  sine: "Sine", "configure-sine": "Configure Sine", channel: "Channel",
+  frequency: "Frequency (Hz)", amplitude: "Amplitude (Vpp)", offset: "Offset (V)",
+  phase: "Phase (°)", load: "Load", apply: "Apply", cancel: "Cancel", close: "Close",
+  results: "Job results", resultDetail: "Result detail",
+  queued: "Queued", running: "Running", cancel_requested: "Stopping",
+  finished: "Completed", failed: "Failed", cancelled: "Cancelled", reconnecting: "Reconnecting",
+  output: "Output", off: "OFF", on: "ON", stale: "Stale", unknown: "Unknown",
+  liveSupported: "Live supported", planningOnly: "Simulate / Dry-run",
+  refreshFailed: "Operation completed. Status readback could not be fully refreshed.",
+  helpText: "Choose Dry-run to see a Sine command plan or Simulate to apply settings to a virtual instrument. Live requires an explicit resource and recognized device. Sine configuration leaves the selected output off.",
+  requestFailed: "Request failed", busy: "Another job is active.", stopping: "Waiting for the active job to stop.",
+  stale_context: "Device settings changed in another tab. Check the current selection and retry.",
+  live_resource_required: "Select an explicit VISA resource.",
+  live_write_not_authorized: "Enable Live write authorization in Device options.",
+  identify_required: "Identify the selected instrument first.",
+  unsupported_instrument: "The detected instrument is unsupported or differs from the expected model.",
+  unsupported_connection_scope: "This VISA backend does not support the selected connection.",
+  invalid_request: "Check the request fields.", job_not_cancellable: "This job cannot be cancelled now.",
+  readback_failed: "Status readback failed.", readbackPartial: "Some status values could not be read.",
+};
+const zh = {
+  theme: "主題", systemTheme: "系統", light: "淺色", dark: "深色", language: "語言",
+  help: "說明", device: "裝置／資源", supported: "支援的裝置", options: "裝置設定",
+  mode: "執行模式", live: "實機", simulate: "模擬", "dry-run": "僅規劃",
+  backend: "VISA 後端", resource: "VISA 資源", liveResources: "找到的資源",
+  expectedModel: "預期型號", detectedModel: "偵測到的型號", planningModel: "規劃型號",
+  auto: "自動", selectResource: "選取資源", authorized: "授權寫入實機",
+  identify: "辨識", scan: "掃描裝置", "read-status": "讀取狀態",
+  sine: "正弦波", "configure-sine": "設定正弦波", channel: "通道",
+  frequency: "頻率 (Hz)", amplitude: "振幅 (Vpp)", offset: "偏移 (V)", phase: "相位 (°)",
+  load: "負載", apply: "套用", cancel: "取消", close: "關閉",
+  results: "作業結果", resultDetail: "結果明細", queued: "已排程", running: "執行中",
+  cancel_requested: "停止中", finished: "已完成", failed: "失敗", cancelled: "已取消",
+  reconnecting: "重新連線中", output: "輸出", off: "關閉", on: "開啟", stale: "已過期",
+  unknown: "未知", liveSupported: "支援實機", planningOnly: "模擬／僅規劃",
+  refreshFailed: "操作已完成，但未能完整更新讀回狀態。",
+  helpText: "選擇「僅規劃」查看正弦波指令計畫，或選擇「模擬」將設定套用至虛擬儀器。實機操作需明確指定資源並完成辨識。設定正弦波後，所選通道的輸出維持關閉。",
+  requestFailed: "請求失敗", busy: "已有作業在執行。", stopping: "正在等待作業停止。",
+  stale_context: "其他分頁已變更裝置設定。請確認目前選項後重試。",
+  live_resource_required: "請明確選取 VISA 資源。",
+  live_write_not_authorized: "請在裝置設定中授權寫入實機。",
+  identify_required: "請先辨識選取的儀器。",
+  unsupported_instrument: "不支援偵測到的儀器，或型號與預期不符。",
+  unsupported_connection_scope: "此 VISA 後端不支援選取的連線。",
+  invalid_request: "請檢查請求欄位。", job_not_cancellable: "目前無法取消這筆作業。",
+  readback_failed: "讀取狀態失敗。", readbackPartial: "部分狀態無法讀取。",
+};
+
+const $ = (id) => document.getElementById(id);
+const sine = $("sine-form");
+const terminal = new Set(["finished", "failed", "cancelled"]);
+const eventNames = ["accepted", "started", "cancel_requested", ...terminal];
+const drafts = new Map();
+const history = new Map();
+
+let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
+let context;
+let models = [];
+let discovered = [];
+let draftKey;
+let active;
+let pending = false;
+let statusKey = "";
+let errorKey = "";
+let activeStream;
+let shownJob = null;
+let detailRequest = 0;
+
+function t(key) {
+  return (language === "zh-TW" ? zh : en)[key] ?? key;
+}
+
+async function api(path, body) {
+  const request = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, request);
+  const payload = await response.json();
+  if (!response.ok) {
+    const error = new Error(payload.error?.code ?? "requestFailed");
+    error.status = response.status;
+    throw error;
+  }
+  return payload;
+}
+
+function replaceOptions(element, choices, selected) {
+  element.replaceChildren(...choices.map(([key, label]) => new Option(label, key)));
+  if (choices.some(([key]) => key === selected)) element.value = selected;
+}
+
+function renderHistory() {
+  $("history").replaceChildren(...Array.from(history.values(), (job) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.textContent = [job.action, job.mode, job.status].map(t).join(" · ");
+    button.addEventListener("click", () => showDetail(job.job_id).catch(showError));
+    item.append(button);
+    return item;
+  }));
+}
+
+function renderStatus() {
+  $("job-status").textContent = statusKey ? t(statusKey) : "";
+  const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
+  $("error").textContent = errorKey ? message : "";
+  $("error").hidden = !errorKey;
+}
+
+function showError(error) {
+  errorKey = error.message || "requestFailed";
+  renderStatus();
+}
+
+function updateButtons() {
+  const current = context;
+  const locked = pending || !!active || !current;
+  const live = current?.mode === "live";
+  const resourceDirty = $("resource").value.trim() !== current?.resource;
+  for (const id of ["mode", "channel"]) $(id).disabled = locked;
+  for (const id of ["backend", "expected-model", "resource", "scan"]) {
+    $(id).disabled = locked || !live;
+  }
+  $("resources").disabled = locked || !live || !discovered.length;
+  $("planning-model").disabled = locked || live;
+  $("authorized").disabled = locked || !live || !current?.resource || resourceDirty;
+  $("identify").disabled = locked || !live || !$("resource").value.trim();
+  $("read-status").disabled = locked || current?.mode === "dry-run"
+    || (live && (resourceDirty || !current?.detected_model));
+  $("apply").disabled = locked || (live && (resourceDirty || !current?.detected_model || !current?.authorized));
+  for (const field of sine.querySelectorAll("input, select")) field.disabled = locked;
+  $("cancel").hidden = !active?.cancellable;
+  $("cancel").disabled = pending;
+}
+
+function renderReadback() {
+  const rows = Object.entries(context?.readback ?? {}).filter(([key]) => key.endsWith(":basic"));
+  $("readback").replaceChildren(...rows.map(([key, entry]) => {
+    const row = document.createElement("li");
+    const data = entry.data;
+    const channel = "CH" + key.split(":")[0];
+    const state = data
+      ? [data.function, data.frequency_hz === null ? null : data.frequency_hz + " Hz",
+        t("output") + " " + t(data.output_state)].filter(Boolean).join(" · ")
+      : t("unknown");
+    row.textContent = channel + " · " + state + (entry.state === "stale" ? " · " + t("stale") : "");
+    return row;
+  }));
+}
+
+function renderModelOptions() {
+  const choices = models.map((model) => [model.model_id, model.display_name]);
+  replaceOptions($("planning-model"), choices, context?.planning_model);
+  replaceOptions($("expected-model"), [["", t("auto")], ...choices], context?.expected_model ?? "");
+  const selected = $("resources").value;
+  replaceOptions($("resources"), [["", t("selectResource")], ...discovered.map((entry) => [
+    entry.resource, entry.model ? entry.resource + " · " + entry.model : entry.resource,
+  ])], selected);
+}
+
+function renderPreferences() {
+  document.documentElement.lang = language;
+  document.documentElement.dataset.theme = $("theme").value;
+  for (const item of document.querySelectorAll("[data-text]")) item.textContent = t(item.dataset.text);
+  for (const item of document.querySelectorAll("[data-label]")) item.setAttribute("aria-label", t(item.dataset.label));
+  renderModelOptions();
+  renderReadback();
+  renderHistory();
+  renderStatus();
+}
+
+function renderContext(next) {
+  const previous = context;
+  context = next;
+  if (previous && (previous.backend !== next.backend || previous.mode !== next.mode)) discovered = [];
+  $("mode").value = next.mode;
+  $("backend").value = next.backend;
+  $("resource").value = next.resource;
+  $("detected-model").textContent = models.find((item) => item.model_id === next.detected_model)?.display_name ?? "—";
+  $("authorized").checked = next.authorized;
+  renderModelOptions();
+  const modelId = next.mode === "live" ? next.detected_model : next.planning_model;
+  const channels = models.find((item) => item.model_id === modelId)?.capabilities.channel_count ?? 1;
+  replaceOptions($("channel"), Array.from({ length: channels }, (_, i) => [String(i + 1), "CH" + (i + 1)]), $("channel").value);
+  restoreDraft();
+  renderReadback();
+  updateButtons();
+}
+
+function restoreDraft() {
+  if (!context) return;
+  const { mode, backend, resource, expected_model, planning_model, detected_model } = context;
+  const selection = mode === "live" ? [backend, resource, expected_model, detected_model] : [planning_model];
+  const key = JSON.stringify([mode, ...selection, $("channel").value]);
+  if (key === draftKey) return;
+  draftKey = key;
+  const saved = drafts.get(key);
+  for (const input of sine.querySelectorAll("input[name], select[name=load]")) {
+    input.value = saved?.[input.name] ?? (input.name === "load" ? "50" : input.defaultValue);
+  }
+}
+
+async function refreshContext() {
+  const next = await api("/api/context");
+  const resourceDraft = context?.revision === next.revision ? $("resource").value : next.resource;
+  renderContext(next);
+  $("resource").value = resourceDraft;
+  updateButtons();
+  if (next.active_job && !activeStream) watch(next.active_job);
+}
+
+async function showDetail(jobId, supplied = null) {
+  const request = ++detailRequest;
+  const job = supplied ?? await api("/api/jobs/" + jobId);
+  if (request !== detailRequest) return;
+  shownJob = jobId;
+  const result = { ...job.result };
+  if (job.error) result.error = job.error;
+  $("result").textContent = JSON.stringify(result, null, 2);
+  $("result-panel").hidden = false;
+  $("result-panel").open = true;
+}
+
+function watch(job) {
+  if (activeStream?.jobId === job.job_id) return;
+  activeStream?.source.close();
+  const source = new EventSource("/api/events?job_id=" + encodeURIComponent(job.job_id));
+  const subscription = { jobId: job.job_id, source };
+  const selectedDetail = shownJob;
+  activeStream = subscription;
+  let revision = 0;
+  let disconnected = false;
+
+  async function receive(next, detail = null) {
+    if (activeStream !== subscription || next.revision <= revision) return;
+    revision = next.revision;
+    active = next;
+    statusKey = next.status;
+    renderStatus();
+    updateButtons();
+    if (!terminal.has(next.status)) return;
+
+    source.close();
+    try {
+      const complete = detail ?? await api("/api/jobs/" + next.job_id);
+      history.delete(complete.job_id);
+      const older = [...history];
+      history.clear();
+      history.set(complete.job_id, complete);
+      for (const [id, item] of older.slice(0, 31)) history.set(id, item);
+      renderHistory();
+      if (shownJob === selectedDetail) await showDetail(complete.job_id, complete);
+      if (complete.action === "scan" && complete.context_revision === context.revision) {
+        discovered = complete.result?.resources ?? [];
+      }
+      if (complete.error) errorKey = complete.error.code;
+      else if (complete.result?.refresh?.ok === false) errorKey = "refreshFailed";
+      else if (complete.action === "read-status" && complete.result?.ok === false) errorKey = "readbackPartial";
+    } catch (error) {
+      showError(error);
+    } finally {
+      if (activeStream === subscription) {
+        active = null;
+        activeStream = null;
+        renderStatus();
+        updateButtons();
+        await refreshContext();
+      }
+    }
+  }
+
+  for (const name of eventNames) {
+    source.addEventListener(name, (event) => receive(JSON.parse(event.data)).catch(showError));
+  }
+  source.onopen = () => { disconnected = false; };
+  source.onerror = async () => {
+    if (activeStream !== subscription || disconnected) return;
+    disconnected = true;
+    statusKey = "reconnecting";
+    renderStatus();
+    try {
+      const detail = await api("/api/jobs/" + job.job_id);
+      await receive(detail, detail);
+    } catch (error) {
+      if (error.status === 404 && activeStream === subscription) {
+        source.close();
+        activeStream = null;
+        active = null;
+        statusKey = "";
+        updateButtons();
+        refreshContext().catch(showError);
+      }
+      showError(error);
+    }
+  };
+  receive(job).catch(showError);
+}
+
+async function perform(operation) {
+  if (pending) return;
+  pending = true;
+  errorKey = "";
+  renderStatus();
+  updateButtons();
+  try {
+    await operation();
+  } catch (error) {
+    showError(error);
+    if (error.status === 409) await refreshContext().catch(showError);
+    else if (context) renderContext(context);
+  } finally {
+    pending = false;
+    updateButtons();
+  }
+}
+
+async function changeSelection(resource = context.resource) {
+  const next = await api("/api/context", {
+    revision: context.revision, resource, mode: $("mode").value, backend: $("backend").value,
+    expected_model: $("expected-model").value || null, planning_model: $("planning-model").value,
+  });
+  renderContext(next);
+}
+
+async function startJob(action, args) {
+  const data = { revision: context.revision, action, ...(args ? { arguments: args } : {}) };
+  watch(await api("/api/jobs", data));
+}
+
+$("theme").value = localStorage.getItem("wavegen-theme") ?? "system";
+if (!$("theme").value) $("theme").value = "system";
+$("language").value = language;
+$("theme").addEventListener("change", () => {
+  localStorage.setItem("wavegen-theme", $("theme").value);
+  renderPreferences();
+});
+$("language").addEventListener("change", () => {
+  language = $("language").value;
+  localStorage.setItem("wavegen-language", language);
+  renderPreferences();
+});
+$("device-options").addEventListener("click", () => {
+  $("options").hidden = !$("options").hidden;
+  $("device-options").setAttribute("aria-expanded", String(!$("options").hidden));
+});
+$("resource").addEventListener("input", updateButtons);
+$("resource").addEventListener("change", updateButtons);
+
+for (const id of ["mode", "backend", "expected-model", "planning-model"]) {
+  $(id).addEventListener("change", () => perform(async () => {
+    const previous = context;
+    await changeSelection();
+    if (context.mode === "simulate" && (previous.mode !== "simulate"
+      || previous.planning_model !== context.planning_model)) await startJob("read-status");
+  }));
+}
+
+$("authorized").addEventListener("change", () => perform(async () => {
+  const next = await api("/api/authorization", { revision: context.revision, authorized: $("authorized").checked });
+  renderContext(next);
+}));
+$("device-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  perform(async () => {
+    await changeSelection($("resource").value);
+    await startJob("identify");
+  });
+});
+$("resources").addEventListener("change", () => {
+  if ($("resources").value) perform(async () => {
+    await changeSelection($("resources").value);
+    await startJob("identify");
+  });
+});
+for (const action of ["scan", "read-status"]) {
+  $(action).addEventListener("click", () => perform(() => startJob(action)));
+}
+sine.addEventListener("input", () => {
+  drafts.set(draftKey, Object.fromEntries(
+    Array.from(sine.querySelectorAll("input[name], select[name=load]"), (field) => [field.name, field.value])
+  ));
+});
+$("channel").addEventListener("change", restoreDraft);
+sine.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const args = Object.fromEntries(Array.from(new FormData(sine), ([key, value]) => [
+    key, value === "high-z" ? value : Number(value),
+  ]));
+  perform(() => startJob("configure-sine", args));
+});
+$("cancel").addEventListener("click", () => perform(() => api("/api/jobs/" + active.job_id + "/cancel", {})));
+
+function openInfo(kind) {
+  $("info-title").textContent = t(kind);
+  $("info-content").replaceChildren();
+  if (kind === "supported") {
+    const list = document.createElement("ul");
+    for (const model of models) {
+      const item = document.createElement("li");
+      item.textContent = model.display_name + " · " + model.capabilities.channel_count
+        + " CH · " + t(model.product_live ? "liveSupported" : "planningOnly");
+      list.append(item);
+    }
+    $("info-content").append(list);
+  } else {
+    const content = document.createElement("p");
+    content.textContent = t("helpText");
+    $("info-content").append(content);
+  }
+  $("info").showModal();
+}
+for (const kind of ["help", "supported"]) $(kind).addEventListener("click", () => openInfo(kind));
+
+renderPreferences();
+updateButtons();
+Promise.all([api("/api/health"), api("/api/models"), api("/api/jobs")])
+  .then(async ([health, registered, jobs]) => {
+    $("version").textContent = health.version;
+    models = registered;
+    for (const job of jobs) if (terminal.has(job.status)) history.set(job.job_id, job);
+    renderHistory();
+    await refreshContext();
+  })
+  .catch(showError);

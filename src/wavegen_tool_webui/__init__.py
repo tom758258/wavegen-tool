@@ -1,1 +1,1 @@
-"""Reserved import boundary for a future WebUI adapter."""
+"""Local browser adapter for Wavegen Tool."""

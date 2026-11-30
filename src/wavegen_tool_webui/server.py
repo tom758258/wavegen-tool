@@ -1,0 +1,250 @@
+"""Loopback HTTP and server-sent events for the browser adapter."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hmac
+import json
+import secrets
+from contextlib import asynccontextmanager
+from importlib.metadata import version
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from wavegen_tool_core.capabilities import capabilities_for_model_id
+from wavegen_tool_webui.device import Backend, Device, Mode, Selection, SineSettings, models
+from wavegen_tool_webui.jobs import EVENT_NAMES, TERMINAL, Job, Jobs, Rejected
+
+HOST = "127.0.0.1"
+PORT = 8030
+STATIC = Path(__file__).with_name("static")
+
+
+class RevisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    revision: int = Field(ge=0)
+
+
+class ContextRequest(RevisionRequest):
+    mode: Mode
+    resource: str = Field(max_length=1024)
+    backend: Backend
+    expected_model: str | None = Field(max_length=100)
+    planning_model: str = Field(max_length=100)
+
+
+class AuthorizationRequest(RevisionRequest):
+    authorized: bool
+
+
+class SineRequest(BaseModel):
+    model_config = RevisionRequest.model_config
+    frequency_hz: float
+    amplitude_vpp: float
+    offset_v: float = 0
+    phase_deg: float = 0
+    load: float | Literal["high-z"] = 50.0
+    channel: int = Field(default=1, ge=1)
+
+
+class ConfigureRequest(RevisionRequest):
+    action: Literal["configure-sine"]
+    arguments: SineRequest
+
+
+class ReadRequest(RevisionRequest):
+    action: Literal["scan", "identify", "read-status"]
+
+
+JobRequest = Annotated[ConfigureRequest | ReadRequest, Field(discriminator="action")]
+
+
+def error(code: str, status: int) -> JSONResponse:
+    return JSONResponse({"error": {"code": code}}, status_code=status)
+
+
+async def stream(job: Job):
+    while True:
+        snapshot, updated = job.snapshot(), job.updated
+        status = snapshot["status"]
+        name = EVENT_NAMES.get(status, status)
+        yield f"id: {snapshot['revision']}\nevent: {name}\ndata: {json.dumps(snapshot)}\n\n"
+        if status in TERMINAL:
+            return
+        while not updated.is_set():
+            try:
+                await asyncio.wait_for(updated.wait(), 15)
+            except asyncio.TimeoutError:
+                yield ": keep-alive\n\n"
+
+
+def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
+    authority = f"{HOST}:{port}"
+    origin = f"http://{authority}"
+    session_cookie = f"wavegen_session_{port}"
+    session_token = secrets.token_urlsafe(32).encode()
+    jobs = Jobs(Device(live_factory))
+    application_version = version("wavegen-tool")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            await jobs.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def local_session(request: Request, call_next):
+        if request.headers.getlist("host") != [authority]:
+            return error("invalid_host", 400)
+        origins = request.headers.getlist("origin")
+        fetch_site = request.headers.get("sec-fetch-site")
+        if len(origins) > 1 or (origins and origins[0] != origin):
+            return error("invalid_origin", 403)
+        if fetch_site not in {None, "same-origin", "none"}:
+            return error("invalid_origin", 403)
+        if request.url.path.startswith("/api/"):
+            supplied = request.cookies.get(session_cookie, "").encode()
+            if not hmac.compare_digest(supplied, session_token):
+                return error("invalid_session", 403)
+            if request.method == "POST" and origins != [origin]:
+                return error("invalid_origin", 403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+        )
+        return response
+
+    @app.exception_handler(Rejected)
+    async def rejected(_request: Request, exc: Rejected):
+        return error(exc.code, exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, _exc: RequestValidationError):
+        return error("invalid_request", 422)
+
+    def current_context() -> dict:
+        context = jobs.context
+        selection = context.selection
+        return {
+            "mode": selection.mode,
+            "resource": selection.resource,
+            "backend": selection.backend,
+            "expected_model": selection.expected_model,
+            "planning_model": selection.planning_model,
+            "detected_model": context.detected_model,
+            "authorized": context.authorized,
+            "revision": context.revision,
+            "readback": jobs.readback,
+            "active_job": jobs.active.snapshot() if jobs.active else None,
+        }
+
+    @app.get("/")
+    async def index():
+        response = FileResponse(STATIC / "index.html")
+        response.set_cookie(
+            session_cookie, session_token.decode(), httponly=True, samesite="strict"
+        )
+        return response
+
+    @app.get("/api/health")
+    async def health():
+        return {
+            "application": "wavegen-tool-webui",
+            "version": application_version,
+            "status": jobs.availability,
+        }
+
+    @app.get("/api/models")
+    async def model_list():
+        return models()
+
+    @app.get("/api/context")
+    async def get_context():
+        return current_context()
+
+    @app.post("/api/context")
+    async def set_context(data: ContextRequest):
+        for model in (data.planning_model, data.expected_model):
+            if model is not None and capabilities_for_model_id(model) is None:
+                raise Rejected("unknown_model", 400)
+        jobs.select(
+            Selection(
+                data.mode,
+                data.resource.strip(),
+                data.backend,
+                data.expected_model,
+                data.planning_model,
+            ),
+            data.revision,
+        )
+        return current_context()
+
+    @app.post("/api/authorization")
+    async def set_authorization(data: AuthorizationRequest):
+        jobs.authorize(data.authorized, data.revision)
+        return current_context()
+
+    @app.get("/api/jobs")
+    async def job_history():
+        return [job.snapshot() for job in reversed(jobs.recent.values())]
+
+    @app.post("/api/jobs", status_code=202)
+    async def submit(data: JobRequest):
+        sine = (
+            SineSettings(**data.arguments.model_dump())
+            if isinstance(data, ConfigureRequest)
+            else None
+        )
+        job = jobs.submit(data.action, data.revision, sine)
+        return job.snapshot()
+
+    @app.get("/api/jobs/{job_id}")
+    async def get_job(job_id: str):
+        job = jobs.get(job_id)
+        return {**job.snapshot(), "result": job.result, "error": job.error}
+
+    @app.post("/api/jobs/{job_id}/cancel", status_code=202)
+    async def cancel(job_id: str):
+        job = jobs.get(job_id)
+        jobs.cancel(job)
+        return job.snapshot()
+
+    @app.get("/api/events")
+    async def events(job_id: str):
+        return StreamingResponse(stream(jobs.get(job_id)), media_type="text/event-stream")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="Run the local Wavegen WebUI.")
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    uvicorn.run(
+        create_app(port=args.port),
+        host=HOST,
+        port=args.port,
+        proxy_headers=False,
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

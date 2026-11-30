@@ -4,8 +4,9 @@
 
 Wavegen Tool is a safety-focused Python toolkit for identifying and controlling
 explicitly selected waveform generators through VISA. One distribution provides
-a reusable Core package, a Direct CLI, and a local Worker control plane. A
-WebUI import package is reserved but is not yet an operational user interface.
+a reusable Core package, a Direct CLI, and a local Worker control plane. The
+[local WebUI](docs/webui/README.md) runs from a source checkout with a separate
+development runtime.
 
 Live use is fail-closed: Core checks the detected instrument identity, selected
 resource, backend, model support, channel, and requested operation. Configuration
@@ -55,7 +56,7 @@ is authoritative for model, transport, backend, and feature boundaries.
 src/
   wavegen_tool_core/   Identity, capabilities, validation, SCPI, VISA, safety
   wavegen_tool_cli/    Direct CLI and local Worker
-  wavegen_tool_webui/  Reserved WebUI package (not an operational UI)
+  wavegen_tool_webui/  Local WebUI adapter and static assets
 docs/
   core/                Core and model support documentation
   cli/                 CLI and Worker usage

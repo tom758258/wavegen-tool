@@ -1,0 +1,203 @@
+"""Single foreground slot and bounded browser job snapshots."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field, replace
+from threading import Event
+from uuid import uuid4
+
+from wavegen_tool_core.errors import WavegenError
+from wavegen_tool_webui.device import (
+    Action,
+    Context,
+    Device,
+    Outcome,
+    Selection,
+    SineSettings,
+    public_error,
+)
+
+TERMINAL = frozenset({"finished", "failed", "cancelled"})
+EVENT_NAMES = {"queued": "accepted", "running": "started"}
+IDENTITY_ERRORS = frozenset({"unsupported_instrument", "malformed_idn", "idn_query_error"})
+
+
+class Rejected(Exception):
+    def __init__(self, code: str, status: int = 409):
+        self.code = code
+        self.status = status
+        super().__init__(code)
+
+
+@dataclass
+class Job:
+    action: Action
+    context: Context
+    sine: SineSettings | None
+    job_id: str = field(default_factory=lambda: uuid4().hex)
+    status: str = "queued"
+    revision: int = 1
+    updated: asyncio.Event = field(default_factory=asyncio.Event)
+    stop: Event = field(default_factory=Event)
+    result: dict | None = None
+    error: dict | None = None
+
+    @property
+    def cancellable(self) -> bool:
+        return self.status == "queued" or (
+            self.status == "running" and self.action == "read-status"
+        )
+
+    def snapshot(self) -> dict:
+        return {
+            "job_id": self.job_id,
+            "action": self.action,
+            "mode": self.context.selection.mode,
+            "context_revision": self.context.revision,
+            "status": self.status,
+            "revision": self.revision,
+            "cancellable": self.cancellable,
+        }
+
+    def publish(self, status: str) -> None:
+        self.status = status
+        self.revision += 1
+        previous = self.updated
+        self.updated = asyncio.Event()
+        previous.set()
+
+
+class Jobs:
+    """State changes stay on the ASGI loop. Core operations run off the loop."""
+
+    def __init__(self, device: Device):
+        self.device = device
+        self.context = Context()
+        self.readback: dict = {}
+        self.recent: dict[str, Job] = {}
+        self.active: Job | None = None
+        self.task: asyncio.Task | None = None
+        self.closing = False
+
+    @property
+    def availability(self) -> str:
+        if self.closing or (self.active and self.active.status == "cancel_requested"):
+            return "stopping"
+        return "busy" if self.active else "ready"
+
+    def check_available(self, revision: int) -> None:
+        status = self.availability
+        if status != "ready":
+            raise Rejected(status)
+        if revision != self.context.revision:
+            raise Rejected("stale_context")
+
+    def select(self, selection: Selection, revision: int) -> None:
+        self.check_available(revision)
+        chosen = self.context.select(selection)
+        if chosen != self.context:
+            self.context = chosen
+            self.readback = {}
+
+    def authorize(self, authorized: bool, revision: int) -> None:
+        self.check_available(revision)
+        current = self.context
+        if current.selection.mode != "live" or not current.selection.resource:
+            raise Rejected("live_resource_required", 400)
+        self.context = replace(
+            current,
+            authorized=authorized,
+            needs_reauthorization=not authorized and current.needs_reauthorization,
+            revision=current.revision + 1,
+        )
+
+    def submit(self, action: Action, revision: int, sine: SineSettings | None) -> Job:
+        self.check_available(revision)
+        context = self.context
+        selection = context.selection
+        if action in {"scan", "identify"} and selection.mode != "live":
+            raise Rejected("live_mode_required", 400)
+        if action == "read-status" and selection.mode == "dry-run":
+            raise Rejected("readback_unavailable", 400)
+        if selection.mode == "live" and action != "scan":
+            if not selection.resource:
+                raise Rejected("live_resource_required", 400)
+            if action == "configure-sine" and not context.authorized:
+                raise Rejected("live_write_not_authorized", 403)
+            if action != "identify" and not context.detected_model:
+                raise Rejected("identify_required", 409)
+
+        job = Job(action, context, sine)
+        self.recent[job.job_id] = job
+        if len(self.recent) > 32:
+            del self.recent[next(iter(self.recent))]
+        self.active = job
+        self.task = asyncio.create_task(self.run(job))
+        return job
+
+    def get(self, job_id: str) -> Job:
+        job = self.recent.get(job_id)
+        if job is None:
+            raise Rejected("job_not_found", 404)
+        return job
+
+    def cancel(self, job: Job) -> None:
+        if not job.cancellable:
+            raise Rejected("job_not_cancellable")
+        job.stop.set()
+        job.publish("cancel_requested")
+
+    async def run(self, job: Job) -> None:
+        if job.stop.is_set():
+            outcome = Outcome(cancelled=True)
+        else:
+            job.publish("running")
+            try:
+                outcome = await asyncio.to_thread(
+                    self.device.execute, job.action, job.context, job.sine, job.stop
+                )
+            except WavegenError as exc:
+                outcome = Outcome(error=public_error(exc))
+            except Exception:
+                outcome = Outcome(error={"code": "internal_error"})
+
+        self.update_readback(job, outcome)
+        job.result, job.error = outcome.result, outcome.error
+        if outcome.cancelled and not outcome.error:
+            job.publish("cancelled")
+        elif outcome.error:
+            job.publish("failed")
+        else:
+            job.publish("finished")
+        self.active = None
+
+    def update_readback(self, job: Job, outcome: Outcome) -> None:
+        readback = outcome.readback or {}
+        if job.context.selection.mode == "live" and not outcome.cancelled:
+            errors = [outcome.error or {}, *(entry.get("error", {}) for entry in readback.values())]
+            lost_identity = any(error.get("code") in IDENTITY_ERRORS for error in errors)
+            if lost_identity:
+                self.context = self.context.identify(None)
+                self.readback = {}
+                return
+            if job.action == "identify":
+                self.context = self.context.identify(outcome.detected_model)
+                self.readback = {}
+        if job.action == "configure-sine" and outcome.error:
+            if job.context.selection.mode != "dry-run":
+                for source, entry in self.readback.items():
+                    if source.startswith(f"{job.sine.channel}:"):
+                        self.readback[source] = {**entry, "state": "stale"}
+        for source, entry in readback.items():
+            previous = self.readback.get(source, {})
+            if entry["state"] == "error" and "data" in previous:
+                entry = {**previous, **entry, "state": "stale"}
+            self.readback[source] = entry
+
+    async def close(self) -> None:
+        self.closing = True
+        if self.active and self.active.cancellable:
+            self.cancel(self.active)
+        if self.task:
+            await asyncio.shield(self.task)
