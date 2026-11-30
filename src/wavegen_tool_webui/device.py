@@ -103,11 +103,16 @@ def models() -> list[dict]:
     ]
 
 
-def public_error(exc: WavegenError) -> dict:
-    # Core exception messages and identity details may contain raw instrument data.
+def public_error(
+    exc: WavegenError, *, channel: int | None = None, stage: str = "operation"
+) -> dict:
+    # Preserve only safe structured evidence, not raw exception or identity text.
     return {
         "code": exc.code,
         "cleanup_failed": bool(exc.cleanup_errors) or exc.code == "visa_cleanup_error",
+        "stage": stage,
+        "channel": channel,
+        "output_state": exc.output_state if exc.output_state in ("on", "off", "unknown") else None,
     }
 
 
@@ -128,7 +133,10 @@ def read_status(connection: dict, model: str, stop: Event | None = None) -> tupl
             try:
                 status = query(channel=channel, **connection)
             except WavegenError as exc:
-                entry = {"state": "error", "error": public_error(exc)}
+                entry = {
+                    "state": "error",
+                    "error": public_error(exc, channel=channel, stage="readback"),
+                }
             else:
                 entry = {
                     "state": "available",

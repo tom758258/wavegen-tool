@@ -3,7 +3,14 @@
 The foreground job API is local to one browser host process. The server binds
 to IPv4 loopback. API calls use a same-origin session cookie issued by the
 index page. The server checks the Host and browser request origin. A job ID
-selects a job within this local session.
+selects a job within this local session. Health and context snapshots include a
+non-secret host generation (`host_id`). All POST requests must provide the
+current generation in `X-Wavegen-Host`; a missing or mismatched generation
+returns HTTP 409 `stale_host`, even if the cookie and numeric context revision
+are valid. Observation requests with that header must match as well. The
+browser pins its generation on startup and requires a page reload after
+host/session loss; old results, authorization and subscriptions are discarded,
+not carried over.
 
 ## Device and job requests
 
@@ -43,7 +50,7 @@ the lifetime of the host.
 
 ## Server-Sent Events
 
-`GET /api/events?job_id=...` returns `text/event-stream` for an admitted job.
+`GET /api/events?job_id=...&host=...` requires the current host generation and returns `text/event-stream` for an admitted job.
 Each update has an `id`, an `event` name, and a JSON `data` payload with the
 job ID, action, mode, status, revision, and cancellation availability. Events
 are `accepted`, `started`, `cancel_requested`, `finished`, `failed`, and
@@ -52,7 +59,12 @@ or reconnection. Clients can recover a fast completion even when the job
 finishes before the connection opens. The terminal state ends the stream.
 The client retains terminal notifications and fetches the JSON job detail
 for results and errors. A failed detail request can be retried against the
-existing job record, without resubmitting the operation. On initialization,
+existing job record, without resubmitting the operation. A lost or undecodable
+mutation response is an uncertain outcome, not proof of rejection. The browser
+marks cached state uncertain, reconciles existing host snapshots and observes
+any active job without replaying the POST. A failed reconciliation keeps the
+controls locked until event-driven recovery; a peer job is not attributed to
+the uncertain submission. On initialization,
 focus and cross-tab state notifications, the client reconciles history and
 context snapshots; it marks cached readback uncertain during reconciliation.
 Same-origin tabs exchange change notifications only, not instrument data or
@@ -64,4 +76,10 @@ Health, job queries, SSE, and browser disconnects are observation operations.
 A disconnected browser can subscribe again while the job record is available.
 A browser disconnect does not request cancellation. Explicit Cancel is the
 only browser action that requests cancellation. Host shutdown drains the active
-job, requesting cooperative cancellation where supported.
+job, stopping admission and requesting cooperative cancellation where supported
+before waiting for existing streams. Noncancellable operations drain normally.
+Structured Core errors include the safe output-state evidence, if supplied by
+Core, the applicable channel and operation/readback stage, and cleanup failure
+indicator. An absent output state is not evidence of OFF; an operation-reported
+state is not an independent physical observation. Raw exception and identity
+text are not returned.

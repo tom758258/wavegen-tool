@@ -12,6 +12,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Literal
 
+import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -90,6 +91,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     origin = f"http://{authority}"
     session_cookie = f"wavegen_session_{port}"
     session_token = secrets.token_urlsafe(32).encode()
+    host_id = secrets.token_hex(16)
     jobs = Jobs(Device(live_factory))
     application_version = version("wavegen-tool")
 
@@ -101,6 +103,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             await jobs.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.jobs = jobs
 
     @app.middleware("http")
     async def local_session(request: Request, call_next):
@@ -118,6 +121,9 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
                 return error("invalid_session", 403)
             if request.method == "POST" and origins != [origin]:
                 return error("invalid_origin", 403)
+            generations = request.headers.getlist("x-wavegen-host")
+            if (generations or request.method == "POST") and generations != [host_id]:
+                return error("stale_host", 409)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -138,6 +144,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         context = jobs.context
         selection = context.selection
         return {
+            "host_id": host_id,
             "mode": selection.mode,
             "resource": selection.resource,
             "backend": selection.backend,
@@ -162,6 +169,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     async def health():
         return {
             "application": "wavegen-tool-webui",
+            "host_id": host_id,
             "version": application_version,
             "status": jobs.availability,
         }
@@ -222,28 +230,36 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         return job.snapshot()
 
     @app.get("/api/events")
-    async def events(job_id: str):
+    async def events(job_id: str, host: str):
+        if host != host_id:
+            raise Rejected("stale_host")
         return StreamingResponse(stream(jobs.get(job_id)), media_type="text/event-stream")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
 
 
-def main() -> None:
-    import uvicorn
+class ForegroundServer(uvicorn.Server):
+    """Stop admission and request cooperative cancellation before draining SSE."""
 
+    def __init__(self, app: FastAPI, *, port: int):
+        super().__init__(uvicorn.Config(
+            app, host=HOST, port=port, proxy_headers=False, access_log=False,
+        ))
+        self.jobs = app.state.jobs
+
+    async def shutdown(self, sockets=None):
+        self.jobs.begin_shutdown()
+        await super().shutdown(sockets=sockets)
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description="Run the local Wavegen WebUI.")
     parser.add_argument("--port", type=int, default=PORT)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
-    uvicorn.run(
-        create_app(port=args.port),
-        host=HOST,
-        port=args.port,
-        proxy_headers=False,
-        access_log=False,
-    )
+    ForegroundServer(create_app(port=args.port), port=args.port).run()
 
 
 if __name__ == "__main__":

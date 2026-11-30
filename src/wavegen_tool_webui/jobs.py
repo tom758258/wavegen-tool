@@ -158,7 +158,9 @@ class Jobs:
                     self.device.execute, job.action, job.context, job.sine, job.stop
                 )
             except WavegenError as exc:
-                outcome = Outcome(error=public_error(exc))
+                outcome = Outcome(error=public_error(
+                    exc, channel=job.sine.channel if job.sine else None,
+                ))
             except Exception:
                 outcome = Outcome(error={"code": "internal_error"})
 
@@ -198,9 +200,12 @@ class Jobs:
                 entry = {**previous, **entry, "state": "stale"}
             self.readback[source] = entry
 
-    async def close(self) -> None:
+    def begin_shutdown(self) -> None:
         self.closing = True
         if self.active and self.active.cancellable:
             self.cancel(self.active)
+
+    async def close(self) -> None:
+        self.begin_shutdown()
         if self.task:
             await asyncio.shield(self.task)

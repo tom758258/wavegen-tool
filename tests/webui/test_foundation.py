@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import socket
 from contextlib import asynccontextmanager
 from threading import Event
 
@@ -14,7 +15,7 @@ from wavegen_tool_core.simulator import (  # noqa: E402
     Simulated33521BState,
     SimulatedResourceManagerFactory,
 )
-from wavegen_tool_webui.server import create_app  # noqa: E402
+from wavegen_tool_webui.server import ForegroundServer, create_app  # noqa: E402
 
 ORIGIN = "http://127.0.0.1:8030"
 FAKE_RESOURCE = "TCPIP::fixture::INSTR"
@@ -31,6 +32,7 @@ async def browser(factory=None):
             assert page.status_code == 200
             assert "HttpOnly" in page.headers["set-cookie"]
             client.headers["Origin"] = ORIGIN
+            client.headers["X-Wavegen-Host"] = (await client.get("/api/health")).json()["host_id"]
             yield client, app
 
 
@@ -86,7 +88,7 @@ def test_session_and_sse_snapshot_after_fast_completion():
             assert job["result"]["executed"] is False
             assert job["result"]["commands"]
 
-            url = "/api/events?job_id=" + job["job_id"]
+            url = "/api/events?job_id=" + job["job_id"] + "&host=" + health["host_id"]
             for headers in (
                 {"host": "wrong.example"},
                 {"origin": "http://wrong.example"},
@@ -148,6 +150,8 @@ class FakeVisa:
         self.block_read = False
         self.fail_read = False
         self.fail_read_cleanup = False
+        self.fail_write_cleanup = False
+        self.fail_write = False
         self.block_idn = False
         self.read_started = Event()
         self.release_read = Event()
@@ -186,12 +190,16 @@ class FakeVisa:
                     def write(self, command):
                         self.wrote = True
                         owner.writes.append(command)
+                        if owner.fail_write and command != "OUTPut1 OFF":
+                            raise RuntimeError("Fixture write failure")
                         return real.write(command)
 
                     def close(self):
                         real.close()
                         if owner.fail_read_cleanup and self.read_output and not self.wrote:
                             raise RuntimeError("Fixture read session cleanup failure")
+                        if owner.fail_write_cleanup and self.wrote:
+                            raise RuntimeError("Fixture write session cleanup failure")
 
                 return Session()
 
@@ -335,6 +343,8 @@ def test_refresh_cleanup_failure_preserves_operation_result():
             assert operation["status"] == "failed"
             assert operation["result"]["executed"] is True
             assert operation["error"]["cleanup_failed"] is True
+            assert operation["error"]["stage"] == "readback"
+            assert operation["error"]["channel"] == 1
             assert not operation["result"]["refresh"]["ok"]
             assert not visa.simulator.state.output_enabled
             writes = list(visa.writes)
@@ -377,5 +387,155 @@ def test_cancelled_read_invalidates_known_identity_loss():
             assert current["active_job"] is None
             assert (await submit(client, "configure-sine")).status_code == 403
             assert not visa.writes
+
+    asyncio.run(scenario())
+
+
+def test_host_generation_rejects_old_context_even_with_new_session():
+    async def scenario():
+        first_visa, second_visa = FakeVisa(), FakeVisa()
+        async with browser(first_visa) as (first, _app):
+            await select(first, resource=FAKE_RESOURCE)
+            assert (await run(first, "identify"))["status"] == "finished"
+            old = await context(first)
+        async with browser(second_visa) as (second, _app):
+            await select(second, resource="TCPIP::replacement-fixture::INSTR")
+            assert (await run(second, "identify"))["status"] == "finished"
+            current = await context(second)
+            assert current["revision"] == old["revision"]
+            assert current["host_id"] != old["host_id"]
+            opens = list(second_visa.opens)
+            old_header = {"X-Wavegen-Host": old["host_id"]}
+            selection = {
+                key: old[key] for key in (
+                    "revision", "mode", "resource", "backend", "expected_model", "planning_model"
+                )
+            }
+            requests = [
+                ("/api/context", selection),
+                ("/api/jobs", {
+                    "revision": old["revision"], "action": "configure-sine",
+                    "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+                }),
+                ("/api/authorization", {"revision": old["revision"], "authorized": False}),
+                ("/api/jobs/expired/cancel", {}),
+            ]
+            for path, payload in requests:
+                rejected = await second.post(path, json=payload, headers=old_header)
+                assert rejected.status_code == 409
+                assert rejected.json()["error"]["code"] == "stale_host"
+            del second.headers["X-Wavegen-Host"]
+            missing = await second.post("/api/jobs", json=requests[1][1])
+            assert missing.status_code == 409
+            second.headers["X-Wavegen-Host"] = current["host_id"]
+            assert (await second.get("/api/context", headers=old_header)).status_code == 409
+            assert (await second.get(
+                "/api/events", params={"job_id": "expired", "host": old["host_id"]}
+            )).status_code == 409
+            assert second_visa.opens == opens
+            assert not second_visa.writes
+            assert (await context(second))["revision"] == current["revision"]
+
+    asyncio.run(scenario())
+
+
+def test_operation_error_preserves_only_safe_core_evidence():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            # Invalid parameters and partial write failure must not invent an OFF observation.
+            invalid = await run(client, "configure-sine", frequency_hz=-1)
+            assert invalid["status"] == "failed"
+            assert invalid["error"]["output_state"] is None
+            assert not visa.writes
+            visa.fail_write = True
+            failed = await run(client, "configure-sine")
+            assert failed["status"] == "failed"
+            assert failed["error"]["stage"] == "operation"
+            assert failed["error"]["channel"] == 1
+            assert failed["error"]["output_state"] is None
+            assert visa.writes[0] == "OUTPut1 OFF"
+            visa.fail_write = False
+            visa.fail_write_cleanup = True
+            cleanup = await run(client, "configure-sine")
+            assert cleanup["status"] == "failed"
+            assert cleanup["error"]["cleanup_failed"] is True
+            assert cleanup["error"]["stage"] == "operation"
+            assert cleanup["error"]["channel"] == 1
+            assert cleanup["error"]["output_state"] == "off"
+            assert FAKE_RESOURCE not in json.dumps(cleanup)
+            assert "Fixture write session cleanup failure" not in json.dumps(cleanup)
+            assert not visa.simulator.state.output_enabled
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("action", "subscriber"), [
+    ("read-status", False), ("read-status", True), ("identify", True),
+])
+def test_socket_shutdown_stops_admission_before_stream_drain(action, subscriber):
+    async def scenario():
+        visa = FakeVisa()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            app = create_app(port=port, live_factory=visa)
+            server = ForegroundServer(app, port=port)
+            task = asyncio.create_task(server.serve(sockets=[listener]))
+            origin = f"http://127.0.0.1:{port}"
+            try:
+                for _ in range(300):
+                    if server.started:
+                        break
+                    await asyncio.sleep(0.01)
+                assert server.started
+                async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
+                    assert (await client.get("/")).status_code == 200
+                    client.headers["Origin"] = origin
+                    host = (await client.get("/api/health")).json()["host_id"]
+                    client.headers["X-Wavegen-Host"] = host
+                    await select(client, resource=FAKE_RESOURCE)
+                    assert (await run(client, "identify"))["status"] == "finished"
+                    visa.block_read = action == "read-status"
+                    visa.block_idn = action == "identify"
+                    submitted = await submit(client, action)
+                    assert submitted.status_code == 202
+                    job_id = submitted.json()["job_id"]
+                    assert await asyncio.to_thread(visa.read_started.wait, 3)
+
+                    async def stop_and_release():
+                        server.should_exit = True
+                        for _ in range(200):
+                            if app.state.jobs.availability == "stopping":
+                                break
+                            await asyncio.sleep(0.01)
+                        assert app.state.jobs.availability == "stopping"
+                        assert app.state.jobs.active is not None
+                        assert app.state.jobs.active.stop.is_set() == (action == "read-status")
+                        assert not task.done()
+                        visa.release_read.set()
+
+                    if subscriber:
+                        async with client.stream(
+                            "GET", "/api/events", params={"job_id": job_id, "host": host}
+                        ) as response:
+                            assert response.status_code == 200
+                            lines = response.aiter_lines()
+                            assert await asyncio.wait_for(anext(lines), 3)
+                            await stop_and_release()
+                            remaining = [line async for line in lines]
+                            expected = "cancelled" if action == "read-status" else "finished"
+                            assert f"event: {expected}" in remaining
+                    else:
+                        await stop_and_release()
+                    await asyncio.wait_for(asyncio.shield(task), 5)
+                    assert app.state.jobs.active is None
+                    assert not visa.writes
+            finally:
+                visa.release_read.set()
+                server.should_exit = True
+                await asyncio.wait_for(asyncio.shield(task), 10)
 
     asyncio.run(scenario())

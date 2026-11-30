@@ -27,6 +27,8 @@ const en = {
   invalid_request: "Check the request fields.", job_not_cancellable: "This job cannot be cancelled now.",
   job_not_found: "The job record is no longer available.",
   readback_failed: "Status readback failed.", readbackPartial: "Some status values could not be read.",
+  mutation_outcome_unknown: "Request outcome uncertain. Check current status and history before retrying.",
+  stale_host: "The local host or session changed. Reload this page before operating.",
 };
 const zh = {
   theme: "主題", systemTheme: "系統", light: "淺色", dark: "深色", language: "語言",
@@ -55,6 +57,8 @@ const zh = {
   invalid_request: "請檢查請求欄位。", job_not_cancellable: "目前無法取消這筆作業。",
   job_not_found: "已無法取得這筆作業紀錄。",
   readback_failed: "讀取狀態失敗。", readbackPartial: "部分狀態無法讀取。",
+  mutation_outcome_unknown: "請求結果不確定。再次操作前請確認目前狀態及歷史紀錄。",
+  stale_host: "本機主程式或工作階段已變更。請重新載入頁面後再操作。",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -67,6 +71,9 @@ const history = new Map();
 
 let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
 let context;
+let hostId;
+let hostInvalid = false;
+let mutationUncertain = false;
 let models = [];
 let discovered = [];
 let scanJobId = null;
@@ -89,16 +96,77 @@ function t(key) {
   return (language === "zh-TW" ? zh : en)[key] ?? key;
 }
 
+function invalidateHost() {
+  hostInvalid = true;
+  mutationUncertain = false;
+  contextUncertain = true;
+  ++syncRevision;
+  syncing = false;
+  syncRequested = false;
+  activeStream?.source.close();
+  activeStream = null;
+  active = null;
+  context = null;
+  history.clear();
+  drafts.clear();
+  draftKey = null;
+  shownJob = null;
+  ++detailRequest;
+  selectScan(null);
+  $("resource").value = "";
+  $("authorized").checked = false;
+  $("detected-model").textContent = "—";
+  $("result").textContent = "";
+  $("result-panel").hidden = true;
+  statusKey = "unknown";
+  errorKey = "stale_host";
+  renderReadback();
+  renderHistory();
+  renderStatus();
+  updateButtons();
+}
+
+function uncertainMutation() {
+  const error = new Error("mutation_outcome_unknown");
+  error.ambiguous = true;
+  return error;
+}
+
 async function api(path, body) {
-  const request = body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  };
-  const response = await fetch(path, request);
-  const payload = await response.json();
+  if (hostInvalid) throw new Error("stale_host");
+  const mutation = body !== undefined;
+  const headers = hostId ? { "X-Wavegen-Host": hostId } : {};
+  const request = mutation ? {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  } : { headers };
+  let response, payload;
+  try {
+    response = await fetch(path, request);
+    payload = await response.json();
+  } catch (error) {
+    if (mutation) throw uncertainMutation();
+    throw error;
+  }
+  if (hostInvalid) throw new Error("stale_host");
   if (!response.ok) {
-    const error = new Error(payload.error?.code ?? "requestFailed");
+    const code = payload?.error?.code;
+    if (code === "stale_host" || code === "invalid_session") {
+      invalidateHost();
+      throw new Error("stale_host");
+    }
+    if (mutation && (response.status >= 500 || !code)) throw uncertainMutation();
+    const error = new Error(code ?? "requestFailed");
     error.status = response.status;
     throw error;
+  }
+  if (mutation) {
+    const contextReply = path === "/api/context" || path === "/api/authorization";
+    const valid = contextReply
+      ? payload?.host_id === hostId && Number.isInteger(payload.revision)
+      : typeof payload?.job_id === "string" && Number.isInteger(payload.revision)
+        && ["queued", "running", "cancel_requested", ...terminal].includes(payload.status);
+    if (!valid) throw uncertainMutation();
   }
   return payload;
 }
@@ -127,7 +195,7 @@ function renderStatus() {
 }
 
 function showError(error) {
-  errorKey = error.message || "requestFailed";
+  errorKey = hostInvalid ? "stale_host" : error.message || "requestFailed";
   renderStatus();
 }
 
@@ -150,7 +218,7 @@ function updateButtons() {
   $("apply").disabled = locked || (live && (resourceDirty || !current?.detected_model || !current?.authorized));
   for (const field of sine.querySelectorAll("input, select")) field.disabled = locked;
   $("cancel").hidden = !active?.cancellable;
-  $("cancel").disabled = pending;
+  $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
 }
 
 function renderReadback() {
@@ -164,7 +232,7 @@ function renderReadback() {
       ? [data.function, data.frequency_hz === null ? null : data.frequency_hz + " Hz",
         t("output") + " " + t(data.output_state)].filter(Boolean).join(" · ")
       : t("unknown");
-    row.textContent = channel + " · " + state + ((entry.state === "stale" || contextUncertain || syncing || changing) && data ? " · " + t("stale") : "");
+    row.textContent = channel + " · " + state + ((entry.state === "stale" || contextUncertain || syncing || pending || changing) && data ? " · " + t("stale") : "");
     return row;
   }));
 }
@@ -271,6 +339,7 @@ function notifyTabs() {
 }
 
 function requestSync() {
+  if (hostInvalid) return;
   syncRequested = true;
   if (!context) return;
   contextUncertain = true;
@@ -278,7 +347,7 @@ function requestSync() {
   updateButtons();
   if (!pending && !syncing) {
     syncRequested = false;
-    refreshContext().catch(showError);
+    refreshContext(null, mutationUncertain).catch(showError);
   }
 }
 
@@ -294,7 +363,8 @@ function releaseUnavailableJob(subscription) {
   return true;
 }
 
-async function refreshContext(skipScanDetail = null) {
+async function refreshContext(skipScanDetail = null, observeOnly = false) {
+  if (hostInvalid) return;
   const ticket = ++syncRevision;
   syncing = true;
   contextUncertain = true;
@@ -304,6 +374,10 @@ async function refreshContext(skipScanDetail = null) {
     const jobs = await api("/api/jobs");
     const next = await api("/api/context");
     if (ticket !== syncRevision) return;
+    if (next.host_id !== hostId) {
+      invalidateHost();
+      return;
+    }
     for (const job of [...jobs].reverse()) {
       if (terminal.has(job.status)) rememberJob(job);
     }
@@ -312,7 +386,7 @@ async function refreshContext(skipScanDetail = null) {
     $("resource").value = resourceDraft;
     const latestScan = [next.active_job, ...jobs].find(job => isCurrentScan(job, next));
     selectScan(latestScan);
-    if (next.active_job) watch(next.active_job);
+    if (next.active_job) watch(next.active_job, !observeOnly);
     const watched = activeStream;
     const observed = jobs.find(job => job.job_id === watched?.jobId);
     if (observed && terminal.has(observed.status)) {
@@ -371,6 +445,7 @@ async function refreshContext(skipScanDetail = null) {
     }
     renderHistory();
     contextUncertain = false;
+    mutationUncertain = false;
   } finally {
     if (ticket === syncRevision) {
       syncing = false;
@@ -398,10 +473,11 @@ async function showDetail(jobId, supplied = null) {
   $("result-panel").open = true;
 }
 
-function watch(job) {
+function watch(job, showResult = true) {
   if (isCurrentScan(job)) selectScan(job);
   const replacing = activeStream?.jobId === job.job_id;
   if (replacing) {
+    showResult = showResult && activeStream.showResult;
     if (activeStream.source.readyState !== EventSource.CLOSED || terminal.has(active?.status)) {
       activeStream.receive(job).catch(showError);
       return;
@@ -411,8 +487,9 @@ function watch(job) {
     if (active?.job_id === job.job_id && active.revision > job.revision) job = active;
   }
   activeStream?.source.close();
-  const source = new EventSource("/api/events?job_id=" + encodeURIComponent(job.job_id));
-  const subscription = { jobId: job.job_id, source };
+  const source = new EventSource("/api/events?job_id=" + encodeURIComponent(job.job_id)
+    + "&host=" + encodeURIComponent(hostId));
+  const subscription = { jobId: job.job_id, source, showResult };
   const selectedDetail = shownJob;
   const selectedDetailRequest = detailRequest;
   activeStream = subscription;
@@ -448,7 +525,7 @@ function watch(job) {
       rememberJob(complete);
       renderHistory();
       if (activeStream !== subscription) return;
-      if (shownJob === selectedDetail && detailRequest === selectedDetailRequest) {
+      if (showResult && shownJob === selectedDetail && detailRequest === selectedDetailRequest) {
         await showDetail(complete.job_id, complete);
       }
       restoreScanResources(complete);
@@ -504,19 +581,34 @@ function watch(job) {
 }
 
 async function perform(operation) {
-  if (pending) return;
+  if (pending || syncing || contextUncertain || hostInvalid) return;
   pending = true;
   errorKey = "";
   renderStatus();
+  renderReadback();
   updateButtons();
   try {
     await operation();
   } catch (error) {
     showError(error);
-    if (error.status === 409) await refreshContext().catch(showError);
+    if (hostInvalid) return;
+    if (error.ambiguous) {
+      mutationUncertain = true;
+      contextUncertain = true;
+      statusKey = "unknown";
+      renderStatus();
+      renderReadback();
+      notifyTabs();
+      // A POST may have committed even without a response. Observe, never replay.
+      syncRequested = false;
+      await refreshContext(null, true).catch(() => {
+        contextUncertain = true;
+      });
+    } else if (error.status === 409) await refreshContext().catch(showError);
     else if (context) renderContext(context);
   } finally {
     pending = false;
+    renderReadback();
     updateButtons();
     if (syncRequested && !syncing) requestSync();
   }
@@ -607,7 +699,9 @@ sine.addEventListener("submit", (event) => {
   perform(() => startJob("configure-sine", args));
 });
 $("cancel").addEventListener("click", () => perform(async () => {
-  await api("/api/jobs/" + active.job_id + "/cancel", {});
+  const subscription = activeStream;
+  const next = await api("/api/jobs/" + active.job_id + "/cancel", {});
+  if (activeStream === subscription) await subscription?.receive(next);
   notifyTabs();
 }));
 
@@ -636,10 +730,12 @@ renderPreferences();
 updateButtons();
 tabs?.addEventListener("message", requestSync);
 window.addEventListener("focus", requestSync);
-Promise.all([api("/api/health"), api("/api/models")])
-  .then(async ([health, registered]) => {
+api("/api/health")
+  .then(async (health) => {
+    hostId = health.host_id;
+    if (!hostId) throw new Error("stale_host");
     $("version").textContent = health.version;
-    models = registered;
+    models = await api("/api/models");
     await refreshContext();
   })
   .catch(showError);
