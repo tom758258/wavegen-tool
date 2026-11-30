@@ -63,6 +63,15 @@ dry-run 或模擬器可明確選擇已註冊的規劃用型號，但該選擇不
 `run_dual_channel(action, arguments, model=...)` 規劃命令；`run_dual_channel(action, arguments, resource=..., backend=...)` 對已允許的模擬器或精確符合貢獻者驗證範圍的型號執行。
 [CLI 指南](../cli/README.zh-TW.md#dual-channel-operations) 說明命令，[Worker 合約](../contracts/wavegen-worker-contract.md#dual-channel-arguments) 定義結構化引數。獨立寫入不會繞過一般的獨立通道防護。耦合更新要求兩個輸出皆為 OFF。Group OFF 確認兩個輸出皆為 OFF，不改變拓樸。Software Sequence 使用相同操作，並在清理時確認受影響的輸出皆為 OFF，不會擅自停用耦合、追蹤或 Combine。
 
+## Workflow 進度觀測與 CSV 檢查
+
+公開的 `run_software_sequence` 與 `run_basic_workflow` API 接受選填的
+`progress_callback`，於實際 preflight、步驟及 cleanup 檢查點回報不可變的
+`WorkflowProgress` 快照。這僅供觀測；既有結果、例外及取消 Event 仍為權威。
+`inspect_arbitrary_csv` 重用既有上傳 Parser，在不存取 VISA 的情況下回傳不可變的
+`ArbitraryCsvInspection` 統計及有界索引樣本。
+Callback 與 Preview 合約請參閱 [Core Integration](integration.md)。
+
 ## Dry-run、模擬器與實機模式
 
 dry-run 驗證已註冊的規劃用型號、所選通道、請求的組態及安全限制，再回傳依序排列的 SCPI 計畫。它不會建立 VISA Resource Manager、開啟 Resource、查詢 `*IDN?`、傳送 SCPI 或變更硬體。

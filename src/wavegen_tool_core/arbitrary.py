@@ -48,6 +48,7 @@ _MAX_POINTS = 16_000_000
 # Budget about 40 s for that amount of Float32 data, plus the session's base timeout.
 _USB_UPLOAD_BYTES_PER_MS = 100
 _MAX_CSV_ROW_BYTES = 256
+_MAX_PREVIEW_POINTS = 10_000
 _MAX_SEQUENCE_BYTES = 128 * 1024
 _MAX_SEQUENCE_STEPS = 512
 _MAX_REPEAT_COUNT = 1_000_000
@@ -132,6 +133,67 @@ def _read_samples(path: object) -> array:
     if len(samples) < _MIN_POINTS:
         raise WaveformParameterError("Arbitrary CSV requires at least 8 samples.")
     return samples
+
+
+@dataclass(frozen=True)
+class ArbitraryCsvInspection:
+    """Validated Float32 sample statistics and bounded indexed preview."""
+
+    sample_count: int
+    min_sample: float
+    max_sample: float
+    allocation_points: int
+    preview_representation: str
+    preview: tuple[tuple[int, float], ...]
+
+
+def _allocation_points(sample_count: int) -> int:
+    return (sample_count + 127) // 128 * 128
+
+
+def inspect_arbitrary_csv(
+    path: str | os.PathLike[str], *, preview_max_points: int = 2000,
+) -> ArbitraryCsvInspection:
+    """Inspect a local CSV without VISA, using the same parser as upload.
+
+    Preview points are (zero-based sample index, Float32 value) pairs.
+    A budget of zero disables preview; otherwise the budget is 4 to 10000.
+    Large previews retain endpoints and each interior bucket's extrema in
+    index order, with no more points than requested.
+    """
+    if type(preview_max_points) is not int or not (
+        preview_max_points == 0 or 4 <= preview_max_points <= _MAX_PREVIEW_POINTS
+    ):
+        raise WaveformParameterError("CSV preview_max_points must be 0 or an integer from 4 to 10000.")
+    samples = _read_samples(path)
+    count = len(samples)
+    if preview_max_points == 0:
+        representation, preview = "none", ()
+    elif count <= preview_max_points:
+        representation, preview = "samples", tuple(enumerate(samples))
+    else:
+        representation = "min-max"
+        points = [(0, samples[0])]
+        buckets = (preview_max_points - 2) // 2
+        for bucket in range(buckets):
+            start = 1 + bucket * (count - 2) // buckets
+            stop = 1 + (bucket + 1) * (count - 2) // buckets
+            low = high = start
+            low_value = high_value = samples[start]
+            for index in range(start + 1, stop):
+                value = samples[index]
+                if value < low_value:
+                    low, low_value = index, value
+                if value > high_value:
+                    high, high_value = index, value
+            for index in sorted({low, high}):
+                points.append((index, samples[index]))
+        points.append((count - 1, samples[-1]))
+        preview = tuple(points)
+    return ArbitraryCsvInspection(
+        count, min(samples), max(samples), _allocation_points(count),
+        representation, preview,
+    )
 
 
 def read_arbitrary_sequence_file(path: str | os.PathLike[str]) -> dict[str, object]:
@@ -418,7 +480,7 @@ def _upload(
     transport: str,
 ) -> None:
     free = _count_query(session, f"{source}:DATA:VOLatile:FREe?")
-    allocated_points = (len(samples) + 127) // 128 * 128
+    allocated_points = _allocation_points(len(samples))
     if allocated_points > free:
         raise WaveformParameterError(
             f"Arbitrary upload requires {allocated_points} allocated points but only {free} are available."

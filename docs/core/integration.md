@@ -90,6 +90,21 @@ the [Worker Arbitrary contract](../contracts/wavegen-worker-contract.md#command-
 Core opens the CSV for upload. Use `read_arbitrary_sequence_file(path)` when
 the sequence document comes from a local JSON file.
 
+Use the public `inspect_arbitrary_csv(path, preview_max_points=2000)` helper
+for file-only inspection. It uses the same CSV parser as upload and returns
+an immutable `ArbitraryCsvInspection` with `sample_count`, `min_sample`,
+`max_sample`, `allocation_points` (128-point alignment),
+`preview_representation` and `preview`. Statistics use the parsed Float32
+values. Preview entries are (zero-based index, value) pairs in index order:
+`samples` returns all samples when they fit the budget, `min-max` retains
+endpoints and interior bucket extrema within the budget, and `none` returns
+no samples. The budget is 0 (statistics only) or an integer from 4 to 10000.
+Invalid files and budgets raise `WaveformParameterError`. Inspection does not
+access VISA, mutate the simulator or validate model support, available
+instrument memory, name conflicts or physical playback. Upload still validates
+the file and instrument independently; adapters should retain the inspected
+file content unchanged until upload.
+
 Use the selected-channel memory catalog and free-point query for metadata.
 Uploads require the selected output to be off and do not change the selection.
 For USB waveform uploads, Core adds time based on the encoded binary block size
@@ -115,6 +130,27 @@ for simulation or admitted live execution. The argument object uses the
 with output confirmation handled by the calling adapter. Core callers
 can pass a `threading.Event` as `cancel_event` to `run_software_sequence`
 or `run_basic_workflow`; it is checked between operations and wakes a wait.
+
+Both functions accept an optional `progress_callback` receiving an immutable
+`WorkflowProgress` snapshot. Executed runs report phases `preflight`,
+`execution` and `cleanup`, each with `checkpoint` of `started` or
+`completed`. Execution snapshots include 1-based `current_loop`,
+`current_step` and `current_action`; those fields are None outside execution.
+`completed_step_executions`, `execution_units` and `completed_loops` use the
+existing counters. Only successful steps advance the completed counts.
+Frequency Step reports the single native List operation, not estimated
+frequency-point progress. Planning calls do not invoke the callback.
+Invalid requests may fail before any observation; preflight failures do not
+start execution. Cleanup completion means the cleanup attempt returned, not
+that OFF was confirmed. The existing result or exception is authoritative.
+
+Callbacks run synchronously on the calling thread and must be fast,
+nonblocking, and must not perform instrument I/O or reenter Core.
+Ordinary callback exceptions are isolated; KeyboardInterrupt is not ignored.
+Use the existing cancel event to request cancellation. Keep only the latest
+snapshot if displaying progress; do not accumulate unbounded history. A slow
+callback can delay execution or cleanup. No CLI or Worker progress events are
+added by this Python API.
 For amplitude updates, `update_sine_amplitude` requires an enabled sine in
 Vpp and uses the detected channel, load, and offset to validate the single
 voltage write. The calling workflow owns final safe-off cleanup.

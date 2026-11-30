@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from threading import TIMEOUT_MAX, Event
@@ -109,6 +109,20 @@ _BOOL_FIELDS = {
     "voltage_limits_enabled",
     "autorange_enabled",
 }
+
+
+@dataclass(frozen=True)
+class WorkflowProgress:
+    """An observation of a workflow checkpoint, not its terminal outcome."""
+
+    phase: str
+    checkpoint: str
+    current_loop: int | None
+    current_step: int | None
+    current_action: str | None
+    completed_step_executions: int
+    execution_units: int
+    completed_loops: int
 
 
 class SoftwareSequenceError(WavegenError):
@@ -562,9 +576,15 @@ def run_software_sequence(
     expected_model_id: str | None = None,
     resource_manager_factory: visa.ResourceManagerFactory | None = None,
     cancel_event: Event | None = None,
+    progress_callback: Callable[[WorkflowProgress], None] | None = None,
     _workflow_action: str | None = None,
 ) -> dict[str, object]:
-    """Plan with a registered model, or execute against an explicit resource."""
+    """Plan or execute; optionally observe synchronous execution checkpoints.
+
+    A callback must be fast, nonblocking and must not perform instrument I/O
+    or reenter Core. Ordinary observer exceptions are isolated. The result or
+    exception, not an observation, establishes the terminal outcome.
+    """
     if (model is None) == (resource is None):
         raise WaveformParameterError(
             "Software sequences require either a planning model or a VISA resource."
@@ -593,6 +613,25 @@ def run_software_sequence(
     counts = _sequence_counts(len(sequence.steps), sequence.loop_count)
     if _workflow_action is not None:
         counts["action"] = _workflow_action
+
+    def report(
+        counters: dict, phase: str, checkpoint: str,
+        loop: int | None = None, index: int | None = None, action: str | None = None,
+    ) -> None:
+        if progress_callback is None or resource is None:
+            return
+        event = WorkflowProgress(
+            phase, checkpoint, loop, index, action,
+            counters["completed_step_executions"], counters["execution_units"],
+            counters["completed_loops"],
+        )
+        try:
+            progress_callback(event)
+        except Exception:
+            # An observer is not an execution or cancellation authority.
+            pass
+
+    report(counts, "preflight", "started")
     try:
         _check_cancellation(cancel_event)
     except SoftwareSequenceCancelled as exc:
@@ -677,6 +716,7 @@ def run_software_sequence(
         except WavegenError as exc:
             raise SoftwareSequenceError(exc, details) from exc
 
+    report(details, "preflight", "completed")
     attempted = set(controlled_channels) if _workflow_action is not None else set()
     dual_write_attempted = False
     results = []
@@ -686,6 +726,9 @@ def run_software_sequence(
         for loop in range(1, sequence.loop_count + 1):
             for index, step in enumerate(sequence.steps, 1):
                 _check_cancellation(cancel_event)
+                report(details, "execution", "started", loop, index, step.action)
+                if progress_callback is not None:
+                    _check_cancellation(cancel_event)
                 if (is_dual_action(step.action, step.arguments) and step.action != "dual-channel-status"
                         or uses_other_channel_modulation(step.arguments)):
                     dual_write_attempted = True
@@ -705,7 +748,9 @@ def run_software_sequence(
                         }
                     )
                 details["completed_step_executions"] += 1
-            details["completed_loops"] += 1
+                if index == len(sequence.steps):
+                    details["completed_loops"] += 1
+                report(details, "execution", "completed", loop, index, step.action)
     except (Exception, KeyboardInterrupt) as exc:
         if isinstance(exc, KeyboardInterrupt):
             cause = SoftwareSequenceInterrupted("Software sequence interrupted.").attach_cleanup_errors(
@@ -722,10 +767,21 @@ def run_software_sequence(
         if failure is not None and dual_write_attempted:
             attempted.update(all_channels)
         group = dual_writes and capabilities.channel_count == 2 and bool(attempted)
-        cleanup, cleanup_interrupted = _cleanup(
-            resource, backend, options, all_channels if group else attempted, group=group
-        )
-        details["cleanup"] = cleanup
+        observer_interrupted = False
+        try:
+            report(details, "cleanup", "started")
+        except KeyboardInterrupt:
+            observer_interrupted = True
+        finally:
+            cleanup, cleanup_interrupted = _cleanup(
+                resource, backend, options, all_channels if group else attempted, group=group
+            )
+            details["cleanup"] = cleanup
+        try:
+            report(details, "cleanup", "completed")
+        except KeyboardInterrupt:
+            observer_interrupted = True
+        cleanup_interrupted = cleanup_interrupted or observer_interrupted
     details["results"] = results
     step_error = _step_failure(details, *failure) if failure is not None else None
     if cleanup_interrupted and (
