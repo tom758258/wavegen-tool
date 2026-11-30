@@ -147,6 +147,8 @@ class FakeVisa:
         self.writes = []
         self.block_read = False
         self.fail_read = False
+        self.fail_read_cleanup = False
+        self.block_idn = False
         self.read_started = Event()
         self.release_read = Event()
 
@@ -161,10 +163,18 @@ class FakeVisa:
 
                 class Session:
                     timeout = None
+                    read_output = False
+                    wrote = False
 
                     def query(self, command):
                         if command == "*IDN?":
+                            if owner.block_idn:
+                                owner.read_started.set()
+                                if not owner.release_read.wait(5):
+                                    raise RuntimeError("Timed out waiting for IDN release")
                             return owner.idn
+                        if command == "OUTPut1?":
+                            self.read_output = True
                         if owner.block_read and command == "OUTPut1?":
                             owner.read_started.set()
                             if not owner.release_read.wait(5):
@@ -174,11 +184,14 @@ class FakeVisa:
                         return real.query(command)
 
                     def write(self, command):
+                        self.wrote = True
                         owner.writes.append(command)
                         return real.write(command)
 
                     def close(self):
                         real.close()
+                        if owner.fail_read_cleanup and self.read_output and not self.wrote:
+                            raise RuntimeError("Fixture read session cleanup failure")
 
                 return Session()
 
@@ -237,12 +250,18 @@ def test_live_context_policy_authorization_and_refresh_failure():
                     "authorized": True,
                 },
             )
+            previous = (await context(client))["readback"]["1:basic"]
             visa.fail_read = True
             operation = await run(client, "configure-sine")
             assert operation["status"] == "finished"
             assert operation["result"]["executed"] is True
             assert operation["result"]["refresh"]["ok"] is False
-            assert (await context(client))["readback"]["1:basic"]["state"] == "stale"
+            stale = (await context(client))["readback"]["1:basic"]
+            assert stale["state"] == "stale"
+            assert stale["last_success_at"] == previous["last_success_at"]
+            assert stale["last_success_revision"] == previous["last_success_revision"]
+            assert stale["attempted_at"] >= previous["attempted_at"]
+            assert stale["context_revision"] == (await context(client))["revision"]
             assert visa.writes
             assert not visa.simulator.state.output_enabled
             assert FAKE_RESOURCE not in json.dumps(operation)
@@ -296,5 +315,67 @@ def test_two_tabs_share_slot_through_cooperative_stop():
                 assert (await detail(first, job_id))["status"] == "cancelled"
                 assert (await context(second))["active_job"] is None
                 assert not visa.writes
+
+    asyncio.run(scenario())
+
+
+def test_refresh_cleanup_failure_preserves_operation_result():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            visa.fail_read_cleanup = True
+            identified = await run(client, "identify")
+            assert identified["status"] == "failed"
+            assert identified["result"]["model_id"] == "keysight-33521b"
+            assert identified["error"]["cleanup_failed"] is True
+            assert not identified["result"]["refresh"]["ok"]
+            assert (await context(client))["detected_model"] == "keysight-33521b"
+            operation = await run(client, "configure-sine", frequency_hz=4321)
+            assert operation["status"] == "failed"
+            assert operation["result"]["executed"] is True
+            assert operation["error"]["cleanup_failed"] is True
+            assert not operation["result"]["refresh"]["ok"]
+            assert not visa.simulator.state.output_enabled
+            writes = list(visa.writes)
+            read = await run(client, "read-status")
+            assert read["status"] == "failed"
+            assert read["error"]["cleanup_failed"] is True
+            assert visa.writes == writes
+            visa.fail_read_cleanup = False
+            assert (await run(client, "read-status"))["status"] == "finished"
+            source = (await context(client))["readback"]["1:basic"]
+            assert source["state"] == "available"
+            assert source["data"]["frequency_hz"] == 4321
+            assert "error" not in source
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_read_invalidates_known_identity_loss():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            visa.idn = "Keysight Technologies,UNREGISTERED,fixture,1"
+            visa.block_idn = True
+            submitted = await submit(client, "read-status")
+            job_id = submitted.json()["job_id"]
+            try:
+                assert await asyncio.to_thread(visa.read_started.wait, 3)
+                response = await client.post("/api/jobs/" + job_id + "/cancel", json={})
+                assert response.status_code == 202
+                assert (await client.get("/api/health")).json()["status"] == "stopping"
+            finally:
+                visa.release_read.set()
+            assert (await detail(client, job_id))["status"] == "failed"
+            current = await context(client)
+            assert current["detected_model"] is None
+            assert not current["authorized"]
+            assert current["readback"] == {}
+            assert current["active_job"] is None
+            assert (await submit(client, "configure-sine")).status_code == 403
+            assert not visa.writes
 
     asyncio.run(scenario())

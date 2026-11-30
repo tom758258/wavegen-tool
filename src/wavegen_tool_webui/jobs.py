@@ -174,14 +174,14 @@ class Jobs:
 
     def update_readback(self, job: Job, outcome: Outcome) -> None:
         readback = outcome.readback or {}
-        if job.context.selection.mode == "live" and not outcome.cancelled:
+        if job.context.selection.mode == "live":
             errors = [outcome.error or {}, *(entry.get("error", {}) for entry in readback.values())]
             lost_identity = any(error.get("code") in IDENTITY_ERRORS for error in errors)
             if lost_identity:
                 self.context = self.context.identify(None)
                 self.readback = {}
                 return
-            if job.action == "identify":
+            if job.action == "identify" and not outcome.cancelled:
                 self.context = self.context.identify(outcome.detected_model)
                 self.readback = {}
         if job.action == "configure-sine" and outcome.error:
@@ -190,6 +190,9 @@ class Jobs:
                     if source.startswith(f"{job.sine.channel}:"):
                         self.readback[source] = {**entry, "state": "stale"}
         for source, entry in readback.items():
+            entry = {**entry, "context_revision": self.context.revision}
+            if entry["state"] == "available":
+                entry["last_success_revision"] = self.context.revision
             previous = self.readback.get(source, {})
             if entry["state"] == "error" and "data" in previous:
                 entry = {**previous, **entry, "state": "stale"}

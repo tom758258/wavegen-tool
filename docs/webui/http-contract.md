@@ -34,7 +34,11 @@ a plan only.
 
 Successful Live identification and successful Simulate or Live Sine
 configuration request status readback in the same job. Operation and refresh
-outcomes are distinct. Recent job records are bounded and held in memory for
+outcomes are distinct. A refresh cleanup failure fails the job without erasing
+successful operation evidence. Readback sources retain last attempt and last
+success timestamps separately, with context revisions; failed refreshes retain
+previous data only as stale. Known identity loss invalidates current identity,
+authorization and readback even when cancellation was requested. Recent job records are bounded and held in memory for
 the lifetime of the host.
 
 ## Server-Sent Events
@@ -46,7 +50,15 @@ are `accepted`, `started`, `cancel_requested`, `finished`, `failed`, and
 `cancelled`. The stream sends the latest state immediately after subscription
 or reconnection. Clients can recover a fast completion even when the job
 finishes before the connection opens. The terminal state ends the stream.
-The client fetches the JSON job detail for results and errors.
+The client retains terminal notifications and fetches the JSON job detail
+for results and errors. A failed detail request can be retried against the
+existing job record, without resubmitting the operation. On initialization,
+focus and cross-tab state notifications, the client reconciles history and
+context snapshots; it marks cached readback uncertain during reconciliation.
+Same-origin tabs exchange change notifications only, not instrument data or
+write authorization. These checks are event-driven, not periodic polling.
+Clearing a selected resource changes the context without identifying or scanning.
+The client retains at most 64 per-context/channel Sine drafts in memory.
 
 Health, job queries, SSE, and browser disconnects are observation operations.
 A disconnected browser can subscribe again while the job record is available.

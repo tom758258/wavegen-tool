@@ -130,7 +130,11 @@ def read_status(connection: dict, model: str, stop: Event | None = None) -> tupl
             except WavegenError as exc:
                 entry = {"state": "error", "error": public_error(exc)}
             else:
-                entry = {"state": "available", "data": public_result(status)}
+                entry = {
+                    "state": "available",
+                    "data": public_result(status),
+                    "last_success_at": datetime.now(timezone.utc).isoformat(),
+                }
             sources[f"{channel}:{name}"] = {**entry, "attempted_at": stamp}
     return sources, False
 
@@ -140,6 +144,13 @@ def refresh_details(sources: dict) -> dict:
         "ok": all(entry["state"] == "available" for entry in sources.values()),
         "sources": sources,
     }
+
+
+def readback_cleanup_error(sources: dict) -> dict | None:
+    return next(
+        (entry["error"] for entry in sources.values() if entry.get("error", {}).get("cleanup_failed")),
+        None,
+    )
 
 
 class Device:
@@ -191,6 +202,7 @@ class Device:
                 result={"model_id": model, "refresh": refresh_details(readback)},
                 readback=readback,
                 detected_model=model,
+                error=readback_cleanup_error(readback),
             )
 
         if selection.mode == "dry-run":
@@ -203,7 +215,7 @@ class Device:
             readback, cancelled = read_status(connection, model, stop)
             result = refresh_details(readback)
             errors = [entry["error"] for entry in readback.values() if entry["state"] == "error"]
-            cleanup_error = next((error for error in errors if error["cleanup_failed"]), None)
+            cleanup_error = readback_cleanup_error(readback)
             failed = errors and len(errors) == len(readback)
             return Outcome(
                 result=result,
@@ -221,4 +233,5 @@ class Device:
                 "refresh": refresh_details(readback),
             },
             readback=readback,
+            error=readback_cleanup_error(readback),
         )

@@ -5,7 +5,7 @@ const en = {
   "dry-run": "Dry-run", backend: "VISA backend", resource: "VISA resource",
   liveResources: "Discovered resources", expectedModel: "Expected model",
   detectedModel: "Detected model", planningModel: "Planning model", auto: "Auto",
-  selectResource: "Select a resource", authorized: "Authorize Live writes",
+  selectResource: "Select a resource", clearResource: "Clear resource", authorized: "Authorize Live writes",
   identify: "Identify", scan: "Scan device", "read-status": "Read status",
   sine: "Sine", "configure-sine": "Configure Sine", channel: "Channel",
   frequency: "Frequency (Hz)", amplitude: "Amplitude (Vpp)", offset: "Offset (V)",
@@ -33,7 +33,7 @@ const zh = {
   mode: "執行模式", live: "實機", simulate: "模擬", "dry-run": "僅規劃",
   backend: "VISA 後端", resource: "VISA 資源", liveResources: "找到的資源",
   expectedModel: "預期型號", detectedModel: "偵測到的型號", planningModel: "規劃型號",
-  auto: "自動", selectResource: "選取資源", authorized: "授權寫入實機",
+  auto: "自動", selectResource: "選取資源", clearResource: "清除資源", authorized: "授權寫入實機",
   identify: "辨識", scan: "掃描裝置", "read-status": "讀取狀態",
   sine: "正弦波", "configure-sine": "設定正弦波", channel: "通道",
   frequency: "頻率 (Hz)", amplitude: "振幅 (Vpp)", offset: "偏移 (V)", phase: "相位 (°)",
@@ -60,6 +60,7 @@ const sine = $("sine-form");
 const terminal = new Set(["finished", "failed", "cancelled"]);
 const eventNames = ["accepted", "started", "cancel_requested", ...terminal];
 const drafts = new Map();
+const draftLimit = 64;
 const history = new Map();
 
 let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
@@ -74,6 +75,11 @@ let errorKey = "";
 let activeStream;
 let shownJob = null;
 let detailRequest = 0;
+let syncing = false;
+let syncRequested = false;
+let syncRevision = 0;
+let contextUncertain = false;
+const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
 
 function t(key) {
   return (language === "zh-TW" ? zh : en)[key] ?? key;
@@ -123,7 +129,7 @@ function showError(error) {
 
 function updateButtons() {
   const current = context;
-  const locked = pending || !!active || !current;
+  const locked = pending || syncing || contextUncertain || !!active || !current;
   const live = current?.mode === "live";
   const resourceDirty = $("resource").value.trim() !== current?.resource;
   for (const id of ["mode", "channel"]) $(id).disabled = locked;
@@ -134,6 +140,7 @@ function updateButtons() {
   $("planning-model").disabled = locked || live;
   $("authorized").disabled = locked || !live || !current?.resource || resourceDirty;
   $("identify").disabled = locked || !live || !$("resource").value.trim();
+  $("clear-resource").disabled = locked || !live || (!current?.resource && !$("resource").value.trim());
   $("read-status").disabled = locked || current?.mode === "dry-run"
     || (live && (resourceDirty || !current?.detected_model));
   $("apply").disabled = locked || (live && (resourceDirty || !current?.detected_model || !current?.authorized));
@@ -144,6 +151,7 @@ function updateButtons() {
 
 function renderReadback() {
   const rows = Object.entries(context?.readback ?? {}).filter(([key]) => key.endsWith(":basic"));
+  const changing = active && active.mode !== "dry-run" && active.action !== "scan";
   $("readback").replaceChildren(...rows.map(([key, entry]) => {
     const row = document.createElement("li");
     const data = entry.data;
@@ -152,7 +160,7 @@ function renderReadback() {
       ? [data.function, data.frequency_hz === null ? null : data.frequency_hz + " Hz",
         t("output") + " " + t(data.output_state)].filter(Boolean).join(" · ")
       : t("unknown");
-    row.textContent = channel + " · " + state + (entry.state === "stale" ? " · " + t("stale") : "");
+    row.textContent = channel + " · " + state + ((entry.state === "stale" || contextUncertain || syncing || changing) && data ? " · " + t("stale") : "");
     return row;
   }));
 }
@@ -204,18 +212,90 @@ function restoreDraft() {
   if (key === draftKey) return;
   draftKey = key;
   const saved = drafts.get(key);
+  if (saved) {
+    drafts.delete(key);
+    drafts.set(key, saved);
+  }
   for (const input of sine.querySelectorAll("input[name], select[name=load]")) {
     input.value = saved?.[input.name] ?? (input.name === "load" ? "50" : input.defaultValue);
   }
 }
 
-async function refreshContext() {
-  const next = await api("/api/context");
-  const resourceDraft = context?.revision === next.revision ? $("resource").value : next.resource;
-  renderContext(next);
-  $("resource").value = resourceDraft;
+function rememberJob(job) {
+  const previous = history.get(job.job_id);
+  if (previous && terminal.has(previous.status)
+    && (!terminal.has(job.status) || previous.revision > job.revision)) return;
+  const entry = { ...previous, ...job };
+  history.delete(job.job_id);
+  const older = [...history];
+  history.clear();
+  history.set(job.job_id, entry);
+  for (const [id, item] of older.slice(0, 31)) history.set(id, item);
+}
+
+function notifyTabs() {
+  tabs?.postMessage("changed");
+}
+
+function requestSync() {
+  syncRequested = true;
+  if (!context) return;
+  contextUncertain = true;
+  renderReadback();
   updateButtons();
-  if (next.active_job && !activeStream) watch(next.active_job);
+  if (!pending && !syncing) {
+    syncRequested = false;
+    refreshContext().catch(showError);
+  }
+}
+
+async function refreshContext() {
+  const ticket = ++syncRevision;
+  syncing = true;
+  contextUncertain = true;
+  renderReadback();
+  updateButtons();
+  try {
+    const jobs = await api("/api/jobs");
+    const next = await api("/api/context");
+    if (ticket !== syncRevision) return;
+    for (const job of [...jobs].reverse()) {
+      if (terminal.has(job.status)) rememberJob(job);
+    }
+    const resourceDraft = context?.revision === next.revision ? $("resource").value : next.resource;
+    renderContext(next);
+    $("resource").value = resourceDraft;
+    if (next.active_job) watch(next.active_job);
+    const observed = jobs.find(job => job.job_id === activeStream?.jobId);
+    if (observed && terminal.has(observed.status)) {
+      activeStream.receive(observed).catch(showError);
+    }
+    // A job may finish between the history and context responses.
+    for (const job of jobs) {
+      if (terminal.has(job.status) || job.job_id === next.active_job?.job_id
+        || job.job_id === activeStream?.jobId || terminal.has(history.get(job.job_id)?.status)) continue;
+      try {
+        const detail = await api("/api/jobs/" + job.job_id);
+        if (ticket !== syncRevision) return;
+        if (terminal.has(detail.status)) rememberJob(detail);
+      } catch (error) {
+        if (ticket !== syncRevision) return;
+        if (error.status !== 404) {
+          rememberJob({ ...job, status: "unknown" });
+          showError(error);
+        }
+      }
+    }
+    renderHistory();
+    contextUncertain = false;
+  } finally {
+    if (ticket === syncRevision) {
+      syncing = false;
+      renderReadback();
+      updateButtons();
+      if (syncRequested && !pending) requestSync();
+    }
+  }
 }
 
 async function showDetail(jobId, supplied = null) {
@@ -223,6 +303,10 @@ async function showDetail(jobId, supplied = null) {
   const job = supplied ?? await api("/api/jobs/" + jobId);
   if (request !== detailRequest) return;
   shownJob = jobId;
+  if (terminal.has(job.status)) {
+    rememberJob(job);
+    renderHistory();
+  }
   const result = { ...job.result };
   if (job.error) result.error = job.error;
   $("result").textContent = JSON.stringify(result, null, 2);
@@ -231,34 +315,51 @@ async function showDetail(jobId, supplied = null) {
 }
 
 function watch(job) {
-  if (activeStream?.jobId === job.job_id) return;
+  if (activeStream?.jobId === job.job_id) {
+    activeStream.receive(job).catch(showError);
+    return;
+  }
   activeStream?.source.close();
   const source = new EventSource("/api/events?job_id=" + encodeURIComponent(job.job_id));
   const subscription = { jobId: job.job_id, source };
   const selectedDetail = shownJob;
+  const selectedDetailRequest = detailRequest;
   activeStream = subscription;
   let revision = 0;
   let disconnected = false;
 
   async function receive(next, detail = null) {
-    if (activeStream !== subscription || next.revision <= revision) return;
+    if (activeStream !== subscription || next.job_id !== subscription.jobId
+      || next.revision <= revision) return;
     revision = next.revision;
     active = next;
     statusKey = next.status;
     renderStatus();
+    renderReadback();
     updateButtons();
     if (!terminal.has(next.status)) return;
 
     source.close();
+    rememberJob(next);
+    renderHistory();
+    notifyTabs();
     try {
-      const complete = detail ?? await api("/api/jobs/" + next.job_id);
-      history.delete(complete.job_id);
-      const older = [...history];
-      history.clear();
-      history.set(complete.job_id, complete);
-      for (const [id, item] of older.slice(0, 31)) history.set(id, item);
+      let complete = detail;
+      if (!complete) {
+        try {
+          complete = await api("/api/jobs/" + next.job_id);
+        } catch (error) {
+          // Retry only the existing detail, never the instrument operation.
+          if (error.status === 404) throw error;
+          complete = await api("/api/jobs/" + next.job_id);
+        }
+      }
+      rememberJob(complete);
       renderHistory();
-      if (shownJob === selectedDetail) await showDetail(complete.job_id, complete);
+      if (activeStream !== subscription) return;
+      if (shownJob === selectedDetail && detailRequest === selectedDetailRequest) {
+        await showDetail(complete.job_id, complete);
+      }
       if (complete.action === "scan" && complete.context_revision === context.revision) {
         discovered = complete.result?.resources ?? [];
       }
@@ -266,24 +367,31 @@ function watch(job) {
       else if (complete.result?.refresh?.ok === false) errorKey = "refreshFailed";
       else if (complete.action === "read-status" && complete.result?.ok === false) errorKey = "readbackPartial";
     } catch (error) {
-      showError(error);
+      if (activeStream === subscription) showError(error);
     } finally {
       if (activeStream === subscription) {
         active = null;
         activeStream = null;
         renderStatus();
-        updateButtons();
         await refreshContext();
       }
     }
   }
 
+  subscription.receive = receive;
   for (const name of eventNames) {
     source.addEventListener(name, (event) => receive(JSON.parse(event.data)).catch(showError));
   }
-  source.onopen = () => { disconnected = false; };
+  source.onopen = () => {
+    if (activeStream !== subscription) return;
+    disconnected = false;
+    if (active?.job_id === subscription.jobId) {
+      statusKey = active.status;
+      renderStatus();
+    }
+  };
   source.onerror = async () => {
-    if (activeStream !== subscription || disconnected) return;
+    if (activeStream !== subscription || disconnected || terminal.has(active?.status)) return;
     disconnected = true;
     statusKey = "reconnecting";
     renderStatus();
@@ -296,10 +404,10 @@ function watch(job) {
         activeStream = null;
         active = null;
         statusKey = "";
-        updateButtons();
         refreshContext().catch(showError);
+        showError(error);
       }
-      showError(error);
+      // Native EventSource reconnects; a transient detail failure is not a job failure.
     }
   };
   receive(job).catch(showError);
@@ -320,6 +428,7 @@ async function perform(operation) {
   } finally {
     pending = false;
     updateButtons();
+    if (syncRequested && !syncing) requestSync();
   }
 }
 
@@ -329,11 +438,13 @@ async function changeSelection(resource = context.resource) {
     expected_model: $("expected-model").value || null, planning_model: $("planning-model").value,
   });
   renderContext(next);
+  notifyTabs();
 }
 
 async function startJob(action, args) {
   const data = { revision: context.revision, action, ...(args ? { arguments: args } : {}) };
   watch(await api("/api/jobs", data));
+  notifyTabs();
 }
 
 $("theme").value = localStorage.getItem("wavegen-theme") ?? "system";
@@ -367,12 +478,17 @@ for (const id of ["mode", "backend", "expected-model", "planning-model"]) {
 $("authorized").addEventListener("change", () => perform(async () => {
   const next = await api("/api/authorization", { revision: context.revision, authorized: $("authorized").checked });
   renderContext(next);
+  notifyTabs();
+}));
+$("clear-resource").addEventListener("click", () => perform(async () => {
+  await changeSelection("");
+  $("resources").value = "";
 }));
 $("device-form").addEventListener("submit", (event) => {
   event.preventDefault();
   perform(async () => {
     await changeSelection($("resource").value);
-    await startJob("identify");
+    if (context.resource) await startJob("identify");
   });
 });
 $("resources").addEventListener("change", () => {
@@ -385,9 +501,12 @@ for (const action of ["scan", "read-status"]) {
   $(action).addEventListener("click", () => perform(() => startJob(action)));
 }
 sine.addEventListener("input", () => {
+  if (!draftKey) return;
+  drafts.delete(draftKey);
   drafts.set(draftKey, Object.fromEntries(
     Array.from(sine.querySelectorAll("input[name], select[name=load]"), (field) => [field.name, field.value])
   ));
+  if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
 });
 $("channel").addEventListener("change", restoreDraft);
 sine.addEventListener("submit", (event) => {
@@ -397,7 +516,10 @@ sine.addEventListener("submit", (event) => {
   ]));
   perform(() => startJob("configure-sine", args));
 });
-$("cancel").addEventListener("click", () => perform(() => api("/api/jobs/" + active.job_id + "/cancel", {})));
+$("cancel").addEventListener("click", () => perform(async () => {
+  await api("/api/jobs/" + active.job_id + "/cancel", {});
+  notifyTabs();
+}));
 
 function openInfo(kind) {
   $("info-title").textContent = t(kind);
@@ -422,12 +544,12 @@ for (const kind of ["help", "supported"]) $(kind).addEventListener("click", () =
 
 renderPreferences();
 updateButtons();
-Promise.all([api("/api/health"), api("/api/models"), api("/api/jobs")])
-  .then(async ([health, registered, jobs]) => {
+tabs?.addEventListener("message", requestSync);
+window.addEventListener("focus", requestSync);
+Promise.all([api("/api/health"), api("/api/models")])
+  .then(async ([health, registered]) => {
     $("version").textContent = health.version;
     models = registered;
-    for (const job of jobs) if (terminal.has(job.status)) history.set(job.job_id, job);
-    renderHistory();
     await refreshContext();
   })
   .catch(showError);

@@ -2,7 +2,7 @@
 
 # Wavegen Tool
 
-Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控制明確選擇的波形產生器。單一發行套件提供可重複使用的 Core 套件、Direct CLI 與本機 Worker 控制介面。WebUI import package 已保留，但尚未提供可操作的使用者介面。
+Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控制明確選擇的波形產生器。單一發行套件提供可重複使用的 Core 套件、Direct CLI 與本機 Worker 控制介面。[本機 WebUI](docs/webui/README.md) 可透過選用的 `webui` extra 使用。
 
 實機操作採 fail-closed（預設拒絕）：Core 檢查偵測到的儀器身分、所選 Resource、Backend、型號支援、通道及請求的操作。設定完成後所選輸出保持 OFF；啟用輸出一律需要明確命令。一般儀器控制不會重設儀器或自動選擇 VISA Resource。另有明確啟動的 Real Live Full 驗證 Suite，屬於下文說明的有界限重設例外。
 
@@ -38,7 +38,7 @@ Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控�
 src/
   wavegen_tool_core/   Identity, capabilities, validation, SCPI, VISA, safety
   wavegen_tool_cli/    Direct CLI and local Worker
-  wavegen_tool_webui/  Reserved WebUI package (not an operational UI)
+  wavegen_tool_webui/  Local WebUI adapter and static assets
 docs/
   core/                Core and model support documentation
   cli/                 CLI and Worker usage
@@ -56,6 +56,8 @@ Core 不匯入 CLI 或 WebUI。Adapter 透過 Core 取得儀器命令、型號�
 - **System VISA 執行環境**（例如 Keysight IO Libraries Suite）：供文件中的預設 `--backend system` 實機途徑使用，不隨套件提供
 - **PyVISA-py** (`pyvisa-py`)：選用套件，使用 `--backend @py` TCPIP/LAN 時須另行安裝
 - **uv**：用於文件說明的貢獻者工作流程；**pytest**、**Ruff** 與 **build** 由專案開發依賴提供
+
+- **FastAPI**、**Pydantic** 與 **Uvicorn** 包含於 `webui` extra
 
 根目錄的 [pyproject.toml](pyproject.toml) 是唯一的發行套件及 console entry point 定義。
 
