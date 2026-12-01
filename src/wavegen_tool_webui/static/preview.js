@@ -494,6 +494,20 @@ const WavegenPreview = (() => {
     return [model.low, model.high];
   }
 
+  function combinedQuality(models, approximate = false) {
+    if (models.some(m => m.quality === "schematic")) return "schematic";
+    return approximate || models.some(m => m.quality !== "analytic") ? "approximate" : "analytic";
+  }
+
+  function combinedEvidence(models) {
+    return {
+      conservativeBounds: models.some(m => m.conservativeBounds),
+      combineLoadUncertain: models.some(m => m.combineLoadUncertain),
+      voltageLimitsUncertain: models.some(m => m.voltageLimitsUncertain),
+      timingUnknown: models.some(m => m.timingUnknown),
+    };
+  }
+
   function dual(models, {allowPartial = false} = {}) {
     if (models.length !== 2 || models.some(m => m && (m.yUnit !== "V" || m.xUnit !== "s"))) return null;
     const available = models.filter(Boolean);
@@ -504,7 +518,8 @@ const WavegenPreview = (() => {
     const traces = models.map(m => m ?? {xUnit:"s",yUnit:"V",value:()=>NaN});
     return {duration: Math.max(...available.map(m => m.duration)), xUnit: "s", yUnit: "V",
       low: Math.min(...available.map(m => m.low)), high: Math.max(...available.map(m => m.high)),
-      quality: !missingChannels.length && available.every(m => m.quality === "analytic") ? "analytic" : "approximate",
+      quality: combinedQuality(available, missingChannels.length > 0),
+      ...combinedEvidence(available),
       value: traces[0].value, traces, missingChannels};
   }
 
@@ -514,7 +529,8 @@ const WavegenPreview = (() => {
         || receiver.yUnit !== "V" || source.yUnit !== "V") return null;
     return {duration: Math.max(receiver.duration, source.duration), xUnit: "s", yUnit: "V",
       low: receiver.low + source.low - sourceOffset, high: receiver.high + source.high - sourceOffset,
-      quality: "approximate", conservativeBounds: true,
+      quality: combinedQuality([receiver,source],true),
+      ...combinedEvidence([receiver,source]), conservativeBounds: true,
       value: t => receiver.value(t) + source.value(t) - sourceOffset,
       bounds: (lo,hi) => {
         const a = intervalBounds(receiver,lo,hi), b = intervalBounds(source,lo,hi);
@@ -526,8 +542,9 @@ const WavegenPreview = (() => {
     if (!model || !finite(offset) || model.yUnit !== "V") return null;
     return {...model, low: 2*offset-model.high, high: 2*offset-model.low,
       value: t => 2*offset-model.value(t), bounds: (lo,hi) => {
-        const b = intervalBounds(model,lo,hi);
-        return [2*offset-b[1],2*offset-b[0]];
+        // Preserve the original local-sampling fallback when no interval bound exists.
+        const b = model.bounds?.(lo,hi);
+        return b ? [2*offset-b[1],2*offset-b[0]] : null;
       }};
   }
 

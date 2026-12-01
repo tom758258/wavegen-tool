@@ -259,7 +259,8 @@ class Jobs:
         job.publish("cancel_requested")
 
     async def run(self, job: Job) -> None:
-        if job.stop.is_set():
+        cancelled_before_execution = job.stop.is_set()
+        if cancelled_before_execution:
             outcome = Outcome(cancelled=True)
         else:
             job.publish("running")
@@ -281,7 +282,9 @@ class Jobs:
             except FileInputError:
                 outcome.error = {**(outcome.error or {"code": "file_cleanup_error"}),
                                  "cleanup_failed": True}
-        self.update_readback(job, outcome)
+        # A host-file cleanup error cannot imply an unstarted job touched Core.
+        if not cancelled_before_execution:
+            self.update_readback(job, outcome)
         if self.context.revision != job.context.revision:
             self.clear_scan()
         if job.job_id == self.scan_job_id and not outcome.error:

@@ -1037,7 +1037,26 @@ def test_queued_cancel_preserves_readback(monkeypatch):
         async with browser(never_open) as (client, app):
             await select(client, mode="simulate", planning_model="keysight-33512b")
             assert (await run(client, "read-status"))["result"]["ok"]
+            from pathlib import Path
+            from wavegen_tool_webui.settings import SettingsArguments
+
+            csv = b"0\n-1\n1\n0.5\n0\n-0.5\n1\n0\n"
+
+            async def stage():
+                revision = (await context(client))["revision"]
+                response = await client.post(
+                    f"/api/arbitrary/files/csv/1?revision={revision}",
+                    content=csv, headers={"content-type": "application/octet-stream"},
+                )
+                assert response.status_code == 200, response.text
+                return response.json()["file_token"]
+
+            token = await stage()
+            known = await run(client, "upload-arbitrary", channel=1,
+                              name="KNOWN_SEG", file_token=token)
+            assert known["status"] == "finished"
             before = await context(client)
+            assert before["readback"]["1:catalog"]["state"] == "available"
             jobs = app.state.jobs
 
             def unexpected_execute(*args):
@@ -1059,6 +1078,43 @@ def test_queued_cancel_preserves_readback(monkeypatch):
                     current = await context(client)
                     assert current["readback"] == before["readback"]
                     assert current["latest_results"] == before["latest_results"]
+
+                for cleanup_fails in (False, True):
+                    token = await stage()
+                    staged = jobs.files.resolve(token, before["revision"], 1)
+                    unlink = Path.unlink
+
+                    def fail_unlink(path, *args, **kwargs):
+                        if path == staged.path and cleanup_fails:
+                            raise PermissionError("injected cleanup failure")
+                        return unlink(path, *args, **kwargs)
+
+                    with monkeypatch.context() as cleanup_patch:
+                        cleanup_patch.setattr(Path, "unlink", fail_unlink)
+                        # Match the HTTP adapter's synchronous ownership transfer.
+                        job = jobs.submit("upload-arbitrary", before["revision"], SettingsArguments({
+                            "channel": 1, "name": "CANCELLED_SEG", "path": str(staged.path),
+                        }, inspection=staged.inspection))
+                        jobs.files.take(staged)
+                        jobs.cancel(job)
+                        cancelled = await detail(client, job.job_id)
+                        assert cancelled["status"] == ("failed" if cleanup_fails else "cancelled")
+                        assert cancelled["result"] is None
+                        if cleanup_fails:
+                            assert cancelled["error"] == {"code": "file_cleanup_error", "cleanup_failed": True}
+                        current = await context(client)
+                        assert current["readback"] == before["readback"]
+                        assert current["latest_results"] == before["latest_results"]
+                        rejected = await submit(client, "upload-arbitrary", channel=1,
+                                                name="CANCELLED_SEG", file_token=token)
+                        assert rejected.json()["error"]["code"] == "invalid_file_token"
+                        assert staged.path.exists() == cleanup_fails
+                    await select(client, planning_model="keysight-33512b")
+                    assert not staged.path.exists()
+
+            playback = await run(client, "configure-arbitrary", channel=1, name="KNOWN_SEG",
+                                 sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
+            assert playback["status"] == "finished"
 
     asyncio.run(scenario())
 

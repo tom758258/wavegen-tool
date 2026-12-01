@@ -2405,6 +2405,21 @@ test("tracked editor and arbitrary previews preserve physical units, bounds and 
   }
   assert.equal(draw(full,8e-6,9e-6),null);
   assert.equal(draw(a,2.2e-6,2.8e-6),null);
+  for (const [action,args] of [
+    ["configure-noise",{bandwidth_hz:1000,amplitude_vpp:1,offset_v:0}],
+    ["configure-prbs",{bit_rate_bps:1000,pattern:"PN7",edge_time_s:8.4e-9,amplitude_vpp:1,offset_v:0}],
+  ]) {
+    const m=previewApi.build(action,args);
+    const original=previewApi.samples(m,0,1e-8,2);
+    const inverted=previewApi.samples(previewApi.inverted(m,0),0,1e-8,2);
+    assert.deepEqual(inverted.map(p=>[p.low,p.high,p.value]),
+      original.map(p=>[-p.high,-p.low,-p.value]));
+  }
+  const gated=previewApi.build("configure-sine",{
+    frequency_hz:1000,amplitude_vpp:1,offset_v:0,burst:{mode:"gated",start_phase_deg:0},
+  });
+  assert.equal(previewApi.dual([first,gated]).quality,"schematic");
+  assert.equal(previewApi.combine(first,gated,0).quality,"schematic");
   const overlay=previewApi.dual([first,second]);
   assert.equal(overlay.low,Math.min(first.low,second.low));
   assert.equal(overlay.high,Math.max(first.high,second.high));
@@ -2767,4 +2782,88 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   last.open=true;last.listeners.get("toggle")();
   assert.equal(fields()[0].value,"NEW_WAVE");
   assert.equal(large.requests.filter(x=>x.method==="POST").length,1);
+});
+
+test("joint preview honors model capability, readback evidence, uncertainty and draft reset", async () => {
+  const wave=(amplitude=2)=>({state:"available",data:{function:"SIN",settings:{
+    frequency_hz:1000,amplitude,amplitude_unit:"VPP",offset_v:0,phase_deg:0,load:"50"}}});
+  const cw={state:"available",data:{advanced_mode:"CW",settings:{}}};
+  const output=(polarity="normal",enabled=false,low=-5,high=5)=>({state:"available",data:{settings:{
+    polarity,voltage_limits_enabled:enabled,voltage_limit_low:low,voltage_limit_high:high}}});
+  const topology={state:"available",data:{frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{polarity:"NORM",tracking:"off",combine_source:"none"},
+      "2":{polarity:"NORM",tracking:"off",combine_source:"none"}}}};
+  const open=(ui,category,key)=>{
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const change=(ui,id,value,event="change")=>{
+    const e=ui.get(id);e.value=String(value);e.listeners.get(event)();
+  };
+  const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
+  const single=browser({selection:{planning_model:"keysight-33521b",readback:{
+    "1:waveform":wave(),"1:advanced":cw,"1:output":output("inverted")}}});
+  await settled();
+  open(single,6,"phase-sync");
+  assert.equal(single.get("preview-source").value,"readback");
+  assert.deepEqual(single.get("preview-source").children.map(o=>o.value),["readback"]);
+  assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)+1)<1e-12);
+  single.context.readback["1:output"]=output();
+  single.inspect().refresh();
+  assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)-1)<1e-12);
+  single.context.readback["1:output"].state="stale";
+  single.inspect().refresh();
+  assert.equal(single.inspect().stage4Preview(),null);
+  open(single,8,"tracking");
+  assert.equal(single.get("apply").disabled,true);
+  assert.equal(single.get("editor-preview").hidden,true);
+  assert.equal(single.get("preview-canvas-secondary").hidden,true);
+  assert.equal(single.inspect().stage4Preview(),null);
+
+  const ui=browser({selection:{planning_model:"keysight-33512b",readback:{
+    "1:waveform":wave(),"2:waveform":wave(1),"1:advanced":cw,"2:advanced":cw,
+    "1:output":output(),"2:output":output("normal",true,-.2,.2),topology}}});
+  await settled();
+  const count=ui.requests.length;
+  open(ui,8,"group-output");
+  assert.deepEqual(ui.get("preview-source").children.map(o=>o.value),["readback"]);
+  ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"BURST",
+    settings:{burst_mode:"gated",gate_polarity:"normal",phase_deg:0}}};
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().quality,"schematic");
+  assert.ok(ui.get("preview-note").textContent.includes("Trigger/gate timing is unknown"));
+  ui.context.readback["1:advanced"]=cw;
+  ui.inspect().refresh();
+  open(ui,8,"tracking");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  ui.context.readback["2:output"]=output();
+  ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"AM",
+    settings:{source:"internal",shape:"sine",internal_frequency_hz:10,depth_percent:100}}};
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().conservativeBounds,true);
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
+  ui.context.readback["1:advanced"]=cw;
+  open(ui,8,"voltage-coupling");
+  topology.data.voltage_coupling=true;
+  change(ui,"stage4-previewOperation","update");
+  change(ui,"stage4-amplitude_vpp",2,"input");
+  ui.context.readback["2:output"]=output("normal",true,-.2,.2);
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview(),null);
+  ui.context.readback["2:output"].state="stale";
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,true);
+  ui.context.readback["2:output"]=output();
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
+  for (const key of ["frequency-coupling","voltage-coupling"]) {
+    open(ui,8,key);
+    change(ui,"stage4-update_channel",2);
+    const reset=descendants(ui.get("workspace-info")).find(n=>
+      n.textContent==="Reset draft" && n.listeners?.has("click"));
+    reset.listeners.get("click")();
+    assert.equal(ui.get("stage4-update_channel").value,"1");
+  }
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+  assert.equal(ui.requests.length,count);
 });

@@ -1247,15 +1247,18 @@ function s4Segment(catalog, name) {
 function s4Playback(name = "WAVE_A") {
   return {name, sample_rate_hz: 1e6, amplitude_vpp: .1, offset_v: 0, load: "50"};
 }
+function s4ReadbackOnly(entry) {
+  return ["dual-channel-status","group-output","phase-sync"].includes(entry.key);
+}
 function s4Defaults(entry) {
   return {
-    mode: "ratio", ratio: 1, offset_hz: 0, reference_channel: 1, frequency_hz: 1000,
+    mode: "ratio", ratio: 1, offset_hz: 0, reference_channel: 1, update_channel: 1, frequency_hz: 1000,
     amplitude_vpp: .1, offset_v: 0, receiver: 1, combine: "none", tracking: "on",
     source: "csv", playback: s4Playback(), builtin: "EXP_RISE", memory: "",
     file: null, confirmClear: false, previewOperation: "enable",
     document: {version: 1, ...s4Playback("TEST_SEQ"), trigger_source: "bus",
       steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(), timing: false,
-    preview: {source: entry.key === "dual-channel-status" ? "readback" : "draft",
+    preview: {source: s4ReadbackOnly(entry) ? "readback" : "draft",
       view: entry.key === "arbitrary-waveform" ? "normalized" : "stacked", auto: true, range: null},
   };
 }
@@ -1890,13 +1893,47 @@ function s4BuildRequest(req,other) {
   // The normalized other-channel model only describes a CW carrier. Do not
   // silently substitute that carrier for FSK/BPSK, burst or another mode.
   if(mod && other?.entry.category !== "waveform")return null;
-  return WavegenPreview.build(req.action,req.args,"signal",mod?{...other.values,kind:other.kind}:null);
+  const model=WavegenPreview.build(req.action,req.args,"signal",mod?{...other.values,kind:other.kind}:null);
+  if (model && req.args.burst) {
+    const burst=req.args.burst;
+    model.timingUnknown=burst.mode==="gated" || burst.trigger_source!=="immediate"
+      || !s4Finite(burst.trigger_delay_s);
+  }
+  return model;
 }
 function s4Offset(args) {
   return args?.offset_v ?? args?.voltage_v ?? (s4Finite(args?.high_level_v)&&s4Finite(args?.low_level_v)
     ? (args.high_level_v+args.low_level_v)/2 : null);
 }
+function s4OutputSettings(channel) {
+  const key=channel+":output", record=context?.readback?.[key];
+  return sourceCurrent(record,key) ? record.data?.settings : null;
+}
+function s4Polarity(channel,topology) {
+  const value=topology?.channel_status?.[channel]?.polarity ?? s4OutputSettings(channel)?.polarity;
+  const normalized=String(value??"").toLowerCase();
+  return ["norm","normal"].includes(normalized) ? "normal"
+    : ["inv","inverted"].includes(normalized) ? "inverted" : null;
+}
+function s4VoltageEvidence(model,channel,load) {
+  const peak=currentModel()?.settings_metadata?.limits?.voltage_by_load?.[String(load)]?.peak_limit_v;
+  const limits=s4OutputSettings(channel);
+  const programmed=limits?.voltage_limits_enabled===true
+    && s4Finite(limits.voltage_limit_low) && s4Finite(limits.voltage_limit_high);
+  // Display-only comparison against current evidence, not instrument admission.
+  if ((s4Finite(peak) && (model.low < -peak-1e-9 || model.high > peak+1e-9))
+      || (programmed && (model.low < limits.voltage_limit_low || model.high > limits.voltage_limit_high))) {
+    return "exceeded";
+  }
+  return s4Finite(peak) && (programmed || limits?.voltage_limits_enabled===false) ? "known" : "unknown";
+}
+function s4DraftVoltage(model,channel,load) {
+  if (!model) return null;
+  const evidence=s4VoltageEvidence(model,channel,load);
+  return evidence==="exceeded" ? null : {...model,voltageLimitsUncertain:evidence==="unknown"};
+}
 function s4DualPreview(entry,d,view) {
+  if (entryReason(entry)) return null;
   let requests=[s4ObservedRequest(1),s4ObservedRequest(2)];
   const topology=context?.readback?.topology;
   const confirmed=sourceCurrent(topology,"topology")?topology.data:null;
@@ -1904,6 +1941,7 @@ function s4DualPreview(entry,d,view) {
   // Without current topology we cannot know whether a trace is combined or
   // inverted. A single-channel phase preview needs no joint topology.
   if (dual && !confirmed) return null;
+  if (!dual && (entry.key!=="phase-sync" || !s4Polarity(1,null))) return null;
   let receiver=null, source=null;
   for(const ch of [1,2]) {
     const combine=confirmed?.channel_status?.[ch]?.combine_source;
@@ -1913,19 +1951,22 @@ function s4DualPreview(entry,d,view) {
       receiver=ch; source=3-ch;
     }
   }
-  if (d.preview.source==="draft") {
+  const draft=!s4ReadbackOnly(entry) && d.preview.source==="draft";
+  if (draft) {
     if(entry.key==="tracking") {
       const ref=d.previewOperation==="update"?s4Channel():d.reference_channel;
       const request=d.previewOperation==="update"?editorPayload(true):requests[ref-1];
       if(!request)return null;
       let m=s4BuildRequest(request,null);
-      const polarity=confirmed?.channel_status?.[ref]?.polarity;
-      if (["INV","inverted"].includes(polarity)) m=WavegenPreview.inverted(m,s4Offset(request.args));
+      const polarity=s4Polarity(ref,confirmed);
+      if (!polarity) return null;
+      if (polarity==="inverted") m=WavegenPreview.inverted(m,s4Offset(request.args));
       const tracking=d.previewOperation==="update" ? confirmed?.channel_status?.[ref]?.tracking : d.tracking;
       if(tracking==="off"||!tracking)return null;
       if (confirmed?.frequency_coupling?.enabled || confirmed?.voltage_coupling || receiver!==null) return null;
       const peer=["inv","invert","inverted"].includes(tracking)?WavegenPreview.inverted(m,s4Offset(request.args)):m;
-      return WavegenPreview.dual(ref===1?[m,peer]:[peer,m]);
+      const traces=ref===1?[m,peer]:[peer,m];
+      return WavegenPreview.dual(traces.map((trace,i)=>s4DraftVoltage(trace,i+1,request.args.load)));
     }
     if(entry.key==="frequency-coupling") {
       if (!requests.every(Boolean) || requests.some(req=>req.entry.category==="sweep"
@@ -1972,9 +2013,13 @@ function s4DualPreview(entry,d,view) {
   }
   let models=requests.map((req,i)=>{
     const model=s4BuildRequest(req,requests[1-i]);
-    const polarity=confirmed?.channel_status?.[i+1]?.polarity;
-    return ["INV","inverted"].includes(polarity) ? WavegenPreview.inverted(model,s4Offset(req?.args)) : model;
+    const polarity=s4Polarity(i+1,confirmed);
+    return polarity==="inverted" ? WavegenPreview.inverted(model,s4Offset(req?.args)) : model;
   });
+  if (draft && entry.key==="voltage-coupling") {
+    models=models.map((model,i)=>s4DraftVoltage(model,i+1,requests[i]?.args.load));
+    if (!models.every(Boolean)) return null;
+  }
   if(receiver!=null) {
     // Individual components remain useful even when the combined result is
     // unavailable or exceeds the receiver's allowed envelope.
@@ -1989,15 +2034,7 @@ function s4DualPreview(entry,d,view) {
     // A nominal same-load envelope can be compared with Core capability
     // metadata. Mixed loads do not establish physical scaling or admission.
     m.combineLoadUncertain=!receiverLoad || receiverLoad!==sourceLoad || !s4Finite(envelope?.peak_limit_v);
-    if (!m.combineLoadUncertain) {
-      const peak=envelope.peak_limit_v;
-      const outputKey=receiver+":output", output=context?.readback?.[outputKey];
-      const limits=sourceCurrent(output,outputKey) ? output.data?.settings : null;
-      if (m.low < -peak-1e-9 || m.high > peak+1e-9 ||
-          (limits?.voltage_limits_enabled===true && s4Finite(limits.voltage_limit_low) &&
-           s4Finite(limits.voltage_limit_high) &&
-           (m.low<limits.voltage_limit_low || m.high>limits.voltage_limit_high))) return null;
-    }
+    if (!m.combineLoadUncertain && s4VoltageEvidence(m,receiver,receiverLoad)==="exceeded") return null;
     if(view==="result")return {...m,channel:receiver};
     models[receiver-1]=m;
   } else if(["source","receiver","result"].includes(view))return null;
@@ -2005,22 +2042,25 @@ function s4DualPreview(entry,d,view) {
   const unsupportedSource = receiver === null && requests.some((req,i) => req &&
     Object.values(req.args).some(v=>v&&typeof v==="object"&&/^ch[12]$/.test(v.source??""))
     && requests[1-i] && requests[1-i].entry.category !== "waveform");
-  const model=WavegenPreview.dual(models,{allowPartial:unsupportedSource});
-  if (model) {
-    model.conservativeBounds=models.some(m=>m?.conservativeBounds);
-    model.combineLoadUncertain=models.some(m=>m?.combineLoadUncertain);
-  }
-  return model;
+  return WavegenPreview.dual(models,{allowPartial:unsupportedSource});
 }
 function drawStage4Preview(entry) {
   if(!entry||!stage4Draft||$("editor-preview").hidden)return;
+  if (entryReason(entry)) {
+    $("editor-preview").hidden=true;
+    $("preview-canvas-secondary").hidden=true;
+    previewGeometry=secondaryPreviewGeometry=null;
+    return;
+  }
   const d=stage4Draft,state=d.preview,arb=entry.key==="arbitrary-waveform";
   const choices=arb?[["normalized",s4("Normalized samples","正規化樣本")],["voltage",s4("Voltage","電壓")]]
     : [["stacked",s4("Stacked","上下並列")],["overlay",s4("Overlay","疊圖")],
       ...(entry.key==="combine"?[["source",s4("Source","來源")],["receiver",s4("Receiver","接收")],["result",s4("Result","結果")]]:[])];
   if(!choices.some(([v])=>v===state.view))state.view=choices[0][0];
   replaceOptions($("preview-view"),choices,state.view);
-  replaceOptions($("preview-source"),[["draft",t("draft")],["readback",t("readback")]],state.source);
+  if (s4ReadbackOnly(entry)) state.source="readback";
+  replaceOptions($("preview-source"),s4ReadbackOnly(entry) ? [["readback",t("readback")]]
+    : [["draft",t("draft")],["readback",t("readback")]],state.source);
   let model=null,info=null,extra="";
   if(arb){
     const valid=s4ValidPlayback(s4PlaybackArgs(d,s4Channel()));
@@ -2040,6 +2080,13 @@ function drawStage4Preview(entry) {
     if(model?.decimated)extra=s4("Min/max retained points only; missing samples cannot be resolved by zoom.","僅保留極值點；放大不能還原缺少的樣本。");
     if(d.source==="builtin"&&model)extra=s4("Built-in schematic; no original samples or time scale.","內建波形示意；無原始樣本或時間尺度。");
   }else model=s4DualPreview(entry,d,state.view);
+  if (entry.key==="phase-sync" && currentModel()?.capabilities.channel_count===1 && !s4Polarity(1,null)) {
+    extra+=s4(" Read Output Setup to confirm polarity."," 請讀取輸出設定以確認極性。");
+  }
+  if (model?.timingUnknown) extra+=s4(" Trigger/gate timing is unknown; the trace is schematic.",
+    " 觸發／閘控時序未知；波形僅為示意。");
+  if (model?.voltageLimitsUncertain) extra+=s4(" Voltage limits are not confirmed for all affected channels.",
+    " 尚未確認所有受影響通道的電壓限制。");
   if (model?.combineLoadUncertain) extra+=s4(
     " Combine scaling and limits are not verified for differing or unknown loads.",
     " 負載不同或未知，合併比例及限制未經確認。");
@@ -2436,7 +2483,7 @@ function renderSettingsEditor(entry) {
   $("editor-warning").textContent = t(entry.key === "sync-output" ? "syncOffWarning"
     : entry.key === "output-setup" ? "outputOffWarning" : "waveformOffWarning");
   $("editor-sync-controls").hidden = entry.key !== "sync-output";
-  $("editor-preview").hidden = !editorCarrier;
+  $("editor-preview").hidden = !editorCarrier || (entry.key === "tracking" && Boolean(entryReason(entry)));
   $("editor-copy-note").textContent = "";
   const list = [];
   editorControls = []; editorListButtons = [];
