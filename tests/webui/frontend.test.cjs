@@ -1684,8 +1684,12 @@ test("counted burst timing uses delay and period for PRBS bits and periodic cycl
 
 test("invalid cross-field settings cannot be copied or previewed", () => {
   const model = {settings_metadata: {limits: {
-    voltage_by_load: {"50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5}},
+    voltage_by_load: {
+      "50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5},
+      "high-z": {amplitude_vpp: [.002, 20], offset_v: [-10, 10], peak_limit_v: 10},
+    },
     pulse_min_width_s: 16e-9, edge_time_s: [8.4e-9, 1e-6], frequency_hz: [1e-6, 30e6],
+    prbs_bit_rate_bps: [.001, 50e6], duty_cycle_percent: [.01, 99.99], sum_amplitude_percent: [0, 100],
     trigger_delay_s: [0, 1000], trigger_delay_step_s: 4e-9,
     ramp_triangle_max_frequency_hz: 200000, fsk_hop_frequency_hz: [1e-6, 30e6],
     fm_deviation_hz: [1e-6, 15e6], fm_upper_frequency_margin_hz: 100000,
@@ -1780,6 +1784,84 @@ test("invalid cross-field settings cannot be copied or previewed", () => {
     const fmCopy = editorApi.mergeReadback(fm, carrier, fmDraft,
       {deviation_hz: 150000}, model, "simulate", 1);
     assert.equal(fmCopy.deviation_hz, fmDraft.deviation_hz);
+  }
+
+  // Use the same payload gate for Apply, Preview and Readback Copy.
+  const checkCopy = (entry, carrier, initial, incoming, accepted) => {
+    const draft = {...editorApi.defaults(entry, carrier), ...initial};
+    const next = editorApi.mergeReadback(entry, carrier, draft, incoming, model, "simulate", 1);
+    if (accepted) {
+      for (const [key, value] of Object.entries(incoming)) assert.deepEqual(next[key], value);
+      assert.ok(editorApi.payload(entry, carrier, next, model, "simulate", 1));
+    } else assert.equal(next, draft);
+  };
+  for (const entry of [{key: "prbs", category: "waveform"}, counted, gated]) {
+    const initial = {bit_rate_bps: 50e6, trigger_source: "bus", edge_time_s: 20e-9};
+    for (const edge_time_s of [8.4e-9, 20e-9, 21e-9, 1e-6]) {
+      const accepted = edge_time_s <= 20e-9;
+      validDraft(entry, "prbs", {...initial, edge_time_s}, accepted);
+      checkCopy(entry, "prbs", initial, {edge_time_s}, accepted);
+    }
+  }
+  for (const [entry, settings] of [[fm, {deviation_hz: 10e6}], [fsk, {hop_frequency_hz: 20e6}]]) {
+    const initial = {frequency_hz: 10e6, ...settings, duty_cycle_percent: 50};
+    for (const duty_cycle_percent of [20, 31.99, 32, 50, 68, 68.01, 80]) {
+      const accepted = duty_cycle_percent >= 32 && duty_cycle_percent <= 68;
+      validDraft(entry, "square", {...initial, duty_cycle_percent}, accepted);
+      checkCopy(entry, "square", initial, {duty_cycle_percent}, accepted);
+    }
+    validDraft(entry, "sine", initial, true);
+  }
+  const sum = {key: "sum", category: "modulation"};
+  for (const carrier of ["sine", "square", "ramp", "triangle", "pulse"]) {
+    for (const [load, amplitude_vpp, offset_v, boundary] of [
+      ["50", 8, 0, 25], ["50", 8, 1, 0], ["high-z", 16, 0, 25], ["high-z", 16, 2, 0],
+    ]) {
+      for (const voltage_form of ["amplitude", "levels"]) {
+        const initial = {load, amplitude_vpp, offset_v, voltage_form,
+          high_level_v: offset_v + amplitude_vpp / 2, low_level_v: offset_v - amplitude_vpp / 2,
+          amplitude_percent: boundary};
+        for (const amplitude_percent of [boundary, boundary + 1, 50]) {
+          const accepted = amplitude_percent === boundary;
+          validDraft(sum, carrier, {...initial, amplitude_percent}, accepted);
+          checkCopy(sum, carrier, initial, {amplitude_percent}, accepted);
+        }
+      }
+    }
+  }
+  const list = {key: "list-sweep", category: "sweep"};
+  for (const carrier of ["sine", "square", "ramp", "triangle"]) {
+    for (const spacing of ["linear", "logarithmic"]) {
+      const initial = {spacing, start_frequency_hz: 1000, stop_frequency_hz: 2000};
+      for (const stop_frequency_hz of [500, 1000, 2000]) {
+        const accepted = stop_frequency_hz !== 1000;
+        validDraft(sweep, carrier, {...initial, stop_frequency_hz}, accepted);
+        checkCopy(sweep, carrier, initial, {stop_frequency_hz}, accepted);
+      }
+    }
+    validDraft(list, carrier, {frequencies_hz: [1000, 1000, 500]}, true);
+  }
+  // Output partial updates must never select unrequested fields.
+  const output = {key: "output-setup", category: "output"};
+  const pair = {update_voltage_limit_low: true, update_voltage_limit_high: true};
+  const state = {update_voltage_limits_enabled: true};
+  for (const [patch, expected] of [
+    [{update_voltage_limit_low: true}, null],
+    [{update_voltage_limit_high: true}, null],
+    [pair, {channel: 1, voltage_limit_low: -1, voltage_limit_high: 1}],
+    [{...pair, update_load: true}, null],
+    [{...pair, update_load: true, ...state, voltage_limits_enabled: true},
+      {channel: 1, load: 50, voltage_limit_low: -1, voltage_limit_high: 1, voltage_limits_enabled: true}],
+    [{update_load: true, ...state}, {channel: 1, load: 50, voltage_limits_enabled: false}],
+    [state, {channel: 1, voltage_limits_enabled: false}],
+    [{...state, voltage_limits_enabled: true}, null],
+    [{update_load: true}, {channel: 1, load: 50}],
+    [{...pair, voltage_limit_low: 0, voltage_limit_high: .001}, {channel: 1, voltage_limit_low: 0, voltage_limit_high: .001}],
+    [{...pair, voltage_limit_low: 0, voltage_limit_high: .0009}, null],
+  ]) {
+    const draft = {...editorApi.defaults(output, null), ...patch};
+    const payload = editorApi.payload(output, null, draft, model, "simulate", 1);
+    assert.deepEqual(payload?.args ?? null, expected);
   }
   const pm = {key: "pm", category: "modulation"};
   const base = editorApi.defaults(pm, "sine");

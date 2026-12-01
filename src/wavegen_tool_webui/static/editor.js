@@ -280,10 +280,16 @@ const SettingsEditor = (() => {
   function geometryValid(carrier, a, limits) {
     const minimum = limits.pulse_min_width_s;
     if (carrier === "square" && finite(minimum)) {
-      const f = a.frequency_hz ?? Math.max(...(a.frequencies_hz ?? [a.start_frequency_hz, a.stop_frequency_hz]));
-      const fraction = a.duty_cycle_percent / 100;
-      if (finite(f) && f > 0 && Math.min(fraction, 1 - fraction) / f < minimum - 1e-15) return false;
+      // FM and FSK can shorten the pulse at their highest frequency.
+      const f = a.fm ? a.frequency_hz + a.fm.deviation_hz
+        : a.fsk ? Math.max(a.frequency_hz, a.fsk.hop_frequency_hz)
+          : a.frequency_hz ?? Math.max(...(a.frequencies_hz ?? [a.start_frequency_hz, a.stop_frequency_hz]));
+      const duty = a.duty_cycle_percent;
+      const minimumDuty = 100 * minimum * f;
+      if (finite(f) && f > 0
+          && (duty < minimumDuty - 1e-12 || duty > 100 * (1 - minimum * f) + 1e-12)) return false;
     }
+    if (carrier === "prbs") return a.edge_time_s <= 1 / a.bit_rate_bps;
     if (carrier !== "pulse") return true;
     const period = 1 / a.frequency_hz;
     const lead = a.leading_edge_s ?? a.edge_time_s, trail = a.trailing_edge_s ?? a.edge_time_s;
@@ -311,6 +317,7 @@ const SettingsEditor = (() => {
             && rate < limits.counted_burst_min_timed_carrier_rate_hz))) return false;
     }
     if (entry.category === "sweep" && entry.key !== "list-sweep") {
+      if (a.start_frequency_hz === a.stop_frequency_hz) return false;
       const total = a.sweep_time_s + a.hold_time_s + a.return_time_s;
       const maximum = limits.sweep_time_s_by_spacing?.[a.spacing]?.[1];
       if (finite(maximum) && total > maximum) return false;
@@ -334,9 +341,12 @@ const SettingsEditor = (() => {
         a[key] = key === "load" ? (values.load_mode === "high-z" ? "high-z" : values.load_ohm) : values[key];
       }
       if (Object.keys(a).length === 1) return null;
-      if (a.voltage_limits_enabled === true && (!finite(a.voltage_limit_low) || !finite(a.voltage_limit_high))) return null;
-      if (finite(a.voltage_limit_low) && finite(a.voltage_limit_high)
-          && a.voltage_limit_high - a.voltage_limit_low < .001 - 1e-12) return null;
+      const hasLow = finite(a.voltage_limit_low), hasHigh = finite(a.voltage_limit_high);
+      if (hasLow !== hasHigh || (a.voltage_limits_enabled === true && !hasLow)) return null;
+      // A load-only change still depends on Core's current-state guard.
+      // When changing the pair and load together, require an explicit state.
+      if (a.load !== undefined && hasLow && a.voltage_limits_enabled === undefined) return null;
+      if (hasLow && a.voltage_limit_high - a.voltage_limit_low < .001 - 1e-12) return null;
       return {action: op, args: a};
     }
     const adv = {};
@@ -377,8 +387,10 @@ const SettingsEditor = (() => {
     if (envelope && carrier !== "dc") {
       const amplitude = a.amplitude_vpp ?? a.high_level_v - a.low_level_v;
       const offset = a.offset_v ?? (a.high_level_v + a.low_level_v) / 2;
+      const effectiveAmplitude = a.sum ? amplitude * (1 + a.sum.amplitude_percent / 100) : amplitude;
       if (!finite(amplitude) || amplitude < envelope.amplitude_vpp[0]
-          || Math.abs(offset) + amplitude / 2 > envelope.peak_limit_v + 1e-12) return null;
+          || effectiveAmplitude > envelope.amplitude_vpp[1]
+          || Math.abs(offset) + effectiveAmplitude / 2 > envelope.peak_limit_v + 1e-12) return null;
     }
     return {action: op, args: a};
   }
