@@ -385,6 +385,8 @@ class Jobs:
                     stale(f"{prefix}:waveform")
                 stale("topology")
 
+        # Install full settings in observation order. A later source must not
+        # be invalidated by an earlier source in the same refresh batch.
         for source, entry in readback.items():
             entry = {**entry, "context_revision": self.context.revision}
             if entry["state"] == "available":
@@ -394,9 +396,6 @@ class Jobs:
                 entry = {**previous, **entry, "state": "stale"}
             self.readback[source] = entry
 
-        # Full settings are later independent observations. Contradictory
-        # companions cannot remain current, even inside the same batch.
-        for source, entry in readback.items():
             prefix, _, kind = source.partition(":")
             if kind not in {"waveform", "output"} or entry["state"] != "available":
                 continue
@@ -407,6 +406,7 @@ class Jobs:
                 _, changed = observe_carrier(prefix, fields)
                 if changed:
                     stale(f"{prefix}:advanced")
+
             def differs(other: dict) -> bool:
                 return any(
                     fields.get(key) is not None and other.get(key) is not None
@@ -414,16 +414,19 @@ class Jobs:
                     for key in ("function", "output_state", "load", "amplitude_unit",
                                 "amplitude", "offset_v", "frequency_hz")
                 )
-            basic = self.readback.get(f"{prefix}:basic", {}).get("data", {})
-            if differs(basic):
+
+            basic = self.readback.get(f"{prefix}:basic", {})
+            if basic.get("state") == "available" and differs(basic["data"]):
                 stale(f"{prefix}:basic")
-                stale("topology")
             companion = "output" if kind == "waveform" else "waveform"
-            earlier = self.readback.get(f"{prefix}:{companion}", {}).get("data", {}).get("settings", {})
-            if differs(earlier):
+            earlier = self.readback.get(f"{prefix}:{companion}", {})
+            if earlier.get("state") == "available" and differs(earlier["data"]["settings"]):
                 stale(f"{prefix}:{companion}")
-            topology_state = self.readback.get("topology", {}).get("data", {}).get("channel_status", {}).get(prefix, {})
-            if differs(topology_state) or contradicts(fields, topology_state):
+            topology = self.readback.get("topology", {})
+            topology_state = topology.get("data", {}).get("channel_status", {}).get(prefix, {})
+            if topology.get("state") == "available" and (
+                differs(topology_state) or contradicts(fields, topology_state)
+            ):
                 stale("topology")
 
         # Topology is a later observation of the shared channel fields. It

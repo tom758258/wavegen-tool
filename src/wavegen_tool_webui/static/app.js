@@ -139,6 +139,9 @@ Object.assign(zh, {
 Object.assign(en, {
   carrier: "Carrier", readSettings: "Read settings", useReadback: "Use readback values",
   resetDraft: "Reset draft", updateField: "Change", compatibleCopy: "Only compatible, available values copied. Review the draft before applying.",
+  copyCombinationRejected: "Readback could not be combined into a valid draft. Existing values retained.",
+  prbsPreviewNote: "Illustrative bits only; pattern, edge time and inactive voltage are not reproduced.",
+  burstDelayUnknown: "Stored delay is unknown; timing uses an illustrative zero-delay origin.",
   noCompatible: "No compatible current readback values.", fullReadUnavailable: "Complete settings readback is unavailable in Product Live.",
   waveformOffWarning: "Applying changes may replace the active advanced mode and leaves the selected main output OFF.",
   outputOffWarning: "Only selected fields are written. Applying leaves the selected main output OFF.",
@@ -162,6 +165,9 @@ Object.assign(en, {
 Object.assign(zh, {
   carrier: "載波", readSettings: "讀取設定", useReadback: "使用讀回值",
   resetDraft: "重設草稿", updateField: "修改", compatibleCopy: "僅帶入相容且有效的讀回值。套用前請檢查草稿。",
+  copyCombinationRejected: "讀回值無法組成有效草稿，已保留原有數值。",
+  prbsPreviewNote: "僅示意位元；不重現序列樣式、邊緣時間或非作用期間電壓。",
+  burstDelayUnknown: "既有延遲未知；時序以示意零延遲為起點。",
   noCompatible: "沒有相容的目前讀回值。", fullReadUnavailable: "Product Live 尚不支援完整設定讀回。",
   waveformOffWarning: "套用可能取代目前進階模式，並保持所選主輸出關閉。",
   outputOffWarning: "僅寫入選取的欄位。套用後所選主輸出保持關閉。",
@@ -939,8 +945,14 @@ function latestJobId() {
     const action = SettingsEditor.action(entry, editorCarrier);
     if (!action) return undefined;
     const variant = ["modulation", "burst"].includes(entry.category) ? ":" + entry.key : "";
-    const key = entry.key === "sync-output" ? action : action + ":" + $("channel").value + variant;
-    return context?.latest_results?.[key];
+    if (entry.key === "sync-output") {
+      const latest = context?.latest_results ?? {};
+      // The observation includes retained job snapshots with authoritative
+      // sequence numbers. Compare only the two context-scoped successful IDs.
+      const ids = [latest["configure-sync"], latest["sync-output"]].filter(Boolean);
+      return ids.sort((a, b) => (history.get(b)?.sequence ?? 0) - (history.get(a)?.sequence ?? 0))[0];
+    }
+    return context?.latest_results?.[action + ":" + $("channel").value + variant];
   }
   const action = entry.actions[0];
   const selected = ["read", "output"].includes(entry.editor);
@@ -1075,6 +1087,15 @@ function renderWorkspace() {
   let data;
   if (entry.key === "information") data = {
     application: "wavegen-tool-webui", version: $("version").textContent,
+    manifest: {
+      tool_id: "wavegen", execution: "single_foreground_job",
+      transport: ["HTTP/JSON", "SSE"], modes: ["live", "simulate", "dry-run"],
+      registered_models: models.map(({model_id, display_name, capabilities, product_live, settings_metadata}) => ({
+        model_id, display_name, channel_count: capabilities.channel_count,
+        product_live: product_live ?? false,
+        operations: settings_metadata?.operations ?? {},
+      })),
+    },
     mode: context?.mode, model: model?.display_name ?? null,
     detected_model: context?.detected_model ?? null,
   };
@@ -1516,6 +1537,11 @@ function drawEditorPreview() {
   $("preview-note").textContent = model && automatic && (previewGeometry || !$("preview-canvas").getContext)
     ? "CH" + ($("channel").value || "1") + " · " + t(model.quality) + " · " + t("previewDisclaimer")
     : t("previewUnavailable");
+  if (model && editorCarrier === "prbs") $("preview-note").textContent += " " + t("prbsPreviewNote");
+  if (model && request?.args?.burst?.mode === "counted"
+      && !Number.isFinite(request.args.burst.trigger_delay_s)) {
+    $("preview-note").textContent += " " + t("burstDelayUnknown");
+  }
   if (!model) previewGeometry = null;
   for (const [key, label, axis] of [["start", "startAxis", "xUnit"], ["end", "endAxis", "xUnit"],
     ["low", "lowAxis", "yUnit"], ["high", "highAxis", "yUnit"]]) {
@@ -1956,10 +1982,14 @@ $("editor-use").addEventListener("click", () => {
   if (lockReason() || !editorDraft) return;
   const entry = commandByKey.get(selectedCommand), incoming = editorIncoming(entry);
   if (!Object.keys(incoming).length) return;
-  editorDraft.values = SettingsEditor.mergeReadback(entry, editorCarrier, editorDraft.values, incoming,
+  const previous = editorDraft.values;
+  const next = SettingsEditor.mergeReadback(entry, editorCarrier, previous, incoming,
     currentModel(), context?.mode, Number($("channel").value));
+  editorDraft.values = next;
   renderSettingsEditor(entry);
-  $("editor-copy-note").textContent = t("compatibleCopy") + " " + t("noAutomaticDelay");
+  const unchanged = JSON.stringify(previous) === JSON.stringify(next);
+  $("editor-copy-note").textContent = t(next === previous
+    ? "copyCombinationRejected" : unchanged ? "noCompatible" : "compatibleCopy") + " " + t("noAutomaticDelay");
   updateButtons();
 });
 $("editor-reset").addEventListener("click", () => {
@@ -2058,6 +2088,9 @@ function preventNumericWheel(event) {
 }
 sine.addEventListener("wheel", preventNumericWheel, {passive: false});
 $("max-reads").addEventListener("wheel", preventNumericWheel, {passive: false});
+for (const key of ["start", "end", "low", "high"]) {
+  $("preview-" + key).addEventListener("wheel", preventNumericWheel, {passive: false});
+}
 $("workspace-execute").addEventListener("click", () => {
   const entry = commandByKey.get(selectedCommand);
   if (!entry) return;

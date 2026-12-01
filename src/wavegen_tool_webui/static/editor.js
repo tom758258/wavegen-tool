@@ -252,6 +252,29 @@ const SettingsEditor = (() => {
       && value.length <= spec.length[1] && value.every(validNumber);
     return validNumber(value);
   }
+  // Reject impossible preview geometry using the nominal minimum width and
+  // the same physical relationships for all displayed carriers. Core remains
+  // authoritative for actual configuration and every other limit.
+  function geometryValid(carrier, a, limits) {
+    const minimum = limits.pulse_min_width_s;
+    if (carrier === "square" && finite(minimum)) {
+      const f = a.frequency_hz ?? Math.max(...(a.frequencies_hz ?? [a.start_frequency_hz, a.stop_frequency_hz]));
+      const fraction = a.duty_cycle_percent / 100;
+      if (finite(f) && f > 0 && Math.min(fraction, 1 - fraction) / f < minimum - 1e-15) return false;
+    }
+    if (carrier !== "pulse") return true;
+    const period = 1 / a.frequency_hz;
+    const lead = a.leading_edge_s ?? a.edge_time_s, trail = a.trailing_edge_s ?? a.edge_time_s;
+    const margin = Math.max(minimum ?? 0, .625 * (lead + trail));
+    const width = a.pulse_width_s;
+    if (width < margin - 1e-15 || period - width < margin - 1e-15) return false;
+    if (a.pwm) {
+      const allowance = Math.max(minimum ?? 0, .8 * (lead + trail));
+      if (a.pwm.deviation_s >= Math.min(width, period - width) - allowance) return false;
+    }
+    return true;
+  }
+
   function payload(entry, carrier, values, model, mode, channel, {preview = false} = {}) {
     const op = action(entry, carrier);
     if (!op) return null;
@@ -272,7 +295,7 @@ const SettingsEditor = (() => {
           && a.voltage_limit_high - a.voltage_limit_low < .001 - 1e-12) return null;
       return {action: op, args: a};
     }
-    const adv = {}, sweep = entry.category === "sweep";
+    const adv = {};
     const advancedNames = new Set(["source", "shape", "modulation_frequency_hz", "depth_percent",
       "am_type", "deviation_hz", "deviation_deg", "rate_hz", "hop_frequency_hz", "phase_shift_deg",
       "deviation_s", "amplitude_percent", "start_phase_deg", "count", "period_s", "polarity"]);
@@ -291,7 +314,7 @@ const SettingsEditor = (() => {
       a.burst = {...adv, mode: entry.key};
       if (["sine", "square", "ramp", "triangle", "pulse"].includes(carrier)) a.phase_deg = 0;
     }
-    if (!sweep && carrier === "pulse" && a.pulse_width_s * a.frequency_hz >= 1) return null;
+    if (!geometryValid(carrier, a, model?.settings_metadata?.limits ?? {})) return null;
     if (a.high_level_v !== undefined && a.low_level_v >= a.high_level_v) return null;
     const envelope = model?.settings_metadata?.limits?.voltage_by_load?.[String(a.load)];
     if (envelope && carrier !== "dc") {
@@ -396,6 +419,14 @@ const SettingsEditor = (() => {
       for (const spec of specs(all)) {
         if (!spec.key.startsWith("update_") && valid(spec, incoming[spec.key])) next[spec.key] = incoming[spec.key];
       }
+      if (next.voltage_limit_high - next.voltage_limit_low < .001 - 1e-12) {
+        next.voltage_limit_high = draft.voltage_limit_high;
+        next.voltage_limit_low = draft.voltage_limit_low;
+      }
+      // A copy never selects fields to write. If a previously valid partial
+      // update would become invalid, keep the original selection and values.
+      if (payload(entry, carrier, draft, model, mode, channel)
+          && !payload(entry, carrier, next, model, mode, channel)) return draft;
       return next;
     }
     if (compatible("load", incoming.load, {...next, load: incoming.load})) next.load = incoming.load;
@@ -438,6 +469,10 @@ const SettingsEditor = (() => {
           || (incompatibleMode && advancedKeys.has(spec.key))) continue;
       if (valid(spec, incoming[spec.key])) next[spec.key] = incoming[spec.key];
     }
+    // Do not publish a combined draft that fails the editor's cross-field
+    // checks. Keep the user's original draft rather than clamp or synthesize
+    // values; the caller reports that the combination could not be copied.
+    if (!payload(entry, carrier, next, model, mode, channel)) return draft;
     return next;
   }
   return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload,

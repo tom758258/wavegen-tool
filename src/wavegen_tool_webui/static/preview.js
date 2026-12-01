@@ -116,6 +116,25 @@ const WavegenPreview = (() => {
       }};
   }
 
+  function countedWindow(b, rate) {
+    if (!positive(b.count) || !positive(rate)) return null;
+    const length = b.count / rate;
+    const period = b.trigger_source === "immediate" ? b.period_s
+      : b.trigger_source === "timer" ? b.trigger_timer_s : null;
+    if (period != null && (!positive(period) || period < length)) return null;
+    const start = finite(b.trigger_delay_s) && b.trigger_delay_s >= 0 ? b.trigger_delay_s : 0;
+    const duration = Math.max(period ?? length * 1.25, start + length * 1.1);
+    const active = t => t >= start && t < start + length;
+    return {length, start, duration, active};
+  }
+
+  function timingWindow({duration, start, length, active}) {
+    return {duration, xUnit: "s", yUnit: "", quality: "schematic",
+      low: 0, high: 1, value: t => active(t) ? 1 : 0,
+      bounds: (lo, hi) => [active(lo) && active(hi) ? 1 : 0,
+        hi >= start && lo < start + length ? 1 : 0]};
+  }
+
   function build(action, a, view = "signal", other = null) {
     if (!a || typeof action !== "string") return null;
     if (action.endsWith("-sweep")) return sweep(a, action.endsWith("-list-sweep"));
@@ -147,11 +166,18 @@ const WavegenPreview = (() => {
           duration: 16 / f, xUnit: "s", yUnit: "V", quality: "schematic",
           low: offset - amp, high: offset + amp, value,
         };
-        if (b.mode !== "counted" || !positive(b.count)) return null;
-        const duration = b.count / f;
-        if (view === "timing") return {duration: duration * 1.25, xUnit: "s", yUnit: "",
-          quality: "schematic", low: 0, high: 1, value: t => t < duration ? 1 : 0};
-        return {duration, xUnit: "s", yUnit: "V", quality: "schematic", low: offset - amp, high: offset + amp, value};
+        if (b.mode !== "counted") return null;
+        const window = countedWindow(b, f);
+        if (!window) return null;
+        if (view === "timing") return timingWindow(window);
+        // The bit stream and inactive level are illustrative, not a measured
+        // PRBS pattern or an assertion about the instrument's idle voltage.
+        const {duration, start, active} = window;
+        return {duration, xUnit: "s", yUnit: "V", quality: "schematic",
+          low: offset - amp, high: offset + amp,
+          value: t => active(t) ? value(t - start) : offset,
+          bounds: (lo, hi) => hi < start || lo >= start + window.length
+            ? [offset, offset] : (hi - lo) * f >= 1 ? [offset - amp, offset + amp] : null};
       }
       return {duration: 16 / f, xUnit: "s", yUnit: "V",
         quality: "approximate", low: offset - amp, high: offset + amp, value,
@@ -173,21 +199,11 @@ const WavegenPreview = (() => {
         return {duration, xUnit: "s", yUnit: "V", quality: "schematic", low, high,
           value: t => offset + amp * shape(kind, t * f + burstPhase, a)};
       }
-      if (!positive(b.count)) return null;
-      const length = b.count / f;
-      const period = b.trigger_source === "immediate" ? b.period_s
-        : b.trigger_source === "timer" ? b.trigger_timer_s : null;
-      if (period != null && (!positive(period) || period < length)) return null;
-      const delay = b.trigger_delay_s;
-      const knownDelay = finite(delay) && delay >= 0;
-      duration = period ?? length * 1.25;
-      const start = knownDelay ? delay : 0;
-      duration = Math.max(duration, start + length * 1.1);
-      const active = t => t >= start && t < start + length;
-      if (view === "timing") return {duration, xUnit: "s", yUnit: "", quality: "schematic",
-        low: 0, high: 1, value: t => active(t) ? 1 : 0,
-        bounds: (lo, hi) => [active(lo) && active(hi) ? 1 : 0,
-          hi >= start && lo < start + length ? 1 : 0]};
+      const window = countedWindow(b, f);
+      if (!window) return null;
+      const {length, start, active} = window;
+      duration = window.duration;
+      if (view === "timing") return timingWindow(window);
       value = t => offset + amp * shape(kind, active(t) ? (t - start) * f + burstPhase : burstPhase, a);
       bounds = (lo, hi) => {
         if (hi < start || lo >= start + length) return [value(lo), value(lo)];

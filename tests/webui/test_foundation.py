@@ -1432,3 +1432,43 @@ def test_extended_live_admission_and_strict_request_fields():
                 assert (await submit(client, "configure-square", **bad)).status_code == 422
 
     asyncio.run(scenario())
+
+
+def test_full_settings_observation_order_preserves_newer_evidence(monkeypatch):
+    from dataclasses import asdict
+
+    from wavegen_tool_webui import device
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            await run(client, "configure-sine", channel=1)
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            configure_dc(simulator.resource_name, voltage_v=0.2, channel=1,
+                         expected_model_id="keysight-33512b", resource_manager_factory=simulator)
+            await run(client, "dual-channel-status")
+            old = (await context(client))["readback"]
+            assert old["1:basic"]["state"] == "stale"
+            assert old["topology"]["state"] == "available"
+            await run(client, "readback-waveform", channel=1)
+            current = (await context(client))["readback"]
+            assert current["1:waveform"]["state"] == "available"
+            assert current["topology"] == old["topology"]
+
+            original = device.query_output_settings
+
+            def earlier_output(**kwargs):
+                data = asdict(original(**kwargs))
+                data["settings"]["output_state"] = "on"
+                return data
+
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_output_settings", earlier_output)
+                applied = await run(client, "configure-output", channel=1, polarity="inverted")
+            assert applied["status"] == "finished"
+            current = (await context(client))["readback"]
+            assert current["1:output"]["state"] == "stale"
+            assert current["1:waveform"]["state"] == "available"
+            assert current["1:waveform"]["data"]["settings"]["output_state"] == "off"
+
+    asyncio.run(scenario())

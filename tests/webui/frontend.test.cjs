@@ -1576,3 +1576,84 @@ test("waveform navigation, readback copy and preview do not submit jobs or overw
   assert.equal(ui.field.value, "1000");
   assert.equal(ui.requests.length, requests);
 });
+
+test("counted burst timing uses delay and period for PRBS bits and periodic cycles", () => {
+  for (const kind of ["prbs", "sine"]) {
+    const args = {bit_rate_bps: 1e6, frequency_hz: 1e6, amplitude_vpp: .1, offset_v: 0,
+      burst: {mode: "counted", count: 100, start_phase_deg: 0, trigger_delay_s: .0002}};
+    for (const [trigger_source, periodKey] of [["immediate", "period_s"], ["timer", "trigger_timer_s"], ["bus", null]]) {
+      const burst = {...args.burst, trigger_source, ...(periodKey ? {[periodKey]: .001} : {})};
+      const model = previewApi.build("configure-" + kind, {...args, burst}, "timing");
+      assert.equal(model.value(0), 0);
+      assert.equal(model.value(.0002), 1);
+      assert.equal(model.value(.00031), 0);
+      assert.ok(model.duration >= (periodKey ? .001 : .0003));
+    }
+  }
+});
+
+test("invalid cross-field settings cannot be copied or previewed", () => {
+  const model = {settings_metadata: {limits: {
+    voltage_by_load: {"50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5}},
+    pulse_min_width_s: 16e-9, edge_time_s: [8.4e-9, 1e-6], frequency_hz: [1e-6, 30e6],
+  }}};
+  const sine = {key: "sine", category: "waveform"};
+  const original = editorApi.defaults(sine, "sine");
+  const copied = editorApi.mergeReadback(sine, "sine", original,
+    {load: "50", voltage_form: "amplitude", amplitude_vpp: 8, offset_v: 4}, model, "simulate", 1);
+  assert.equal(copied, original);
+  const pulse = {key: "pulse", category: "waveform"};
+  const p = {...editorApi.defaults(pulse, "pulse"), pulse_width_s: 16e-9, edge_time_s: 1e-6};
+  assert.equal(editorApi.payload(pulse, "pulse", p, model, "simulate", 1, {preview: true}), null);
+  const square = {key: "square", category: "waveform"};
+  const s = {...editorApi.defaults(square, "square"), frequency_hz: 20e6, duty_cycle_percent: 10};
+  assert.equal(editorApi.payload(square, "square", s, model, "simulate", 1, {preview: true}), null);
+  const pwm = {key: "pwm", category: "modulation"};
+  const w = {...editorApi.defaults(pwm, "pulse"), pulse_width_s: 100e-9, deviation_s: 95e-9};
+  assert.equal(editorApi.payload(pwm, "pulse", w, model, "simulate", 1, {preview: true}), null);
+});
+
+test("offline information lists registered models and preview range protects focused numbers", async () => {
+  const ui = browser();
+  await settled();
+  const before = ui.requests.length;
+  ui.get("category-system").listeners.get("click")();
+  ui.get("command-information").listeners.get("click")();
+  const data = JSON.parse(ui.get("workspace-info").children[0].textContent);
+  assert.equal(data.manifest.tool_id, "wavegen");
+  assert.equal(data.manifest.registered_models.length, 2);
+  assert.equal(ui.requests.length, before);
+  for (const key of ["start", "end", "low", "high"]) {
+    const field = ui.get("preview-" + key);
+    field.type = "number"; field.focus();
+    let prevented = false;
+    field.listeners.get("wheel")({target: field, preventDefault() { prevented = true; }});
+    assert.ok(prevented);
+  }
+});
+
+test("Sync workspace shows the latest successful operation rather than an older configuration", async () => {
+  const off = {job_id: "sync-off-result", sequence: 3, action: "sync-output", mode: "simulate",
+    context_revision: 1, status: "finished", revision: 3, result: {executed: true, sync_state: "off"}};
+  const config = {...off, job_id: "sync-config-result", sequence: 2, action: "configure-sync",
+    result: {executed: true, source_channel: 1}};
+  for (const mode of ["live", "simulate"]) {
+    const previous = mode === "simulate";
+    const currentOff = {...off, mode};
+    const failed = {...currentOff, job_id: "sync-failed", sequence: 4, status: "failed",
+      result: null, error: {code: "fixture_failure"}};
+    const ui = browser({selection: {mode,
+      ...(mode === "live" ? {resource: "TCPIP::fixture::INSTR", detected_model: "keysight-33521b"} : {}),
+      latest_results: {
+        "sync-output": currentOff.job_id, ...(previous ? {"configure-sync": config.job_id} : {})
+      }
+    }});
+    ui.setJobs(previous ? [failed, currentOff, config] : [currentOff]);
+    ui.setDetail(currentOff.job_id, currentOff);
+    await settled();
+    ui.get("category-trigger-sync").listeners.get("click")();
+    ui.get("command-sync-output").listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("latest-result").textContent.includes('"sync_state": "off"'));
+  }
+});
