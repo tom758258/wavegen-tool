@@ -1256,7 +1256,7 @@ async function showDetail(jobId, supplied = null) {
   }
   const result = { ...job.result };
   if (job.created_at) {
-    result.job = { job_id: job.job_id, mode: job.mode, model_id: job.model_id,
+    result.job = { job_id: job.job_id, action: job.action, mode: job.mode, model_id: job.model_id,
       channel: job.channel, context_revision: job.context_revision, status: job.status,
       created_at: job.created_at, completed_at: job.completed_at };
   }

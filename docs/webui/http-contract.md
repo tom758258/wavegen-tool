@@ -99,7 +99,11 @@ including when an aggregate read is cancelled after a successful source.
 A selected write or observed channel change can invalidate the cached full
 topology snapshot; it is not implicitly refreshed. Conversely, a fresh
 topology observation can invalidate contradictory Basic evidence, and a
-confirmed carrier change can invalidate older Advanced evidence. It does not
+confirmed carrier change can invalidate older Advanced evidence. Carrier
+transitions are compared with the last successful carrier observation from
+Basic or topology, not repeatedly against an older stale snapshot. A Basic
+read that agrees with a newer topology does not invalidate that topology
+merely because the previous Basic read was stale. Topology does not
 synthesize a Basic or Advanced result. Unaffected sources retain their
 existing evidence and timestamps. A running selected read does not
 mark unrelated sources stale; context uncertainty remains conservative.

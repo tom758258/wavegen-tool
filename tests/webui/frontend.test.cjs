@@ -767,12 +767,14 @@ test("uncertain mutation is fenced before observation; lost fence acknowledgemen
 
 test("history preserves safe provenance and order while browsing older results", async () => {
   const old = { ...finished, job_id: "old", sequence: 1, model_id: "keysight-33521b",
-    channel: 1, created_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:01Z" };
-  const recent = { ...old, job_id: "recent", sequence: 2, model_id: "keysight-33512b", channel: 2,
+    action: "trigger", channel: null, created_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:01Z" };
+  const recent = { ...old, job_id: "recent", sequence: 2, model_id: "keysight-33512b",
+    action: "output", channel: 2, status: "failed",
     created_at: "2026-01-01T00:01:00Z", completed_at: "2026-01-01T00:01:01Z" };
   const ui = browser();
   ui.setJobs([recent, old]);
   ui.setDetail(old.job_id, { ...old, result: { executed: true } });
+  ui.setDetail(recent.job_id, { ...recent, result: null, error: {code: "fixture_failure"} });
   await settled();
   const labels = () => ui.get("history").children.map(row => row.children[0].textContent);
   const before = labels();
@@ -783,7 +785,20 @@ test("history preserves safe provenance and order while browsing older results",
   assert.deepEqual(labels(), before);
   const result = JSON.parse(ui.get("result").textContent);
   assert.equal(result.job.model_id, old.model_id);
-  assert.equal(result.job.channel, 1);
+  assert.equal(result.job.channel, null);
+  assert.equal(result.job.action, "trigger");
+  await ui.get("copy-result").listeners.get("click")();
+  assert.deepEqual(JSON.parse(ui.clipboardWrites[0]), result);
+  ui.get("history").children[0].children[0].listeners.get("click")();
+  await settled();
+  const failed = JSON.parse(ui.get("result").textContent);
+  assert.equal(failed.job.action, "output");
+  assert.equal(failed.job.channel, 2);
+  assert.equal(failed.job.status, "failed");
+  assert.equal(failed.error.code, "fixture_failure");
+  await ui.get("copy-result").listeners.get("click")();
+  assert.deepEqual(JSON.parse(ui.clipboardWrites[1]), failed);
+  assert.deepEqual(labels(), before);
   assert.equal(result.job.created_at, old.created_at);
   assert.equal(ui.context.planning_model, "keysight-33521b");
 });

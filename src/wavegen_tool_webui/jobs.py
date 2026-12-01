@@ -98,6 +98,8 @@ class Jobs:
         self.device = device
         self.context = Context()
         self.readback: dict = {}
+        # Last successful carrier observation per channel, independent of source validity.
+        self._observed_carriers: dict[str, str] = {}
         self.recent: dict[str, Job] = {}
         self.active: Job | None = None
         self.task: asyncio.Task | None = None
@@ -131,6 +133,7 @@ class Jobs:
             self.live_generation += 1
             self.context = chosen
             self.readback = {}
+            self._observed_carriers.clear()
             self.clear_scan()
 
     def authorize(self, authorized: bool, revision: int) -> None:
@@ -247,6 +250,7 @@ class Jobs:
                 self.live_generation += 1
                 self.context = self.context.identify(None)
                 self.readback = {}
+                self._observed_carriers.clear()
                 return
             if job.action == "identify" and not outcome.cancelled:
                 # A model match does not prove the same physical instrument.
@@ -255,11 +259,40 @@ class Jobs:
                 job.live_generation = self.live_generation
                 self.context = self.context.identify(outcome.detected_model)
                 self.readback = {}
+                self._observed_carriers.clear()
 
         def stale(source: str) -> None:
             previous = self.readback.get(source)
             if previous and "data" in previous:
                 self.readback[source] = {**previous, "state": "stale"}
+
+        def observe_carrier(channel: str, data: dict) -> tuple[bool, bool]:
+            # A stale Basic snapshot may predate a newer topology observation.
+            # Compare with the last observed carrier, regardless of source.
+            previous = self._observed_carriers.get(channel)
+            current = data.get("function")
+            if current is None:
+                return False, False
+            self._observed_carriers[channel] = current
+            return previous is not None, previous is not None and previous != current
+
+        def contradicts(basic: dict, topology: dict) -> bool:
+            if any(
+                basic.get(field) is not None and topology.get(field) is not None
+                and basic[field] != topology[field]
+                for field in (
+                    "function", "output_state", "frequency_hz", "offset_v", "load",
+                    "amplitude_unit",
+                )
+            ):
+                return True
+            amplitude = basic.get("amplitude")
+            amplitude_vpp = topology.get("amplitude_vpp")
+            return (
+                basic.get("amplitude_unit") == topology.get("amplitude_unit") == "VPP"
+                and amplitude is not None and amplitude_vpp is not None
+                and not math.isclose(amplitude, amplitude_vpp, abs_tol=1e-12)
+            )
 
         channel = selected_channel(job.arguments)
         if channel is not None and job.context.selection.mode != "dry-run":
@@ -270,20 +303,26 @@ class Jobs:
                     if job.action == "configure-sine":
                         stale(f"{channel}:advanced")
 
-        # Compare every successful source, including a cancelled aggregate's
-        # partial results. Fresh entries below replace invalidated old evidence.
+        # Basic and Advanced precede topology in an aggregate read. Invalidate
+        # old companion evidence before installing the batch's fresh entries.
         for source, incoming in readback.items():
             prefix, _, kind = source.partition(":")
             if kind not in {"basic", "advanced"} or incoming["state"] != "available":
                 continue
-            field = "function" if kind == "basic" else "advanced_mode"
-            companion = f"{prefix}:advanced" if kind == "basic" else f"{prefix}:basic"
-            previous = self.readback.get(source, {}).get("data", {})
+            previous = self.readback.get(source, {})
             data = incoming["data"]
-            if not previous or previous.get(field) != data.get(field):
-                stale(companion)
-                stale("topology")
-            elif kind == "basic" and previous != data:
+            if kind == "basic":
+                known, changed = observe_carrier(prefix, data)
+                if not known or changed:
+                    stale(f"{prefix}:advanced")
+                topology = self.readback.get("topology", {}).get("data", {})
+                topology_channel = topology.get("channel_status", {}).get(prefix, {})
+                if contradicts(data, topology_channel) or (
+                    previous.get("state") == "available" and previous["data"] != data
+                ):
+                    stale("topology")
+            elif previous.get("data", {}).get("advanced_mode") != data.get("advanced_mode"):
+                stale(f"{prefix}:basic")
                 stale("topology")
 
         for source, entry in readback.items():
@@ -295,32 +334,19 @@ class Jobs:
                 entry = {**previous, **entry, "state": "stale"}
             self.readback[source] = entry
 
-        # Topology is also an observation of channel settings. Invalidate
-        # contradictory Basic evidence without fabricating a full Basic result.
-        # Compare shared fields; compare amplitude only in compatible Vpp units.
+        # Topology is a later observation of the shared channel fields. It
+        # can contradict even a Basic/Advanced source obtained in this batch.
+        # Repeated agreement with the latest carrier cannot re-invalidate an
+        # Advanced read merely because an older Basic snapshot remains stale.
         topology = readback.get("topology", {})
         if topology.get("state") == "available":
             for channel, data in topology["data"]["channel_status"].items():
                 basic = f"{channel}:basic"
                 previous = self.readback.get(basic, {}).get("data", {})
-                changed = {
-                    field for field in (
-                        "function", "output_state", "frequency_hz", "offset_v", "load",
-                        "amplitude_unit",
-                    )
-                    if previous.get(field) is not None and data.get(field) is not None
-                    and previous[field] != data[field]
-                }
-                amplitude = previous.get("amplitude")
-                amplitude_vpp = data.get("amplitude_vpp")
-                amplitude_changed = (
-                    previous.get("amplitude_unit") == data.get("amplitude_unit") == "VPP"
-                    and amplitude is not None and amplitude_vpp is not None
-                    and not math.isclose(amplitude, amplitude_vpp, abs_tol=1e-12)
-                )
-                if changed or amplitude_changed:
+                _, changed = observe_carrier(channel, data)
+                if contradicts(previous, data):
                     stale(basic)
-                if "function" in changed:
+                if changed:
                     stale(f"{channel}:advanced")
 
     def latest_results(self) -> dict[str, str]:

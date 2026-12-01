@@ -1034,7 +1034,7 @@ def test_topology_read_invalidates_contradictory_channel_evidence():
     async def scenario():
         async with browser(never_open) as (client, app):
             await select(client, mode="simulate", planning_model="keysight-33512b")
-            await run(client, "read-status")
+            await run(client, "readback-advanced", channel=1)
             simulator = app.state.jobs.device.simulators["keysight-33512b"]
             connection = {
                 "resource": simulator.resource_name,
@@ -1048,6 +1048,21 @@ def test_topology_read_invalidates_contradictory_channel_evidence():
                     **connection, frequency_hz=1000, amplitude_vpp=amplitude,
                     am=AMConfig(modulation_frequency_hz=100, depth_percent=20),
                 )
+
+            # Carrier transitions must be detected even before a Basic read.
+            configure_am(0.1)
+            await run(client, "readback-advanced", channel=1)
+            await run(client, "dual-channel-status")
+            previous = (await context(client))["readback"]
+            assert "1:basic" not in previous
+            assert previous["1:advanced"]["state"] == "available"
+            assert previous["1:advanced"]["data"]["advanced_mode"] == "AM"
+            configure_dc(**connection, voltage_v=0.1)
+            await run(client, "dual-channel-status")
+            current = (await context(client))["readback"]
+            assert "1:basic" not in current
+            assert current["1:advanced"] == {**previous["1:advanced"], "state": "stale"}
+            assert current["topology"]["state"] == "available"
 
             configure_am(0.1)
             await run(client, "read-status")
@@ -1075,6 +1090,25 @@ def test_topology_read_invalidates_contradictory_channel_evidence():
                 assert current["1:advanced"] == {**previous["1:advanced"], "state": expected}
                 for source in ("2:basic", "2:advanced"):
                     assert current[source] == previous[source]
+
+                if change == "carrier":
+                    # A fresh Advanced read must survive repeated matching topology.
+                    await run(client, "readback-advanced", channel=1)
+                    advanced = (await context(client))["readback"]["1:advanced"]
+                    assert advanced["state"] == "available"
+                    assert advanced["data"]["advanced_mode"] == "CW"
+                    await run(client, "dual-channel-status")
+                    current = (await context(client))["readback"]
+                    assert current["1:advanced"] == advanced
+
+                # Catching up to a newer, agreeing topology must not stale it.
+                topology = current["topology"]
+                advanced = current["1:advanced"]
+                await run(client, "status", channel=1)
+                current = (await context(client))["readback"]
+                assert current["1:basic"]["state"] == "available"
+                assert current["topology"] == topology
+                assert current["1:advanced"] == advanced
                 assert (await run(client, "read-status"))["result"]["ok"]
                 assert all(entry["state"] == "available"
                            for entry in (await context(client))["readback"].values())
