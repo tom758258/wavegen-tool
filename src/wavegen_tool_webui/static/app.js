@@ -520,9 +520,22 @@ function updateButtons() {
   $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
 }
 
-function sourceCurrent(entry) {
-  return entry?.state === "available" && Boolean(entry.data) && !contextUncertain && !syncing && !pending
-    && !(active && active.mode !== "dry-run" && active.action !== "scan");
+function sourceAffected(key) {
+  if (!active || active.mode === "dry-run") return false;
+  if (["read-status", "identify"].includes(active.action)) return true;
+  if (active.action === "dual-channel-status") return key === "topology";
+  const channel = active.channel;
+  if (active.action === "status") return key === channel + ":basic";
+  if (active.action === "readback-advanced") return key === channel + ":advanced";
+  if (active.action === "output") return key === channel + ":basic" || key === "topology";
+  if (active.action === "configure-sine") return key === channel + ":basic"
+    || key === channel + ":advanced" || key === "topology";
+  return false;
+}
+
+function sourceCurrent(entry, key) {
+  return entry?.state === "available" && Boolean(entry.data) && !contextUncertain && !syncing
+    && !(pending && !active) && !sourceAffected(key);
 }
 
 function sourceReading(key) {
@@ -537,7 +550,7 @@ function sourceReading(key) {
 function sourceLabel(entry, key) {
   if (context?.mode === "dry-run") return t("unavailable");
   if (sourceReading(key)) return t("reading") + (entry?.data ? " · " + t("stale") : "");
-  if (sourceCurrent(entry)) return t("available");
+  if (sourceCurrent(entry, key)) return t("available");
   if (entry?.data) return t("stale");
   if (entry?.state === "error") return t("failed");
   return t("notRead");
@@ -596,9 +609,9 @@ function relationshipDescriptions(topology, advanced) {
 function confirmedRelationships() {
   if (currentModel()?.capabilities.channel_count !== 2) return [];
   const sources = context?.readback ?? {};
-  const current = entry => sourceCurrent(entry) ? entry : undefined;
-  return relationshipDescriptions(current(sources.topology),
-    [1, 2].map(ch => current(sources[ch + ":advanced"])));
+  const current = key => sourceCurrent(sources[key], key) ? sources[key] : undefined;
+  return relationshipDescriptions(current("topology"),
+    [1, 2].map(ch => current(ch + ":advanced")));
 }
 
 function renderWorkspaceRelationship() {
@@ -621,14 +634,15 @@ function renderRelationship(count) {
   const data = topology?.data;
   const advanced = [1, 2].map(ch => context?.readback?.[ch + ":advanced"]);
   const relations = relationshipDescriptions(topology, advanced);
-  const complete = sourceCurrent(topology) && advanced.every(sourceCurrent)
+  const complete = sourceCurrent(topology, "topology")
+    && advanced.every((entry, index) => sourceCurrent(entry, (index + 1) + ":advanced"))
     && typeof data?.frequency_coupling?.enabled === "boolean"
     && typeof data?.voltage_coupling === "boolean"
     && [1, 2].every(ch => ["off", "on", "inv", "invert", "inverted"].includes(data?.channel_status?.[String(ch)]?.tracking)
       && ["none", "ch1", "ch2"].includes(data?.channel_status?.[String(ch)]?.combine_source));
-  const relationshipSources = [topology, ...advanced];
-  const hasCurrent = relationshipSources.some(sourceCurrent);
-  const hasStale = relationshipSources.some(entry => entry?.data && !sourceCurrent(entry));
+  const relationshipSources = [["topology", topology], ...advanced.map((entry, i) => [(i + 1) + ":advanced", entry])];
+  const hasCurrent = relationshipSources.some(([key, entry]) => sourceCurrent(entry, key));
+  const hasStale = relationshipSources.some(([key, entry]) => entry?.data && !sourceCurrent(entry, key));
   const qualifiers = [];
   if (!complete) {
     if (context?.mode !== "dry-run") {
@@ -654,13 +668,13 @@ function renderReadback() {
   const expected = [];
   for (let ch = 1; ch <= count; ch++) {
     const basic = sources[ch + ":basic"], advanced = sources[ch + ":advanced"];
-    expected.push(basic, advanced);
+    expected.push([ch + ":basic", basic], [ch + ":advanced", advanced]);
     const data = basic?.data, mode = advanced?.data?.advanced_mode;
     const row = document.createElement("div");
     row.className = "channel-card ch" + ch;
     const waveform = waveformEntry(data);
     const actualOutput = data?.output_state;
-    const outputKnown = sourceCurrent(basic) && ["on", "off"].includes(actualOutput);
+    const outputKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(actualOutput);
     const state = outputKnown ? t(actualOutput) : t("unknown");
     row.dataset.state = outputKnown ? actualOutput : "unknown";
     const summary = [
@@ -685,8 +699,8 @@ function renderReadback() {
     const actions = document.createElement("div");
     actions.className = "row";
     for (const [kind, key] of [
-      ["waveform", sourceCurrent(basic) ? waveform : null],
-      ["advancedMode", sourceCurrent(advanced) ? advancedEntry(advanced?.data) : null],
+      ["waveform", sourceCurrent(basic, ch + ":basic") ? waveform : null],
+      ["advancedMode", sourceCurrent(advanced, ch + ":advanced") ? advancedEntry(advanced?.data) : null],
       ["outputSetup", "output-setup"],
     ]) {
       const button = makeButton(t(kind), () => key ? openCommand(key, ch) : openChoice(kind, ch), "secondary");
@@ -709,11 +723,11 @@ function renderReadback() {
     const target = $(focused);
     if (target && !target.disabled) target.focus?.({preventScroll: true});
   }
-  if (count === 2 && context?.mode === "simulate") expected.push(sources.topology);
-  const available = expected.filter(sourceCurrent).length;
+  if (count === 2 && context?.mode === "simulate") expected.push(["topology", sources.topology]);
+  const available = expected.filter(([key, entry]) => sourceCurrent(entry, key)).length;
   const liveState = context?.mode === "dry-run" ? "unavailable"
     : available && available === expected.length ? "available"
-      : available ? "partial" : expected.some(entry => entry?.data) ? "stale" : "unknown";
+      : available ? "partial" : expected.some(([, entry]) => entry?.data) ? "stale" : "unknown";
   $("live-state").textContent = t(liveState);
   $("live-state").dataset.state = liveState;
   const dates = Object.values(sources).map(entry => entry.last_success_at).filter(Boolean).sort();
@@ -734,6 +748,12 @@ function toggleSection(buttonId, contentId, open = null) {
   button.setAttribute("aria-expanded", String(expanded));
 }
 
+function focusWorkspace() {
+  const heading = $("workspace-title");
+  heading.focus?.({preventScroll: true});
+  heading.scrollIntoView?.({block: "start"});
+}
+
 function selectWorkspace(category, key, channel = null, choice = null) {
   if (channel !== null && (lockReason() || !Number.isInteger(channel)
       || channel < 1 || channel > (currentModel()?.capabilities.channel_count ?? 0))) return;
@@ -751,6 +771,7 @@ function selectWorkspace(category, key, channel = null, choice = null) {
   toggleSection("workbench-toggle", "workbench", true);
   renderWorkbench();
   updateButtons();
+  if (channel !== null) focusWorkspace();
 }
 
 function openCommand(key, channel = null) {
@@ -872,7 +893,7 @@ function renderLatest() {
   const present = history.get(id);
   if (present?.result) {
     const prefix = t(resultKind(present));
-    panel.textContent = prefix + " · " + [present.mode, present.model_id,
+    panel.textContent = prefix + " · " + [t(present.mode), present.model_id,
       present.channel ? "CH" + present.channel : null, present.completed_at].filter(Boolean).join(" · ")
       + "\n" + JSON.stringify({...present.result, ...(present.error ? {error: present.error} : {})}, null, 2);
     return;
@@ -941,7 +962,10 @@ function renderWorkspace() {
     return;
   }
   $("workspace-title").textContent = localized(entry);
-  $("workspace-channel").hidden = !["sine", "read", "output"].includes(entry.editor);
+  const selectedChannel = ["sine", "read", "output"].includes(entry.editor)
+    || ["waveform", "modulation", "burst", "sweep"].includes(entry.category)
+    || ["output-setup", "arbitrary-waveform"].includes(entry.key);
+  $("workspace-channel").hidden = !selectedChannel;
   sine.hidden = entry.editor !== "sine";
   $("workspace-output").hidden = entry.editor !== "output";
   $("diagnostic-fields").hidden = entry.editor !== "diagnostics";
@@ -1209,6 +1233,7 @@ function renderDetailSummary() {
     detail.refreshFailed ? t("refreshFailed") : null, detail.errorCode,
   ].filter(Boolean).join(" · ") : "";
   $("copy-status").textContent = copyStatusKey ? t(copyStatusKey) : "";
+  $("copy-result").disabled = !detail || !$("result").textContent;
 }
 
 async function showDetail(jobId, supplied = null) {
@@ -1474,16 +1499,30 @@ $("channel").addEventListener("change", () => {
 });
 $("device-collapse").addEventListener("click", () => toggleSection("device-collapse", "device-content"));
 $("workbench-toggle").addEventListener("click", () => toggleSection("workbench-toggle", "workbench"));
-$("show-commands").addEventListener("click", () => toggleSection("workbench-toggle", "workbench", true));
+$("show-commands").addEventListener("click", () => {
+  toggleSection("workbench-toggle", "workbench", true);
+  focusWorkspace();
+});
 $("history-toggle").addEventListener("click", () => toggleSection("history-toggle", "history"));
 for (const id of ["manage-relationship", "workspace-manage-relationship"]) {
-  $(id).addEventListener("click", () => openCommand("dual-channel-status"));
+  $(id).addEventListener("click", () => {
+    openCommand("dual-channel-status");
+    focusWorkspace();
+  });
 }
 $("main-trigger").addEventListener("click", () => submitCommand("trigger"));
 $("workspace-on").addEventListener("click", () => setOutput(Number($("channel").value), true));
 $("workspace-off").addEventListener("click", () => setOutput(Number($("channel").value), false));
 $("command-filter").addEventListener("input", renderBrowser);
 $("max-reads").addEventListener("input", updateButtons);
+// Preserve keyboard/spinner input, but never let an incidental scroll edit a draft.
+function preventNumericWheel(event) {
+  if (event.target?.type === "number" && document.activeElement === event.target) {
+    event.preventDefault();
+  }
+}
+sine.addEventListener("wheel", preventNumericWheel, {passive: false});
+$("max-reads").addEventListener("wheel", preventNumericWheel, {passive: false});
 $("workspace-execute").addEventListener("click", () => {
   const entry = commandByKey.get(selectedCommand);
   if (!entry) return;
@@ -1500,6 +1539,7 @@ $("workspace-execute").addEventListener("click", () => {
 });
 $("copy-result").addEventListener("click", async () => {
   const detail = shownDetailSummary;
+  if (!detail || !$("result").textContent) return;
   let status;
   try {
     await navigator.clipboard.writeText($("result").textContent);

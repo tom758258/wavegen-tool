@@ -254,12 +254,41 @@ class Jobs:
                 job.live_generation = self.live_generation
                 self.context = self.context.identify(outcome.detected_model)
                 self.readback = {}
-        if job.action in {"configure-sine", "output"} and outcome.error:
-            if job.context.selection.mode != "dry-run":
-                channel = selected_channel(job.arguments)
-                for source, entry in self.readback.items():
-                    if source.startswith(f"{channel}:") or source == "topology":
-                        self.readback[source] = {**entry, "state": "stale"}
+        def stale(source: str) -> None:
+            previous = self.readback.get(source)
+            if previous and "data" in previous and source not in readback:
+                self.readback[source] = {**previous, "state": "stale"}
+
+        channel = selected_channel(job.arguments)
+        if channel is not None and job.context.selection.mode != "dry-run":
+            basic, advanced = f"{channel}:basic", f"{channel}:advanced"
+            if job.action in {"configure-sine", "output"}:
+                # The topology snapshot also contains channel settings/output.
+                # Do not refresh unrelated channels or present that old snapshot as new.
+                stale("topology")
+                if outcome.error:
+                    stale(basic)
+                    if job.action == "configure-sine":
+                        stale(advanced)
+            # A newly observed carrier or active-mode transition is evidence that
+            # an older, separately observed companion may no longer describe it.
+            # Keep the evidence and timestamps, without a parallel compatibility
+            # validator or another instrument query. A complete batch replaces both.
+            for source, companion, field in (
+                (basic, advanced, "function"), (advanced, basic, "advanced_mode"),
+            ):
+                incoming = readback.get(source, {})
+                if incoming.get("state") != "available":
+                    continue
+                previous = self.readback.get(source, {}).get("data", {})
+                data = incoming["data"]
+                if not previous or previous.get(field) != data.get(field):
+                    stale(companion)
+                    stale("topology")
+                elif source == basic and previous != data:
+                    # Full dual status includes the observed channel values.
+                    stale("topology")
+
         for source, entry in readback.items():
             entry = {**entry, "context_revision": self.context.revision}
             if entry["state"] == "available":

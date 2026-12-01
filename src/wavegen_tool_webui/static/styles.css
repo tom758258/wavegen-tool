@@ -8,6 +8,7 @@
   --line-strong: #c7d0da;
   --primary: #4f6f8f;
   --primary-strong: #3f5d78;
+  --focus-ring: #3f5d78;
   --danger: #b42318;
   --ok: #16794c;
   --warning: #946200;
@@ -28,6 +29,7 @@
   --line-strong: #565960;
   --primary: #4f6f8f;
   --primary-strong: #3f5d78;
+  --focus-ring: #92b2d0;
   --danger: #ff817a;
   --ok: #68d391;
   --warning: #f2c76b;
@@ -49,6 +51,7 @@
     --line-strong: #565960;
     --primary: #4f6f8f;
     --primary-strong: #3f5d78;
+    --focus-ring: #92b2d0;
     --danger: #ff817a;
   --ok: #68d391;
   --warning: #f2c76b;
@@ -128,7 +131,12 @@ button.primary:enabled:hover { border-color: var(--primary-strong); background: 
 button.danger { color: var(--danger); border-color: var(--danger); background: var(--panel); }
 button.danger:not(:disabled):hover { background: var(--danger); color: white; }
 button.icon { min-width: 34px; font-size: 17px; }
-:focus-visible { outline: 2px solid var(--primary-strong); outline-offset: 2px; }
+#device-options {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; min-width: 32px; height: 32px; min-height: 32px;
+  padding: 0; border-radius: 50%; color: var(--muted); font-weight: 700;
+}
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 #job-status { margin: 0; }
 #error { color: var(--danger); }
 #history, #readback { margin: 8px 0; padding: 0; list-style: none; }
@@ -211,5 +219,5 @@ button.icon { min-width: 34px; font-size: 17px; }
 }
 @media (max-width: 700px) {
   .command-browser { grid-template-columns: minmax(100px, 35%) minmax(0,1fr); }
-  .state-grid, .channel-grid { grid-template-columns: 1fr; }
+  .state-grid, .channel-grid, #sine-form .fields { grid-template-columns: 1fr; }
 }

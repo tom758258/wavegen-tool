@@ -180,16 +180,21 @@ def read_source(query, *, channel: int | None = None) -> dict:
 
 
 def read_status(
-    connection: dict, model: str, stop: Event | None = None, *, topology: bool = False,
+    connection: dict, model: str, stop: Event | None = None, *,
+    topology: bool = False, channel: int | None = None, basic_only: bool = False,
 ) -> tuple[dict, bool]:
     capabilities = capabilities_for_model_id(model)
     sources = {}
-    for channel in range(1, capabilities.channel_count + 1):
-        for name, query in (("basic", query_status), ("advanced", query_advanced_mode)):
+    channels = (channel,) if channel is not None else range(1, capabilities.channel_count + 1)
+    queries = (("basic", query_status),) if basic_only else (
+        ("basic", query_status), ("advanced", query_advanced_mode),
+    )
+    for selected in channels:
+        for name, query in queries:
             if stop is not None and stop.is_set():
                 return sources, True
-            sources[f"{channel}:{name}"] = read_source(
-                lambda: query(channel=channel, **connection), channel=channel,
+            sources[f"{selected}:{name}"] = read_source(
+                lambda: query(channel=selected, **connection), channel=selected,
             )
     if topology and capabilities.channel_count == 2:
         if stop is not None and stop.is_set():
@@ -337,7 +342,9 @@ class Device:
             configured = configure_sine(**connection, **asdict(arguments))
         else:
             raise ValueError("Unsupported action")
-        readback, _ = read_status(connection, model, topology=topology)
+        readback, _ = read_status(
+            connection, model, channel=arguments.channel, basic_only=action == "output",
+        )
         return Outcome(
             result={
                 **public_result(configured),

@@ -115,7 +115,7 @@
         </div>
         <div class="workspace-panel">
           <div class="section-head">
-            <h3 id="workspace-title">Sine</h3>
+            <h3 id="workspace-title" tabindex="-1">Sine</h3>
             <label id="workspace-channel"><span data-text="channel">Channel</span>
               <select id="channel" name="channel" form="sine-form"><option value="1">CH1</option></select>
             </label>
@@ -172,7 +172,7 @@
       <details id="result-panel">
         <summary data-text="resultDetail">Result Detail</summary>
         <p id="result-summary" class="muted"></p>
-        <button id="copy-result" class="secondary" type="button" data-text="copyJson">Copy JSON</button>
+        <button id="copy-result" class="secondary" type="button" data-text="copyJson" disabled>Copy JSON</button>
         <span id="copy-status" role="status"></span>
         <pre id="result" class="result-json" tabindex="0"></pre>
       </details>

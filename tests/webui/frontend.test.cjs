@@ -47,6 +47,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       append(...children) { this.children.push(...children); },
       addEventListener(name, callback) { this.listeners.set(name, callback); },
       setAttribute(name, value) { this.attributes[name] = value; },
+      focus() { document.activeElement = this; },
+      scrollIntoView() { this.scrolledIntoView = true; },
       querySelectorAll() { return []; },
     };
   }
@@ -1204,8 +1206,15 @@ test("channel shortcuts select the confirmed mode or a neutral choice and preser
     shortcuts()[1].listeners.get("click")();
     assert.equal(ui.get("workspace-title").textContent, advancedTitle);
     assert.equal(ui.get("channel").value, "2");
+    assert.equal(ui.get("workspace-channel").hidden, false);
+    assert.equal(ui.document.activeElement, ui.get("workspace-title"));
+    assert.equal(ui.get("workspace-title").scrolledIntoView, true);
     shortcuts()[0].listeners.get("click")();
     assert.equal(ui.get("workspace-title").textContent, waveTitle);
+    assert.equal(ui.get("workspace-channel").hidden, false);
+    shortcuts()[2].listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, "Output Setup");
+    assert.equal(ui.get("workspace-channel").hidden, false);
     assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
   }
   const unknown = browser({selection: {readback: {
@@ -1281,7 +1290,8 @@ test("selected read marks the requested source reading and result labels reflect
     const localized = {Readback: "讀回", Planned: "已規劃", Executed: "已執行",
       "Drain result": "錯誤佇列讀取結果", Applied: "已套用"}[label];
     assert.ok(ui.get("result-summary").textContent.includes(localized));
-    assert.ok(ui.get("latest-result").textContent.startsWith(localized + " ·"));
+    assert.ok(ui.get("latest-result").textContent.startsWith(localized + " · "
+      + (mode === "dry-run" ? "僅規劃" : "模擬")));
     if (action === "configure-sine") assert.ok(ui.get("result-summary").textContent.includes("未能完整更新讀回狀態"));
     assert.equal(ui.get("copy-status").textContent, "已複製");
     assert.equal(ui.get("result").textContent, json);
@@ -1289,10 +1299,70 @@ test("selected read marks the requested source reading and result labels reflect
     ui.get("language").value = "en";
     ui.get("language").listeners.get("change")();
     assert.ok(ui.get("result-summary").textContent.includes(label));
+    assert.ok(ui.get("latest-result").textContent.startsWith(label + " · "
+      + (mode === "dry-run" ? "Dry-run" : "Simulate")));
     assert.equal(ui.get("copy-status").textContent, "Copied");
     assert.equal(ui.get("result").textContent, json);
     assert.equal(ui.requests.length, before);
   }
+});
+
+test("selected read preserves unaffected sources and stale companion is not confirmed", async () => {
+  const available = data => ({state: "available", data});
+  const baseline = {
+    "1:basic": available({function: "SIN", output_state: "off"}),
+    "2:basic": available({function: "SIN", output_state: "off"}),
+    "1:advanced": available({advanced_mode: "CW", settings: {}}),
+    "2:advanced": available({advanced_mode: "CW", settings: {}}),
+    topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
+      channel_status: {"1": {tracking: "off", combine_source: "none"},
+        "2": {tracking: "off", combine_source: "none"}}}),
+  };
+  for (const action of ["status", "readback-advanced", "dual-channel-status"]) {
+    const job = {...running, action, channel: action === "dual-channel-status" ? null : 1};
+    const ui = browser({job, selection: {planning_model: "keysight-33512b", readback: baseline}});
+    await settled();
+    assert.ok(ui.get("readback").children[1].textContent.includes("Output: OFF"));
+    assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: CW · Available"));
+    assert.equal(ui.get("live-state").textContent, "Partial");
+    if (action === "status") assert.equal(ui.get("relationship-status").textContent, "Independent");
+    assert.equal(ui.get("workspace-off").disabled, true);
+  }
+  const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+    ...baseline,
+    "2:basic": available({function: "DC", output_state: "off"}),
+    "2:advanced": {...available({advanced_mode: "AM", settings: {source: "ch1"}}), state: "stale"},
+    topology: {...baseline.topology, state: "stale"},
+  }}});
+  await settled();
+  assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: AM · Stale"));
+  assert.equal(ui.get("live-state").textContent, "Partial");
+  assert.equal(ui.get("relationship-guidance").hidden, true);
+  ui.get("readback").children[1].children[0].children[1].listeners.get("click")();
+  assert.equal(ui.get("workspace-title").textContent, "Select advanced mode");
+  assert.equal(ui.get("channel").value, "2");
+  assert.ok(ui.requests.every(r => r.method === "GET"));
+});
+
+test("empty copy and focused numeric wheel do not mutate data", async () => {
+  const ui = browser({draftField: true});
+  await settled();
+  assert.equal(ui.get("copy-result").disabled, true);
+  await ui.get("copy-result").listeners.get("click")();
+  assert.equal(ui.clipboardWrites.length, 0);
+  assert.equal(ui.get("copy-status").textContent, "");
+  for (const id of ["sine-form", "max-reads"]) {
+    const target = {type: "number"};
+    let prevented = false;
+    const event = {target, preventDefault() { prevented = true; }};
+    ui.document.activeElement = null;
+    ui.get(id).listeners.get("wheel")(event);
+    assert.equal(prevented, false);
+    ui.document.activeElement = target;
+    ui.get(id).listeners.get("wheel")(event);
+    assert.equal(prevented, true);
+  }
+  assert.ok(ui.requests.every(r => r.method === "GET"));
 });
 
 test("selected detail copy failure relocalizes without refetching or changing JSON", async () => {

@@ -88,10 +88,17 @@ changes, including the planning model in Live and Live connection fields in
 planning modes; they cannot silently restore revoked authorization. Simulation keeps one model-specific state per host. Dry-run generates
 a plan only.
 
-Successful Live identification, Sine configuration and selected Output
-changes request status readback in the same job. Aggregate status reads Basic
-and Advanced for each supported channel; dual-channel Simulate also reads
-topology. Individual status and advanced requests update only their own source.
+Successful Live identification requests aggregate status readback in the same
+job. Sine configuration refreshes only the selected channel's Basic and
+Advanced sources; selected Output changes refresh only its Basic source.
+Aggregate status reads Basic and Advanced for each supported channel;
+dual-channel Simulate also reads topology. Individual status and advanced
+requests query only their own source. An observed carrier or active-mode
+transition can invalidate older companion evidence without querying it.
+A selected write or observed channel change can invalidate the cached full
+topology snapshot; it is not implicitly refreshed. Unaffected sources retain
+their existing evidence and timestamps. A running selected read does not
+mark unrelated sources stale; context uncertainty remains conservative.
 Dual status has no Product Live admission. Bus Trigger is one instrument-wide
 operation and does not assert playback completion. Diagnostics is never part of
 automatic status refresh. Operation and refresh outcomes are distinct. A refresh cleanup failure fails the job without erasing

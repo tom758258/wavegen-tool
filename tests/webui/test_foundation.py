@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("fastapi")
 httpx = pytest.importorskip("httpx")
 
+from wavegen_tool_core import AMConfig, configure_dc, configure_sine  # noqa: E402
 from wavegen_tool_core.simulator import (  # noqa: E402
     Simulated33521BState,
     SimulatedResourceManagerFactory,
@@ -162,7 +163,7 @@ def test_simulator_uses_per_model_state_and_dry_run_does_not_mutate_it():
             assert observation["jobs"][0]["mode"] == "dry-run"
             await select(client, mode="simulate", planning_model="keysight-33512b")
             other = await run(client, "configure-sine", frequency_hz=2222)
-            assert other["result"]["refresh"]["sources"]["2:basic"]["state"] == "available"
+            assert set(other["result"]["refresh"]["sources"]) == {"1:basic", "1:advanced"}
             assert other["model_id"] == "keysight-33512b"
             assert other["sequence"] > configured["sequence"]
             prior = (await client.get("/api/jobs/" + configured["job_id"])).json()
@@ -813,7 +814,7 @@ def test_selected_controls_and_diagnostics_keep_live_authorization_and_core_guar
     asyncio.run(scenario())
 
 
-def test_dual_readback_and_planning_stay_in_their_modes():
+def test_dual_readback_and_planning_stay_in_their_modes(monkeypatch):
     async def scenario():
         async with browser(never_open) as (client, app):
             await select(client, mode="simulate", planning_model="keysight-33512b")
@@ -829,9 +830,34 @@ def test_dual_readback_and_planning_stay_in_their_modes():
             assert dual["status"] == "finished"
             assert "resource" not in dual["result"]
             assert "identity" not in dual["result"]
-            on = await run(client, "output", channel=2, enabled=True, confirm_output=True)
-            assert on["status"] == "finished"
-            assert (await context(client))["readback"]["2:basic"]["data"]["output_state"] == "on"
+            # A failure on an unrelated source must not affect selected writes.
+            from wavegen_tool_webui import device
+
+            query = device.query_status
+
+            def selected_status(*, channel, **connection):
+                assert channel == 2, "Unexpected readback of unrelated channel"
+                return query(channel=channel, **connection)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_status", selected_status)
+                previous = (await context(client))["readback"]
+                configured = await run(client, "configure-sine", channel=2, frequency_hz=2345)
+                assert configured["status"] == "finished"
+                assert set(configured["result"]["refresh"]["sources"]) == {"2:basic", "2:advanced"}
+                after = (await context(client))["readback"]
+                assert after["1:basic"] == previous["1:basic"]
+                assert after["1:advanced"] == previous["1:advanced"]
+                assert after["topology"] == {**previous["topology"], "state": "stale"}
+
+                on = await run(client, "output", channel=2, enabled=True, confirm_output=True)
+                assert on["status"] == "finished"
+                assert set(on["result"]["refresh"]["sources"]) == {"2:basic"}
+                current = (await context(client))["readback"]
+                assert current["2:basic"]["data"]["output_state"] == "on"
+                for source in ("1:basic", "1:advanced", "2:advanced", "topology"):
+                    assert current[source] == after[source]
+                assert (await context(client))["latest_results"]["output:2"] == on["job_id"]
             simulator = app.state.jobs.device.simulators["keysight-33512b"]
             before = set(app.state.jobs.device.simulators)
             await select(client, mode="dry-run", planning_model="keysight-33510b")
@@ -852,6 +878,62 @@ def test_dual_readback_and_planning_stay_in_their_modes():
             await select(client, mode="simulate", planning_model="keysight-33512b")
             current = await run(client, "status", channel=2)
             assert current["result"]["output_state"] == "on"
+
+    asyncio.run(scenario())
+
+
+def test_selected_readback_invalidates_companion_after_observed_transition():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            await run(client, "read-status")
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            connection = {
+                "resource": simulator.resource_name,
+                "expected_model_id": "keysight-33512b",
+                "resource_manager_factory": simulator,
+                "channel": 2,
+            }
+
+            def configure_am():
+                configure_sine(
+                    **connection, frequency_hz=1000, amplitude_vpp=0.1,
+                    am=AMConfig(modulation_frequency_hz=100, depth_percent=20),
+                )
+
+            configure_am()
+            await run(client, "read-status")
+            previous = (await context(client))["readback"]
+            assert previous["2:advanced"]["data"]["advanced_mode"] == "AM"
+            # Unchanged carrier must not unnecessarily invalidate its companion.
+            await run(client, "status", channel=2)
+            assert (await context(client))["readback"]["2:advanced"] == previous["2:advanced"]
+            configure_dc(**connection, voltage_v=0.1)
+            basic = await run(client, "status", channel=2)
+            assert basic["status"] == "finished"
+            current = (await context(client))["readback"]
+            assert current["2:basic"]["data"]["function"] == "DC"
+            assert current["2:advanced"] == {**previous["2:advanced"], "state": "stale"}
+            assert current["1:basic"] == previous["1:basic"]
+            assert current["1:advanced"] == previous["1:advanced"]
+            assert current["topology"]["state"] == "stale"
+            assert (await context(client))["latest_results"]["status:2"] == basic["job_id"]
+
+            await run(client, "read-status")
+            previous = (await context(client))["readback"]
+            assert previous["2:advanced"]["data"]["advanced_mode"] == "CW"
+            configure_am()
+            advanced = await run(client, "readback-advanced", channel=2)
+            assert advanced["status"] == "finished"
+            current = (await context(client))["readback"]
+            assert current["2:advanced"]["data"]["advanced_mode"] == "AM"
+            assert current["2:basic"] == {**previous["2:basic"], "state": "stale"}
+            assert current["1:basic"] == previous["1:basic"]
+            assert current["1:advanced"] == previous["1:advanced"]
+            assert (await context(client))["latest_results"]["readback-advanced:2"] == advanced["job_id"]
+            await run(client, "read-status")
+            assert all(entry["state"] == "available"
+                       for entry in (await context(client))["readback"].values())
 
     asyncio.run(scenario())
 
