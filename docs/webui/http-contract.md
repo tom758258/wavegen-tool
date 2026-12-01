@@ -205,7 +205,10 @@ Structured Core errors include the safe output-state evidence, if supplied by
 Core, the applicable channel and operation/readback stage, and cleanup failure
 indicator. An absent output state is not evidence of OFF; an operation-reported
 state is not an independent physical observation. Raw exception and identity
-text are not returned.
+text are not returned. Known parameter or verification failures may include an
+optional allowlisted diagnostic `reason` identifier for localized presentation,
+including file inspection failures. The existing error code, HTTP status and
+operation outcome remain authoritative; unmatched diagnostics omit `reason`.
 
 
 ## Dual channel and Arbitrary operations

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
+import re
 from threading import Event
 from typing import Literal
 
@@ -167,12 +168,65 @@ def models() -> list[dict]:
     ]
 
 
+def public_error_reason(exc: WavegenError) -> str | None:
+    """Project known Core rejection reasons without publishing exception text.
+
+    This is diagnostic presentation only. Unknown or changed messages retain
+    the original structured error code; no validation decision is made here.
+    """
+    if exc.code not in {"waveform_parameter_error", "waveform_verification_error"}:
+        return None
+    name = r"[A-Za-z][A-Za-z0-9_]{0,11}"
+    reasons = (
+        (r"Arbitrary CSV exceeds the 16 MSa input limit\.", "csv_count"),
+        (r"Arbitrary CSV requires at least 8 samples\.", "csv_count"),
+        (r"Arbitrary CSV row \d+ is too long\.", "csv_row_length"),
+        (r"Arbitrary CSV row \d+ must contain one finite number\.", "csv_number"),
+        (r"Arbitrary CSV row \d+ must be within \[-1, 1\]\.", "csv_range"),
+        (r"Could not read a valid UTF-8 arbitrary CSV file\.", "csv_format"),
+        (r"Arbitrary name " + name + r" already exists\. Explicitly clear volatile memory before reusing it\.",
+         "arbitrary_duplicate"),
+        (r"Arbitrary name " + name + r" conflicts with a catalog entry of unconfirmed built-in origin\.",
+         "arbitrary_origin"),
+        (r"Arbitrary memory contains ambiguous matches for " + name + r"\.", "arbitrary_ambiguous"),
+        (r"The named Arbitrary waveform is missing from the selected channel\.", "arbitrary_missing"),
+        (r"Sequence waveform " + name + r" is missing from the selected channel\.", "arbitrary_missing"),
+        (r"Sequence waveform " + name + r" has too few samples\.", "arbitrary_short_segment"),
+        (r"All affected main outputs must be confirmed OFF\.", "joint_outputs_off"),
+        (r"Disable tracking or existing frequency coupling first\.", "frequency_coupling_conflict"),
+        (r"Frequency coupling must be active without tracking\.", "frequency_coupling_required"),
+        (r"Voltage coupling must be active without tracking\.", "voltage_coupling_required"),
+        (r"Disable tracking first\.", "tracking_conflict"),
+        (r"Explicitly disable conflicting coupling and combine first\.", "topology_conflict"),
+        (r"Tracking and another combine receiver must be OFF\.", "combine_conflict"),
+        (r"Tracking must be active without conflicting coupling\.", "tracking_required"),
+        (r"Tracking cannot (?:copy|use) other-channel modulation\.", "tracking_modulation_conflict"),
+        (r"Sync output must be OFF before changing its source by tracking\.", "tracking_sync_off"),
+        (r"Tracking requires only the default built-in waveform in volatile memory\.", "tracking_memory"),
+        (r"Tracking Arbitrary is outside the supported scope\.", "tracking_memory"),
+        (r"Inconsistent or conflicting dual channel topology\.", "topology_unknown"),
+        (r"Conflicting other-channel modulation routes\.", "topology_unknown"),
+        (r"Independent channel operation rejected: frequency coupling is active\.", "independent_frequency"),
+        (r"Independent channel operation rejected: voltage coupling is active\.", "independent_voltage"),
+        (r"Independent channel operation rejected: channel tracking is active\.", "independent_tracking"),
+        (r"Frequency coupling updates require CW frequency mode\.", "coupled_frequency_cw"),
+        (r"Frequency exceeds Channel [12] limits\.", "coupled_frequency_limit"),
+        (r"Voltage exceeds Channel [12] (?:output rating|programmed limits)\.", "joint_voltage_limit"),
+        (r"DC cannot be combined\.", "combine_dc"),
+        (r"Coupled amplitude update requires two non-DC waveforms\.", "coupled_voltage_dc"),
+        (r"Mixed DC/non-DC voltage coupling cannot verify equal amplitudes\.", "coupled_voltage_dc"),
+    )
+    return next((reason for pattern, reason in reasons if re.fullmatch(pattern, str(exc))), None)
+
+
 def public_error(
     exc: WavegenError, *, channel: int | None = None, stage: str = "operation"
 ) -> dict:
     # Preserve only safe structured evidence, not raw exception or identity text.
+    reason = public_error_reason(exc) if stage == "operation" else None
     return {
         "code": exc.code,
+        **({"reason": reason} if reason else {}),
         "cleanup_failed": bool(exc.cleanup_errors) or exc.code == "visa_cleanup_error",
         "stage": stage,
         "channel": channel,

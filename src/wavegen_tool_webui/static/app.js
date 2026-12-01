@@ -219,6 +219,71 @@ Object.assign(zh,{
   "configure-arbitrary":"設定任意波形","list-arbitrary-memory":"讀取任意波形記憶體",
   "clear-arbitrary-memory":"清除任意波形記憶體","configure-arbitrary-sequence":"設定原生序列",
 });
+// Only localized, allowlisted reason identifiers are rendered, never raw Core errors.
+Object.assign(en, {
+  reason_csv_count: "CSV requires 8–16,000,000 samples.",
+  reason_csv_row_length: "A CSV row exceeds 256 bytes.",
+  reason_csv_number: "Each CSV row must contain one finite number, without a header.",
+  reason_csv_range: "CSV samples must be within −1 to 1.",
+  reason_csv_format: "The file could not be read as a valid UTF-8 CSV.",
+  reason_arbitrary_duplicate: "That name already exists in the selected channel's memory. Choose another name or explicitly clear memory.",
+  reason_arbitrary_origin: "The existing catalog entry has an unconfirmed built-in origin.",
+  reason_arbitrary_ambiguous: "Multiple catalog entries match the name. Read the catalog before resolving the conflict.",
+  reason_arbitrary_missing: "A referenced waveform is missing from the selected channel's memory.",
+  reason_arbitrary_short_segment: "A referenced sequence waveform has too few samples.",
+  reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
+  reason_frequency_coupling_conflict: "Explicitly disable tracking or existing frequency coupling first.",
+  reason_frequency_coupling_required: "Frequency coupling must be active and tracking must be OFF.",
+  reason_voltage_coupling_required: "Voltage coupling must be active and tracking must be OFF.",
+  reason_tracking_conflict: "Explicitly disable tracking first.",
+  reason_topology_conflict: "Explicitly disable conflicting coupling and combine before enabling tracking.",
+  reason_combine_conflict: "Tracking and the other combine receiver must be OFF.",
+  reason_tracking_required: "Tracking must be active without conflicting coupling or combine.",
+  reason_tracking_modulation_conflict: "Tracking cannot copy or use other-channel modulation.",
+  reason_tracking_sync_off: "Sync output must be OFF before tracking changes its source.",
+  reason_tracking_memory: "Tracking requires compatible waveform memory and no active Arbitrary waveform.",
+  reason_topology_unknown: "Channel relationships are conflicting or could not be verified. Read dual-channel status and resolve explicitly.",
+  reason_independent_frequency: "Independent operation is blocked by frequency coupling.",
+  reason_independent_voltage: "Independent operation is blocked by voltage coupling.",
+  reason_independent_tracking: "Independent operation is blocked by channel tracking.",
+  reason_coupled_frequency_cw: "Coupled frequency updates require CW frequency mode.",
+  reason_coupled_frequency_limit: "A resulting channel frequency exceeds its limits.",
+  reason_joint_voltage_limit: "A resulting channel voltage exceeds its rating or programmed limits.",
+  reason_combine_dc: "DC cannot be combined.",
+  reason_coupled_voltage_dc: "The selected DC/non-DC combination does not support this voltage coupling operation.",
+});
+Object.assign(zh, {
+  reason_csv_count: "CSV 必須包含 8 至 16,000,000 個樣本。",
+  reason_csv_row_length: "CSV 有資料列超過 256 bytes。",
+  reason_csv_number: "CSV 每列必須是一個有限數值，不可有標題列。",
+  reason_csv_range: "CSV 樣本必須介於 −1 至 1。",
+  reason_csv_format: "無法將檔案讀取為有效的 UTF-8 CSV。",
+  reason_arbitrary_duplicate: "名稱已存在於所選通道記憶體，請改用其他名稱或明確清除記憶體。",
+  reason_arbitrary_origin: "目錄中的同名項目無法確認為內建波形。",
+  reason_arbitrary_ambiguous: "目錄中有多個相符名稱，請讀取目錄後處理衝突。",
+  reason_arbitrary_missing: "所選通道記憶體缺少被引用的波形。",
+  reason_arbitrary_short_segment: "序列引用的波形樣本數不足。",
+  reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
+  reason_frequency_coupling_conflict: "請先明確停用追蹤或既有頻率耦合。",
+  reason_frequency_coupling_required: "頻率耦合必須啟用且追蹤必須為 OFF。",
+  reason_voltage_coupling_required: "電壓耦合必須啟用且追蹤必須為 OFF。",
+  reason_tracking_conflict: "請先明確停用追蹤。",
+  reason_topology_conflict: "啟用追蹤前，請先明確停用衝突的耦合及合併。",
+  reason_combine_conflict: "追蹤及另一個合併接收通道必須為 OFF。",
+  reason_tracking_required: "追蹤必須啟用且不得有衝突的耦合或合併。",
+  reason_tracking_modulation_conflict: "追蹤不可複製或使用另一通道調變。",
+  reason_tracking_sync_off: "追蹤變更 Sync 來源前，Sync 輸出必須為 OFF。",
+  reason_tracking_memory: "追蹤需要相容的波形記憶體，且不可有作用中的任意波形。",
+  reason_topology_unknown: "通道關係衝突或無法確認，請讀取雙通道狀態並明確處理。",
+  reason_independent_frequency: "獨立操作受頻率耦合限制。",
+  reason_independent_voltage: "獨立操作受電壓耦合限制。",
+  reason_independent_tracking: "獨立操作受通道追蹤限制。",
+  reason_coupled_frequency_cw: "耦合頻率更新需要 CW 頻率模式。",
+  reason_coupled_frequency_limit: "推導出的通道頻率超出限制。",
+  reason_joint_voltage_limit: "推導出的通道電壓超出額定或已設定限制。",
+  reason_combine_dc: "DC 不可合併。",
+  reason_coupled_voltage_dc: "所選 DC／非 DC 組合不支援此電壓耦合操作。",
+});
 // These are UI entry mappings, not a second model or policy registry.
 const stage4Keys = new Set(["frequency-coupling", "voltage-coupling", "tracking", "combine",
   "group-output", "dual-channel-status", "phase-sync", "arbitrary-waveform", "arbitrary-memory", "native-sequence"]);
@@ -350,11 +415,12 @@ let stage4Draft = null;
 let stage4Controls = [];
 let stage4Buttons = [];
 let previewGeometry = null;
-let previewDrag = null;
+let secondaryPreviewGeometry = null;
 let active;
 let pending = false;
 let statusKey = "";
 let errorKey = "";
+let errorReasonKey = "";
 let activeStream;
 let shownJob = null;
 let shownDetailSummary = null;
@@ -403,6 +469,7 @@ function invalidateHost() {
   $("result-panel").hidden = true;
   statusKey = "unknown";
   errorKey = "stale_host";
+  errorReasonKey = "";
   renderReadback();
   renderHistory();
   renderStatus();
@@ -445,6 +512,7 @@ async function api(path, body, epoch = mutationEpoch) {
     if (mutation && (response.status >= 500 || !code)) throw uncertainMutation(epoch);
     const error = new Error(code ?? "requestFailed");
     error.status = response.status;
+    error.reason = payload?.error?.reason;
     throw error;
   }
   if (mutation) {
@@ -492,12 +560,15 @@ function renderStatus() {
   $("job-status").textContent = statusKey ? t(statusKey) : t("idle");
   $("job-status").dataset.state = statusKey || "idle";
   const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
-  $("error").textContent = errorKey ? message : "";
+  const reason = Object.hasOwn(en, errorReasonKey) && errorReasonKey.startsWith("reason_")
+    ? " " + t(errorReasonKey) : "";
+  $("error").textContent = errorKey ? message + reason : "";
   $("error").hidden = !errorKey;
 }
 
 function showError(error) {
   errorKey = hostInvalid ? "stale_host" : error.message || "requestFailed";
+  errorReasonKey = !hostInvalid && typeof error.reason === "string" ? "reason_" + error.reason : "";
   renderStatus();
 }
 
@@ -895,6 +966,7 @@ function renderReadback() {
   renderRelationship(count);
   renderWorkspaceRelationship();
   renderWorkspaceReadbackState();
+  s4RefreshReadback();
   if (SettingsEditor.isEditor(commandByKey.get(selectedCommand)) && editorDraft) renderEditorEvidence();
   else if (stage4Keys.has(selectedCommand)) {
     s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand));
@@ -1228,7 +1300,8 @@ function s4Field(parent, owner, key, title, options = {}) {
   }
   control.addEventListener(choices ? "change" : "input", () => {
     if (lockReason()) return;
-    owner[key] = choices ? choices.find(([v]) => String(v) === control.value)?.[0]
+    owner[key] = choices ? (control === stage4MemoryControl ? control.value
+      : choices.find(([v]) => String(v) === control.value)?.[0])
       : numeric ? control.value === "" ? "" : SettingsEditor.scaleDecimal(control.value,factor) : control.value;
     if (rebuild) { renderWorkspace(); updateButtons(); $(id)?.focus?.({preventScroll:true}); }
     else { updateStage4Buttons(); s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand)); renderLatest(); }
@@ -1303,6 +1376,38 @@ function s4ValidPlayback(doc) {
       && doc.amplitude_vpp <= envelope.amplitude_vpp[1]
       && Math.abs(doc.offset_v)+doc.amplitude_vpp/2 <= envelope.peak_limit_v + 1e-12));
 }
+function s4MemoryChoices(d, channel) {
+  const catalog = s4Catalog(channel);
+  const names = (catalog?.names ?? []).filter(n => !/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
+  const choices = [["",s4("Select segment","選擇波形")], ...Array.from(new Set(names)).map(n => [n,n])];
+  // A retained draft is not a current catalog entry. Keep it visible and
+  // distinguish it from confirmed names while an operation is pending/stale.
+  if (d.memory && !names.includes(d.memory)) choices.push([d.memory, d.memory + (s4Match(catalog,d.memory)
+    ? "" : " · " + s4("Not confirmed","未確認"))]);
+  return choices;
+}
+
+let stage4ReadbackPanel = null;
+let stage4MemoryControl = null;
+function s4RefreshReadback() {
+  const entry = commandByKey.get(selectedCommand), d = stage4Draft;
+  if (!d || !entry || entryReason(entry)) return;
+  if (stage4ReadbackPanel) {
+    stage4ReadbackPanel.replaceChildren();
+    if (entry.key === "dual-channel-status") s4DualStatus(stage4ReadbackPanel);
+    else if (entry.category === "arbitrary") s4CatalogView(stage4ReadbackPanel,s4Channel());
+  }
+  if (stage4MemoryControl && entry.key === "arbitrary-waveform" && d.source === "memory") {
+    const choices = s4MemoryChoices(d,s4Channel());
+    const options = Array.from(stage4MemoryControl.options ?? stage4MemoryControl.children);
+    if (options.length !== choices.length || choices.some(([value,label],i) =>
+      options[i]?.value !== value || options[i]?.label !== label)) {
+      replaceOptions(stage4MemoryControl,choices,d.memory);
+    }
+    if (stage4MemoryControl.value !== d.memory) stage4MemoryControl.value = d.memory;
+  }
+}
+
 function s4CatalogView(panel, channel) {
   const record = context?.readback?.[channel+":catalog"];
   const catalog = s4Catalog(channel);
@@ -1413,16 +1518,20 @@ function s4Native(panel,d,channel) {
     const row=s4Actions(card);
     const move = delta=>{ const next=i+delta; if(next<0||next>=doc.steps.length)return;
       [doc.steps[i],doc.steps[next]]=[doc.steps[next],doc.steps[i]];
-      d.expanded=new Set([next]); rebuild(); };
+      d.expanded=new Set([next]); rebuild();
+      $("stage4-step-summary-"+next)?.focus?.({preventScroll:true});
+    };
     s4Button(row,t("moveUp"),null,null,()=>i>0,"secondary",()=>move(-1));
     s4Button(row,t("moveDown"),null,null,()=>i<doc.steps.length-1,"secondary",()=>move(1));
     s4Button(row,t("removePoint"),null,null,()=>doc.steps.length>1,"secondary",()=>{
       doc.steps.splice(i,1); d.expanded=new Set(); rebuild();
+      $("stage4-step-summary-"+Math.min(i,doc.steps.length-1))?.focus?.({preventScroll:true});
     });
     steps.append(card);
   }
   s4Button(steps,s4("Add step","新增步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
     doc.steps.push({waveform:"",play_control:"once"}); rebuild();
+    $("stage4-step-summary-"+(doc.steps.length-1))?.focus?.({preventScroll:true});
   });
   const control=s4Node("div",null,"row"); panel.append(control);
   s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;rebuild();});
@@ -1444,7 +1553,8 @@ function s4SequencePreview() {
   if (selectedCommand !== "native-sequence" || !stage4Draft) return;
   const target=$("stage4-sequence-preview"), d=stage4Draft, doc=d.document;
   if (!target || entryReason(commandByKey.get(selectedCommand))) return;
-  const timing=WavegenPreview.sequenceTiming(doc,n=>s4Segment(s4Catalog(),n)?.sample_count);
+  const valid=s4ValidSequence(doc);
+  const timing=valid ? WavegenPreview.sequenceTiming(doc,n=>s4Segment(s4Catalog(),n)?.sample_count) : null;
   const lines=doc.steps.map((step,i)=>{
     const info=timing?.steps[i];
     const summary=$("stage4-step-summary-"+i);
@@ -1452,10 +1562,11 @@ function s4SequencePreview() {
     return s4Node("p",(i+1)+". "+(step.waveform||"—")+" · "+step.play_control+
       (step.play_control==="repeat"?" × "+step.repeat_count:"")+
       (d.timing?" · "+(info?.duration==null?t("unknown"):displayValue(info.duration,"s")):"")+
-      (info?.waiting?" · "+s4("Wait for trigger (unknown)","等待觸發（未知）"):""));
+      (["onceWaitTrig","repeatTilTrig"].includes(step.play_control)
+        ?" · "+s4("Wait for trigger (unknown)","等待觸發（未知）"):""));
   });
   if (d.timing) lines.unshift(s4Node("p",s4("Total programmed duration: ","總設定時間：")
-    +(timing?.total==null?t("unknown"):displayValue(timing.total,"s"))));
+    +(!valid?t("draftInvalid"):timing?.total==null?t("unknown"):displayValue(timing.total,"s"))));
   target.replaceChildren(...lines);
 }
 function renderStage4(entry) {
@@ -1549,10 +1660,12 @@ function renderStage4(entry) {
     s4Note(panel,"Preserves programmed phase and leaves outputs OFF. Physical alignment is not measured.",
       "保留設定相位且輸出保持 OFF。並未量測實際相位對齊。");
   } else if (entry.key === "dual-channel-status") {
-    s4DualStatus(panel); addRead();
+    stage4ReadbackPanel = s4Node("div"); panel.append(stage4ReadbackPanel);
+    s4DualStatus(stage4ReadbackPanel); addRead();
   } else if (entry.category === "arbitrary") {
     s4ReadButtons(panel,channel);
-    s4CatalogView(panel,channel);
+    stage4ReadbackPanel = s4Node("div"); panel.append(stage4ReadbackPanel);
+    s4CatalogView(stage4ReadbackPanel,channel);
     if (entry.key === "arbitrary-memory") {
       const label=s4Node("label"); const confirm=s4Node("input"); confirm.type="checkbox"; confirm.checked=d.confirmClear;
       confirm.id="stage4-confirm-clear"; confirm.addEventListener("change",()=>{d.confirmClear=confirm.checked;updateStage4Buttons();});
@@ -1608,10 +1721,9 @@ function renderStage4(entry) {
         s4Note(part,"Load missing built-in or reuse verified origin; no original samples available.",
           "載入未存在的內建波形或重用已確認來源；未提供原始樣本。");
       } else {
-        const names=(s4Catalog(channel)?.names??[]).filter(n=>!/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
         if (context.mode==="dry-run") s4Field(fields,d,"memory",s4("Planned segment name","規劃波形名稱"));
-        else s4Field(fields,d,"memory",s4("Catalog segment","目錄波形"),{choices:[
-          ["",s4("Select segment","選擇波形")],...Array.from(new Set(names)).map(n=>[n,n])]});
+        else stage4MemoryControl = s4Field(fields,d,"memory",s4("Catalog segment","目錄波形"),
+          {choices:s4MemoryChoices(d,channel),rebuild:true});
       }
       const playback=section("Playback settings","播放設定");
       s4PlaybackFields(playback.fields,d.playback,"stage4-playback",false);
@@ -1757,13 +1869,34 @@ function s4DualPreview(entry,d,view) {
   if(receiver!=null) {
     if (requests.some(req=>!req||req.kind==="dc")) return null;
     const m=WavegenPreview.combine(models[receiver-1],models[source-1],s4Offset(requests[source-1]?.args));
+    if (!m) return null;
+    const receiverLoad=String(requests[receiver-1].args.load ?? "");
+    const sourceLoad=String(requests[source-1].args.load ?? "");
+    const envelope=currentModel()?.settings_metadata?.limits?.voltage_by_load?.[receiverLoad];
+    // A nominal same-load envelope can be compared with Core capability
+    // metadata. Mixed loads do not establish physical scaling or admission.
+    m.combineLoadUncertain=!receiverLoad || receiverLoad!==sourceLoad || !s4Finite(envelope?.peak_limit_v);
+    if (!m.combineLoadUncertain) {
+      const peak=envelope.peak_limit_v;
+      const outputKey=receiver+":output", output=context?.readback?.[outputKey];
+      const limits=sourceCurrent(output,outputKey) ? output.data?.settings : null;
+      if (m.low < -peak-1e-9 || m.high > peak+1e-9 ||
+          (limits?.voltage_limits_enabled===true && s4Finite(limits.voltage_limit_low) &&
+           s4Finite(limits.voltage_limit_high) &&
+           (m.low<limits.voltage_limit_low || m.high>limits.voltage_limit_high))) return null;
+    }
     if(view==="source")return models[source-1];
     if(view==="receiver")return models[receiver-1];
     if(view==="result")return m;
     models[receiver-1]=m;
   } else if(["source","receiver","result"].includes(view))return null;
   if(currentModel()?.capabilities.channel_count===1)return models[0];
-  return WavegenPreview.dual(models);
+  const model=WavegenPreview.dual(models);
+  if (model) {
+    model.conservativeBounds=models.some(m=>m.conservativeBounds);
+    model.combineLoadUncertain=models.some(m=>m.combineLoadUncertain);
+  }
+  return model;
 }
 function drawStage4Preview(entry) {
   if(!entry||!stage4Draft||$("editor-preview").hidden)return;
@@ -1793,6 +1926,9 @@ function drawStage4Preview(entry) {
     if(model?.decimated)extra=s4("Min/max retained points only; missing samples cannot be resolved by zoom.","僅保留極值點；放大不能還原缺少的樣本。");
     if(d.source==="builtin"&&model)extra=s4("Built-in schematic; no original samples or time scale.","內建波形示意；無原始樣本或時間尺度。");
   }else model=s4DualPreview(entry,d,state.view);
+  if (model?.combineLoadUncertain) extra+=s4(
+    " Combine scaling and limits are not verified for differing or unknown loads.",
+    " 負載不同或未知，合併比例及限制未經確認。");
   const automatic=WavegenPreview.fit(model);
   if(state.auto||!state.range)state.range=automatic;
   const range=state.range, stacked=state.view==="stacked"&&model?.traces?.length===2;
@@ -1800,7 +1936,8 @@ function drawStage4Preview(entry) {
   const main=stacked?{...model.traces[0],tooltipTraces:model.traces}:model;
   $("preview-canvas-secondary").hidden=!stacked;
   previewGeometry=WavegenPreview.draw($("preview-canvas"),main,range,colors);
-  if(stacked)WavegenPreview.draw($("preview-canvas-secondary"),model.traces[1],range,previewColors("2"));
+  secondaryPreviewGeometry=stacked ? WavegenPreview.draw($("preview-canvas-secondary"),
+    {...model.traces[1],tooltipTraces:model.traces},range,previewColors("2")) : null;
   $("preview-note").textContent=model&&automatic&&(previewGeometry||!$("preview-canvas").getContext)
     ? (model.traces?"CH1 / CH2 · ":"")+t(model.quality)+" · "+t("previewDisclaimer")+" "+extra
     : t("previewUnavailable")+" "+extra;
@@ -1817,6 +1954,8 @@ function drawStage4Preview(entry) {
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
   stage4Draft = null; stage4Controls = []; stage4Buttons = [];
+  stage4ReadbackPanel = null; stage4MemoryControl = null;
+  secondaryPreviewGeometry = null;
   $("preview-canvas-secondary").hidden = true;
   renderWorkspaceRelationship();
   if (!entry) {
@@ -2292,6 +2431,7 @@ function drawEditorPreview() {
   const entry = commandByKey.get(selectedCommand);
   if (stage4Keys.has(entry?.key)) return drawStage4Preview(entry);
   $("preview-canvas-secondary").hidden = true;
+  secondaryPreviewGeometry = null;
   if (!editorDraft || !editorCarrier || !SettingsEditor.isEditor(entry) || $("editor-preview").hidden) return;
   const state = editorDraft.preview;
   const request = state.source === "readback" ? readbackPreviewPayload(entry) : editorPayload(true);
@@ -2402,6 +2542,7 @@ function releaseUnavailableJob(subscription) {
   contextUncertain = true;
   statusKey = "unknown";
   errorKey = "job_not_found";
+  errorReasonKey = "";
   renderStatus();
   return true;
 }
@@ -2598,6 +2739,7 @@ function watch(job, showResult = true) {
         await showDetail(complete.job_id, complete);
       }
       restoreScanResources(complete);
+      errorReasonKey = typeof complete.error?.reason === "string" ? "reason_" + complete.error.reason : "";
       if (complete.error) errorKey = complete.error.code;
       else if (complete.result?.refresh?.ok === false) errorKey = "refreshFailed";
       else if (complete.action === "read-status" && complete.result?.ok === false) errorKey = "readbackPartial";
@@ -2653,6 +2795,7 @@ async function perform(operation) {
   if (pending || syncing || contextUncertain || hostInvalid) return;
   pending = true;
   errorKey = "";
+  errorReasonKey = "";
   renderStatus();
   renderReadback();
   updateButtons();
@@ -2840,35 +2983,40 @@ $("preview-set").addEventListener("click", () => {
   state.range = range; state.auto = false; drawEditorPreview();
 });
 $("editor-preview").addEventListener("toggle", () => { if ($("editor-preview").open) drawEditorPreview(); });
-const previewCanvas = $("preview-canvas");
-previewCanvas.addEventListener("wheel", event => {
-  if (!previewGeometry) return;
-  event.preventDefault(); changePreviewRange(event.deltaY < 0 ? .8 : 1.25);
-}, {passive: false});
-previewCanvas.addEventListener("pointerdown", event => {
-  if (!previewGeometry) return;
-  previewDrag = event.clientX; previewCanvas.setPointerCapture?.(event.pointerId);
-});
-for (const name of ["pointerup", "pointercancel"]) previewCanvas.addEventListener(name, () => { previewDrag = null; });
-previewCanvas.addEventListener("pointermove", event => {
-  if (!previewGeometry) return;
-  if (previewDrag !== null) {
-    const shift = (previewDrag - event.clientX) / (previewGeometry.right - previewGeometry.left);
-    previewDrag = event.clientX; changePreviewRange(1, shift); return;
-  }
-  const rect = previewCanvas.getBoundingClientRect();
-  const x = (event.clientX - rect.left) * previewCanvas.width / rect.width;
-  const g = previewGeometry;
-  if (x < g.left || x > g.right) { $("preview-tooltip").textContent = ""; return; }
-  const at = g.range.start + (g.range.end - g.range.start) * (x - g.left) / (g.right - g.left);
-  const values = (g.model.tooltipTraces ?? g.model.traces ?? [g.model]).map(m => m.value(at));
-  $("preview-tooltip").textContent = values.some(Number.isFinite)
-    ? Number(at.toPrecision(6)) + " " + g.model.xUnit + " · "
-      + values.map((v,i) => (values.length > 1 ? "CH" + (i+1) + " " : "")
-        + (Number.isFinite(v) ? Number(v.toPrecision(6)) + " " + g.model.yUnit : "—")).join(" · ")
-    : "";
-});
-previewCanvas.addEventListener("pointerleave", () => { $("preview-tooltip").textContent = ""; });
+function bindPreviewCanvas(canvas, geometry) {
+  let drag = null;
+  canvas.addEventListener("wheel", event => {
+    if (!geometry()) return;
+    event.preventDefault(); changePreviewRange(event.deltaY < 0 ? .8 : 1.25);
+  }, {passive: false});
+  canvas.addEventListener("pointerdown", event => {
+    if (!geometry()) return;
+    drag = event.clientX; canvas.setPointerCapture?.(event.pointerId);
+  });
+  for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, () => { drag = null; });
+  canvas.addEventListener("pointermove", event => {
+    const g = geometry();
+    if (!g) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width) return;
+    if (drag !== null) {
+      const shift = (drag - event.clientX) * canvas.width / rect.width / (g.right - g.left);
+      drag = event.clientX; changePreviewRange(1, shift); return;
+    }
+    const x = (event.clientX - rect.left) * canvas.width / rect.width;
+    if (x < g.left || x > g.right) { $("preview-tooltip").textContent = ""; return; }
+    const at = g.range.start + (g.range.end - g.range.start) * (x - g.left) / (g.right - g.left);
+    const values = (g.model.tooltipTraces ?? g.model.traces ?? [g.model]).map(m => m.value(at));
+    $("preview-tooltip").textContent = values.some(Number.isFinite)
+      ? Number(at.toPrecision(6)) + " " + g.model.xUnit + " · "
+        + values.map((v,i) => (values.length > 1 ? "CH" + (i+1) + " " : "")
+          + (Number.isFinite(v) ? Number(v.toPrecision(6)) + " " + g.model.yUnit : "—")).join(" · ")
+      : "";
+  });
+  canvas.addEventListener("pointerleave", () => { $("preview-tooltip").textContent = ""; });
+}
+bindPreviewCanvas($("preview-canvas"), () => previewGeometry);
+bindPreviewCanvas($("preview-canvas-secondary"), () => secondaryPreviewGeometry);
 window.addEventListener("resize", drawEditorPreview);
 $("channel").addEventListener("change", () => {
   restoreDraft();

@@ -115,7 +115,7 @@ def prepare_arguments(action: str, raw: dict) -> SettingsArguments:
     else:
         _strict_values(values)
     if action == "read-settings":
-        if set(values) != {"channel"} or values["channel"] < 1:
+        if set(values) != {"channel"} or type(values["channel"]) is not int or values["channel"] < 1:
             raise ActionArgumentError("Read Settings requires a selected channel.")
         return SettingsArguments(values)
     if (action not in SETTINGS_ACTIONS | ARBITRARY_COMMANDS

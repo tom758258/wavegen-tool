@@ -1438,6 +1438,9 @@ def test_extended_live_admission_and_strict_request_fields():
             sync_off = await run(client, "sync-output", state="off")
             assert sync_off["status"] == "finished", sync_off
             assert not any(command in {"*RST", "*CLS", "*RCL"} for command in visa.writes)
+            rejected = await submit(client, "read-settings", channel="all")
+            assert rejected.status_code == 422
+            assert rejected.json()["error"]["code"] == "invalid_request"
             read = await run(client, "read-settings", channel=1)
             assert set(read["result"]["sources"]) == {"1:basic", "1:advanced"}
             await select(client, mode="simulate")
@@ -1694,6 +1697,9 @@ def test_joint_webui_operations_use_core_and_isolate_group_results():
             freq = await run(client, "configure-frequency-coupling", state="on", mode="ratio",
                              ratio=2, reference_channel=1)
             assert freq["status"] == "finished", freq
+            conflict = await run(client, "configure-tracking", mode="on", reference_channel=1)
+            assert conflict["status"] == "failed"
+            assert conflict["error"]["reason"] == "topology_conflict"
             updated = await run(client, "update-coupled-frequency", channel=2, frequency_hz=4000)
             assert updated["status"] == "finished", updated
             channels = updated["result"]["channel_status"]
@@ -1769,7 +1775,12 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             csv = b"0\n-1\n1\n0.5\n0\n-0.5\n1\n0\n"
             monkeypatch.setattr("wavegen_tool_webui.arbitrary_files.MAX_CSV_BYTES", 64)
             assert (await stage(b"0" * 65)).status_code == 400
-            assert (await stage(b"header\n")).status_code == 422
+            invalid = await stage(b"header\n")
+            assert invalid.status_code == 422
+            assert invalid.json()["error"]["reason"] == "csv_number"
+            out_of_range = await stage(b"2\n" + csv)
+            assert out_of_range.status_code == 422
+            assert out_of_range.json()["error"]["reason"] == "csv_range"
             staged = await stage(csv)
             assert staged.status_code == 200, staged.text
             record = staged.json()
@@ -1810,6 +1821,12 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             assert known["WAVE_A"]["sample_count"] == 8
             assert known["WAVE_A"]["source_id"] == source_id
             assert fresh not in json.dumps(state)
+            duplicate = (await stage(csv)).json()
+            repeated = await run(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_A", file_token=duplicate["file_token"])
+            assert repeated["status"] == "failed"
+            assert repeated["error"]["reason"] == "arbitrary_duplicate"
+            assert duplicate["file_token"] not in json.dumps(repeated)
             assert (await submit(client, "upload-arbitrary", channel=1,
                                  name="WAVE_B", file_token=source_id)).status_code == 400
             other = await run(client, "list-arbitrary-memory", channel=2)
@@ -1832,6 +1849,10 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             assert loaded.json()["document"] == document
             invalid = {**document, "trigger_slope": "negative"}
             assert (await stage(json.dumps(invalid).encode(), kind="sequence")).status_code == 422
+            missing = {**document, "steps": [{"waveform": "MISSING", "play_control": "once"}]}
+            rejected = await run(client, "configure-arbitrary-sequence", channel=1, document=missing)
+            assert rejected["status"] == "failed"
+            assert rejected["error"]["reason"] == "arbitrary_missing"
             sequence = await run(client, "configure-arbitrary-sequence", channel=1, document=document)
             assert sequence["status"] == "finished", sequence
             assert sequence["result"]["step_count"] == 2

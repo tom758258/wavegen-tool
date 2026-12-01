@@ -235,7 +235,7 @@ button.icon { min-width: 34px; font-size: 17px; }
 .editor-list h4 { margin: 0; font-size: 13px; }
 .editor-point .editor-number { flex: 1 1 140px; }
 #editor-readback pre { max-height: 180px; }
-#preview-canvas { display: block; width: 100%; min-height: 240px; touch-action: pan-y; }
+#preview-canvas, #preview-canvas-secondary { display: block; width: 100%; min-height: 240px; touch-action: pan-y; }
 #preview-tooltip { min-height: 1.5em; }
 :root { --channel-two: #7954ad; }
 :root[data-theme="dark"] { --channel-two: #c2a8f0; }
@@ -255,4 +255,3 @@ button.icon { min-width: 34px; font-size: 17px; }
 .stage4-table th:nth-child(2) { color: var(--accent); }
 .stage4-table th:nth-child(3) { color: var(--channel-two); }
 .stage4-catalog { max-height: 260px; overflow: auto; }
-#preview-canvas-secondary { width: 100%; display: block; }

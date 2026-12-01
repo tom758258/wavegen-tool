@@ -26,7 +26,7 @@ from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles
 from wavegen_tool_webui.settings import prepare_arguments
 from wavegen_tool_webui.device import (
     Backend, ChannelSettings, Device, ErrorSettings, Mode, OutputSettings,
-    Selection, SineSettings, models,
+    Selection, SineSettings, models, public_error_reason,
 )
 from wavegen_tool_webui.jobs import EVENT_NAMES, TERMINAL, Job, Jobs, Rejected
 
@@ -126,8 +126,9 @@ JobRequest = Annotated[
 ]
 
 
-def error(code: str, status: int) -> JSONResponse:
-    return JSONResponse({"error": {"code": code}}, status_code=status)
+def error(code: str, status: int, reason: str | None = None) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, **({"reason": reason} if reason else {})}},
+                        status_code=status)
 
 
 async def stream(job: Job):
@@ -339,7 +340,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
                 sequence=kind == "sequence",
             )
         except WavegenError as exc:
-            raise Rejected(exc.code, 422) from exc
+            return error(exc.code, 422, public_error_reason(exc))
 
     @app.post("/api/arbitrary/discard")
     async def discard_file(data: DiscardFileRequest, request: Request):
