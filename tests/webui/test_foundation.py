@@ -59,7 +59,7 @@ async def submit(client, action, **args):
     payload = {"revision": (await context(client))["revision"], "action": action}
     if action == "configure-sine":
         payload["arguments"] = {"frequency_hz": 1000, "amplitude_vpp": 0.1, **args}
-    elif args or action == "readback-sync":
+    elif args or action in {"readback-sync", "phase-sync"}:
         payload["arguments"] = args
     return await client.post("/api/jobs", json=payload)
 
@@ -1661,5 +1661,223 @@ def test_minimum_voltage_levels_and_live_feature_rejection_preserve_context():
                     assert after[key] == before[key]
                 assert after["latest_results"]["status:1"] == before["latest_results"]["status:1"]
                 assert visa.opens == opens and visa.writes == writes
+
+    asyncio.run(scenario())
+
+
+def test_joint_webui_operations_use_core_and_isolate_group_results():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="dry-run", planning_model="keysight-33512b")
+            for action, args in (
+                ("configure-frequency-coupling", {"state": "on", "mode": "offset",
+                                                "offset_hz": 1000, "reference_channel": 2}),
+                ("configure-voltage-coupling", {"state": "on"}),
+                ("configure-tracking", {"mode": "invert", "reference_channel": 1}),
+                ("configure-tracked-waveform", {"waveform": "sine", "arguments": {
+                    "channel": 2, "frequency_hz": 1000, "amplitude_vpp": 0.1}}),
+                ("configure-combine", {"channel": 1, "source": "ch2"}),
+                ("output", {"channel": "all", "enabled": True, "confirm_output": True}),
+                ("phase-sync", {}),
+            ):
+                planned = await run(client, action, **args)
+                assert planned["status"] == "finished", planned
+                assert planned["result"]["executed"] is False
+            assert not app.state.jobs.device.simulators
+            assert not (await context(client))["readback"]
+            assert (await submit(client, "output", channel="all", enabled=True)).status_code == 400
+
+            await select(client, mode="simulate")
+            for ch in (1, 2):
+                assert (await run(client, "configure-sine", channel=ch))["status"] == "finished"
+            selected = await run(client, "output", channel=1, enabled=False)
+            freq = await run(client, "configure-frequency-coupling", state="on", mode="ratio",
+                             ratio=2, reference_channel=1)
+            assert freq["status"] == "finished", freq
+            updated = await run(client, "update-coupled-frequency", channel=2, frequency_hz=4000)
+            assert updated["status"] == "finished", updated
+            channels = updated["result"]["channel_status"]
+            assert channels["1"]["frequency_hz"] == 2000
+            assert channels["2"]["frequency_hz"] == 4000
+
+            voltage = await run(client, "configure-voltage-coupling", state="on")
+            assert voltage["status"] == "finished", voltage
+            updated = await run(client, "update-coupled-voltage", channel=1,
+                                amplitude_vpp=0.2, offset_v=0.05)
+            assert updated["status"] == "finished", updated
+            for ch in ("1", "2"):
+                assert updated["result"]["channel_status"][ch]["offset_v"] == pytest.approx(0.05)
+            on = await run(client, "output", channel="all", enabled=True, confirm_output=True)
+            assert on["status"] == "finished", on
+            assert on["result"]["output_states"] == {"1": "on", "2": "on"}
+            off = await run(client, "output", channel="all", enabled=False)
+            assert off["status"] == "finished", off
+            assert off["result"]["output_states"] == {"1": "off", "2": "off"}
+            results = (await context(client))["latest_results"]
+            assert results["output:1"] == selected["job_id"]
+            assert results["output:all"] == off["job_id"]
+            assert off["affected_channels"] == [1, 2]
+            for action in ("configure-frequency-coupling", "configure-voltage-coupling"):
+                assert (await run(client, action, state="off"))["status"] == "finished"
+
+            tracked = await run(client, "configure-tracking", mode="invert", reference_channel=1)
+            assert tracked["status"] == "finished", tracked
+            joint = await run(client, "configure-tracked-waveform", waveform="sine", arguments={
+                "channel": 2, "frequency_hz": 3000, "amplitude_vpp": 0.2, "offset_v": 0.1,
+            })
+            assert joint["status"] == "finished", joint
+            assert joint["channel"] == 2 and joint["affected_channels"] == [1, 2]
+            assert joint["result"]["channel_status"]["1"]["offset_v"] == pytest.approx(0.1)
+            assert joint["result"]["channel_status"]["2"]["offset_v"] == pytest.approx(0.1)
+            assert (await context(client))["latest_results"]["configure-tracked-waveform:2:sine"] == joint["job_id"]
+            assert (await run(client, "configure-tracking", mode="off"))["status"] == "finished"
+            combined = await run(client, "configure-combine", channel=1, source="ch2")
+            assert combined["status"] == "finished", combined
+            assert combined["result"]["channel_status"]["1"]["combine_source"] == "ch2"
+            assert (await run(client, "configure-combine", channel=1, source="none"))["status"] == "finished"
+            sync = await run(client, "phase-sync")
+            assert sync["status"] == "finished" and sync["result"]["phase_settings_preserved"]
+
+            await select(client, mode="dry-run", planning_model="keysight-33521b")
+            assert (await submit(client, "output", channel="all", enabled=False)).status_code == 400
+            assert (await run(client, "phase-sync"))["status"] == "finished"
+            await select(client, mode="dry-run", planning_model="keysight-33510b")
+            assert (await submit(client, "list-arbitrary-memory", channel=1)).status_code == 400
+            await select(client, mode="live")
+            for action, args in (
+                ("phase-sync", {}), ("output", {"channel": "all", "enabled": False}),
+                ("configure-tracking", {"mode": "off"}),
+                ("list-arbitrary-memory", {"channel": 1}),
+            ):
+                assert (await submit(client, action, **args)).status_code == 400
+
+    asyncio.run(scenario())
+
+
+def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="dry-run", planning_model="keysight-33512b")
+
+            async def stage(content, channel=1, kind="csv"):
+                revision = (await context(client))["revision"]
+                return await client.post(
+                    f"/api/arbitrary/files/{kind}/{channel}?revision={revision}",
+                    content=content, headers={"content-type": "application/octet-stream"},
+                )
+
+            csv = b"0\n-1\n1\n0.5\n0\n-0.5\n1\n0\n"
+            monkeypatch.setattr("wavegen_tool_webui.arbitrary_files.MAX_CSV_BYTES", 64)
+            assert (await stage(b"0" * 65)).status_code == 400
+            assert (await stage(b"header\n")).status_code == 422
+            staged = await stage(csv)
+            assert staged.status_code == 200, staged.text
+            record = staged.json()
+            token = record["file_token"]
+            assert record["inspection"]["sample_count"] == 8
+            assert record["inspection"]["allocation_points"] == 128
+            assert record["inspection"]["min_sample"] == -1
+            assert record["inspection"]["max_sample"] == 1
+            assert set(record) == {"file_token", "inspection"}
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_A", path="/private/path")).status_code == 422
+            assert (await submit(client, "upload-arbitrary", channel=2,
+                                 name="WAVE_A", file_token=token)).status_code == 400
+            upload = await run(client, "upload-arbitrary", channel=1, name="WAVE_A", file_token=token)
+            assert upload["status"] == "finished", upload
+            assert upload["result"]["executed"] is False
+            assert not app.state.jobs.device.simulators
+            job = app.state.jobs.get(upload["job_id"])
+            from pathlib import Path
+            assert not Path(job.arguments.values["path"]).exists()
+            assert token not in json.dumps(upload)
+            assert job.arguments.values["path"] not in json.dumps(upload)
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_A", file_token=token)).status_code == 400
+            catalog = await run(client, "list-arbitrary-memory", channel=1)
+            assert catalog["result"]["executed"] is False
+            assert "names" not in catalog["result"] and "free_points" not in catalog["result"]
+
+            await select(client, mode="simulate")
+            fresh = (await stage(csv)).json()["file_token"]
+            upload = await run(client, "upload-arbitrary", channel=1, name="WAVE_A", file_token=fresh)
+            assert upload["status"] == "finished", upload
+            state = await context(client)
+            known = state["readback"]["1:catalog"]["data"]["known_segments"]
+            assert known["WAVE_A"]["sample_count"] == 8
+            other = await run(client, "list-arbitrary-memory", channel=2)
+            assert "WAVE_A" not in other["result"]["names"]
+            assert not other["result"]["known_segments"]
+
+            playback = await run(client, "configure-arbitrary", channel=1, name="WAVE_A",
+                                 sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
+            assert playback["status"] == "finished", playback
+            assert playback["result"]["output_state"] == "off"
+
+            document = {"version": 1, "name": "TEST_SEQ", "sample_rate_hz": 1e6,
+                        "amplitude_vpp": 0.1, "offset_v": 0, "load": "50",
+                        "trigger_source": "bus", "steps": [
+                            {"waveform": "WAVE_A", "play_control": "repeat", "repeat_count": 3},
+                            {"waveform": "WAVE_A", "play_control": "onceWaitTrig"},
+                        ]}
+            loaded = await stage(json.dumps(document).encode(), kind="sequence")
+            assert loaded.status_code == 200, loaded.text
+            assert loaded.json()["document"] == document
+            invalid = {**document, "trigger_slope": "negative"}
+            assert (await stage(json.dumps(invalid).encode(), kind="sequence")).status_code == 422
+            sequence = await run(client, "configure-arbitrary-sequence", channel=1, document=document)
+            assert sequence["status"] == "finished", sequence
+            assert sequence["result"]["step_count"] == 2
+            assert sequence["result"]["output_state"] == "off"
+            assert (await submit(client, "clear-arbitrary-memory", channel=1,
+                                 confirm_clear=False)).status_code == 422
+            cleared = await run(client, "clear-arbitrary-memory", channel=1, confirm_clear=True)
+            assert cleared["status"] == "finished", cleared
+            catalog = (await context(client))["readback"]["1:catalog"]["data"]
+            assert "WAVE_A" not in catalog["names"]
+            assert not catalog["known_segments"]
+
+    asyncio.run(scenario())
+
+
+def test_joint_failure_projects_only_confirmed_channel_evidence(monkeypatch):
+    from wavegen_tool_core.errors import VisaWriteError, WaveformVerificationError, StatusQueryError
+    from wavegen_tool_webui import device
+
+    original_joint = device.run_dual_channel
+    original_status = device.query_status
+    failed = False
+
+    def joint(action, args, **kwargs):
+        nonlocal failed
+        if action == "output" and args.get("enabled"):
+            failed = True
+            raise VisaWriteError("private diagnostic").attach_cleanup_errors(("private cleanup",))
+        if failed and action == "dual-channel-status":
+            raise WaveformVerificationError("private topology diagnostic")
+        return original_joint(action, args, **kwargs)
+
+    def status(**kwargs):
+        if failed and kwargs["channel"] == 2:
+            raise StatusQueryError("private channel diagnostic")
+        return original_status(**kwargs)
+
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            assert (await run(client, "read-status"))["status"] == "finished"
+            monkeypatch.setattr(device, "run_dual_channel", joint)
+            monkeypatch.setattr(device, "query_status", status)
+            result = await run(client, "output", channel="all", enabled=True, confirm_output=True)
+            assert result["status"] == "failed"
+            assert result["error"]["cleanup_failed"] is True
+            assert result["error"]["output_state"] is None
+            assert "private" not in json.dumps(result)
+            sources = (await context(client))["readback"]
+            assert sources["1:basic"]["state"] == "available"
+            assert sources["1:basic"]["data"]["output_state"] == "off"
+            assert sources["2:basic"]["state"] == "stale"
+            assert sources["topology"]["state"] == "stale"
+            assert "output:all" not in (await context(client))["latest_results"]
 
     asyncio.run(scenario())

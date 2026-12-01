@@ -22,12 +22,14 @@ from wavegen_tool_core import (
     query_status,
     read_error_queue,
     run_dual_channel,
+    run_arbitrary,
     send_bus_trigger,
     set_output,
 )
 from wavegen_tool_core.action_arguments import settings_capability_metadata
+from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.capabilities import capabilities_for_model_id
-from wavegen_tool_core.errors import WavegenError
+from wavegen_tool_core.errors import WaveformParameterError, WavegenError
 from wavegen_tool_core.identity import (
     model_info_for_model_id,
     product_live_model_supported,
@@ -36,7 +38,8 @@ from wavegen_tool_core.identity import (
 from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 
 from wavegen_tool_webui.settings import (
-    SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, other_channel_source,
+    SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, joint_action,
+    other_channel_source,
 )
 
 Mode = Literal["live", "simulate", "dry-run"]
@@ -51,6 +54,11 @@ Action = Literal[
     "configure-ramp-list-sweep", "configure-triangle-list-sweep",
     "configure-output", "configure-sync", "sync-output",
     "readback-waveform", "readback-output", "readback-sync", "read-settings",
+    "phase-sync", "configure-frequency-coupling", "update-coupled-frequency",
+    "configure-voltage-coupling", "update-coupled-voltage", "configure-tracking",
+    "configure-tracked-waveform", "configure-combine",
+    "upload-arbitrary", "configure-arbitrary", "list-arbitrary-memory",
+    "clear-arbitrary-memory", "configure-arbitrary-sequence",
 ]
 
 
@@ -244,6 +252,9 @@ class Device:
     def __init__(self, live_factory=None):
         self.live_factory = live_factory
         self.simulators: dict[str, SimulatedResourceManagerFactory] = {}
+        # Only our verified uploads have sample provenance. Bounded by host,
+        # model and channel; a catalog name alone is never sample evidence.
+        self.segment_previews: dict[tuple[str, int, str], dict] = {}
 
     def connection(self, context: Context) -> dict:
         selection = context.selection
@@ -292,6 +303,12 @@ class Device:
                 detected_model=model,
                 error=readback_cleanup_error(readback),
             )
+
+        if action in ARBITRARY_COMMANDS:
+            return self.execute_arbitrary(action, context, arguments)
+
+        if joint_action(action, arguments):
+            return self.execute_joint(action, context, arguments.values)
 
         if isinstance(arguments, SettingsArguments) and action in SETTINGS_ACTIONS:
             return self.execute_settings(action, context, arguments.values, stop)
@@ -378,6 +395,111 @@ class Device:
             readback=readback,
             error=readback_cleanup_error(readback),
         )
+
+    def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
+        selection = context.selection
+        if selection.mode == "dry-run":
+            return Outcome(result=public_result(run_dual_channel(
+                action, values, model=selection.planning_model,
+            )))
+        if selection.mode != "simulate":
+            raise ValueError("Joint operations require Simulate or Dry-run.")
+        connection = self.connection(context)
+        model = selection.planning_model
+        try:
+            result = public_result(run_dual_channel(action, values, **connection))
+        except WavegenError as exc:
+            if (isinstance(exc, WaveformParameterError) and exc.output_state is None
+                    and not exc.cleanup_errors):
+                return Outcome(error=public_error(exc), preflight_rejected=True)
+            if action != "output":
+                raise
+            sources, _ = read_status(connection, model, topology=True, basic_only=True)
+            return Outcome(error=public_error(exc), readback=sources)
+        if action == "phase-sync":
+            return Outcome(result=result)
+        sources, _ = read_status(connection, model, topology=True)
+        for channel in (1, 2):
+            sources[f"{channel}:output"] = read_source(
+                lambda: query_output_settings(channel=channel, **connection), channel=channel,
+            )
+            if action != "output":
+                basic = sources.get(f"{channel}:basic", {}).get("data", {})
+                if basic.get("function") in {
+                    "SIN", "SINUSOID", "SINE", "SQU", "SQUARE", "RAMP", "TRI",
+                    "TRIANGLE", "PULS", "PULSE", "DC", "NOIS", "NOISE", "PRBS",
+                }:
+                    sources[f"{channel}:waveform"] = read_source(
+                        lambda: query_waveform_settings(channel=channel, **connection),
+                        channel=channel,
+                    )
+        if action == "configure-tracking":
+            sources["sync"] = read_source(lambda: query_sync_settings(**connection))
+        return Outcome(
+            result={**result, "refresh": refresh_details(sources)},
+            readback=sources, error=readback_cleanup_error(sources),
+        )
+
+    def execute_arbitrary(self, action: Action, context: Context,
+                          arguments: SettingsArguments) -> Outcome:
+        selection = context.selection
+        values = arguments.values
+        channel = arguments.channel
+        model = selection.planning_model
+        if selection.mode == "dry-run":
+            return Outcome(result=public_result(run_arbitrary(action, values, model=model)))
+        if selection.mode != "simulate":
+            raise ValueError("Arbitrary operations require Simulate or Dry-run.")
+        connection = self.connection(context)
+        scope = (model, channel)
+        def forget_segments():
+            for key in tuple(self.segment_previews):
+                if key[:2] == scope:
+                    del self.segment_previews[key]
+
+        def catalog():
+            data = public_result(run_arbitrary("list-arbitrary-memory", {
+                "channel": channel,
+            }, **connection))
+            names = data["names"]
+            data["known_segments"] = {
+                name: self.segment_previews[(*scope, name)]
+                for name in names if (*scope, name) in self.segment_previews
+            }
+            return data
+
+        key = f"{channel}:catalog"
+        if action == "list-arbitrary-memory":
+            entry = read_source(catalog, channel=channel)
+            return Outcome(result=entry.get("data"), error=entry.get("error"),
+                           readback={key: entry})
+        try:
+            result = public_result(run_arbitrary(action, values, **connection))
+        except WavegenError as exc:
+            preflight = (isinstance(exc, WaveformParameterError)
+                         and exc.output_state is None and not exc.cleanup_errors)
+            if action == "clear-arbitrary-memory" and not preflight:
+                forget_segments()
+            return Outcome(error=public_error(exc, channel=channel), preflight_rejected=preflight)
+        if action == "clear-arbitrary-memory":
+            forget_segments()
+        if action == "upload-arbitrary" and arguments.inspection is not None:
+            self.segment_previews[(*scope, result["name"])] = arguments.inspection
+            if len(self.segment_previews) > 16:
+                del self.segment_previews[next(iter(self.segment_previews))]
+        sources = {}
+        if action in {"upload-arbitrary", "clear-arbitrary-memory", "configure-arbitrary-sequence"} or (
+            action == "configure-arbitrary" and values.get("load_builtin")
+        ):
+            sources[key] = read_source(catalog, channel=channel)
+        if action != "upload-arbitrary":
+            status, _ = read_status(connection, model, channel=channel)
+            sources.update(status)
+            sources[f"{channel}:output"] = read_source(
+                lambda: query_output_settings(channel=channel, **connection), channel=channel,
+            )
+        return Outcome(result={**result, "refresh": refresh_details(sources)},
+                       readback=sources, error=readback_cleanup_error(sources))
 
     def execute_settings(self, action: Action, context: Context, values: dict, stop: Event) -> Outcome:
         selection = context.selection

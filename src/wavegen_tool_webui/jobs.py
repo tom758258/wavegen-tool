@@ -7,9 +7,11 @@ import math
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from threading import Event
+from pathlib import Path
 from uuid import uuid4
 
 from wavegen_tool_core.capabilities import capabilities_for_model_id
+from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.errors import ProductLiveFeatureError, WavegenError
 from wavegen_tool_webui.device import (
     Action,
@@ -24,7 +26,7 @@ from wavegen_tool_webui.device import (
 )
 
 from wavegen_tool_webui.settings import (
-    WAVEFORM_ACTIONS, SettingsArguments, action_variant, other_channel_source,
+    WAVEFORM_ACTIONS, SettingsArguments, action_variant, joint_action, other_channel_source,
 )
 
 TERMINAL = frozenset({"finished", "failed", "cancelled"})
@@ -76,6 +78,9 @@ class Job:
             [1, 2] if isinstance(self.arguments, SettingsArguments)
             and other_channel_source(self.arguments.values) else None
         )
+        if joint_action(self.action, self.arguments):
+            caps = capabilities_for_model_id(model_id)
+            affected_channels = list(range(1, caps.channel_count + 1))
         return {
             **({"variant": variant} if variant is not None else {}),
             **({"affected_channels": affected_channels} if affected_channels else {}),
@@ -167,7 +172,22 @@ class Jobs:
         selection = context.selection
         if action in {"scan", "identify"} and selection.mode != "live":
             raise Rejected("live_mode_required", 400)
-        if selection.mode == "dry-run" and action not in (
+        joint = joint_action(action, arguments)
+        arbitrary = action in ARBITRARY_COMMANDS
+        if (joint or arbitrary) and selection.mode == "live":
+            raise Rejected("operation_not_admitted", 400)
+        if joint:
+            caps = capabilities_for_model_id(selection.planning_model)
+            if caps is None or (action != "phase-sync" and caps.channel_count != 2):
+                raise Rejected("unsupported_channel", 400)
+            if action == "output" and arguments.values.get("enabled") is True:
+                if arguments.values.get("confirm_output") is not True:
+                    raise Rejected("output_confirmation_required", 400)
+        if arbitrary:
+            caps = capabilities_for_model_id(selection.planning_model)
+            if caps is None or caps.max_arbitrary_sample_rate_hz is None:
+                raise Rejected("operation_not_admitted", 400)
+        if selection.mode == "dry-run" and not joint and not arbitrary and action not in (
             WAVEFORM_ACTIONS | {"configure-output", "configure-sync", "dual-channel-status"}
         ):
             raise Rejected("readback_unavailable", 400)
@@ -253,6 +273,12 @@ class Jobs:
             except Exception:
                 outcome = Outcome(error={"code": "internal_error"})
 
+        if job.action == "upload-arbitrary":
+            try:
+                Path(job.arguments.values["path"]).unlink(missing_ok=True)
+            except OSError:
+                outcome.error = {**(outcome.error or {"code": "file_cleanup_error"}),
+                                 "cleanup_failed": True}
         self.update_readback(job, outcome)
         if self.context.revision != job.context.revision:
             self.clear_scan()
@@ -373,7 +399,28 @@ class Jobs:
 
         channel = selected_channel(job.arguments)
         if job.context.selection.mode != "dry-run":
-            if job.action in WAVEFORM_ACTIONS and channel is not None:
+            if job.action in ARBITRARY_COMMANDS:
+                if job.action in {"upload-arbitrary", "clear-arbitrary-memory", "configure-arbitrary-sequence"} or (
+                    job.action == "configure-arbitrary" and job.arguments.values.get("load_builtin")
+                ):
+                    stale(f"{channel}:catalog")
+                if job.action in {"configure-arbitrary", "configure-arbitrary-sequence",
+                                  "clear-arbitrary-memory"}:
+                    stale("topology")
+                    for kind in ("basic", "waveform", "advanced", "output"):
+                        stale(f"{channel}:{kind}")
+            elif joint_action(job.action, job.arguments):
+                if job.action != "phase-sync":
+                    stale("topology")
+                    for affected in (1, 2):
+                        kinds = ("basic", "output", "waveform") if job.action == "output" else (
+                            "basic", "waveform", "advanced", "output",
+                        )
+                        for kind in kinds:
+                            stale(f"{affected}:{kind}")
+                    if job.action == "configure-tracking":
+                        stale("sync")
+            elif job.action in WAVEFORM_ACTIONS and channel is not None:
                 for kind in ("basic", "waveform", "advanced", "output"):
                     if f"{channel}:{kind}" not in readback:
                         stale(f"{channel}:{kind}")

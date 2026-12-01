@@ -155,9 +155,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       mutation_epoch: context.mutation_epoch };
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
-      capabilities: { channel_count: 1 },
+      capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
-    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 },
+    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
       settings_metadata: {modulation_sources: {configurable_by_channel: {
         "1": ["internal", "ch2"], "2": ["internal", "ch1"],
       }}} }];
@@ -2240,4 +2240,107 @@ test("periodic preview preserves peaks at large absolute phase boundaries", () =
     assert.deepEqual(previewApi.periodicBounds("pulse", cycle + .2, cycle + .4, pulse), [-1, -1]);
     assert.deepEqual(previewApi.periodicBounds("pulse", cycle - .01, cycle + .01, pulse), [-1, 1]);
   }
+});
+
+
+test("joint workspaces retain explicit group and coupling payloads and keep Live gated", async () => {
+  const ui = browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
+    lostPath:"/api/jobs",rejectMutation:true});
+  await settled();
+  const open = (category,key) => {
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const descendants = node => [node,...(node.children??[]).flatMap(descendants)];
+  const button = label => descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const post = () => JSON.parse(ui.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST").at(-1).body);
+  open(8,"frequency-coupling");
+  assert.equal(button("Enable coupling").disabled,false);
+  await button("Enable coupling").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{state:"on",mode:"ratio",reference_channel:1,ratio:1});
+  await button("Disable coupling").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{state:"off"});
+  open(8,"group-output");
+  await button("Turn All ON").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{channel:"all",enabled:true,confirm_output:true});
+  await button("Turn All OFF").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{channel:"all",enabled:false,confirm_output:false});
+  open(8,"tracking");
+  assert.equal(ui.get("sine-form").hidden,false);
+  assert.equal(ui.get("editor-carrier").children.length,8);
+  open(7,"native-sequence");
+  assert.equal(ui.get("stage4-sequence-name").value,"TEST_SEQ");
+  assert.equal(ui.get("stage4-trigger_source").value,"bus");
+  const count=ui.requests.length;
+  button("Add step").listeners.get("click")();
+  assert.ok(ui.get("stage4-step-summary-1").textContent.includes("Step 2"));
+  assert.equal(ui.requests.length,count);
+  open(7,"arbitrary-memory");
+  assert.equal(button("Clear all").disabled,true);
+  ui.get("stage4-confirm-clear").checked=true;
+  ui.get("stage4-confirm-clear").listeners.get("change")();
+  assert.equal(button("Clear all").disabled,false);
+  await button("Clear all").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{channel:1,confirm_clear:true});
+
+  const live=browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
+    detected_model:"keysight-33512b",authorized:true}});
+  await settled();
+  live.get("categories").children[8].listeners.get("click")();
+  assert.equal(live.get("workspace-reason").textContent,"Product Live not admitted");
+  assert.ok(live.requests.every(x=>x.method==="GET"));
+});
+
+test("tracked editor and arbitrary previews preserve physical units, bounds and unknown timing", () => {
+  const entry={key:"tracking",category:"dual-channel",actions:["configure-tracked-waveform"]};
+  const model={settings_metadata:{waveforms:["sine","square","ramp","triangle","pulse","dc","noise","prbs"],
+    advanced_modes_by_waveform:{sine:["am","fm","burst","sweep","list-sweep"]}}};
+  const draft=editorApi.defaults(entry,"sine");
+  const basic=editorApi.payload(entry,"sine",draft,model,"simulate",2);
+  assert.equal(basic.action,"configure-tracked-waveform");
+  assert.equal(basic.args.waveform,"sine");
+  assert.equal(basic.args.arguments.channel,2);
+  assert.equal(editorApi.payload(entry,"sine",draft,model,"simulate",2,{preview:true}).action,"configure-sine");
+  draft.tracked_mode="am";
+  const mod=editorApi.payload(entry,"sine",draft,model,"simulate",2);
+  assert.equal(mod.args.arguments.am.source,"internal");
+  draft.source="ch1";
+  assert.equal(editorApi.payload(entry,"sine",draft,model,"simulate",2),null);
+  draft.source="internal";draft.tracked_mode="list-sweep";
+  assert.equal(editorApi.payload(entry,"sine",draft,model,"simulate",2),null);
+  const inspection={sample_count:8,min_sample:-1,max_sample:1,preview_representation:"min-max",
+    preview:[[0,0],[1,-1],[6,1],[7,0]]};
+  const playback={sample_rate_hz:1e6,amplitude_vpp:.2,offset_v:.5};
+  const a=previewApi.arbitrary(inspection,playback,"voltage");
+  assert.equal(a.duration,8e-6);
+  assert.equal(a.low,.4);assert.equal(a.high,.6);
+  assert.equal(a.value(1e-6),.4);assert.equal(a.value(6e-6),.6);
+  assert.ok(Number.isNaN(a.value(3e-6)));
+  assert.equal(a.decimated,true);
+  for(const name of ["CARDIAC","EXP_RISE","EXP_FALL","GAUSSIAN","HAVERSINE","LORENTZ","D_LORENTZ","NEG_RAMP","SINC"]){
+    const built=previewApi.builtin(name,playback,"normalized");
+    assert.equal(built.quality,"schematic");
+    assert.equal(built.xUnit,"normalized");
+  }
+  const first=previewApi.build("configure-sine",{frequency_hz:1000,amplitude_vpp:2,offset_v:.5});
+  const second=previewApi.build("configure-sine",{frequency_hz:2000,amplitude_vpp:1,offset_v:3});
+  const combined=previewApi.combine(first,second,3);
+  for(const time of [0,.000125,.00025,.000375,.0005]){
+    assert.equal(combined.value(time),first.value(time)+second.value(time)-3);
+    assert.ok(Math.abs(previewApi.inverted(first,.5).value(time)-(1-first.value(time)))<1e-12);
+  }
+  const overlay=previewApi.dual([first,second]);
+  assert.equal(overlay.low,Math.min(first.low,second.low));
+  assert.equal(overlay.high,Math.max(first.high,second.high));
+  const doc={sample_rate_hz:1e6,steps:[{waveform:"A",play_control:"repeat",repeat_count:3},
+    {waveform:"B",play_control:"onceWaitTrig"}]};
+  const timing=previewApi.sequenceTiming(doc,()=>100);
+  assert.ok(Math.abs(timing.steps[0].duration-.0003)<1e-12);
+  assert.equal(timing.steps[1].waiting,true);assert.equal(timing.total,null);
+  assert.equal(previewApi.sequenceTiming(doc,()=>undefined).steps[0].duration,null);
 });

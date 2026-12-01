@@ -197,7 +197,39 @@ Object.assign(zh, {
   helpText: "明確選取實機資源或規劃型號。讀取狀態會更新通道摘要。使用指令工作區編輯波形、調變、突發、掃頻、輸出與同步設定。讀取設定不會覆蓋草稿。套用後相關輸出保持關閉；開啟輸出須明確操作。預覽為理論值。"
 });
 
+Object.assign(en,{
+  file_receive_busy:"Another file is being received.",file_too_large:"The file exceeds the supported size.",
+  invalid_file_size:"The file is empty.",file_storage_error:"Could not store the selected file.",
+  file_cleanup_error:"Temporary file cleanup failed.",invalid_file_token:"Select and inspect the file again.",
+  "configure-frequency-coupling":"Configure frequency coupling","update-coupled-frequency":"Update coupled frequency",
+  "configure-voltage-coupling":"Configure voltage coupling","update-coupled-voltage":"Update coupled voltage",
+  "configure-tracking":"Configure tracking","configure-tracked-waveform":"Configure tracked waveform",
+  "configure-combine":"Configure combine","phase-sync":"Phase sync","upload-arbitrary":"Upload arbitrary",
+  "configure-arbitrary":"Configure arbitrary","list-arbitrary-memory":"List arbitrary memory",
+  "clear-arbitrary-memory":"Clear arbitrary memory","configure-arbitrary-sequence":"Configure native sequence",
+});
+Object.assign(zh,{
+  file_receive_busy:"正在接收另一個檔案。",file_too_large:"檔案超出支援大小。",
+  invalid_file_size:"檔案為空。",file_storage_error:"無法儲存所選檔案。",
+  file_cleanup_error:"暫存檔清理失敗。",invalid_file_token:"請重新選擇並檢查檔案。",
+  "configure-frequency-coupling":"設定頻率耦合","update-coupled-frequency":"更新耦合頻率",
+  "configure-voltage-coupling":"設定電壓耦合","update-coupled-voltage":"更新耦合電壓",
+  "configure-tracking":"設定追蹤","configure-tracked-waveform":"設定追蹤波形",
+  "configure-combine":"設定合併","phase-sync":"相位同步","upload-arbitrary":"上傳任意波形",
+  "configure-arbitrary":"設定任意波形","list-arbitrary-memory":"讀取任意波形記憶體",
+  "clear-arbitrary-memory":"清除任意波形記憶體","configure-arbitrary-sequence":"設定原生序列",
+});
 // These are UI entry mappings, not a second model or policy registry.
+const stage4Keys = new Set(["frequency-coupling", "voltage-coupling", "tracking", "combine",
+  "group-output", "dual-channel-status", "phase-sync", "arbitrary-waveform", "arbitrary-memory", "native-sequence"]);
+const stage4Actions = new Set(["configure-frequency-coupling", "update-coupled-frequency",
+  "configure-voltage-coupling", "update-coupled-voltage", "configure-tracking", "configure-tracked-waveform",
+  "configure-combine", "phase-sync", "upload-arbitrary", "configure-arbitrary",
+  "list-arbitrary-memory", "clear-arbitrary-memory", "configure-arbitrary-sequence"]);
+const arbitraryActions = new Set(["upload-arbitrary", "configure-arbitrary",
+  "list-arbitrary-memory", "clear-arbitrary-memory", "configure-arbitrary-sequence"]);
+const stage4BuiltinNames = ["CARDIAC", "EXP_RISE", "EXP_FALL", "GAUSSIAN", "HAVERSINE",
+  "LORENTZ", "D_LORENTZ", "NEG_RAMP", "SINC"];
 const carrierActions = ["sine", "square", "ramp", "triangle"].map(x => "configure-" + x);
 const waveActions = [...carrierActions, "configure-pulse", "configure-dc", "configure-noise", "configure-prbs"];
 const categories = [
@@ -270,7 +302,7 @@ const categories = [
   id, label, translated,
   entries: items.map(([key, title, titleZh, actions, editor, group, advanced]) => ({
     key, title, titleZh, actions,
-    editor: editor ?? (SettingsEditor.isEditor({key, category: id}) ? "settings" : undefined),
+    editor: editor ?? (stage4Keys.has(key) ? "stage4" : SettingsEditor.isEditor({key, category: id}) ? "settings" : undefined),
     group, advanced, category: id,
   })),
 }));
@@ -314,6 +346,9 @@ let editorCarrier;
 const editorCarriers = new Map();
 let editorControls = [];
 let editorListButtons = [];
+let stage4Draft = null;
+let stage4Controls = [];
+let stage4Buttons = [];
 let previewGeometry = null;
 let previewDrag = null;
 let active;
@@ -386,10 +421,11 @@ async function api(path, body, epoch = mutationEpoch) {
   if (hostInvalid) throw new Error("stale_host");
   const mutation = body !== undefined;
   const headers = hostId ? { "X-Wavegen-Host": hostId } : {};
+  const fileInput = path.startsWith("/api/arbitrary/files/");
   const request = mutation ? {
-    method: "POST", headers: { ...headers, "Content-Type": "application/json",
+    method: "POST", headers: { ...headers, "Content-Type": fileInput ? "application/octet-stream" : "application/json",
       "X-Wavegen-Mutation-Epoch": String(epoch) },
-    body: JSON.stringify(body),
+    body: fileInput ? body : JSON.stringify(body),
   } : { headers };
   let response, payload;
   try {
@@ -412,8 +448,11 @@ async function api(path, body, epoch = mutationEpoch) {
     throw error;
   }
   if (mutation) {
-    const contextReply = path === "/api/context" || path === "/api/authorization";
-    const valid = path === "/api/reconcile"
+    const contextReply = path === "/api/context" || path === "/api/authorization" || path === "/api/arbitrary/discard";
+    const valid = fileInput
+      ? (path.includes("/sequence/") ? payload?.document && typeof payload.document === "object"
+        : typeof payload?.file_token === "string" && Number.isInteger(payload?.inspection?.sample_count))
+      : path === "/api/reconcile"
       ? payload?.host_id === hostId && Number.isSafeInteger(payload.mutation_epoch)
         && payload.mutation_epoch > epoch
       : contextReply
@@ -491,7 +530,7 @@ function entryReason(entry) {
     return "unsupportedModel";
   }
   if (context.mode === "live") {
-    if (model.product_live === false || entry.category === "dual-channel"
+    if (model.product_live === false || stage4Keys.has(entry.key) || entry.category === "dual-channel"
         || (metadata?.operations && !actions.some(action =>
           ["admitted", "parameter_restricted"].includes(metadata.operations[action]?.product_live)))) {
       return "notAdmitted";
@@ -523,7 +562,16 @@ function actionReason(action, channel = null, enabled = false) {
       ? "live_resource_required" : "";
   }
   if (!model) return "identify_required";
-  if (channel !== null && (!Number.isInteger(channel) || channel < 1
+  const group = action === "output" && channel === "all";
+  const stage4 = group || stage4Actions.has(action);
+  if (stage4) {
+    if (live) return "notAdmitted";
+    if (arbitraryActions.has(action)) {
+      if (model.capabilities.max_arbitrary_sample_rate_hz == null) return "unsupportedModel";
+    } else if (action !== "phase-sync" && model.capabilities.channel_count !== 2) return "unsupportedModel";
+    if (model.settings_metadata?.operations && !model.settings_metadata.operations[action]) return "unsupportedModel";
+  }
+  if (!group && channel !== null && (!Number.isInteger(channel) || channel < 1
       || channel > model.capabilities.channel_count)) return "unsupported_channel";
   if (live) {
     if (!context.resource || $("resource").value.trim() !== context.resource) return "live_resource_required";
@@ -535,7 +583,7 @@ function actionReason(action, channel = null, enabled = false) {
       if (!context.authorized) return "live_write_not_authorized";
     }
   }
-  if (context.mode === "dry-run" && !editorConfigureActions.has(action) && action !== "dual-channel-status") return "unsupportedMode";
+  if (context.mode === "dry-run" && !stage4 && !editorConfigureActions.has(action) && action !== "dual-channel-status") return "unsupportedMode";
   if (action === "dual-channel-status" && model.capabilities.channel_count !== 2) return "unsupportedModel";
   return "";
 }
@@ -570,6 +618,7 @@ function updateButtons() {
   $("clear-resource").disabled = locked || !live || (!current?.resource && !$("resource").value.trim());
   applyReason($("read-status"), actionReason("read-status"));
   updateSettingsButtons();
+  updateStage4Buttons();
   applyReason($("main-trigger"), actionReason("trigger"));
   for (const {button, channel, enabled} of channelButtons) {
     applyReason(button, actionReason("output", channel, enabled));
@@ -611,6 +660,17 @@ function sourceAffected(key) {
   if (active.action === "read-status") return key === "topology" || /:(basic|advanced)$/.test(key);
   if (active.action === "dual-channel-status") return key === "topology";
   const channel = active.channel;
+  if (arbitraryActions.has(active.action)) {
+    if (active.action === "list-arbitrary-memory" || active.action === "upload-arbitrary")
+      return key === channel + ":catalog";
+    return key === "topology" || key.startsWith(channel + ":");
+  }
+  if (active.affected_channels?.length === 2 && (stage4Actions.has(active.action) || active.variant === "all")) {
+    if (active.action === "phase-sync") return false;
+    return key === "topology" || (active.action === "configure-tracking" && key === "sync")
+      || (active.variant === "all" ? /^[12]:(basic|waveform|output)$/.test(key)
+        : /^[12]:(basic|waveform|advanced|output)$/.test(key));
+  }
   if (active.action === "status") return key === channel + ":basic";
   if (active.action === "readback-advanced") return key === channel + ":advanced";
   if (active.action === "read-settings") return ["basic", "advanced", "waveform"].some(kind => key === channel + ":" + kind);
@@ -635,6 +695,7 @@ function sourceReading(key) {
   if (!active || terminal.has(active.status) || active.status === "cancel_requested") return false;
   if (active.action === "read-status") return key === "topology" || /:(basic|advanced)$/.test(key);
   if (active.action === "dual-channel-status") return key === "topology";
+  if (active.action === "list-arbitrary-memory") return key === active.channel + ":catalog";
   if (active.action === "status") return key === active.channel + ":basic";
   if (active.action === "readback-advanced") return key === active.channel + ":advanced";
   if (active.action === "read-settings") return ["basic", "advanced", "waveform"].some(kind => key === active.channel + ":" + kind);
@@ -835,6 +896,9 @@ function renderReadback() {
   renderWorkspaceRelationship();
   renderWorkspaceReadbackState();
   if (SettingsEditor.isEditor(commandByKey.get(selectedCommand)) && editorDraft) renderEditorEvidence();
+  else if (stage4Keys.has(selectedCommand)) {
+    s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand));
+  }
   renderLatest();
 }
 
@@ -949,6 +1013,22 @@ function renderBrowser() {
 function latestJobId() {
   const entry = commandByKey.get(selectedCommand);
   if (!entry?.editor) return undefined;
+  if (stage4Keys.has(entry.key) && entry.key !== "dual-channel-status") {
+    const results = context?.latest_results ?? {};
+    const channel = $("channel").value;
+    const ids = Object.entries(results).filter(([key]) => {
+      const [action, ch, variant] = key.split(":");
+      if (!entry.actions.includes(action)) return false;
+      if (entry.key === "group-output") return ch === "all";
+      if (entry.category === "arbitrary") return ch === channel;
+      if (action === "configure-tracked-waveform") return ch === channel && variant === editorCarrier;
+      if (action === "configure-combine") return ch === String(stage4Draft?.receiver ?? 1);
+      if (action === "update-coupled-frequency" || action === "update-coupled-voltage")
+        return ch === String(stage4Draft?.update_channel ?? 1);
+      return !ch || ch === channel;
+    }).map(([, id]) => id);
+    return ids.sort((a,b) => (history.get(b)?.sequence ?? 0) - (history.get(a)?.sequence ?? 0))[0];
+  }
   if (SettingsEditor.isEditor(entry)) {
     const action = SettingsEditor.action(entry, editorCarrier);
     if (!action) return undefined;
@@ -970,8 +1050,11 @@ function latestJobId() {
 function resultKind(job) {
   if (!job?.result) return null;
   if (job.result.executed === false) return "planned";
-  if ((editorConfigureActions.has(job.action) || ["output", "sync-output"].includes(job.action))
+  if ((editorConfigureActions.has(job.action) || (stage4Actions.has(job.action)
+      && !["list-arbitrary-memory", "phase-sync"].includes(job.action))
+      || ["output", "sync-output"].includes(job.action))
       && job.result.executed === true) return "applied";
+  if (job.action === "phase-sync" && job.result.executed === true) return "executed";
   if (job.action === "trigger") return "executed";
   if (job.action === "read-errors") return "drainResult";
   return "readback";
@@ -1033,6 +1116,7 @@ function workspaceSourceKey(entry) {
   const channel = $("channel").value;
   if (entry?.editor === "read") return channel + (entry.key === "status" ? ":basic" : ":advanced");
   if (entry?.editor === "dual") return "topology";
+  if (entry?.category === "arbitrary") return channel + ":catalog";
   if (entry?.editor === "output") return channel + ":basic";
   return undefined;
 }
@@ -1044,13 +1128,653 @@ function workspaceSource(entry) {
 function renderWorkspaceReadbackState() {
   const entry = commandByKey.get(selectedCommand);
   const label = $("workspace-readback-state");
-  label.hidden = !["read", "output", "dual"].includes(entry?.editor);
+  label.hidden = !["read", "output", "dual"].includes(entry?.editor) && entry?.category !== "arbitrary";
   label.textContent = t("readback") + " · " + (entry?.editor === "dual" && context?.mode === "live"
     ? t("unavailable") : sourceLabel(workspaceSource(entry), workspaceSourceKey(entry)));
 }
 
+
+/* Dual channel and arbitrary workspaces share the host's existing foreground
+ * operation, observation, draft, and preview controls. No navigation I/O. */
+function s4(enText, zhText) { return language === "zh-TW" ? zhText : enText; }
+function s4Name(value) { return typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,11}$/.test(value); }
+function s4Finite(value) { return typeof value === "number" && Number.isFinite(value); }
+function s4Channel() { return Number($("channel").value || 1); }
+function s4BaseName(value) { return String(value).split(/[:/\\\\]/).at(-1).replace(/\.(arb|barb|seq)$/i, ""); }
+function s4Catalog(channel = s4Channel()) {
+  const key = channel + ":catalog", record = context?.readback?.[key];
+  return sourceCurrent(record,key) ? record.data : null;
+}
+function s4Match(catalog, name, waveOnly = true) {
+  if (!s4Name(name)) return null;
+  const matches = (catalog?.names ?? []).filter(value => s4BaseName(value).toLowerCase() === name.toLowerCase()
+    && (!waveOnly || !/\.seq$/i.test(value)));
+  return matches.length === 1 ? matches[0] : null;
+}
+function s4Segment(catalog, name) {
+  const match = s4Match(catalog,name);
+  return match ? catalog.known_segments?.[match] ?? null : null;
+}
+function s4Playback(name = "WAVE_A") {
+  return {name, sample_rate_hz: 1e6, amplitude_vpp: .1, offset_v: 0, load: "50"};
+}
+function s4Defaults(entry) {
+  return {
+    mode: "ratio", ratio: 1, offset_hz: 0, reference_channel: 1, frequency_hz: 1000,
+    amplitude_vpp: .1, offset_v: 0, receiver: 1, combine: "none", tracking: "on",
+    source: "csv", playback: s4Playback(), builtin: "EXP_RISE", memory: "",
+    file: null, uploadJob: null, confirmClear: false, previewOperation: "enable",
+    document: {version: 1, ...s4Playback("TEST_SEQ"), trigger_source: "bus",
+      steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(), timing: false,
+    preview: {source: entry.key === "dual-channel-status" ? "readback" : "draft",
+      view: entry.key === "arbitrary-waveform" ? "normalized" : "stacked", auto: true, range: null},
+  };
+}
+function s4Draft(entry) {
+  const key = "stage4:" + JSON.stringify(draftScope(entry));
+  let value = drafts.get(key);
+  if (!value) value = s4Defaults(entry);
+  if (context) {
+    drafts.delete(key); drafts.set(key,value);
+    if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
+  }
+  return value;
+}
+function s4Node(tag, text, cls = "") {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function s4Section(panel, title) {
+  const part = s4Node("div", null, "stage4-section");
+  part.append(s4Node("h3", title));
+  const fields = s4Node("div", null, "fields"); part.append(fields);
+  panel.append(part); return {part, fields};
+}
+function s4Note(parent, enText, zhText) {
+  const note = s4Node("p", s4(enText,zhText), "muted"); parent.append(note); return note;
+}
+function s4Field(parent, owner, key, title, options = {}) {
+  const {choices, numeric, units, rebuild = false, id = "stage4-" + key, min, max, step} = options;
+  const label = s4Node("label");
+  label.append(s4Node("span",title));
+  const control = s4Node(choices ? "select" : "input");
+  control.id = id;
+  let unit = null, factor = 1;
+  if (choices) replaceOptions(control,choices.map(([v,label]) => [String(v),label]),String(owner[key] ?? ""));
+  else {
+    control.type = numeric ? "number" : "text";
+    if (numeric) {
+      control.step = step ?? "any";
+      if (min != null) control.min = String(min);
+      if (max != null) control.max = String(max);
+    }
+    if (units) {
+      unit = s4Node("select"); unit.setAttribute("aria-label", title + " " + t("unitLabel"));
+      const unitKey = id + ":unit";
+      stage4Draft.units ??= {};
+      factor = stage4Draft.units[unitKey] ?? units.find(([,f]) => f === 1)?.[1] ?? units[0][1];
+      replaceOptions(unit,units.map(([name,f]) => [String(f),name]),String(factor));
+      unit.addEventListener("change", () => {
+        factor = Number(unit.value); stage4Draft.units[unitKey] = factor;
+        control.value = s4Finite(owner[key]) ? String(SettingsEditor.scaleDecimal(owner[key],factor,true)) : "";
+      });
+      stage4Controls.push(unit);
+    }
+    control.value = owner[key] === undefined || owner[key] === "" ? "" :
+      numeric ? String(SettingsEditor.scaleDecimal(owner[key],factor,true)) : String(owner[key]);
+    control.addEventListener("wheel", preventNumericWheel, {passive:false});
+  }
+  control.addEventListener(choices ? "change" : "input", () => {
+    if (lockReason()) return;
+    owner[key] = choices ? choices.find(([v]) => String(v) === control.value)?.[0]
+      : numeric ? control.value === "" ? "" : SettingsEditor.scaleDecimal(control.value,factor) : control.value;
+    if (rebuild) { renderWorkspace(); updateButtons(); $(id)?.focus?.({preventScroll:true}); }
+    else { updateStage4Buttons(); s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand)); renderLatest(); }
+  });
+  if (unit) {
+    const row = s4Node("div",null,"editor-number"); row.append(control,unit); label.append(row);
+  } else label.append(control);
+  stage4Controls.push(control); parent.append(label); return control;
+}
+function s4Button(parent, label, action, args, valid = () => true, cls = "secondary", handler = null) {
+  const button = makeButton(label, () => {
+    if (button.disabled || lockReason() || !valid()) return;
+    if (handler) return handler();
+    return submitCommand(action, args());
+  },cls);
+  button.id = "stage4-button-" + (action ?? "local") + "-" + stage4Buttons.length;
+  stage4Buttons.push({button,action,args,valid});
+  parent.append(button); return button;
+}
+function updateStage4Buttons() {
+  const entry = commandByKey.get(selectedCommand);
+  if (!stage4Keys.has(entry?.key)) return;
+  const lock = lockReason() || entryReason(entry);
+  for (const control of stage4Controls) control.disabled = Boolean(lock);
+  for (const {button,action,args,valid} of stage4Buttons) {
+    const a = args?.();
+    applyReason(button, lock || (action ? actionReason(action,a?.channel ?? null,a?.enabled) : "")
+      || (!valid() ? "draftInvalid" : ""));
+  }
+}
+function s4Actions(part) {
+  const row = s4Node("div",null,"row actions"); part.append(row); return row;
+}
+function s4File(parent, labelText, kind, channel, complete) {
+  const label = s4Node("label"); label.append(s4Node("span",labelText));
+  const input = s4Node("input"); input.type = "file";
+  input.id = "stage4-file-" + kind;
+  input.accept = kind === "csv" ? ".csv,text/csv" : ".json,application/json";
+  const revision = context?.revision;
+  input.addEventListener("change", () => {
+    const file = input.files?.[0];
+    if (!file || context?.revision !== revision || channel !== s4Channel()
+        || lockReason() || entryReason(commandByKey.get(selectedCommand))) return;
+    return perform(async () => {
+      const result = await api("/api/arbitrary/files/" + kind + "/" + channel + "?revision=" + revision,file);
+      if (context.revision === revision) complete(result,file.name,revision);
+      renderWorkspace();
+    });
+  });
+  label.append(input); parent.append(label); stage4Controls.push(input);
+}
+function s4PlaybackFields(fields, doc, prefix, name = true) {
+  if (name) s4Field(fields,doc,"name",s4("Name","名稱"),{id:prefix+"-name"});
+  s4Field(fields,doc,"sample_rate_hz",s4("Sample rate","取樣率"),{numeric:true,id:prefix+"-sample-rate",
+    units:[["Sa/s",1],["kSa/s",1e3],["MSa/s",1e6],["µSa/s",1e-6]],min:1e-6});
+  s4Field(fields,doc,"amplitude_vpp",s4("Amplitude (Vpp)","振幅 (Vpp)"),{numeric:true,id:prefix+"-amplitude"});
+  s4Field(fields,doc,"offset_v",s4("Offset (V)","偏移 (V)"),{numeric:true,id:prefix+"-offset"});
+  s4Field(fields,doc,"load",s4("Load","負載"),{choices:[["50","50 Ω"],["high-z","High Z"]],id:prefix+"-load"});
+}
+function s4ValidPlayback(doc) {
+  const maximum = currentModel()?.capabilities.max_arbitrary_sample_rate_hz;
+  const envelope = currentModel()?.settings_metadata?.limits?.voltage_by_load?.[String(doc.load)];
+  return s4Name(doc.name) && s4Finite(doc.sample_rate_hz) && doc.sample_rate_hz >= 1e-6
+    && (!s4Finite(maximum) || doc.sample_rate_hz <= maximum)
+    && s4Finite(doc.amplitude_vpp) && doc.amplitude_vpp > 0 && s4Finite(doc.offset_v)
+    && ["50","high-z"].includes(doc.load)
+    && (!envelope || (doc.amplitude_vpp >= envelope.amplitude_vpp[0]
+      && doc.amplitude_vpp <= envelope.amplitude_vpp[1]
+      && Math.abs(doc.offset_v)+doc.amplitude_vpp/2 <= envelope.peak_limit_v + 1e-12));
+}
+function s4CatalogView(panel, channel) {
+  const record = context?.readback?.[channel+":catalog"];
+  const catalog = s4Catalog(channel);
+  const line = s4Node("p", "CH"+channel+" · "+t("readback")+" · "+sourceLabel(record,channel+":catalog"),"muted");
+  panel.append(line);
+  if (context?.mode === "dry-run") s4Note(panel,"Memory references and capacity are not verified in Dry-run.",
+    "僅規劃模式不會驗證記憶體參照及容量。");
+  const data = record?.data;
+  if (!data) return;
+  panel.append(s4Node("p",s4("Free points: ","可用點數：")+(catalog?.free_points ?? "—")));
+  if (data.catalog_truncated) s4Note(panel,"Catalog is truncated; the list is incomplete.","目錄已截斷，清單不完整。");
+  const list = s4Node("div",null,"stage4-catalog");
+  const table = s4Node("table",null,"stage4-table");
+  const head = s4Node("tr");
+  head.append(s4Node("th",s4("Name","名稱")),s4Node("th",s4("Type","類型"))); table.append(head);
+  for (const name of data.names ?? []) {
+    const kind = /\.seq$/i.test(name) ? s4("Sequence","序列")
+      : data.known_segments?.[name] || /\.(arb|barb)$/i.test(name) ? s4("Waveform","波形") : t("unknown");
+    const row = s4Node("tr"); row.append(s4Node("td",name),s4Node("td",kind)); table.append(row);
+  }
+  list.append(table); panel.append(list);
+}
+function s4DualStatus(panel) {
+  const record = context?.readback?.topology;
+  const data = record?.data;
+  const table = s4Node("table",null,"stage4-table");
+  const head = s4Node("tr");
+  head.append(s4Node("th",sourceLabel(record,"topology")),s4Node("th","CH1"),s4Node("th","CH2")); table.append(head);
+  for (const [key,label,unit] of [
+    ["output_state",t("output"),""],["function",t("waveform"),""],["frequency_hz",t("frequency"),"Hz"],
+    ["amplitude_vpp",t("amplitude"),"Vpp"],["offset_v",t("offset"),"V"],["phase_deg",t("phase"),"°"],
+    ["load",t("load"),""],["amplitude_unit",s4("Amplitude unit","振幅單位"),""],
+    ["polarity",s4("Polarity","極性"),""],["autorange_enabled",s4("Autorange","自動量程"),""],
+    ["tracking",t("tracking"),""],["combine_source",t("combine"),""],
+  ]) {
+    const row = s4Node("tr"); row.append(s4Node("th",label));
+    for (const ch of [1,2]) row.append(s4Node("td",displayValue(data?.channel_status?.[ch]?.[key],unit)));
+    table.append(row);
+  }
+  panel.append(table);
+  if (data) {
+    panel.append(s4Node("p",t("frequencyCoupling")+": "+(data.frequency_coupling?.enabled
+      ? data.frequency_coupling.mode+" "+displayValue(data.frequency_coupling[data.frequency_coupling.mode === "ratio" ? "ratio" : "offset_hz"])
+      : data.frequency_coupling?.enabled === false ? t("off") : t("unknown"))+" · CH1 "+s4("basis","基準")));
+    panel.append(s4Node("p",t("voltageCoupling")+": "+(typeof data.voltage_coupling === "boolean"
+      ? t(data.voltage_coupling ? "on":"off") : t("unknown"))));
+  }
+}
+function s4ReadButtons(panel, channel = null) {
+  const row = s4Node("div",null,"row");
+  if (channel != null) {
+    s4Button(row,s4("Read catalog","讀取目錄"),"list-arbitrary-memory",()=>({channel}));
+  } else {
+    for (const ch of [1,2]) s4Button(row,s4("Read CH"+ch+" settings","讀取 CH"+ch+" 設定"),
+      "read-settings",()=>({channel:ch}));
+    if (selectedCommand !== "dual-channel-status")
+      s4Button(row,s4("Read dual-channel status","讀取雙通道狀態"),"dual-channel-status",()=>undefined);
+  }
+  panel.append(row);
+}
+function s4Native(panel,d,channel) {
+  const doc = d.document;
+  const {part,fields} = s4Section(panel,s4("Sequence playback","序列播放設定"));
+  s4PlaybackFields(fields,doc,"stage4-sequence");
+  s4Field(fields,doc,"trigger_source",s4("Trigger source","觸發來源"),
+    {choices:[["bus","Bus"],["external",s4("External","外部")]],rebuild:true});
+  if (doc.trigger_source === "external") {
+    doc.trigger_slope ??= "positive";
+    s4Field(fields,doc,"trigger_slope",s4("Trigger slope","觸發邊緣"),
+      {choices:[["positive",s4("Positive","正緣")],["negative",s4("Negative","負緣")]]});
+  } else delete doc.trigger_slope;
+  s4Note(part,"Native sequence; marker lowAtStart. Apply creates and selects it, output remains OFF.",
+    "儀器原生序列；Marker 固定 lowAtStart。套用建立並選擇序列，輸出保持 OFF。");
+  const files = s4Actions(part);
+  s4File(files,s4("Load JSON","載入 JSON"),"sequence",channel,result=>{
+    d.document = result.document; d.expanded = new Set();
+  });
+  const exportDoc = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)+"\n"],{type:"application/json"}));
+    const a = document.createElement("a"); a.href=url; a.download=(s4Name(doc.name)?doc.name:"sequence")+".json";
+    a.click(); setTimeout(()=>URL.revokeObjectURL(url),0);
+  };
+  s4Button(files,s4("Save JSON","儲存 JSON"),null,null,()=>s4ValidSequence(doc),"secondary",exportDoc);
+  const steps = s4Node("div",null,"stage4-panel"); panel.append(steps);
+  const rebuild = () => { renderWorkspace(); updateButtons(); };
+  for (const [i,step] of doc.steps.entries()) {
+    const card = s4Node("details",null,"stage4-step"); card.open=d.expanded.has(i);
+    card.addEventListener("toggle",()=>{ if(card.open)d.expanded.add(i);else d.expanded.delete(i); });
+    const summary = s4Node("summary",s4("Step ","步驟 ")+(i+1)+" · "+(step.waveform || "—")+" · "+step.play_control);
+    summary.id="stage4-step-summary-"+i;
+    card.append(summary);
+    const fields=s4Node("div",null,"fields"); card.append(fields);
+    const catalog = s4Catalog(channel);
+    const known = (catalog?.names ?? []).filter(n=>!/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
+    if (context.mode === "simulate" && known.length) {
+      const choices = [...new Set([step.waveform,...known])].map(n=>[n,n || "—"]);
+      s4Field(fields,step,"waveform",s4("Waveform","波形"),{choices,id:"stage4-step-wave-"+i,rebuild:true});
+    } else s4Field(fields,step,"waveform",s4("Waveform name","波形名稱"),{id:"stage4-step-wave-"+i});
+    s4Field(fields,step,"play_control",s4("Play control","播放控制"),{choices:[
+      ["once",s4("Once","一次")],["repeat",s4("Repeat","重複")],
+      ["onceWaitTrig",s4("Once, wait trigger","一次後等待觸發")],
+      ["repeatTilTrig",s4("Repeat until trigger","重複直到觸發")]],id:"stage4-step-mode-"+i,rebuild:true});
+    if (step.play_control === "repeat") {
+      step.repeat_count ??= 2;
+      s4Field(fields,step,"repeat_count",s4("Repeat count","重複次數"),
+        {numeric:true,min:1,max:1000000,step:1,id:"stage4-step-repeat-"+i});
+    } else delete step.repeat_count;
+    const row=s4Actions(card);
+    const move = delta=>{ const next=i+delta; if(next<0||next>=doc.steps.length)return;
+      [doc.steps[i],doc.steps[next]]=[doc.steps[next],doc.steps[i]];
+      d.expanded=new Set([next]); rebuild(); };
+    s4Button(row,t("moveUp"),null,null,()=>i>0,"secondary",()=>move(-1));
+    s4Button(row,t("moveDown"),null,null,()=>i<doc.steps.length-1,"secondary",()=>move(1));
+    s4Button(row,t("removePoint"),null,null,()=>doc.steps.length>1,"secondary",()=>{
+      doc.steps.splice(i,1); d.expanded=new Set(); rebuild();
+    });
+    steps.append(card);
+  }
+  s4Button(steps,s4("Add step","新增步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
+    doc.steps.push({waveform:"",play_control:"once"}); rebuild();
+  });
+  const control=s4Node("div",null,"row"); panel.append(control);
+  s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;rebuild();});
+  s4Button(control,s4("Timing","時間"),null,null,()=>true,"secondary",()=>{d.timing=true;rebuild();});
+  const preview=s4Node("div",null,"stage4-section"); preview.id="stage4-sequence-preview"; panel.append(preview);
+  s4SequencePreview();
+  s4Button(panel,context.mode==="dry-run"?t("run"):t("apply"),"configure-arbitrary-sequence",
+    ()=>({channel,document:doc}),()=>s4ValidSequence(doc),"primary");
+  s4Note(panel,"512 total steps per channel; remaining step capacity is not read back.",
+    "每通道總容量 512 步，剩餘步數容量不提供讀回。");
+}
+function s4ValidSequence(doc) {
+  return s4ValidPlayback(doc) && ["bus","external"].includes(doc.trigger_source)
+    && Array.isArray(doc.steps) && doc.steps.length>=1 && doc.steps.length<=512
+    && doc.steps.every(step=>s4Name(step.waveform) && ["once","repeat","onceWaitTrig","repeatTilTrig"].includes(step.play_control)
+      && (step.play_control!=="repeat" || Number.isInteger(step.repeat_count)&&step.repeat_count>=1&&step.repeat_count<=1000000));
+}
+function s4SequencePreview() {
+  if (selectedCommand !== "native-sequence" || !stage4Draft) return;
+  const target=$("stage4-sequence-preview"), d=stage4Draft, doc=d.document;
+  const timing=WavegenPreview.sequenceTiming(doc,n=>s4Segment(s4Catalog(),n)?.sample_count);
+  const lines=doc.steps.map((step,i)=>{
+    const info=timing?.steps[i];
+    const summary=$("stage4-step-summary-"+i);
+    if (summary) summary.textContent=s4("Step ","步驟 ")+(i+1)+" · "+(step.waveform || "—")+" · "+step.play_control;
+    return s4Node("p",(i+1)+". "+(step.waveform||"—")+" · "+step.play_control+
+      (step.play_control==="repeat"?" × "+step.repeat_count:"")+
+      (d.timing?" · "+(info?.duration==null?t("unknown"):displayValue(info.duration,"s")):"")+
+      (info?.waiting?" · "+s4("Wait for trigger (unknown)","等待觸發（未知）"):""));
+  });
+  if (d.timing) lines.unshift(s4Node("p",s4("Total programmed duration: ","總設定時間：")
+    +(timing?.total==null?t("unknown"):displayValue(timing.total,"s"))));
+  target.replaceChildren(...lines);
+}
+function renderStage4(entry) {
+  const panel=s4Node("div",null,"stage4-panel");
+  const d=stage4Draft=s4Draft(entry);
+  const channel=s4Channel(), cap=currentModel()?.capabilities;
+  $("workspace-info").append(panel);
+  if (entryReason(entry)) { s4Note(panel,t(entryReason(entry)),t(entryReason(entry))); return; }
+  const chChoices=[[1,"CH1"],[2,"CH2"]];
+  const num={numeric:true};
+  const freqUnits=[["Hz",1],["kHz",1e3],["MHz",1e6],["µHz",1e-6]];
+  const freq={numeric:true,units:freqUnits};
+  const section=(a,b)=>s4Section(panel,s4(a,b));
+  const addRead=()=>s4ReadButtons(panel);
+  if (entry.category === "dual-channel" && entry.key !== "dual-channel-status") {
+    s4Note(panel,"Joint writes require both main outputs OFF. Resolve conflicts explicitly; no automatic release.",
+      "聯合寫入要求兩個主輸出 OFF。請明確解除衝突，不會自動解除關係。");
+    const relations=confirmedRelationships();
+    if (relations.length) panel.append(s4Node("p",relations.join(" · "),"muted"));
+  }
+  if (entry.key === "frequency-coupling") {
+    const {part,fields}=section("Frequency coupling configuration","頻率耦合設定");
+    s4Field(fields,d,"reference_channel",s4("Reference channel","參考通道"),{choices:chChoices});
+    s4Field(fields,d,"mode",s4("Mode","模式"),{choices:[["ratio",s4("Ratio","比例")],["offset",s4("Offset","差值")]],rebuild:true});
+    if(d.mode==="ratio")s4Field(fields,d,"ratio",s4("Ratio","比例"),{...num,min:.001,max:1000});
+    else s4Field(fields,d,"offset_hz",s4("Offset","差值"),freq);
+    const row=s4Actions(part);
+    s4Button(row,s4("Enable coupling","啟用耦合"),"configure-frequency-coupling",
+      ()=>({state:"on",mode:d.mode,reference_channel:d.reference_channel,
+        ...(d.mode==="ratio"?{ratio:d.ratio}:{offset_hz:d.offset_hz})}),
+      ()=>d.mode==="ratio"?s4Finite(d.ratio)&&d.ratio>=.001&&d.ratio<=1000:s4Finite(d.offset_hz),"primary");
+    s4Button(row,s4("Disable coupling","停用耦合"),"configure-frequency-coupling",()=>({state:"off"}));
+    const update=section("Update coupled frequency","更新耦合頻率");
+    d.update_channel??=1;
+    s4Field(update.fields,d,"update_channel",t("channel"),{choices:chChoices});
+    s4Field(update.fields,d,"frequency_hz",t("frequency"),freq);
+    s4Button(s4Actions(update.part),s4("Update frequency","更新頻率"),"update-coupled-frequency",
+      ()=>({channel:d.update_channel,frequency_hz:d.frequency_hz}),()=>s4Finite(d.frequency_hz)&&d.frequency_hz>0,"primary");
+    s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
+      {choices:[["enable",s4("Enable","啟用")],["update",s4("Update","更新")]]});
+    s4Note(part,"Readback ratio or offset is normalized to CH1. The original reference is not read back.",
+      "讀回比例或差值以 CH1 為基準，無法讀回原始參考通道。");
+    addRead();
+  } else if (entry.key === "voltage-coupling") {
+    const {part}=section("Voltage coupling configuration","電壓耦合設定");
+    const row=s4Actions(part);
+    s4Button(row,s4("Enable coupling","啟用耦合"),"configure-voltage-coupling",()=>({state:"on"}),()=>true,"primary");
+    s4Button(row,s4("Disable coupling","停用耦合"),"configure-voltage-coupling",()=>({state:"off"}));
+    const update=section("Update coupled voltage","更新耦合電壓"); d.update_channel??=1;
+    s4Field(update.fields,d,"update_channel",t("channel"),{choices:chChoices});
+    s4Field(update.fields,d,"amplitude_vpp",t("amplitude"),num);
+    s4Field(update.fields,d,"offset_v",t("offset"),num);
+    s4Button(s4Actions(update.part),s4("Update voltage","更新電壓"),"update-coupled-voltage",
+      ()=>({channel:d.update_channel,amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v}),
+      ()=>s4Finite(d.amplitude_vpp)&&d.amplitude_vpp>0&&s4Finite(d.offset_v),"primary");
+    s4Note(part,"DC pair may couple offset; voltage update requires two non-DC waveforms. Load, units and limits are verified by Core.",
+      "兩個 DC 可耦合偏移；電壓更新須兩個非 DC 波形。負載、單位及限制由 Core 驗證。");
+    addRead();
+  } else if (entry.key === "tracking") {
+    const {part,fields}=section("Tracking configuration","追蹤設定");
+    s4Field(fields,d,"reference_channel",s4("Reference channel","參考通道"),{choices:chChoices});
+    s4Field(fields,d,"tracking",t("tracking"),{choices:[["off",t("off")],["on",t("on")],["invert",s4("Invert","反相")]]});
+    s4Button(s4Actions(part),s4("Apply tracking","套用追蹤"),"configure-tracking",
+      ()=>({mode:d.tracking,reference_channel:d.reference_channel}),()=>true,"primary");
+    s4Note(part,"Enabling tracking overwrites the peer settings and changes the Sync source. Sync and both main outputs must be OFF. Active Arbitrary or incompatible memory is rejected.",
+      "啟用追蹤會覆蓋另一通道設定及變更 Sync 來源。Sync 與兩主輸出須 OFF。不相容任意波形或記憶體會被拒絕。");
+    s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
+      {choices:[["enable",s4("Tracking configuration","追蹤設定")],["update",s4("Tracked waveform","追蹤波形")]]});
+    addRead();
+    panel.append(s4Node("h3",s4("Configure tracked waveform","設定追蹤波形")));
+  } else if (entry.key === "combine") {
+    const {part,fields}=section("Combine configuration","合併設定");
+    s4Field(fields,d,"receiver",s4("Receiver channel","接收通道"),{choices:chChoices,rebuild:true});
+    if(d.combine==="ch"+d.receiver)d.combine="none";
+    s4Field(fields,d,"combine",s4("Source channel","來源通道"),{choices:[["none",s4("None","無")],["ch"+(3-d.receiver),"CH"+(3-d.receiver)]]});
+    s4Button(s4Actions(part),t("apply"),"configure-combine",()=>({channel:d.receiver,source:d.combine}),()=>true,"primary");
+    s4Note(part,"Only the source AC component is added. DC, cyclic dependencies and invalid combined voltage are rejected by Core.",
+      "僅加入來源 AC 成分。DC、循環依賴及不合法合成電壓由 Core 拒絕。"); addRead();
+  } else if (entry.key === "group-output") {
+    const row=s4Node("div",null,"row");
+    s4Button(row,s4("Turn All ON","全部開啟"),"output",()=>({channel:"all",enabled:true,confirm_output:true}),()=>true,"danger");
+    s4Button(row,s4("Turn All OFF","全部關閉"),"output",()=>({channel:"all",enabled:false,confirm_output:false}));
+    panel.append(row); s4Note(panel,"Explicit group operation. Simultaneous switching is not guaranteed; partial ON failure requests Core OFF cleanup.",
+      "明確群組操作。不保證同時切換；部分開啟失敗由 Core 嘗試關閉兩通道。"); addRead();
+  } else if (entry.key === "phase-sync") {
+    s4Button(panel,s4("Synchronize phase","同步相位"),"phase-sync",()=>({}),()=>true,"primary");
+    s4Note(panel,"Preserves programmed phase and leaves outputs OFF. Physical alignment is not measured.",
+      "保留設定相位且輸出保持 OFF。並未量測實際相位對齊。");
+  } else if (entry.key === "dual-channel-status") {
+    s4DualStatus(panel); addRead();
+  } else if (entry.category === "arbitrary") {
+    s4ReadButtons(panel,channel);
+    s4CatalogView(panel,channel);
+    if (entry.key === "arbitrary-memory") {
+      const label=s4Node("label"); const confirm=s4Node("input"); confirm.type="checkbox"; confirm.checked=d.confirmClear;
+      confirm.id="stage4-confirm-clear"; confirm.addEventListener("change",()=>{d.confirmClear=confirm.checked;updateStage4Buttons();});
+      stage4Controls.push(confirm);
+      label.append(confirm,s4Node("span",s4("Confirm clear ALL volatile segments and sequences on this channel",
+        "確認清除本通道所有揮發性波形及序列"))); panel.append(label);
+      s4Button(panel,s4("Clear all","全部清除"),"clear-arbitrary-memory",()=>({channel,confirm_clear:true}),
+        ()=>d.confirmClear,"danger",()=>{
+          d.confirmClear=false; return submitCommand("clear-arbitrary-memory",{channel,confirm_clear:true});
+        });
+      s4Note(panel,"Clear is explicit, leaves the selected output OFF and restores the default Arbitrary memory.",
+        "清除須明確操作，所選輸出保持 OFF 並恢復預設任意波形記憶體。");
+    } else if (entry.key === "native-sequence") s4Native(panel,d,channel);
+    else {
+      const {part,fields}=section("Arbitrary source","任意波形來源");
+      s4Field(fields,d,"source",s4("Source","來源"),{choices:[
+        ["csv","CSV"],["builtin",s4("Built-in","內建")],["memory",s4("Memory","記憶體")]],rebuild:true});
+      const fileCurrent=()=>d.file?.revision===context?.revision;
+      if (d.source==="csv") {
+        s4File(fields,s4("Select and inspect CSV","選擇並檢查 CSV"),"csv",channel,(result,name,revision)=>{
+          d.file={...result,name,revision}; d.uploadJob=null;
+        });
+        s4Field(fields,d.playback,"name",s4("Segment name","波形名稱"),{id:"stage4-csv-name"});
+        if (fileCurrent()) {
+          const info=d.file.inspection;
+          part.append(s4Node("p",d.file.name+" · "+s4("Samples","樣本")+" "+info.sample_count+
+            " · Min "+info.min_sample+" · Max "+info.max_sample+" · "+s4("Allocation","配置")+" "+info.allocation_points));
+          s4Note(part,"Valid file does not establish sufficient instrument memory.","檔案有效不代表儀器記憶體容量足夠。");
+          if(d.file.file_token) s4Button(part,s4("Discard staged file","捨棄暫存檔"),null,null,()=>Boolean(d.file?.file_token),
+            "secondary",()=>perform(async()=>{
+              const token=d.file.file_token;
+              await api("/api/arbitrary/discard",{revision:context.revision,channel,file_token:token});
+              d.file=null; d.uploadJob=null; renderWorkspace();
+            }));
+        }
+        const uploadArgs=()=>({channel,name:d.playback.name,file_token:d.file?.file_token});
+        s4Button(s4Actions(part),s4("Upload CSV","上傳 CSV"),"upload-arbitrary",uploadArgs,
+          ()=>fileCurrent()&&Boolean(d.file.file_token)&&s4Name(d.playback.name),"primary",()=>perform(async()=>{
+            const args=uploadArgs();
+            d.file.file_token=null; d.uploadJob=null;
+            try {
+              const job=await startJob("upload-arbitrary",args);
+              d.uploadJob=job.job_id;
+            } catch (error) {
+              // A rejected admission has not consumed the file; never replay
+              // or restore an opaque token after an ambiguous admission.
+              if (!error.ambiguous && d.file.revision===context?.revision)
+                d.file.file_token=args.file_token;
+              throw error;
+            }
+          }));
+      } else if (d.source==="builtin") {
+        s4Field(fields,d,"builtin",s4("Built-in","內建"),{choices:stage4BuiltinNames.map(n=>[n,n])});
+        s4Note(part,"Load missing built-in or reuse verified origin; no original samples available.",
+          "載入未存在的內建波形或重用已確認來源；未提供原始樣本。");
+      } else {
+        const names=(s4Catalog(channel)?.names??[]).filter(n=>!/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
+        if (context.mode==="dry-run") s4Field(fields,d,"memory",s4("Planned segment name","規劃波形名稱"));
+        else s4Field(fields,d,"memory",s4("Catalog segment","目錄波形"),{choices:[
+          ["",s4("Select segment","選擇波形")],...Array.from(new Set(names)).map(n=>[n,n])]});
+      }
+      const playback=section("Playback settings","播放設定");
+      s4PlaybackFields(playback.fields,d.playback,"stage4-playback",false);
+      const args=()=>({...d.playback,channel,name:d.source==="builtin"?d.builtin:d.source==="memory"?d.memory:d.playback.name,
+        ...(d.source==="builtin"?{load_builtin:true}:{})});
+      s4Button(s4Actions(playback.part),s4("Apply playback","套用播放設定"),"configure-arbitrary",args,()=>{
+        if(!s4ValidPlayback(args()))return false;
+        if(context.mode==="dry-run"||d.source==="builtin")return true;
+        const catalog=s4Catalog(channel);
+        if(d.source==="csv"){
+          const job=history.get(d.uploadJob);
+          if(!job?.result?.executed||job.result.name!==d.playback.name)return false;
+        }
+        return Boolean(s4Match(catalog,args().name));
+      },"primary");
+      s4Note(playback.part,"Upload and apply are separate. Playback configuration leaves output OFF. Sample rate is not waveform frequency.",
+        "上傳與套用分開。播放設定使輸出保持 OFF。取樣率不是波形頻率。");
+      const info=s4Node("p",null,"muted"); info.id="stage4-arb-timing"; panel.append(info);
+    }
+  }
+  if (!["group-output","dual-channel-status","phase-sync"].includes(entry.key)) {
+    s4Button(panel,t("resetDraft"),null,null,()=>true,"secondary",()=>{
+      // Reset settings only; a staged file remains explicitly discardable.
+      const file=d.file; Object.assign(d,s4Defaults(entry),{file,uploadJob:null});
+      renderWorkspace(); updateButtons();
+    });
+  }
+  $("editor-preview").hidden = !["frequency-coupling","voltage-coupling","tracking","combine","group-output",
+    "dual-channel-status","phase-sync","arbitrary-waveform"].includes(entry.key);
+  updateStage4Buttons();
+}
+function s4ObservedRequest(channel) {
+  const sources=context?.readback??{}, w=sources[channel+":waveform"], a=sources[channel+":advanced"];
+  if (!sourceCurrent(w,channel+":waveform") || !sourceCurrent(a,channel+":advanced"))return null;
+  const kind=waveformEntry(w.data);
+  if (!kind||kind==="arbitrary-waveform")return null;
+  const key=a.data.advanced_mode==="CW"?kind:advancedEntry(a.data);
+  if(!key)return null;
+  const entry=commandByKey.get(key);
+  if(!entry||!SettingsEditor.isEditor(entry))return null;
+  const v=SettingsEditor.readbackValues(entry,kind,w.data,a.data,{observed:true});
+  v.delay_enabled=Number.isFinite(a.data.settings?.trigger_delay_s)&&a.data.settings.trigger_delay_s>=0;
+  if(v.delay_enabled)v.trigger_delay_s=a.data.settings.trigger_delay_s;
+  const req=SettingsEditor.payload(entry,kind,v,currentModel(),"simulate",channel,{preview:true,observed:true});
+  return req?{...req,kind,values:v}:null;
+}
+function s4BuildRequest(req,other) {
+  if(!req)return null;
+  const mod=Object.values(req.args).find(v=>v&&typeof v==="object"&&/^ch[12]$/.test(v.source??""));
+  if(mod && (!other || Object.values(other.args).some(v=>v&&typeof v==="object"&&v.source)))return null;
+  return WavegenPreview.build(req.action,req.args,"signal",mod?{...other.values,kind:other.kind}:null);
+}
+function s4Offset(args) {
+  return args?.offset_v ?? args?.voltage_v ?? (s4Finite(args?.high_level_v)&&s4Finite(args?.low_level_v)
+    ? (args.high_level_v+args.low_level_v)/2 : null);
+}
+function s4DualPreview(entry,d,view) {
+  let requests=[s4ObservedRequest(1),s4ObservedRequest(2)];
+  const topology=context?.readback?.topology;
+  const confirmed=sourceCurrent(topology,"topology")?topology.data:null;
+  let receiver=null, source=null;
+  if (d.preview.source==="draft") {
+    if(entry.key==="tracking") {
+      const ref=d.previewOperation==="update"?s4Channel():d.reference_channel;
+      const request=d.previewOperation==="update"?editorPayload(true):requests[ref-1];
+      if(!request)return null;
+      let m=s4BuildRequest(request,null);
+      const polarity=confirmed?.channel_status?.[ref]?.polarity;
+      if (["INV","inverted"].includes(polarity)) m=WavegenPreview.inverted(m,s4Offset(request.args));
+      const tracking=d.previewOperation==="update" ? confirmed?.channel_status?.[ref]?.tracking : d.tracking;
+      if(tracking==="off"||!tracking)return null;
+      const peer=["inv","invert","inverted"].includes(tracking)?WavegenPreview.inverted(m,s4Offset(request.args)):m;
+      return WavegenPreview.dual(ref===1?[m,peer]:[peer,m]);
+    }
+    if(entry.key==="frequency-coupling"&&requests.every(Boolean)) {
+      const ref=d.previewOperation==="update"?d.update_channel:d.reference_channel;
+      const first=requests[ref-1], peer=requests[2-ref];
+      const c=d.previewOperation==="update"?confirmed?.frequency_coupling:null;
+      const mode=c?.mode??d.mode;
+      let relation=mode==="ratio"?(c?.ratio??d.ratio):(c?.offset_hz??d.offset_hz);
+      if(c&&ref===2)relation=mode==="ratio"?1/relation:-relation;
+      const f=d.previewOperation==="update"?d.frequency_hz:first.args.frequency_hz;
+      if(d.previewOperation==="update"&&!c?.enabled)return null;
+      const g=mode==="ratio"?f*relation:f+relation;
+      if(!s4Finite(f)||!s4Finite(g)||f<=0||g<=0||!s4Finite(peer.args.frequency_hz))return null;
+      requests[ref-1]={...first,args:{...first.args,frequency_hz:f}};
+      requests[2-ref]={...peer,args:{...peer.args,frequency_hz:g}};
+    }
+    if(entry.key==="voltage-coupling"&&requests.every(Boolean)) {
+      if (requests.some(req=>req.kind==="dc") || !s4Finite(d.amplitude_vpp)
+          || d.amplitude_vpp <= 0 || !s4Finite(d.offset_v)) return null;
+      requests=requests.map(req=>{
+        const args={...req.args,amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v};
+        delete args.high_level_v;delete args.low_level_v;
+        return {...req,args};
+      });
+    }
+    if(entry.key==="combine"&&d.combine!=="none"){receiver=d.receiver;source=3-receiver;}
+  }
+  if (d.preview.source==="readback") {
+    for(const ch of [1,2])if(/^ch[12]$/.test(confirmed?.channel_status?.[ch]?.combine_source??"")){
+      receiver=ch;source=3-ch;
+    }
+  }
+  let models=requests.map((req,i)=>{
+    const model=s4BuildRequest(req,requests[1-i]);
+    const polarity=confirmed?.channel_status?.[i+1]?.polarity;
+    return ["INV","inverted"].includes(polarity) ? WavegenPreview.inverted(model,s4Offset(req?.args)) : model;
+  });
+  if(receiver!=null) {
+    if (requests.some(req=>!req||req.kind==="dc")) return null;
+    const m=WavegenPreview.combine(models[receiver-1],models[source-1],s4Offset(requests[source-1]?.args));
+    if(view==="source")return models[source-1];
+    if(view==="receiver")return models[receiver-1];
+    if(view==="result")return m;
+    models[receiver-1]=m;
+  } else if(["source","receiver","result"].includes(view))return null;
+  if(currentModel()?.capabilities.channel_count===1)return models[0];
+  return WavegenPreview.dual(models);
+}
+function drawStage4Preview(entry) {
+  if(!entry||!stage4Draft||$("editor-preview").hidden)return;
+  const d=stage4Draft,state=d.preview,arb=entry.key==="arbitrary-waveform";
+  const choices=arb?[["normalized",s4("Normalized samples","正規化樣本")],["voltage",s4("Voltage","電壓")]]
+    : [["stacked",s4("Stacked","上下並列")],["overlay",s4("Overlay","疊圖")],
+      ...(entry.key==="combine"?[["source",s4("Source","來源")],["receiver",s4("Receiver","接收")],["result",s4("Result","結果")]]:[])];
+  if(!choices.some(([v])=>v===state.view))state.view=choices[0][0];
+  replaceOptions($("preview-view"),choices,state.view);
+  replaceOptions($("preview-source"),[["draft",t("draft")],["readback",t("readback")]],state.source);
+  let model=null,info=null,extra="";
+  if(arb){
+    if(state.source==="draft"){
+      if(d.source==="csv"&&d.file?.revision===context?.revision)info=d.file.inspection;
+      if(d.source==="memory")info=s4Segment(s4Catalog(),d.memory);
+      if(d.source==="builtin")model=WavegenPreview.builtin(d.builtin,d.playback,state.view);
+      if(info)model=WavegenPreview.arbitrary(info,d.playback,state.view);
+    } // full Arbitrary playback readback is not a supported Core source
+    const timing=$("stage4-arb-timing");
+    if(timing)timing.textContent=info&&s4Finite(d.playback.sample_rate_hz)&&d.playback.sample_rate_hz>0
+      ? s4("Duration: ","長度：")+displayValue(info.sample_count/d.playback.sample_rate_hz,"s")+" · "+
+        s4("Sample interval: ","樣本間隔：")+displayValue(1/d.playback.sample_rate_hz,"s")+" · "+
+        s4("Nominal repetition: ","名義重複率：")+displayValue(d.playback.sample_rate_hz/info.sample_count,"Hz")
+      : s4("Sample count and duration unknown.","樣本數與長度未知。");
+    if(model?.decimated)extra=s4("Min/max retained points only; missing samples cannot be resolved by zoom.","僅保留極值點；放大不能還原缺少的樣本。");
+    if(d.source==="builtin"&&model)extra=s4("Built-in schematic; no original samples or time scale.","內建波形示意；無原始樣本或時間尺度。");
+  }else model=s4DualPreview(entry,d,state.view);
+  const automatic=WavegenPreview.fit(model);
+  if(state.auto||!state.range)state.range=automatic;
+  const range=state.range, stacked=state.view==="stacked"&&model?.traces?.length===2;
+  const colors={...previewColors("1"),secondary:previewColors("2").signal};
+  const main=stacked?{...model.traces[0],tooltipTraces:model.traces}:model;
+  $("preview-canvas-secondary").hidden=!stacked;
+  previewGeometry=WavegenPreview.draw($("preview-canvas"),main,range,colors);
+  if(stacked)WavegenPreview.draw($("preview-canvas-secondary"),model.traces[1],range,previewColors("2"));
+  $("preview-note").textContent=model&&automatic&&(previewGeometry||!$("preview-canvas").getContext)
+    ? (model.traces?"CH1 / CH2 · ":"")+t(model.quality)+" · "+t("previewDisclaimer")+" "+extra
+    : t("previewUnavailable")+" "+extra;
+  if(model?.conservativeBounds)$("preview-note").textContent+=" "+t("conservativeBounds");
+  for(const [key,label,axis] of [["start","startAxis","xUnit"],["end","endAxis","xUnit"],
+    ["low","lowAxis","yUnit"],["high","highAxis","yUnit"]]){
+    $("preview-"+key+"-label").textContent=t(label)+(model?.[axis]?" ("+model[axis]+")":"");
+    $("preview-"+key).value=range?.[key]===undefined?"":String(range[key]);
+  }
+  for(const id of ["preview-fit","preview-in","preview-out","preview-left","preview-right","preview-set"])$(id).disabled=!automatic;
+  $("preview-tooltip").textContent="";
+}
+
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  stage4Draft = null; stage4Controls = []; stage4Buttons = [];
+  $("preview-canvas-secondary").hidden = true;
   renderWorkspaceRelationship();
   if (!entry) {
     const advanced = choiceKind === "advancedMode";
@@ -1078,7 +1802,7 @@ function renderWorkspace() {
   $("workspace-title").textContent = localized(entry);
   const selectedChannel = ["sine", "read", "output"].includes(entry.editor)
     || ["waveform", "modulation", "burst", "sweep"].includes(entry.category)
-    || ["output-setup", "arbitrary-waveform"].includes(entry.key);
+    || entry.category === "arbitrary" || ["output-setup", "tracking"].includes(entry.key);
   $("workspace-channel").hidden = !selectedChannel;
   sine.hidden = !SettingsEditor.isEditor(entry);
   $("editor-readback").hidden = sine.hidden;
@@ -1110,12 +1834,14 @@ function renderWorkspace() {
   else if (entry.key === "capabilities") data = model ?? models;
   else data = workspaceSource(entry);
   renderWorkspaceReadbackState();
+  if (stage4Keys.has(entry.key)) renderStage4(entry);
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
-  if (data) {
+  if (data && !stage4Keys.has(entry.key)) {
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(data, null, 2);
     $("workspace-info").append(pre);
   }
+  if (stage4Keys.has(entry.key)) drawStage4Preview(entry);
   renderLatest();
 }
 
@@ -1275,7 +2001,8 @@ function editorIncoming(entry, omitted) {
   if (waveformEntry(data) !== editorCarrier) return {};
   const advanced = records[keys[1]];
   return SettingsEditor.readbackValues(entry, editorCarrier, data,
-    keys[1] && sourceCurrent(advanced, keys[1]) && advancedEntry(advanced.data) === entry.key ? advanced.data : undefined,
+    keys[1] && sourceCurrent(advanced, keys[1])
+      && (entry.key === "tracking" || advancedEntry(advanced.data) === entry.key) ? advanced.data : undefined,
     {omitted});
 }
 
@@ -1406,7 +2133,7 @@ function renderSettingsEditor(entry) {
   if (!editorDraft) return;
   const focused = document.activeElement?.id;
   const available = SettingsEditor.carriers(entry, currentModel());
-  $("editor-carrier-field").hidden = !SettingsEditor.isAdvanced(entry);
+  $("editor-carrier-field").hidden = !SettingsEditor.isAdvanced(entry) && entry.key !== "tracking";
   replaceOptions($("editor-carrier"), available.map(carrier => [carrier, localized(commandByKey.get(carrier))]), editorCarrier);
   $("editor-warning").textContent = t(entry.key === "sync-output" ? "syncOffWarning"
     : entry.key === "output-setup" ? "outputOffWarning" : "waveformOffWarning");
@@ -1503,7 +2230,7 @@ function updateSettingsButtons() {
   applyReason($("editor-read"), read ? actionReason(read, channel) : lockReason() || "unsupportedMode");
   applyReason($("editor-use"), lockReason() || (!Object.keys(editorIncoming(entry)).length ? "noCompatible" : ""));
   applyReason($("editor-reset"), lockReason());
-  const locked = Boolean(lockReason()) || !currentModel();
+  const locked = Boolean(lockReason()) || !currentModel() || (entry.key === "tracking" && Boolean(entryReason(entry)));
   $("editor-carrier").disabled = locked;
   for (const {input, unit} of editorControls) { input.disabled = locked; if (unit) unit.disabled = locked; }
   for (const [button, unavailable] of editorListButtons) button.disabled = locked || unavailable;
@@ -1520,6 +2247,8 @@ function previewColors(channel) {
 
 function drawEditorPreview() {
   const entry = commandByKey.get(selectedCommand);
+  if (stage4Keys.has(entry?.key)) return drawStage4Preview(entry);
+  $("preview-canvas-secondary").hidden = true;
   if (!editorDraft || !editorCarrier || !SettingsEditor.isEditor(entry) || $("editor-preview").hidden) return;
   const state = editorDraft.preview;
   const request = state.source === "readback" ? readbackPreviewPayload(entry) : editorPayload(true);
@@ -1575,8 +2304,12 @@ function drawEditorPreview() {
   $("preview-tooltip").textContent = "";
 }
 
+function currentPreviewState() {
+  return stage4Keys.has(selectedCommand) ? stage4Draft?.preview : editorDraft?.preview;
+}
+
 function changePreviewRange(zoom = 1, shift = 0) {
-  const state = editorDraft?.preview;
+  const state = currentPreviewState();
   if (!state?.range) return;
   const r = state.range;
   const width = r.end - r.start;
@@ -1919,8 +2652,10 @@ async function changeSelection(resource = context.resource) {
 
 async function startJob(action, args) {
   const data = { revision: context.revision, action, ...(args ? { arguments: args } : {}) };
-  watch(await api("/api/jobs", data));
+  const job = await api("/api/jobs", data);
+  watch(job);
   notifyTabs();
+  return job;
 }
 
 $("theme").value = localStorage.getItem("wavegen-theme") ?? "system";
@@ -2035,20 +2770,23 @@ $("editor-reset").addEventListener("click", () => {
 $("sync-on").addEventListener("click", () => submitCommand("sync-output", {state: "on", confirm_output: true}));
 $("sync-off").addEventListener("click", () => submitCommand("sync-output", {state: "off"}));
 for (const key of ["source", "view"]) $("preview-" + key).addEventListener("change", () => {
-  if (!editorDraft) return;
-  editorDraft.preview[key] = $("preview-" + key).value;
-  editorDraft.preview.auto = true;
+  const state = currentPreviewState();
+  if (!state) return;
+  state[key] = $("preview-" + key).value;
+  state.auto = true;
   drawEditorPreview();
 });
 $("preview-fit").addEventListener("click", () => {
-  if (editorDraft) { editorDraft.preview.auto = true; drawEditorPreview(); }
+  const state = currentPreviewState();
+  if (state) { state.auto = true; drawEditorPreview(); }
 });
 $("preview-in").addEventListener("click", () => changePreviewRange(.5));
 $("preview-out").addEventListener("click", () => changePreviewRange(2));
 $("preview-left").addEventListener("click", () => changePreviewRange(1, -.25));
 $("preview-right").addEventListener("click", () => changePreviewRange(1, .25));
 $("preview-set").addEventListener("click", () => {
-  if (!editorDraft) return;
+  const state = currentPreviewState();
+  if (!state) return;
   const range = {};
   for (const key of ["start", "end", "low", "high"]) {
     const value = $("preview-" + key).value;
@@ -2056,7 +2794,7 @@ $("preview-set").addEventListener("click", () => {
     range[key] = Number(value);
   }
   if (range.end <= range.start || range.high <= range.low) { $("preview-note").textContent = t("draftInvalid"); return; }
-  editorDraft.preview.range = range; editorDraft.preview.auto = false; drawEditorPreview();
+  state.range = range; state.auto = false; drawEditorPreview();
 });
 $("editor-preview").addEventListener("toggle", () => { if ($("editor-preview").open) drawEditorPreview(); });
 const previewCanvas = $("preview-canvas");
@@ -2080,9 +2818,12 @@ previewCanvas.addEventListener("pointermove", event => {
   const g = previewGeometry;
   if (x < g.left || x > g.right) { $("preview-tooltip").textContent = ""; return; }
   const at = g.range.start + (g.range.end - g.range.start) * (x - g.left) / (g.right - g.left);
-  const v = g.model.value(at);
-  if (Number.isFinite(v)) $("preview-tooltip").textContent = Number(at.toPrecision(6)) + " " + g.model.xUnit
-    + " · " + Number(v.toPrecision(6)) + " " + g.model.yUnit;
+  const values = (g.model.tooltipTraces ?? g.model.traces ?? [g.model]).map(m => m.value(at));
+  $("preview-tooltip").textContent = values.some(Number.isFinite)
+    ? Number(at.toPrecision(6)) + " " + g.model.xUnit + " · "
+      + values.map((v,i) => (values.length > 1 ? "CH" + (i+1) + " " : "")
+        + (Number.isFinite(v) ? Number(v.toPrecision(6)) + " " + g.model.yUnit : "—")).join(" · ")
+    : "";
 });
 previewCanvas.addEventListener("pointerleave", () => { $("preview-tooltip").textContent = ""; });
 window.addEventListener("resize", drawEditorPreview);

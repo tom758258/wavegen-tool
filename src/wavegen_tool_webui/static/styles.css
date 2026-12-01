@@ -240,3 +240,19 @@ button.icon { min-width: 34px; font-size: 17px; }
 :root { --channel-two: #7954ad; }
 :root[data-theme="dark"] { --channel-two: #c2a8f0; }
 @media (prefers-color-scheme: dark) { :root[data-theme="system"] { --channel-two: #c2a8f0; } }
+
+/* Additional workspaces use the same form, button and panel tokens. */
+:root { --channel-two: #7954ad; }
+:root[data-theme="dark"] { --channel-two: #c2a8f0; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] { --channel-two: #c2a8f0; }
+}
+.stage4-panel { display: grid; gap: 10px; }
+.stage4-panel h3, .stage4-panel h4, .stage4-panel p { margin: 4px 0; }
+.stage4-section, .stage4-step { border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+.stage4-table { width: 100%; border-collapse: collapse; overflow-wrap: anywhere; }
+.stage4-table th, .stage4-table td { padding: 5px; border-bottom: 1px solid var(--line); text-align: left; }
+.stage4-table th:nth-child(2) { color: var(--accent); }
+.stage4-table th:nth-child(3) { color: var(--channel-two); }
+.stage4-catalog { max-height: 260px; overflow: auto; }
+#preview-canvas-secondary { width: 100%; display: block; }
