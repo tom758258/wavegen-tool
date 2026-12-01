@@ -27,6 +27,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   let responseLost = false;
   let lateEpoch = null;
   let fenceLost = false;
+  let heldDetail = null;
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
@@ -180,6 +181,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       const resources = payload.result.resources;
       payload = { ...payload, scan_resources: resources, result: { resource_count: resources.length } };
     }
+    if (heldDetail?.url === url) {
+      const gate = heldDetail;
+      heldDetail = null;
+      await gate.promise;
+    }
     return { ok: true, json: async () => payload };
   }
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
@@ -198,6 +204,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     recover: () => { responseLost = false; },
     lateRejected: () => lateEpoch !== null && lateEpoch < context.mutation_epoch,
     expireDetail: () => { detailMissing = true; },
+    holdDetail: id => {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      heldDetail = { url: "/api/jobs/" + id, promise };
+      return release;
+    },
   };
 }
 
@@ -995,6 +1007,92 @@ test("latest successful result is separate from history selection and current dr
   assert.equal(ui.get("latest-result").textContent, initialLatest);
   assert.equal(ui.field.value, "3333");
   assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
+});
+
+test("latest results wait for confirmed context and ignore late detail during recovery", async () => {
+  const good = { ...completed, mode: "live", model_id: "keysight-33521b", channel: 1,
+    sequence: 1, result: {executed: true, frequency_hz: 2222} };
+  const live = { mode: "live", resource: "TCPIP::fixture::INSTR", detected_model: "keysight-33521b",
+    authorized: true, latest_results: {"configure-sine:1": good.job_id} };
+  for (const [id, value] of [["mode", "simulate"], ["expected-model", "keysight-33512b"],
+    ["clear-resource", ""], ["authorized", false]]) {
+    const ui = browser({job: good, activeJob: null, complete: good, draftField: true,
+      selection: live, lostPath: id === "authorized" ? "/api/authorization" : "/api/context",
+      failRecovery: true});
+    await settled();
+    assert.ok(ui.get("latest-result").textContent.includes("2222"));
+    ui.field.value = "3333";
+    ui.get("sine-form").listeners.get("input")();
+    if (id === "clear-resource") ui.get(id).listeners.get("click")();
+    else {
+      if (id === "authorized") ui.get(id).checked = value;
+      else ui.get(id).value = value;
+      ui.get(id).listeners.get("change")();
+    }
+    await settled();
+    assert.equal(ui.get("apply").disabled, true);
+    assert.equal(ui.get("latest-result").textContent, "Result context not confirmed.");
+    ui.get("language").value = "zh-TW";
+    ui.get("language").listeners.get("change")();
+    await settled();
+    assert.ok(!ui.get("latest-result").textContent.includes("2222"));
+    ui.get("history").children[0].children[0].listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("result").textContent.includes("2222"));
+    assert.ok(!ui.get("latest-result").textContent.includes("2222"));
+    if (id !== "authorized") ui.context.latest_results = {};
+    ui.recover();
+    ui.peer.get("focus")();
+    await settled();
+    assert.equal(ui.get("latest-result").textContent.includes("2222"), id === "authorized");
+    if (id === "authorized") assert.equal(ui.field.value, "3333");
+    assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
+  }
+
+  // Observation contains a summary, not a result. Hold the detail response
+  // while a context change has an uncertain outcome.
+  const {result, ...snapshot} = good;
+  const ui = browser({selection: {...live, latest_results: {}}, lostPath: "/api/context",
+    failRecovery: true});
+  await settled();
+  ui.setJobs([snapshot]);
+  ui.setDetail(good.job_id, good);
+  ui.context.latest_results = live.latest_results;
+  const release = ui.holdDetail(good.job_id);
+  ui.peer.get("message")();
+  await settled();
+  assert.ok(ui.requests.some(r => r.url === "/api/jobs/" + good.job_id));
+  ui.get("mode").value = "simulate";
+  ui.get("mode").listeners.get("change")();
+  await settled();
+  release();
+  await settled();
+  assert.equal(ui.get("latest-result").textContent, "Result context not confirmed.");
+  ui.context.latest_results = {};
+  ui.recover();
+  ui.peer.get("focus")();
+  await settled();
+  assert.equal(ui.get("latest-result").textContent, "No successful result for this selection.");
+  assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
+
+  // A peer's re-identification can invalidate latest references without
+  // changing the selection or numeric revision.
+  const peer = browser({selection: {...live, latest_results: {}}});
+  await settled();
+  peer.setJobs([snapshot]);
+  peer.setDetail(good.job_id, good);
+  peer.context.latest_results = live.latest_results;
+  const releasePeer = peer.holdDetail(good.job_id);
+  peer.peer.get("message")();
+  await settled();
+  assert.ok(peer.requests.some(r => r.url === "/api/jobs/" + good.job_id));
+  peer.context.latest_results = {};
+  peer.peer.get("message")();
+  await settled();
+  releasePeer();
+  await settled();
+  assert.equal(peer.get("latest-result").textContent, "No successful result for this selection.");
+  assert.ok(peer.requests.every(r => r.method === "GET"));
 });
 
 test("channel shortcuts select the confirmed mode or a neutral choice and preserve a locked draft", async () => {

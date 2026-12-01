@@ -89,6 +89,7 @@ Object.assign(en, {
   sineOffWarning: "Applying Sine leaves the selected output OFF.", noResult: "No successful result for this selection.",
   frequencyCoupling: "Frequency coupling", voltageCoupling: "Voltage coupling",
   tracking: "Tracking", combine: "Combine", otherChannel: "Other-channel modulation",
+  latestContextUnconfirmed: "Result context not confirmed.",
   latestUnavailable: "Result detail unavailable", output_confirmation_required: "Explicit output ON confirmation required.",
   unsupported_channel: "Channel is not supported.", operation_not_admitted: "Operation is not admitted.",
   "status": "Channel Status", "readback-advanced": "Advanced Mode Readback", "read-errors": "Read Errors",
@@ -121,6 +122,7 @@ Object.assign(zh, {
   sineOffWarning: "套用正弦波後，所選通道的輸出保持關閉。", noResult: "此選擇尚無成功結果。",
   frequencyCoupling: "頻率耦合", voltageCoupling: "電壓耦合",
   tracking: "追蹤", combine: "合併", otherChannel: "另一通道調變",
+  latestContextUnconfirmed: "結果所屬的裝置設定尚未確認。",
   latestUnavailable: "無法取得結果明細", output_confirmation_required: "需明確確認開啟輸出。",
   unsupported_channel: "不支援此通道。", operation_not_admitted: "尚未允許此操作。",
   "status": "通道狀態", "readback-advanced": "進階模式讀回", "read-errors": "讀取錯誤",
@@ -654,7 +656,7 @@ function renderReadback() {
       ["advancedMode", sourceCurrent(advanced) ? advancedEntry(advanced?.data) : null],
       ["outputSetup", "output-setup"],
     ]) {
-      const button = makeButton(t(kind), () => key ? openCommand(key, ch) : openChoice(kind, ch));
+      const button = makeButton(t(kind), () => key ? openCommand(key, ch) : openChoice(kind, ch), "secondary");
       button.id = `channel-${ch}-${kind}`;
       applyReason(button, lockReason());
       actions.append(button);
@@ -687,6 +689,7 @@ function renderReadback() {
     ? [t(context.mode), currentModel()?.display_name ?? t("unknown")].join(" · ") : "—";
   renderRelationship(count);
   renderWorkspaceReadbackState();
+  renderLatest();
 }
 
 function toggleSection(buttonId, contentId, open = null) {
@@ -807,9 +810,25 @@ function resultKind(job) {
   return "readback";
 }
 
+function latestContextReason() {
+  if (hostInvalid) return "stale_host";
+  if (!context || pending || syncing || contextUncertain || mutationUncertain
+      || active?.action === "identify" || terminal.has(active?.status)) {
+    return "latestContextUnconfirmed";
+  }
+  return "";
+}
+
 function renderLatest() {
-  const id = latestJobId();
   const panel = $("latest-result");
+  const reason = latestContextReason();
+  if (reason) {
+    ++latestRequest;
+    latestPending = null;
+    panel.textContent = t(reason);
+    return;
+  }
+  const id = latestJobId();
   if (!id) {
     ++latestRequest;
     latestPending = null;
@@ -829,13 +848,15 @@ function renderLatest() {
   const ticket = ++latestRequest;
   panel.textContent = "—";
   api("/api/jobs/" + id).then(detail => {
-    if (ticket !== latestRequest || id !== latestJobId() || hostInvalid) return;
+    if (ticket !== latestRequest || id !== latestJobId() || latestContextReason()) return;
     if (detail.job_id === id && terminal.has(detail.status) && detail.result) {
       rememberJob(detail);
       renderLatest();
     } else panel.textContent = t("latestUnavailable");
   }).catch(() => {
-    if (ticket === latestRequest && id === latestJobId()) panel.textContent = t("latestUnavailable");
+    if (ticket === latestRequest && id === latestJobId() && !latestContextReason()) {
+      panel.textContent = t("latestUnavailable");
+    }
   }).finally(() => {
     if (ticket === latestRequest) latestPending = null;
   });
@@ -878,7 +899,7 @@ function renderWorkspace() {
     choices.className = "row";
     for (const id of advanced ? ["modulation", "burst", "sweep"] : ["waveform", "arbitrary"]) {
       const category = categories.find(item => item.id === id);
-      choices.append(makeButton(localized(category), () => selectWorkspace(id, null, null, choiceKind)));
+      choices.append(makeButton(localized(category), () => selectWorkspace(id, null, null, choiceKind), "secondary"));
     }
     $("workspace-info").replaceChildren(note, choices);
     renderLatest();

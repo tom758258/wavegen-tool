@@ -21,7 +21,7 @@
       <label><span data-text="language">Language</span>
         <select id="language"><option value="en">English</option><option value="zh-TW">繁體中文</option></select>
       </label>
-      <button id="help" type="button" data-text="help">Help</button>
+      <button id="help" class="secondary" type="button" data-text="help">Help</button>
     </div>
   </header>
   <main>
@@ -29,7 +29,7 @@
       <div class="section-head">
         <h2 id="device-heading" data-text="device">Device / Resource</h2>
         <div class="row">
-          <button id="supported" type="button" data-text="supported">Supported devices</button>
+          <button id="supported" class="secondary" type="button" data-text="supported">Supported devices</button>
           <button id="device-options" class="icon" type="button" aria-controls="options" aria-expanded="false"
             aria-label="Device options" data-label="options">⚙</button>
           <button id="device-collapse" class="icon" type="button" aria-controls="device-content"
@@ -61,9 +61,9 @@
           <div><span data-text="detectedModel">Detected model</span><output id="detected-model">—</output></div>
         </div>
         <div class="row actions">
-          <button type="submit" id="identify" data-text="identify">Identify</button>
-          <button type="button" id="clear-resource" data-text="clearResource">Clear resource</button>
-          <button type="button" id="scan" data-text="scan">Scan device</button>
+          <button type="submit" id="identify" class="secondary" data-text="identify">Identify</button>
+          <button type="button" id="clear-resource" class="secondary" data-text="clearResource">Clear resource</button>
+          <button type="button" id="scan" class="secondary" data-text="scan">Scan device</button>
         </div>
       </form>
       <p id="device-summary" class="muted"></p>
@@ -84,15 +84,15 @@
       <div id="relationship" class="relationship" hidden>
         <div class="section-head">
           <h3 data-text="relationship">Channel Relationship</h3>
-          <button id="manage-relationship" type="button" data-text="manage">Manage</button>
+          <button id="manage-relationship" class="secondary" type="button" data-text="manage">Manage</button>
         </div>
         <p id="relationship-status"></p>
       </div>
       <div class="row channel-footer">
-        <button id="main-trigger" type="button" data-text="busTrigger">Bus Trigger</button>
+        <button id="main-trigger" class="secondary" type="button" data-text="busTrigger">Bus Trigger</button>
         <span><span data-text="lastRead">Last Read</span>: <span id="last-read">—</span></span>
         <button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button>
-        <button type="button" id="show-commands" data-text="showCommands">Show more commands</button>
+        <button type="button" id="show-commands" class="secondary" data-text="showCommands">Show more commands</button>
       </div>
       <p id="error" role="alert" hidden></p>
     </section>
@@ -167,7 +167,7 @@
       <details id="result-panel">
         <summary data-text="resultDetail">Result Detail</summary>
         <p id="result-summary" class="muted"></p>
-        <button id="copy-result" type="button" data-text="copyJson">Copy JSON</button>
+        <button id="copy-result" class="secondary" type="button" data-text="copyJson">Copy JSON</button>
         <span id="copy-status" role="status"></span>
         <pre id="result" class="result-json" tabindex="0"></pre>
       </details>
@@ -176,7 +176,7 @@
   <dialog id="info">
     <h2 id="info-title"></h2>
     <div id="info-content"></div>
-    <form method="dialog"><button data-text="close">Close</button></form>
+    <form method="dialog"><button class="secondary" data-text="close">Close</button></form>
   </dialog>
 </body>
 </html>
