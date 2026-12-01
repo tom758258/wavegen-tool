@@ -354,9 +354,13 @@ function replaceOptions(element, choices, selected) {
 }
 
 function renderHistory() {
+  const focused = document.activeElement?.id;
+  let restoreFocus;
   $("history").replaceChildren(...Array.from(history.values(), (job) => {
     const item = document.createElement("li");
     const button = document.createElement("button");
+    button.id = "history-" + job.job_id;
+    if (button.id === focused) restoreFocus = button;
     button.textContent = [job.action, job.mode, job.status].map(t).concat([
       job.model_id, job.channel ? "CH" + job.channel : null, job.created_at,
     ].filter(Boolean)).join(" · ");
@@ -364,6 +368,7 @@ function renderHistory() {
     item.append(button);
     return item;
   }));
+  restoreFocus?.focus?.({preventScroll: true});
 }
 
 function renderStatus() {

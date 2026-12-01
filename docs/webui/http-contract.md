@@ -100,8 +100,11 @@ A selected write or observed channel change can invalidate the cached full
 topology snapshot; it is not implicitly refreshed. Conversely, a fresh
 topology observation can invalidate contradictory Basic evidence, and a
 confirmed carrier change can invalidate older Advanced evidence. Carrier
-transitions are compared with the last successful carrier observation from
-Basic or topology, not repeatedly against an older stale snapshot. A Basic
+transitions are compared with the last known carrier from Basic or topology,
+not repeatedly against an older stale snapshot. If a successful Sine write
+cannot refresh Basic, its applied carrier is a private comparison anchor for
+later observations, not an independent readback. A cancellation before
+execution does not invalidate existing readback evidence. A Basic
 read that agrees with a newer topology does not invalidate that topology
 merely because the previous Basic read was stale. Topology does not
 synthesize a Basic or Advanced result. Unaffected sources retain their

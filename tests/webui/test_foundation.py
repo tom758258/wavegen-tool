@@ -1030,6 +1030,109 @@ def test_cancelled_aggregate_preserves_only_consistent_cached_sources(monkeypatc
     asyncio.run(scenario())
 
 
+def test_queued_cancel_preserves_readback(monkeypatch):
+    from wavegen_tool_webui.device import ChannelSettings, OutputSettings, SineSettings
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            assert (await run(client, "read-status"))["result"]["ok"]
+            before = await context(client)
+            jobs = app.state.jobs
+
+            def unexpected_execute(*args):
+                raise AssertionError("Cancelled queued job entered Core")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(jobs.device, "execute", unexpected_execute)
+                for action, arguments in (
+                    ("configure-sine", SineSettings(1234, 0.1, channel=1)),
+                    ("output", OutputSettings(channel=2, enabled=True, confirm_output=True)),
+                    ("status", ChannelSettings(channel=1)),
+                ):
+                    # No yield between admission and cancellation: deterministic queued path.
+                    job = jobs.submit(action, before["revision"], arguments)
+                    jobs.cancel(job)
+                    cancelled = await detail(client, job.job_id)
+                    assert cancelled["status"] == "cancelled"
+                    assert cancelled["result"] is None
+                    current = await context(client)
+                    assert current["readback"] == before["readback"]
+                    assert current["latest_results"] == before["latest_results"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("has_basic", [False, True])
+def test_sine_partial_refresh_retains_new_advanced_on_matching_topology(monkeypatch, has_basic):
+    from wavegen_tool_core.errors import StatusQueryError
+    from wavegen_tool_webui import device
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            await run(client, "dual-channel-status")
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            connection = {
+                "resource": simulator.resource_name,
+                "expected_model_id": "keysight-33512b",
+                "resource_manager_factory": simulator,
+                "channel": 1,
+            }
+            configure_dc(**connection, voltage_v=0.1)
+            if has_basic:
+                await run(client, "read-status")
+            else:
+                await run(client, "status", channel=2)
+                await run(client, "readback-advanced", channel=2)
+                await run(client, "dual-channel-status")
+            before = (await context(client))["readback"]
+            assert ("1:basic" in before) == has_basic
+            assert before["topology"]["data"]["channel_status"]["1"]["function"] == "DC"
+
+            def fail_basic(**kwargs):
+                assert kwargs["channel"] == 1
+                raise StatusQueryError("Fixture Basic refresh failure")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_status", fail_basic)
+                applied = await run(client, "configure-sine", channel=1, frequency_hz=1234)
+            assert applied["status"] == "finished"
+            assert applied["result"]["executed"] is True
+            assert applied["result"]["refresh"]["ok"] is False
+            current = await context(client)
+            assert current["latest_results"]["configure-sine:1"] == applied["job_id"]
+            partial = current["readback"]
+            assert partial["1:basic"]["state"] == ("stale" if has_basic else "error")
+            assert partial["1:advanced"]["state"] == "available"
+            assert partial["1:advanced"]["data"]["advanced_mode"] == "CW"
+
+            assert (await run(client, "dual-channel-status"))["status"] == "finished"
+            observed = (await context(client))["readback"]
+            assert observed["topology"]["state"] == "available"
+            assert observed["topology"]["data"]["channel_status"]["1"]["frequency_hz"] == 1234
+            for source in ("1:basic", "1:advanced", "2:basic", "2:advanced"):
+                assert observed[source] == partial[source]
+
+            # Matching Basic catches up without invalidating Advanced or topology.
+            await run(client, "status", channel=1)
+            caught_up = (await context(client))["readback"]
+            assert caught_up["1:basic"]["state"] == "available"
+            assert caught_up["1:advanced"] == observed["1:advanced"]
+            assert caught_up["topology"] == observed["topology"]
+
+            # A genuinely new carrier transition still invalidates older evidence.
+            configure_dc(**connection, voltage_v=0.1)
+            await run(client, "dual-channel-status")
+            changed = (await context(client))["readback"]
+            assert changed["1:basic"] == {**caught_up["1:basic"], "state": "stale"}
+            assert changed["1:advanced"] == {**caught_up["1:advanced"], "state": "stale"}
+            for source in ("2:basic", "2:advanced"):
+                assert changed[source] == before[source]
+
+    asyncio.run(scenario())
+
+
 def test_topology_read_invalidates_contradictory_channel_evidence():
     async def scenario():
         async with browser(never_open) as (client, app):

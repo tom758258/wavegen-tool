@@ -780,9 +780,12 @@ test("history preserves safe provenance and order while browsing older results",
   const before = labels();
   assert.ok(before[0].includes(recent.model_id));
   assert.ok(before[1].includes(old.model_id));
-  ui.get("history").children[1].children[0].listeners.get("click")();
+  const oldButton = ui.get("history").children[1].children[0];
+  oldButton.focus();
+  oldButton.listeners.get("click")();
   await settled();
   assert.deepEqual(labels(), before);
+  assert.equal(ui.document.activeElement, ui.get("history").children[1].children[0]);
   const result = JSON.parse(ui.get("result").textContent);
   assert.equal(result.job.model_id, old.model_id);
   assert.equal(result.job.channel, null);
@@ -801,6 +804,11 @@ test("history preserves safe provenance and order while browsing older results",
   assert.deepEqual(labels(), before);
   assert.equal(result.job.created_at, old.created_at);
   assert.equal(ui.context.planning_model, "keysight-33521b");
+  // A peer refresh must not steal focus from an unrelated control.
+  ui.get("language").focus();
+  ui.peer.get("message")();
+  await settled();
+  assert.equal(ui.document.activeElement, ui.get("language"));
 });
 
 test("one authoritative observation reconciles every implemented action and current Scan", async () => {

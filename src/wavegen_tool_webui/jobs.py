@@ -98,7 +98,7 @@ class Jobs:
         self.device = device
         self.context = Context()
         self.readback: dict = {}
-        # Last successful carrier observation per channel, independent of source validity.
+        # Last known carrier per channel for comparison, not a readback source.
         self._observed_carriers: dict[str, str] = {}
         self.recent: dict[str, Job] = {}
         self.active: Job | None = None
@@ -243,6 +243,10 @@ class Jobs:
 
     def update_readback(self, job: Job, outcome: Outcome) -> None:
         readback = outcome.readback or {}
+        # Queued cancellation (or a read stopped before its first source)
+        # has neither executed a write nor observed a new instrument state.
+        if outcome.cancelled and not readback and outcome.error is None:
+            return
         if job.context.selection.mode == "live":
             errors = [outcome.error or {}, *(entry.get("error", {}) for entry in readback.values())]
             lost_identity = any(error.get("code") in IDENTITY_ERRORS for error in errors)
@@ -273,6 +277,8 @@ class Jobs:
             current = data.get("function")
             if current is None:
                 return False, False
+            if current in {"SIN", "SINE", "SINUSOID"}:
+                current = "SIN"
             self._observed_carriers[channel] = current
             return previous is not None, previous is not None and previous != current
 
@@ -302,6 +308,15 @@ class Jobs:
                     stale(f"{channel}:basic")
                     if job.action == "configure-sine":
                         stale(f"{channel}:advanced")
+                if (
+                    job.action == "configure-sine"
+                    and (outcome.result or {}).get("executed") is True
+                    and readback.get(f"{channel}:basic", {}).get("state") != "available"
+                ):
+                    # A successful Sine write precedes its Advanced refresh.
+                    # Use applied carrier evidence only for comparisons when
+                    # Basic could not be read; never synthesize a Basic result.
+                    self._observed_carriers[str(channel)] = "SIN"
 
         # Basic and Advanced precede topology in an aggregate read. Invalidate
         # old companion evidence before installing the batch's fresh entries.
