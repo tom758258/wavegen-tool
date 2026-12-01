@@ -2026,6 +2026,19 @@ test("minimum voltage forms, observed-only load, and pulse tolerance preserve va
   assert.ok(editorApi.payload(pulse, "pulse", draft, model, "simulate", 1));
   draft.pulse_width_s = 1.249998e-6;
   assert.equal(editorApi.payload(pulse, "pulse", draft, model, "simulate", 1), null);
+  // A midpoint within 1 ps of both bounds is not valid when the entire
+  // width window itself is inverted by more than 1 ps.
+  for (const entry of [pulse, {key: "am", category: "modulation"},
+    {key: "sum", category: "modulation"}, {key: "counted", category: "burst"},
+    {key: "gated", category: "burst"}]) {
+    for (const [edge_time_s, accepted] of [[400e-9, true], [400.0003e-9, true], [400.00064e-9, false]]) {
+      const values = {...editorApi.defaults(entry, "pulse"), frequency_hz: 1e6,
+        edge_time_s, pulse_width_s: 500e-9};
+      for (const preview of [false, true]) {
+        assert.equal(Boolean(editorApi.payload(entry, "pulse", values, model, "simulate", 1, {preview})), accepted);
+      }
+    }
+  }
 });
 
 test("gated signal retains peaks and nonperiodic other-channel source is independently viewable", () => {
@@ -2100,5 +2113,90 @@ test("readback preview remains usable after an output resistance change", async 
   ui.get("preview-source").listeners.get("change")();
   assert.ok(ui.get("preview-note").textContent.includes("Theoretical"));
   assert.equal(ui.get("editor-load").value, "50");
+  ui.get("editor-use").listeners.get("click")();
+  assert.ok(ui.get("editor-copy-note").textContent.includes("Load (75 Ω → 50 Ω)"));
+  assert.equal(ui.get("editor-load").value, "50");
   assert.equal(ui.requests.length, before);
+  for (const amplitude_unit of ["VRMS", "DBM"]) {
+    const incoming = {function: "SIN", settings: {frequency_hz: 2000, amplitude: 1, amplitude_unit, load: 50}};
+    const omitted = {};
+    const values = editorApi.readbackValues({key: "sine", category: "waveform"}, "sine", incoming, undefined, {omitted});
+    assert.equal(omitted.voltage_form, "1 " + amplitude_unit);
+    assert.equal(values.amplitude_vpp, undefined);
+    assert.equal(editorApi.readbackValues({key: "sine", category: "waveform"}, "sine",
+      {settings: {...incoming.settings, high_level_v: .4, low_level_v: -.2}}).voltage_form, "levels");
+  }
+});
+
+test("basic Read Settings obtains active-mode evidence without overwriting draft", async () => {
+  for (const mode of ["simulate", "live"]) {
+    const ui = browser({selection: {mode, planning_model: "keysight-33512b",
+      ...(mode === "live" ? {resource: "TCPIP::fixture::INSTR", detected_model: "keysight-33512b"} : {})},
+      lostPath: "/api/jobs", rejectMutation: true});
+    await settled();
+    ui.get("channel").value = "2";
+    ui.get("channel").listeners.get("change")();
+    ui.field.value = "2222";
+    ui.get("sine-form").listeners.get("input")();
+    await ui.get("editor-read").listeners.get("click")();
+    const posts = ui.requests.filter(r => r.url === "/api/jobs" && r.method === "POST");
+    assert.equal(posts.length, 1);
+    const sent = JSON.parse(posts[0].body);
+    assert.equal(sent.action, "read-settings");
+    assert.deepEqual(sent.arguments, {channel: 2});
+    assert.equal(ui.field.value, "2222");
+  }
+  const w = {state: "available", data: {function: "SIN", settings: {
+    frequency_hz: 3333, amplitude: .2, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}};
+  const ui = browser({selection: {readback: {"1:waveform": w}}});
+  await settled();
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(ui.get("preview-note").textContent.includes("Preview unavailable"));
+  for (const [state, advanced_mode, available] of [["available", "CW", true],
+    ["stale", "CW", false], ["available", "AM", false]]) {
+    ui.context.readback = {"1:waveform": w, "1:advanced": {state, data: {advanced_mode, settings: {}}}};
+    ui.peer.get("focus")();
+    await settled();
+    assert.equal(ui.get("preview-note").textContent.includes("Theoretical"), available);
+  }
+});
+
+test("modulated interval bounds retain local extrema without inventing opposite peaks", () => {
+  const a = {frequency_hz: 1000, amplitude_vpp: 1, offset_v: 0};
+  const common = {modulation_frequency_hz: 1, source: "internal", shape: "sine"};
+  for (const [action, args] of [
+    ["configure-sine", {...a, fm: {...common, deviation_hz: 10}}],
+    ["configure-sine", {...a, pm: {...common, deviation_deg: 1}}],
+    ["configure-sine", {...a, fsk: {rate_hz: 1, hop_frequency_hz: 2000}}],
+    ["configure-sine", {...a, bpsk: {rate_hz: 1, phase_shift_deg: 180}}],
+    ["configure-pulse", {...a, pulse_width_s: .0001, edge_time_s: 1e-8,
+      pwm: {...common, deviation_s: 1e-6}}],
+    ["configure-sine", {...a, am: {...common, depth_percent: 50}}],
+    ["configure-sine", {...a, sum: {...common, amplitude_percent: 10}}],
+    ["configure-sine", a],
+  ]) {
+    const model = previewApi.build(action, args);
+    const lo = .00055, hi = .00081;
+    const [point] = previewApi.samples(model, lo, hi, 1);
+    assert.ok(point.high < 0, JSON.stringify(point));
+    for (let i = 0; i <= 100; i++) {
+      const v = model.value(lo + (hi - lo) * i / 100);
+      assert.ok(v >= point.low - 1e-10 && v <= point.high + 1e-10);
+    }
+    if (action === "configure-pulse") assert.deepEqual([point.low, point.high], [-.5, -.5]);
+  }
+  const bpsk = previewApi.build("configure-sine", {...a, bpsk: {rate_hz: 1, phase_shift_deg: 180}});
+  const crossing = bpsk.bounds(.4999, .5001);
+  assert.ok(crossing[0] < 0 && crossing[1] <= 1e-10);
+  assert.equal(previewApi.samples(bpsk, 0, 1000, 100000).length, 2048);
+  const extreme = previewApi.build("configure-sine", {...a,
+    bpsk: {rate_hz: 1, phase_shift_deg: 180}});
+  assert.ok(extreme.bounds((Number.MAX_SAFE_INTEGER - 4) / 2, Number.MAX_SAFE_INTEGER / 2).every(Number.isFinite));
+  const pwm = previewApi.build("configure-pulse", {...a, pulse_width_s: .0001, edge_time_s: 1e-8,
+    pwm: {...common, deviation_s: 1e-6}});
+  assert.ok(pwm.bounds(.000099, .000101)[1] > .4);
+  const detail = previewApi.build("configure-sine", {...a, fsk: {rate_hz: 1, hop_frequency_hz: 2000}}, "detail");
+  assert.deepEqual(detail.bounds(.1, .2), [1000, 1000]);
+  assert.deepEqual(detail.bounds(.49, .51), [1000, 2000]);
 });

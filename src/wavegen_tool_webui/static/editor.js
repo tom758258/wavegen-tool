@@ -307,7 +307,10 @@ const SettingsEditor = (() => {
     const lead = a.leading_edge_s ?? a.edge_time_s, trail = a.trailing_edge_s ?? a.edge_time_s;
     const margin = Math.max(minimum ?? 0, .625 * (lead + trail));
     const width = a.pulse_width_s;
-    if (width < margin - 1e-12 || period - width < margin - 1e-12) return false;
+    const maximumWidth = period - margin;
+    // Match Core's independent valid-window check before testing either edge.
+    if (margin - maximumWidth > 1e-12
+        || margin - width > 1e-12 || width - maximumWidth > 1e-12) return false;
     if (a.pwm) {
       const allowance = Math.max(minimum ?? 0, .8 * (lead + trail));
       if (a.pwm.deviation_s >= Math.min(width, period - width) - allowance) return false;
@@ -435,7 +438,7 @@ const SettingsEditor = (() => {
     }
   }
 
-  function readbackValues(entry, carrier, data, advanced, {observed = false} = {}) {
+  function readbackValues(entry, carrier, data, advanced, {observed = false, omitted} = {}) {
     if (!data) return {};
     const d = data.settings ?? data;
     if (entry.key === "sync-output") return {source_channel: data.source_channel, mode: d.sync_mode, polarity: d.polarity};
@@ -456,14 +459,20 @@ const SettingsEditor = (() => {
       "bandwidth_hz", "bit_rate_bps"]) if (finite(d[k])) values[k] = d[k];
     if (carrier === "dc" && finite(d.offset_v)) values.voltage_v = d.voltage_v ?? d.offset_v;
     if (d.load === "high-z" || d.load === 50 || d.load === "50") values.load = String(d.load);
-    else if (observed) {
+    else {
       const resistance = typeof d.load === "string" ? scaleDecimal(d.load, 1) : d.load;
-      if (finite(resistance) && resistance >= 1 && resistance <= 10000) values.load = resistance;
+      if (finite(resistance) && resistance >= 1 && resistance <= 10000) {
+        if (observed) values.load = resistance;
+        else if (omitted) omitted.load = resistance + " Ω";
+      }
     }
     if (d.amplitude_unit === "VPP" && finite(d.amplitude) && finite(d.offset_v)) {
       values.voltage_form = "amplitude"; values.amplitude_vpp = d.amplitude;
     } else if (finite(d.high_level_v) && finite(d.low_level_v) && d.high_level_v > d.low_level_v) {
       values.voltage_form = "levels"; values.high_level_v = d.high_level_v; values.low_level_v = d.low_level_v;
+    } else if (carrier !== "dc" && omitted && finite(d.amplitude)
+        && ["VPP", "VRMS", "DBM"].includes(d.amplitude_unit)) {
+      omitted.voltage_form = d.amplitude + " " + d.amplitude_unit;
     }
     if (typeof d.pattern === "string") values.pattern = d.pattern.toUpperCase();
     if (carrier === "pulse" && finite(d.leading_edge_s) && finite(d.trailing_edge_s)) {
@@ -580,8 +589,9 @@ const SettingsEditor = (() => {
     if (!payload(entry, carrier, next, model, mode, channel)) return draft;
     return next;
   }
-  function retainedReadbackFields(incoming, next) {
-    return Object.keys(incoming).filter(key => JSON.stringify(incoming[key]) !== JSON.stringify(next[key]));
+  function retainedReadbackFields(incoming, next, omitted = {}) {
+    return [...new Set([...Object.keys(incoming).filter(key =>
+      JSON.stringify(incoming[key]) !== JSON.stringify(next[key])), ...Object.keys(omitted)])];
   }
   return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload, retainedReadbackFields,
     convertForm, readbackValues, mergeReadback, scaleDecimal, label, option, modulation, outputFields};

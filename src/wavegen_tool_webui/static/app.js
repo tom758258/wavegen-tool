@@ -157,6 +157,7 @@ Object.assign(en, {
   autoFit: "Auto fit", zoomIn: "Zoom in", zoomOut: "Zoom out", panLeft: "Pan left", panRight: "Pan right",
   setRange: "Set range", startAxis: "Start", endAxis: "End", lowAxis: "Low", highAxis: "High",
   previewDisclaimer: "Programmed/theoretical values, not an instrument measurement.",
+  conservativeBounds: "Displayed ranges may include conservative bounds rather than exact extrema.",
   addPoint: "Add point", removePoint: "Remove", moveUp: "Move up", moveDown: "Move down",
   dutyDerived: "Derived duty cycle (%)", partialReadback: "Readback may be partial or read-only.",
   invalid_arguments: "Invalid operation arguments. Check the selected settings.",
@@ -186,6 +187,7 @@ Object.assign(zh, {
   autoFit: "自動調整", zoomIn: "放大", zoomOut: "縮小", panLeft: "向左平移", panRight: "向右平移",
   setRange: "設定範圍", startAxis: "起點", endAxis: "終點", lowAxis: "下限", highAxis: "上限",
   previewDisclaimer: "顯示程式設定／理論值，並非儀器量測。",
+  conservativeBounds: "區間範圍可能包含保守界限，而非精確極值。",
   addPoint: "新增頻率點", removePoint: "刪除", moveUp: "上移", moveDown: "下移",
   dutyDerived: "衍生占空比 (%)", partialReadback: "讀回可能不完整，或包含僅可讀狀態。",
   invalid_arguments: "操作參數無效，請檢查所選設定。",
@@ -1249,9 +1251,10 @@ function editorPayload(preview = false, values = editorDraft?.values) {
 function editorReadAction(entry) {
   if (!context || context.mode === "dry-run") return null;
   if (entry.key === "sync-output") return context.mode === "simulate" ? "readback-sync" : null;
-  if (SettingsEditor.isAdvanced(entry)) return "read-settings";
   if (entry.key === "output-setup") return context.mode === "simulate" ? "readback-output" : "status";
-  return context.mode === "simulate" ? "readback-waveform" : "status";
+  // A waveform preview also needs fresh active-mode evidence. Read both
+  // sources in the existing explicit selected-channel foreground job.
+  return "read-settings";
 }
 
 function editorSourceKeys(entry) {
@@ -1259,10 +1262,10 @@ function editorSourceKeys(entry) {
   if (entry.key === "sync-output") return ["sync"];
   if (entry.key === "output-setup") return [prefix + (context?.mode === "simulate" ? "output" : "basic")];
   return [prefix + (context?.mode === "simulate" ? "waveform" : "basic"),
-    ...(SettingsEditor.isAdvanced(entry) ? [prefix + "advanced"] : [])];
+    prefix + "advanced"];
 }
 
-function editorIncoming(entry) {
+function editorIncoming(entry, omitted) {
   const keys = editorSourceKeys(entry);
   const records = context?.readback ?? {};
   const record = records[keys[0]];
@@ -1272,7 +1275,8 @@ function editorIncoming(entry) {
   if (waveformEntry(data) !== editorCarrier) return {};
   const advanced = records[keys[1]];
   return SettingsEditor.readbackValues(entry, editorCarrier, data,
-    keys[1] && sourceCurrent(advanced, keys[1]) && advancedEntry(advanced.data) === entry.key ? advanced.data : undefined);
+    keys[1] && sourceCurrent(advanced, keys[1]) && advancedEntry(advanced.data) === entry.key ? advanced.data : undefined,
+    {omitted});
 }
 
 function readbackPreviewPayload(entry) {
@@ -1547,6 +1551,7 @@ function drawEditorPreview() {
   $("preview-note").textContent = model && automatic && (previewGeometry || !$("preview-canvas").getContext)
     ? "CH" + previewChannel + " · " + t(model.quality) + " · " + t("previewDisclaimer")
     : t("previewUnavailable");
+  if (model?.conservativeBounds) $("preview-note").textContent += " " + t("conservativeBounds");
   if (model && (editorCarrier === "prbs" || (state.view === "source" && other?.kind === "prbs"))) {
     $("preview-note").textContent += " " + t("prbsPreviewNote");
   }
@@ -1996,7 +2001,8 @@ $("editor-read").addEventListener("click", () => {
 });
 $("editor-use").addEventListener("click", () => {
   if (lockReason() || !editorDraft) return;
-  const entry = commandByKey.get(selectedCommand), incoming = editorIncoming(entry);
+  const omitted = {};
+  const entry = commandByKey.get(selectedCommand), incoming = editorIncoming(entry, omitted);
   if (!Object.keys(incoming).length) return;
   const previous = editorDraft.values;
   const next = SettingsEditor.mergeReadback(entry, editorCarrier, previous, incoming,
@@ -2006,9 +2012,16 @@ $("editor-use").addEventListener("click", () => {
   const unchanged = JSON.stringify(previous) === JSON.stringify(next);
   $("editor-copy-note").textContent = t(next === previous
     ? "copyCombinationRejected" : unchanged ? "noCompatible" : "compatibleCopy") + " " + t("noAutomaticDelay");
-  const retained = SettingsEditor.retainedReadbackFields(incoming, next);
+  const retained = SettingsEditor.retainedReadbackFields(incoming, next, omitted);
   if (retained.length) $("editor-copy-note").textContent += " " + t("retainedReadback")
-    + ": " + retained.map(editorLabel).join(", ");
+    + ": " + retained.map(key => {
+      const observed = omitted[key];
+      if (observed === undefined) return editorLabel(key);
+      const draft = key === "load" ? (next.load === "50" ? "50 Ω" : editorOption(next.load))
+        : next.voltage_form === "levels" ? next.high_level_v + " / " + next.low_level_v + " V"
+          : next.amplitude_vpp + " Vpp / " + next.offset_v + " V";
+      return editorLabel(key) + " (" + observed + " → " + draft + ")";
+    }).join(", ");
   updateButtons();
 });
 $("editor-reset").addEventListener("click", () => {

@@ -215,6 +215,7 @@ const WavegenPreview = (() => {
 
     let duration = 2 / f, low = offset - amp, high = offset + amp;
     let quality = kind === "pulse" ? "approximate" : "analytic";
+    let conservativeBounds = false;
     let value = t => offset + amp * carrier(t);
     let bounds = (lo, hi) => periodicBounds(kind, lo * f + phase, hi * f + phase, a)
       ?.map(x => offset + amp * x);
@@ -267,10 +268,24 @@ const WavegenPreview = (() => {
       if (!finite(modulating(0))) return null;
       const modBounds = (lo, hi) => periodicBounds(internalShape, lo * rate, hi * rate, sourceArgs);
       let signalBounds;
+      let detailBounds;
+      const voltageBounds = (lo, hi, args = a) => periodicBounds(kind, lo, hi, args)
+        ?.map(x => offset + amp * x);
+      const sourceBounds = (lo, hi, transform) => {
+        const range = modBounds(lo, hi);
+        if (!range) return null;
+        const values = range.map(transform);
+        return [Math.min(...values), Math.max(...values)];
+      };
+      const switchBounds = (lo, hi, first, second) => {
+        const range = periodicBounds("square", lo * rate, hi * rate, {});
+        if (!range) return null;
+        const values = range.map(x => x === 1 ? first : second);
+        return [Math.min(...values), Math.max(...values)];
+      };
       duration = 2 / rate;
       const switchHigh = t => mod(t * rate) >= .5;
       let detail, detailLow, detailHigh, detailUnit;
-      let fastest = Math.max(f, rate);
       if (mode === "am") {
         const depth = m.depth_percent / 100;
         if (!finite(depth) || depth < 0 || depth > 1.2) return null;
@@ -281,6 +296,8 @@ const WavegenPreview = (() => {
         const maximum = amp * (dssc ? depth : (1 + depth) / 2);
         low = offset - maximum; high = offset + maximum;
         detail = t => factor(t) * amp; detailLow = dssc ? -maximum : 0; detailHigh = maximum; detailUnit = "V";
+        detailBounds = (lo, hi) => sourceBounds(lo, hi, x => amp * (dssc ? depth * x : (1 + depth * x) / 2));
+        conservativeBounds = true;
         signalBounds = (lo, hi) => {
           const range = modBounds(lo, hi);
           if (!range) return null;
@@ -293,41 +310,89 @@ const WavegenPreview = (() => {
         const d = m.deviation_hz;
         if (!positive(d) || f - d < 0) return null;
         if (!finite(primitive(internalShape, .25, sourceArgs))) return null;
-        value = t => offset + amp * shape(kind, t * f + phase + d / rate * primitive(internalShape, t * rate, sourceArgs), a);
+        const cycles = t => t * f + phase + d / rate * primitive(internalShape, t * rate, sourceArgs);
+        value = t => offset + amp * shape(kind, cycles(t), a);
+        // FM instantaneous frequency is nonnegative; integrated phase is monotone.
+        signalBounds = (lo, hi) => voltageBounds(cycles(lo), cycles(hi));
         detail = t => f + d * modulating(t); detailLow = f - d; detailHigh = f + d; detailUnit = "Hz";
-        fastest = Math.max(f + d, rate);
+        detailBounds = (lo, hi) => sourceBounds(lo, hi, x => f + d * x);
       } else if (mode === "pm") {
         const d = m.deviation_deg;
         if (!finite(d) || d < 0 || f <= 20 * rate) return null;
         value = t => offset + amp * shape(kind, t * f + phase + d / 360 * modulating(t), a);
         detail = t => d * modulating(t); detailLow = -d; detailHigh = d; detailUnit = "°";
-        fastest += rate * Math.abs(d) / 90;
+        detailBounds = (lo, hi) => sourceBounds(lo, hi, x => d * x);
+        // Local phase enclosure also covers discontinuous modulation shapes.
+        signalBounds = (lo, hi) => {
+          const range = modBounds(lo, hi);
+          return range ? voltageBounds(lo * f + phase + d / 360 * range[0],
+            hi * f + phase + d / 360 * range[1]) : null;
+        };
+        conservativeBounds = true;
       } else if (mode === "fsk") {
         const hop = m.hop_frequency_hz;
         if (!positive(hop)) return null;
-        value = t => {
-          const cycles = t * rate, highTime = (Math.floor(cycles) / 2 + Math.max(0, mod(cycles) - .5)) / rate;
-          return offset + amp * shape(kind, phase + f * (t - highTime) + hop * highTime, a);
+        const cycles = t => {
+          const elapsed = t * rate, highTime = (Math.floor(elapsed) / 2 + Math.max(0, mod(elapsed) - .5)) / rate;
+          return phase + f * (t - highTime) + hop * highTime;
         };
+        value = t => offset + amp * shape(kind, cycles(t), a);
+        signalBounds = (lo, hi) => voltageBounds(cycles(lo), cycles(hi));
         detail = t => switchHigh(t) ? hop : f; detailLow = Math.min(f, hop); detailHigh = Math.max(f, hop); detailUnit = "Hz";
-        fastest = Math.max(f, hop, rate);
+        detailBounds = (lo, hi) => switchBounds(lo, hi, f, hop);
       } else if (mode === "bpsk") {
         const d = m.phase_shift_deg;
         if (!finite(d) || d < 0) return null;
         value = t => offset + amp * shape(kind, t * f + phase + (switchHigh(t) ? d / 360 : 0), a);
         detail = t => switchHigh(t) ? d : 0; detailLow = 0; detailHigh = d; detailUnit = "°";
+        detailBounds = (lo, hi) => switchBounds(lo, hi, 0, d);
+        signalBounds = (lo, hi) => {
+          // Split at half-cycle phase jumps, never loop over an unbounded number.
+          const first = Math.floor(lo * rate * 2) + 1;
+          const last = Math.floor(hi * rate * 2);
+          if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last - first >= 8) {
+            const range = voltageBounds(lo * f + phase, hi * f + phase + d / 360);
+            return range;
+          }
+          const values = [value(lo), value(hi)];
+          let start = lo;
+          const crossings = Math.max(0, last - first + 1);
+          for (let i = 0; i <= crossings; i++) {
+            const end = i < crossings ? (first + i) / (2 * rate) : hi;
+            const shift = switchHigh((start + end) / 2) ? d / 360 : 0;
+            const range = voltageBounds(start * f + phase + shift, end * f + phase + shift);
+            if (!range) return null;
+            values.push(...range);
+            start = end;
+          }
+          return [Math.min(...values), Math.max(...values)];
+        };
+        conservativeBounds = true;
       } else if (mode === "pwm") {
         const d = m.deviation_s;
         if (!finite(d) || d < 0 || a.pulse_width_s - d <= 0 || (a.pulse_width_s + d) * f >= 1) return null;
         detail = t => a.pulse_width_s + d * modulating(t);
         value = t => offset + amp * shape(kind, t * f + phase, {...a, pulse_width_s: detail(t)});
         detailLow = a.pulse_width_s - d; detailHigh = a.pulse_width_s + d; detailUnit = "s";
+        detailBounds = (lo, hi) => sourceBounds(lo, hi, x => a.pulse_width_s + d * x);
+        // For valid pulse geometry the normalized signal is nondecreasing
+        // with width at fixed phase. Enclose using the local width extrema.
+        signalBounds = (lo, hi) => {
+          const widths = detailBounds(lo, hi);
+          if (!widths) return null;
+          const left = voltageBounds(lo * f + phase, hi * f + phase, {...a, pulse_width_s: widths[0]});
+          const right = voltageBounds(lo * f + phase, hi * f + phase, {...a, pulse_width_s: widths[1]});
+          return left && right ? [left[0], right[1]] : null;
+        };
+        conservativeBounds = true;
       } else if (mode === "sum") {
         const percent = m.amplitude_percent / 100;
         if (!finite(percent) || percent < 0) return null;
         value = t => offset + amp * (carrier(t) + percent * modulating(t));
         low = offset - amp * (1 + percent); high = offset + amp * (1 + percent);
         detail = t => amp * percent * modulating(t); detailLow = -amp * percent; detailHigh = amp * percent; detailUnit = "V";
+        detailBounds = (lo, hi) => sourceBounds(lo, hi, x => amp * percent * x);
+        conservativeBounds = true;
         signalBounds = (lo, hi) => {
           const range = modBounds(lo, hi);
           if (!range) return null;
@@ -339,13 +404,12 @@ const WavegenPreview = (() => {
       quality = external ? "schematic" : "approximate";
       if (view === "detail") return {duration, xUnit: "s", yUnit: detailUnit, quality,
         low: detailLow, high: detailHigh, value: detail,
-        bounds: (lo, hi) => (hi - lo) * rate >= .5 ? [detailLow, detailHigh] : null};
-      // Use a conservative envelope when the carrier is too fast for pixel
-      // sampling. Never draw a misleading aliased low-frequency waveform.
-      bounds = (lo, hi) => (hi - lo) * fastest > .25
-        ? (signalBounds?.(lo, hi) ?? [low, high]) : null;
+        bounds: detailBounds};
+      // Use local phase/edge bounds for every interval, including short
+      // intervals containing narrow pulses or phase discontinuities.
+      bounds = signalBounds;
     }
-    return {duration, xUnit: "s", yUnit: "V", quality, low, high, value, bounds};
+    return {duration, xUnit: "s", yUnit: "V", quality, low, high, value, bounds, conservativeBounds};
   }
 
   function samples(model, start, end, width) {
