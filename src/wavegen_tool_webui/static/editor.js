@@ -120,6 +120,11 @@ const SettingsEditor = (() => {
     return values;
   }
 
+  function carrierFrequencyRange(carrier, limits) {
+    return ["ramp", "triangle"].includes(carrier) && limits.ramp_triangle_max_frequency_hz
+      ? [limits.frequency_hz?.[0] ?? 1e-6, limits.ramp_triangle_max_frequency_hz] : limits.frequency_hz;
+  }
+
   function fields(entry, carrier, values, model, mode, channel) {
     const meta = model?.settings_metadata ?? {};
     const limits = meta.limits ?? {};
@@ -129,8 +134,11 @@ const SettingsEditor = (() => {
     const select = (key, options, conditional = false, extra = {}) =>
       list.push({key, type: "select", options, conditional, ...extra});
     const check = (key, conditional = false) => list.push({key, type: "check", conditional});
-    const freqRange = ["ramp", "triangle"].includes(carrier) && limits.ramp_triangle_max_frequency_hz
-      ? [limits.frequency_hz?.[0] ?? 1e-6, limits.ramp_triangle_max_frequency_hz] : limits.frequency_hz;
+    const carrierRange = carrierFrequencyRange(carrier, limits);
+    const countedMax = entry.category === "burst" && entry.key === "counted"
+      && ["sine", "square"].includes(carrier) ? limits.counted_burst_max_sine_square_frequency_hz : undefined;
+    const freqRange = finite(countedMax) && carrierRange
+      ? [carrierRange[0], Math.min(carrierRange[1], countedMax)] : carrierRange;
     const phaseRange = limits.phase_deg;
     if (entry.key === "output-setup") {
       for (const key of outputFields) {
@@ -215,7 +223,9 @@ const SettingsEditor = (() => {
       } else if (m === "fm") number("deviation_hz", "frequency", limits.fm_deviation_hz);
       else if (m === "pm") number("deviation_deg", null, limits.pm_deviation_deg);
       else if (m === "fsk") {
-        number("hop_frequency_hz", "frequency", limits.fsk_hop_frequency_hz);
+        const hop = limits.fsk_hop_frequency_hz;
+        number("hop_frequency_hz", "frequency", hop && carrierRange
+          ? [hop[0], Math.min(hop[1], carrierRange[1])] : hop);
         number("rate_hz", "frequency", limits.fsk_rate_hz);
       } else if (m === "bpsk") {
         number("phase_shift_deg", null, limits.bpsk_phase_shift_deg);
@@ -296,7 +306,9 @@ const SettingsEditor = (() => {
       const period = b.trigger_source === "immediate" ? b.period_s
         : b.trigger_source === "timer" ? b.trigger_timer_s : null;
       // Complete burst plus the documented 1 µs inter-burst margin.
-      if (period !== null && (!finite(rate) || rate <= 0 || period < b.count / rate + 1e-6)) return false;
+      if (period !== null && (!finite(rate) || rate <= 0 || period < b.count / rate + 1e-6
+          || (finite(limits.counted_burst_min_timed_carrier_rate_hz)
+            && rate < limits.counted_burst_min_timed_carrier_rate_hz))) return false;
     }
     if (entry.category === "sweep" && entry.key !== "list-sweep") {
       const total = a.sweep_time_s + a.hold_time_s + a.return_time_s;
@@ -351,6 +363,14 @@ const SettingsEditor = (() => {
     if (a.pm && a.pm.source === "internal"
         && a.frequency_hz <= 20 * a.pm.modulation_frequency_hz) return null;
     const limits = model?.settings_metadata?.limits ?? {};
+    // FM excursion depends on the actual carrier; use Core's descriptive
+    // bounds and margin rather than a second instrument validator.
+    if (a.fm) {
+      const maximum = carrierFrequencyRange(carrier, limits)?.[1];
+      if (a.fm.deviation_hz > a.frequency_hz
+          || (finite(maximum) && finite(limits.fm_upper_frequency_margin_hz)
+            && a.fm.deviation_hz > maximum + limits.fm_upper_frequency_margin_hz - a.frequency_hz)) return null;
+    }
     if (!geometryValid(carrier, a, limits) || !timingValid(entry, carrier, a, limits)) return null;
     if (a.high_level_v !== undefined && a.low_level_v >= a.high_level_v) return null;
     const envelope = model?.settings_metadata?.limits?.voltage_by_load?.[String(a.load)];
@@ -389,10 +409,17 @@ const SettingsEditor = (() => {
     if (!data) return {};
     const d = data.settings ?? data;
     if (entry.key === "sync-output") return {source_channel: data.source_channel, mode: d.sync_mode, polarity: d.polarity};
-    if (entry.key === "output-setup") return {
-      ...Object.fromEntries(outputFields.filter(k => k !== "load" && d[k] !== undefined).map(k => [k, d[k]])),
-      ...(d.load === "high-z" ? {load_mode: "high-z"} : finite(d.load) ? {load_mode: "resistance", load_ohm: d.load} : {}),
-    };
+    if (entry.key === "output-setup") {
+      // Core returns a canonical resistance string (or "high-z"). Do not
+      // coerce missing, empty or nonnumeric values into a writable load.
+      const resistance = finite(d.load) ? d.load
+        : typeof d.load === "string" ? scaleDecimal(d.load, 1) : NaN;
+      return {
+        ...Object.fromEntries(outputFields.filter(k => k !== "load" && d[k] !== undefined).map(k => [k, d[k]])),
+        ...(d.load === "high-z" ? {load_mode: "high-z"}
+          : resistance >= 1 && resistance <= 10000 ? {load_mode: "resistance", load_ohm: resistance} : {}),
+      };
+    }
     const values = {};
     for (const k of ["frequency_hz", "offset_v", "voltage_v", "phase_deg", "duty_cycle_percent",
       "symmetry_percent", "pulse_width_s", "leading_edge_s", "trailing_edge_s", "edge_time_s",

@@ -1556,6 +1556,29 @@ test("voltage forms, output updates and readback copy preserve explicit draft se
   read.update_polarity = true;
   assert.deepEqual(editorApi.payload(output, null, read, null, "simulate", 1).args,
     {channel: 1, polarity: "inverted"});
+  for (const mode of ["simulate", "live"]) {
+    for (const [load, expected] of [
+      ["50", 50], ["100", 100], ["75.5", 75.5], ["1", 1], ["10000", 10000],
+      ["1e2", 100], ["high-z", "high-z"], [100, 100],
+      ["", 123], ["invalid", 123], ["0", 123], ["10001", 123], [null, 123], [undefined, 123],
+    ]) {
+      const record = mode === "simulate" ? {settings: {load}} : {load};
+      const incoming = editorApi.readbackValues(output, null, record);
+      const original = {...od, load_ohm: 123};
+      const next = editorApi.mergeReadback(output, null, original, incoming, null, mode, 1);
+      assert.equal(next.update_load, false);
+      assert.equal(editorApi.payload(output, null, next, null, mode, 1), null);
+      const selected = {...original, update_load: true};
+      const copied = editorApi.mergeReadback(output, null, selected, incoming, null, mode, 1);
+      assert.deepEqual(editorApi.payload(output, null, copied, null, mode, 1).args,
+        {channel: 1, load: expected});
+      assert.equal(copied.update_polarity, false);
+    }
+    for (const load of ["50", "high-z", "75.5"]) {
+      const incoming = editorApi.readbackValues(sine, "sine", {settings: {load}});
+      assert.equal(incoming.load, load === "75.5" ? undefined : load);
+    }
+  }
 });
 
 test("theoretical preview is bounded and distinguishes frequency, timing and unknown data", () => {
@@ -1664,6 +1687,9 @@ test("invalid cross-field settings cannot be copied or previewed", () => {
     voltage_by_load: {"50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5}},
     pulse_min_width_s: 16e-9, edge_time_s: [8.4e-9, 1e-6], frequency_hz: [1e-6, 30e6],
     trigger_delay_s: [0, 1000], trigger_delay_step_s: 4e-9,
+    ramp_triangle_max_frequency_hz: 200000, fsk_hop_frequency_hz: [1e-6, 30e6],
+    fm_deviation_hz: [1e-6, 15e6], fm_upper_frequency_margin_hz: 100000,
+    counted_burst_max_sine_square_frequency_hz: 6e6, counted_burst_min_timed_carrier_rate_hz: .002001,
     sweep_time_s_by_spacing: {linear: [.001, 8000], logarithmic: [.001, 500]},
   }}};
   const sine = {key: "sine", category: "waveform"};
@@ -1717,6 +1743,44 @@ test("invalid cross-field settings cannot be copied or previewed", () => {
     validDraft(sweep, carrier, {delay_enabled: true, trigger_delay_s: 12e-9}, true);
   }
   validDraft(counted, "sine", {delay_enabled: true, trigger_delay_s: 1e-9}, false);
+  for (const carrier of ["sine", "square"]) {
+    for (const trigger_source of ["immediate", "timer", "bus", "external"]) {
+      for (const frequency_hz of [6e6, 6000001, 10e6]) {
+        validDraft(counted, carrier, {trigger_source, frequency_hz}, frequency_hz === 6e6);
+      }
+    }
+    validDraft(gated, carrier, {frequency_hz: 10e6}, true);
+    const draft = editorApi.defaults(counted, carrier);
+    const copied = editorApi.mergeReadback(counted, carrier, draft, {frequency_hz: 10e6}, model, "simulate", 1);
+    assert.equal(copied.frequency_hz, draft.frequency_hz);
+  }
+  for (const trigger_source of ["immediate", "timer", "bus", "external"]) {
+    for (const frequency_hz of [.002, .002001]) {
+      validDraft(counted, "sine", {trigger_source, frequency_hz, period_s: 8000, trigger_timer_s: 8000},
+        frequency_hz >= .002001 || !["immediate", "timer"].includes(trigger_source));
+    }
+  }
+  const fsk = {key: "fsk", category: "modulation"};
+  const fm = {key: "fm", category: "modulation"};
+  for (const carrier of ["sine", "square", "ramp", "triangle"]) {
+    const maximum = ["ramp", "triangle"].includes(carrier) ? 200000 : 30e6;
+    for (const hop_frequency_hz of [maximum, maximum + 1]) {
+      validDraft(fsk, carrier, {hop_frequency_hz}, hop_frequency_hz === maximum);
+    }
+    for (const deviation_hz of [100000, 100001, 150000]) {
+      validDraft(fm, carrier, {frequency_hz: maximum, deviation_hz}, deviation_hz === 100000);
+    }
+    validDraft(fm, carrier, {frequency_hz: 1000, deviation_hz: 1001}, false);
+    validDraft(fm, carrier, {frequency_hz: 1000, deviation_hz: 1000}, true);
+    const fskDraft = editorApi.defaults(fsk, carrier);
+    const fskCopy = editorApi.mergeReadback(fsk, carrier, fskDraft,
+      {hop_frequency_hz: maximum + 1}, model, "simulate", 1);
+    assert.equal(fskCopy.hop_frequency_hz, fskDraft.hop_frequency_hz);
+    const fmDraft = {...editorApi.defaults(fm, carrier), frequency_hz: maximum};
+    const fmCopy = editorApi.mergeReadback(fm, carrier, fmDraft,
+      {deviation_hz: 150000}, model, "simulate", 1);
+    assert.equal(fmCopy.deviation_hz, fmDraft.deviation_hz);
+  }
   const pm = {key: "pm", category: "modulation"};
   const base = editorApi.defaults(pm, "sine");
   for (const frequency_hz of [100, 200, 201]) {

@@ -330,7 +330,7 @@ class Jobs:
             left, right = comparable(left), comparable(right)
             for key in ("function", "output_state", "frequency_hz", "offset_v", "load",
                         "amplitude_unit", "phase_deg", "autorange_enabled", "polarity",
-                        "amplitude_vpp"):
+                        "amplitude_vpp", "bandwidth_hz", "bit_rate_bps"):
                 a, b = left.get(key), right.get(key)
                 if a is None or b is None:
                     continue

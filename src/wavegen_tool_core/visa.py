@@ -81,6 +81,7 @@ FREQUENCY_LIST_MIN_FREQUENCY_HZ = 0.000001
 FREQUENCY_LIST_MIN_DWELL_S = 0.000001
 FREQUENCY_LIST_MAX_DWELL_S = 1000.0
 FM_MAX_DEVIATION_HZ = 15_000_000.0
+FM_UPPER_FREQUENCY_MARGIN_HZ = 100_000.0
 AM_MAX_CONFIG_DEPTH_PERCENT = 100.0
 AM_MAX_READBACK_DEPTH_PERCENT = 120.0
 PHASE_MODULATION_MAX_DEG = 360.0
@@ -5330,7 +5331,7 @@ def _validate_fm_deviation(
     maximum_deviation = min(
         FM_MAX_DEVIATION_HZ,
         carrier_frequency,
-        function_maximum + 100_000.0 - carrier_frequency,
+        function_maximum + FM_UPPER_FREQUENCY_MARGIN_HZ - carrier_frequency,
     )
     if not MODULATION_MIN_FREQUENCY_HZ <= deviation <= maximum_deviation:
         raise WaveformParameterError(

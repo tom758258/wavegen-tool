@@ -1271,6 +1271,12 @@ def test_extended_waveform_planners_and_advanced_mapping():
     async def scenario():
         async with browser(never_open) as (client, _app):
             await select(client, mode="dry-run")
+            models = (await client.get("/api/models")).json()
+            for model in models:
+                limits = model["settings_metadata"]["limits"]
+                assert limits["counted_burst_max_sine_square_frequency_hz"] == 6e6
+                assert limits["counted_burst_min_timed_carrier_rate_hz"] == 0.002001
+                assert limits["fm_upper_frequency_margin_hz"] == 100000
             common = {"amplitude_vpp": 0.1, "offset_v": 0, "load": 50}
             static = {
                 "sine": {"frequency_hz": 1000},
@@ -1487,7 +1493,7 @@ def test_full_settings_observation_order_preserves_newer_evidence(monkeypatch):
 
 
 def test_full_settings_conflicts_use_current_overlapping_observations():
-    from wavegen_tool_core import OutputConfig, configure_output
+    from wavegen_tool_core import OutputConfig, configure_noise, configure_output, configure_prbs
 
     async def scenario():
         async with browser(never_open) as (client, app):
@@ -1558,5 +1564,37 @@ def test_full_settings_conflicts_use_current_overlapping_observations():
             assert current["topology"] == {**previous["topology"], "state": "stale"}
             assert current["1:output"]["state"] == "available"
             assert current["2:waveform"] == previous["2:waveform"]
+
+            for configure, field, rates in (
+                (configure_noise, "bandwidth_hz", (1000, 2000, 3000)),
+                (configure_prbs, "bit_rate_bps", (1e6, 2e6, 3e6)),
+            ):
+                configure(**connection, amplitude_vpp=0.1, **{field: rates[0]})
+                await run(client, "read-settings", channel=1)
+                await run(client, "readback-output", channel=1)
+                previous = (await context(client))["readback"]
+                assert previous["1:basic"]["state"] == "available"
+                assert previous["1:waveform"]["state"] == "available"
+                configure(**connection, amplitude_vpp=0.1, **{field: rates[1]})
+                await run(client, "status", channel=1)
+                current = (await context(client))["readback"]
+                assert current["1:basic"]["data"][field] == rates[1]
+                assert current["1:waveform"] == {**previous["1:waveform"], "state": "stale"}
+                assert current["1:output"] == previous["1:output"]
+                assert current["2:waveform"] == previous["2:waveform"]
+                await run(client, "readback-waveform", channel=1)
+                matching = (await context(client))["readback"]
+                assert matching["1:basic"] == current["1:basic"]
+                assert matching["1:waveform"]["data"]["settings"][field] == rates[1]
+                configure(**connection, amplitude_vpp=0.1, **{field: rates[2]})
+                await run(client, "readback-waveform", channel=1)
+                current = (await context(client))["readback"]
+                assert current["1:waveform"]["state"] == "available"
+                assert current["1:waveform"]["data"]["settings"][field] == rates[2]
+                assert current["1:basic"] == {**matching["1:basic"], "state": "stale"}
+                assert current["1:output"] == matching["1:output"]
+                assert current["2:waveform"] == matching["2:waveform"]
+                await run(client, "status", channel=1)
+                assert (await context(client))["readback"]["1:waveform"] == current["1:waveform"]
 
     asyncio.run(scenario())
