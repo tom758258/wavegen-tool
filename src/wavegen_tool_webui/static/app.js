@@ -1163,7 +1163,7 @@ function s4Defaults(entry) {
     mode: "ratio", ratio: 1, offset_hz: 0, reference_channel: 1, frequency_hz: 1000,
     amplitude_vpp: .1, offset_v: 0, receiver: 1, combine: "none", tracking: "on",
     source: "csv", playback: s4Playback(), builtin: "EXP_RISE", memory: "",
-    file: null, uploadJob: null, confirmClear: false, previewOperation: "enable",
+    file: null, confirmClear: false, previewOperation: "enable",
     document: {version: 1, ...s4Playback("TEST_SEQ"), trigger_source: "bus",
       steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(), timing: false,
     preview: {source: entry.key === "dual-channel-status" ? "readback" : "draft",
@@ -1287,6 +1287,10 @@ function s4PlaybackFields(fields, doc, prefix, name = true) {
   s4Field(fields,doc,"amplitude_vpp",s4("Amplitude (Vpp)","振幅 (Vpp)"),{numeric:true,id:prefix+"-amplitude"});
   s4Field(fields,doc,"offset_v",s4("Offset (V)","偏移 (V)"),{numeric:true,id:prefix+"-offset"});
   s4Field(fields,doc,"load",s4("Load","負載"),{choices:[["50","50 Ω"],["high-z","High Z"]],id:prefix+"-load"});
+}
+function s4PlaybackArgs(d,channel) {
+  return {...d.playback,channel,name:d.source==="builtin"?d.builtin:d.source==="memory"?d.memory:d.playback.name,
+    ...(d.source==="builtin"?{load_builtin:true}:{})};
 }
 function s4ValidPlayback(doc) {
   const maximum = currentModel()?.capabilities.max_arbitrary_sample_rate_hz;
@@ -1439,6 +1443,7 @@ function s4ValidSequence(doc) {
 function s4SequencePreview() {
   if (selectedCommand !== "native-sequence" || !stage4Draft) return;
   const target=$("stage4-sequence-preview"), d=stage4Draft, doc=d.document;
+  if (!target || entryReason(commandByKey.get(selectedCommand))) return;
   const timing=WavegenPreview.sequenceTiming(doc,n=>s4Segment(s4Catalog(),n)?.sample_count);
   const lines=doc.steps.map((step,i)=>{
     const info=timing?.steps[i];
@@ -1506,6 +1511,10 @@ function renderStage4(entry) {
     s4Button(s4Actions(update.part),s4("Update voltage","更新電壓"),"update-coupled-voltage",
       ()=>({channel:d.update_channel,amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v}),
       ()=>s4Finite(d.amplitude_vpp)&&d.amplitude_vpp>0&&s4Finite(d.offset_v),"primary");
+    s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
+      {choices:[["enable",s4("Enable","啟用")],["update",s4("Update","更新")]]});
+    s4Note(part,"Enable has no explicit reference voltage; its resulting values require readback. Update preview needs confirmed active voltage coupling.",
+      "啟用未指定參考電壓，結果須讀回確認。更新預覽須確認電壓耦合已啟用。");
     s4Note(part,"DC pair may couple offset; voltage update requires two non-DC waveforms. Load, units and limits are verified by Core.",
       "兩個 DC 可耦合偏移；電壓更新須兩個非 DC 波形。負載、單位及限制由 Core 驗證。");
     addRead();
@@ -1564,7 +1573,7 @@ function renderStage4(entry) {
       const fileCurrent=()=>d.file?.revision===context?.revision;
       if (d.source==="csv") {
         s4File(fields,s4("Select and inspect CSV","選擇並檢查 CSV"),"csv",channel,(result,name,revision)=>{
-          d.file={...result,name,revision}; d.uploadJob=null;
+          d.file={...result,name,revision};
         });
         s4Field(fields,d.playback,"name",s4("Segment name","波形名稱"),{id:"stage4-csv-name"});
         if (fileCurrent()) {
@@ -1576,17 +1585,16 @@ function renderStage4(entry) {
             "secondary",()=>perform(async()=>{
               const token=d.file.file_token;
               await api("/api/arbitrary/discard",{revision:context.revision,channel,file_token:token});
-              d.file=null; d.uploadJob=null; renderWorkspace();
+              d.file=null; renderWorkspace();
             }));
         }
         const uploadArgs=()=>({channel,name:d.playback.name,file_token:d.file?.file_token});
         s4Button(s4Actions(part),s4("Upload CSV","上傳 CSV"),"upload-arbitrary",uploadArgs,
           ()=>fileCurrent()&&Boolean(d.file.file_token)&&s4Name(d.playback.name),"primary",()=>perform(async()=>{
             const args=uploadArgs();
-            d.file.file_token=null; d.uploadJob=null;
+            d.file.file_token=null;
             try {
-              const job=await startJob("upload-arbitrary",args);
-              d.uploadJob=job.job_id;
+              await startJob("upload-arbitrary",args);
             } catch (error) {
               // A rejected admission has not consumed the file; never replay
               // or restore an opaque token after an ambiguous admission.
@@ -1607,15 +1615,16 @@ function renderStage4(entry) {
       }
       const playback=section("Playback settings","播放設定");
       s4PlaybackFields(playback.fields,d.playback,"stage4-playback",false);
-      const args=()=>({...d.playback,channel,name:d.source==="builtin"?d.builtin:d.source==="memory"?d.memory:d.playback.name,
-        ...(d.source==="builtin"?{load_builtin:true}:{})});
+      const args=()=>s4PlaybackArgs(d,channel);
       s4Button(s4Actions(playback.part),s4("Apply playback","套用播放設定"),"configure-arbitrary",args,()=>{
         if(!s4ValidPlayback(args()))return false;
         if(context.mode==="dry-run"||d.source==="builtin")return true;
         const catalog=s4Catalog(channel);
         if(d.source==="csv"){
-          const job=history.get(d.uploadJob);
-          if(!job?.result?.executed||job.result.name!==d.playback.name)return false;
+          // A matching catalog name or bounded history entry is not proof of
+          // this exact staged input. Reconcile confirmed upload provenance.
+          const id=d.file?.inspection?.source_id;
+          if (!fileCurrent() || !id || s4Segment(catalog,args().name)?.source_id!==id) return false;
         }
         return Boolean(s4Match(catalog,args().name));
       },"primary");
@@ -1627,7 +1636,7 @@ function renderStage4(entry) {
   if (!["group-output","dual-channel-status","phase-sync"].includes(entry.key)) {
     s4Button(panel,t("resetDraft"),null,null,()=>true,"secondary",()=>{
       // Reset settings only; a staged file remains explicitly discardable.
-      const file=d.file; Object.assign(d,s4Defaults(entry),{file,uploadJob:null});
+      const file=d.file; Object.assign(d,s4Defaults(entry),{file});
       renderWorkspace(); updateButtons();
     });
   }
@@ -1648,7 +1657,13 @@ function s4ObservedRequest(channel) {
   v.delay_enabled=Number.isFinite(a.data.settings?.trigger_delay_s)&&a.data.settings.trigger_delay_s>=0;
   if(v.delay_enabled)v.trigger_delay_s=a.data.settings.trigger_delay_s;
   const req=SettingsEditor.payload(entry,kind,v,currentModel(),"simulate",channel,{preview:true,observed:true});
-  return req?{...req,kind,values:v}:null;
+  return req?{...req,kind,values:v,entry}:null;
+}
+function s4Revalidate(req, channel, changes) {
+  const values={...req.values,...changes};
+  const next=SettingsEditor.payload(req.entry,req.kind,values,currentModel(),"simulate",channel,
+    {preview:true,observed:true});
+  return next?{...req,...next,values}:null;
 }
 function s4BuildRequest(req,other) {
   if(!req)return null;
@@ -1664,7 +1679,19 @@ function s4DualPreview(entry,d,view) {
   let requests=[s4ObservedRequest(1),s4ObservedRequest(2)];
   const topology=context?.readback?.topology;
   const confirmed=sourceCurrent(topology,"topology")?topology.data:null;
+  const dual=currentModel()?.capabilities.channel_count===2;
+  // Without current topology we cannot know whether a trace is combined or
+  // inverted. A single-channel phase preview needs no joint topology.
+  if (dual && !confirmed) return null;
   let receiver=null, source=null;
+  for(const ch of [1,2]) {
+    const combine=confirmed?.channel_status?.[ch]?.combine_source;
+    if (dual && !["none","ch"+(3-ch)].includes(combine)) return null;
+    if (combine==="ch"+(3-ch)) {
+      if (receiver!==null) return null;
+      receiver=ch; source=3-ch;
+    }
+  }
   if (d.preview.source==="draft") {
     if(entry.key==="tracking") {
       const ref=d.previewOperation==="update"?s4Channel():d.reference_channel;
@@ -1675,10 +1702,15 @@ function s4DualPreview(entry,d,view) {
       if (["INV","inverted"].includes(polarity)) m=WavegenPreview.inverted(m,s4Offset(request.args));
       const tracking=d.previewOperation==="update" ? confirmed?.channel_status?.[ref]?.tracking : d.tracking;
       if(tracking==="off"||!tracking)return null;
+      if (confirmed?.frequency_coupling?.enabled || confirmed?.voltage_coupling || receiver!==null) return null;
       const peer=["inv","invert","inverted"].includes(tracking)?WavegenPreview.inverted(m,s4Offset(request.args)):m;
       return WavegenPreview.dual(ref===1?[m,peer]:[peer,m]);
     }
-    if(entry.key==="frequency-coupling"&&requests.every(Boolean)) {
+    if(entry.key==="frequency-coupling") {
+      if (!requests.every(Boolean) || requests.some(req=>req.entry.category==="sweep"
+          || !s4Finite(req.args.frequency_hz))) return null;
+      if ([1,2].some(ch=>confirmed?.channel_status?.[ch]?.tracking!=="off")) return null;
+      if (d.previewOperation!=="update" && confirmed?.frequency_coupling?.enabled!==false) return null;
       const ref=d.previewOperation==="update"?d.update_channel:d.reference_channel;
       const first=requests[ref-1], peer=requests[2-ref];
       const c=d.previewOperation==="update"?confirmed?.frequency_coupling:null;
@@ -1688,24 +1720,33 @@ function s4DualPreview(entry,d,view) {
       const f=d.previewOperation==="update"?d.frequency_hz:first.args.frequency_hz;
       if(d.previewOperation==="update"&&!c?.enabled)return null;
       const g=mode==="ratio"?f*relation:f+relation;
+      if (!["ratio","offset"].includes(mode) || !s4Finite(relation) ||
+          (mode==="ratio" && (relation<.001 || relation>1000))) return null;
       if(!s4Finite(f)||!s4Finite(g)||f<=0||g<=0||!s4Finite(peer.args.frequency_hz))return null;
-      requests[ref-1]={...first,args:{...first.args,frequency_hz:f}};
-      requests[2-ref]={...peer,args:{...peer.args,frequency_hz:g}};
+      requests[ref-1]=s4Revalidate(first,ref,{frequency_hz:f});
+      requests[2-ref]=s4Revalidate(peer,3-ref,{frequency_hz:g});
+      if (!requests.every(Boolean)) return null;
     }
-    if(entry.key==="voltage-coupling"&&requests.every(Boolean)) {
-      if (requests.some(req=>req.kind==="dc") || !s4Finite(d.amplitude_vpp)
-          || d.amplitude_vpp <= 0 || !s4Finite(d.offset_v)) return null;
-      requests=requests.map(req=>{
-        const args={...req.args,amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v};
-        delete args.high_level_v;delete args.low_level_v;
-        return {...req,args};
-      });
+    if(entry.key==="voltage-coupling") {
+      // Enable may copy existing settings from either channel. No chosen
+      // reference or resulting voltage is in its Core contract.
+      if (d.previewOperation!=="update" || confirmed?.voltage_coupling!==true
+          || [1,2].some(ch=>confirmed?.channel_status?.[ch]?.tracking!=="off")
+          || !requests.every(Boolean) || requests.some(req=>req.kind==="dc")
+          || !s4Finite(d.amplitude_vpp) || d.amplitude_vpp<=0 || !s4Finite(d.offset_v)) return null;
+      requests=requests.map((req,i)=>s4Revalidate(req,i+1,{
+        voltage_form:"amplitude",amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v,
+      }));
+      if (!requests.every(Boolean)) return null;
     }
-    if(entry.key==="combine"&&d.combine!=="none"){receiver=d.receiver;source=3-receiver;}
-  }
-  if (d.preview.source==="readback") {
-    for(const ch of [1,2])if(/^ch[12]$/.test(confirmed?.channel_status?.[ch]?.combine_source??"")){
-      receiver=ch;source=3-ch;
+    if(entry.key==="combine") {
+      if (d.combine==="none") {
+        if (receiver===d.receiver) {receiver=null;source=null;}
+      } else {
+        if ((receiver!==null && receiver!==d.receiver)
+            || [1,2].some(ch=>confirmed?.channel_status?.[ch]?.tracking!=="off")) return null;
+        receiver=d.receiver;source=3-receiver;
+      }
     }
   }
   let models=requests.map((req,i)=>{
@@ -1735,18 +1776,20 @@ function drawStage4Preview(entry) {
   replaceOptions($("preview-source"),[["draft",t("draft")],["readback",t("readback")]],state.source);
   let model=null,info=null,extra="";
   if(arb){
-    if(state.source==="draft"){
+    const valid=s4ValidPlayback(s4PlaybackArgs(d,s4Channel()));
+    if(state.source==="draft" && valid){
       if(d.source==="csv"&&d.file?.revision===context?.revision)info=d.file.inspection;
       if(d.source==="memory")info=s4Segment(s4Catalog(),d.memory);
       if(d.source==="builtin")model=WavegenPreview.builtin(d.builtin,d.playback,state.view);
       if(info)model=WavegenPreview.arbitrary(info,d.playback,state.view);
     } // full Arbitrary playback readback is not a supported Core source
     const timing=$("stage4-arb-timing");
-    if(timing)timing.textContent=info&&s4Finite(d.playback.sample_rate_hz)&&d.playback.sample_rate_hz>0
+    if(timing)timing.textContent=info&&valid
       ? s4("Duration: ","長度：")+displayValue(info.sample_count/d.playback.sample_rate_hz,"s")+" · "+
         s4("Sample interval: ","樣本間隔：")+displayValue(1/d.playback.sample_rate_hz,"s")+" · "+
         s4("Nominal repetition: ","名義重複率：")+displayValue(d.playback.sample_rate_hz/info.sample_count,"Hz")
-      : s4("Sample count and duration unknown.","樣本數與長度未知。");
+      : state.source==="draft"&&!valid ? t("draftInvalid")
+        : s4("Sample count and duration unknown.","樣本數與長度未知。");
     if(model?.decimated)extra=s4("Min/max retained points only; missing samples cannot be resolved by zoom.","僅保留極值點；放大不能還原缺少的樣本。");
     if(d.source==="builtin"&&model)extra=s4("Built-in schematic; no original samples or time scale.","內建波形示意；無原始樣本或時間尺度。");
   }else model=s4DualPreview(entry,d,state.view);

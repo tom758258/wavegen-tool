@@ -73,7 +73,8 @@ class InputFiles:
                     return {**document, "offset_v": plan["offset_v"], "load": plan["load"],
                             **({"trigger_slope": plan["trigger_slope"]}
                                if "trigger_slope" in plan else {})}
-                return asdict(inspect_arbitrary_csv(path))
+                # Non-authorizing provenance, distinct from the single-use file token.
+                return {**asdict(inspect_arbitrary_csv(path)), "source_id": secrets.token_hex(16)}
 
             task = asyncio.create_task(asyncio.to_thread(inspect))
             try:

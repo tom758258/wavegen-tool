@@ -589,6 +589,11 @@ const SettingsEditor = (() => {
           && !payload(entry, carrier, next, model, mode, channel)) return draft;
       return next;
     }
+    // Choose the observed tracked mode before building its conditional
+    // fields, so legal modulation/burst values are copied in the same pass.
+    if (entry.key === "tracking" && compatible("tracked_mode", incoming.tracked_mode)) {
+      next.tracked_mode = incoming.tracked_mode;
+    }
     if (compatible("load", incoming.load, {...next, load: incoming.load})) next.load = incoming.load;
     if (["amplitude", "levels"].includes(incoming.voltage_form)) {
       const state = {...next, voltage_form: incoming.voltage_form};

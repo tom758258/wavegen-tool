@@ -1799,12 +1799,19 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             assert "names" not in catalog["result"] and "free_points" not in catalog["result"]
 
             await select(client, mode="simulate")
-            fresh = (await stage(csv)).json()["file_token"]
+            fresh_record = (await stage(csv)).json()
+            fresh = fresh_record["file_token"]
+            source_id = fresh_record["inspection"]["source_id"]
+            assert source_id != fresh and source_id != record["inspection"]["source_id"]
             upload = await run(client, "upload-arbitrary", channel=1, name="WAVE_A", file_token=fresh)
             assert upload["status"] == "finished", upload
             state = await context(client)
             known = state["readback"]["1:catalog"]["data"]["known_segments"]
             assert known["WAVE_A"]["sample_count"] == 8
+            assert known["WAVE_A"]["source_id"] == source_id
+            assert fresh not in json.dumps(state)
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_B", file_token=source_id)).status_code == 400
             other = await run(client, "list-arbitrary-memory", channel=2)
             assert "WAVE_A" not in other["result"]["names"]
             assert not other["result"]["known_segments"]
@@ -1836,6 +1843,13 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             catalog = (await context(client))["readback"]["1:catalog"]["data"]
             assert "WAVE_A" not in catalog["names"]
             assert not catalog["known_segments"]
+            replacement = (await stage(csv)).json()
+            assert replacement["inspection"]["source_id"] != source_id
+            reupload = await run(client, "upload-arbitrary", channel=1, name="WAVE_A",
+                                 file_token=replacement["file_token"])
+            assert reupload["status"] == "finished", reupload
+            known = (await context(client))["readback"]["1:catalog"]["data"]["known_segments"]
+            assert known["WAVE_A"]["source_id"] == replacement["inspection"]["source_id"]
 
     asyncio.run(scenario())
 

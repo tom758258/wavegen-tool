@@ -16,7 +16,7 @@ const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
-  loseFence = false, clipboardError = false } = {}) {
+  loseFence = false, clipboardError = false, stagedFile = null } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -65,6 +65,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   }
   const document = {
     getElementById(id) {
+      if (id === "stage4-sequence-preview" && !elements.has(id)) return null;
       if (!elements.has(id)) {
         const next = element();
         if (id === "max-reads") next.value = "20";
@@ -158,7 +159,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
     }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
-      settings_metadata: {modulation_sources: {configurable_by_channel: {
+      settings_metadata: {limits:{frequency_hz:[1e-6,20e6]},modulation_sources: {configurable_by_channel: {
         "1": ["internal", "ch2"], "2": ["internal", "ch1"],
       }}} }];
     else if (url === "/api/observation") {
@@ -177,6 +178,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         callback();
       }
     }
+    else if (url.startsWith("/api/arbitrary/files/csv/") && stagedFile) payload = stagedFile;
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
@@ -212,7 +214,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input });")(
+    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback });")(
     document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator
   );
   return {
@@ -2293,6 +2295,9 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   await settled();
   live.get("categories").children[8].listeners.get("click")();
   assert.equal(live.get("workspace-reason").textContent,"Product Live not admitted");
+  live.get("categories").children[7].listeners.get("click")();
+  live.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
+  live.inspect().refresh();
   assert.ok(live.requests.every(x=>x.method==="GET"));
 });
 
@@ -2306,6 +2311,18 @@ test("tracked editor and arbitrary previews preserve physical units, bounds and 
   assert.equal(basic.args.waveform,"sine");
   assert.equal(basic.args.arguments.channel,2);
   assert.equal(editorApi.payload(entry,"sine",draft,model,"simulate",2,{preview:true}).action,"configure-sine");
+  const incoming={tracked_mode:"am",source:"internal",shape:"sine",modulation_frequency_hz:123,
+    depth_percent:73,am_type:"normal",frequency_hz:2000,amplitude_vpp:.3,offset_v:.2,
+    voltage_form:"amplitude",load:"50"};
+  const copied=editorApi.mergeReadback(entry,"sine",draft,incoming,model,"simulate",2);
+  assert.equal(copied.tracked_mode,"am");
+  assert.equal(copied.modulation_frequency_hz,123);
+  assert.equal(copied.depth_percent,73);
+  const fm=editorApi.mergeReadback(entry,"sine",copied,{tracked_mode:"fm",source:"internal",
+    shape:"sine",modulation_frequency_hz:321,deviation_hz:125},model,"simulate",2);
+  assert.equal(fm.tracked_mode,"fm");
+  assert.equal(fm.modulation_frequency_hz,321);
+  assert.equal(fm.deviation_hz,125);
   draft.tracked_mode="am";
   const mod=editorApi.payload(entry,"sine",draft,model,"simulate",2);
   assert.equal(mod.args.arguments.am.source,"internal");
@@ -2343,4 +2360,75 @@ test("tracked editor and arbitrary previews preserve physical units, bounds and 
   assert.ok(Math.abs(timing.steps[0].duration-.0003)<1e-12);
   assert.equal(timing.steps[1].waiting,true);assert.equal(timing.total,null);
   assert.equal(previewApi.sequenceTiming(doc,()=>undefined).steps[0].duration,null);
+});
+
+test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated history", async () => {
+  const wave=(f,amp,offset)=>({state:"available",data:{function:"SIN",settings:{
+    frequency_hz:f,amplitude:amp,amplitude_unit:"VPP",offset_v:offset,phase_deg:0,load:"50"}}});
+  const cw={state:"available",data:{advanced_mode:"CW",settings:{}}};
+  const topology={state:"available",data:{frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{polarity:"normal",tracking:"off",combine_source:"ch2"},
+      "2":{polarity:"normal",tracking:"off",combine_source:"none"}}}};
+  const inspection={source_id:"fixture-source-a",sample_count:8,min_sample:-1,max_sample:1,
+    preview_representation:"samples",preview:[[0,-1],[7,1]]};
+  const catalog={state:"available",data:{names:["WAVE_A"],known_segments:{
+    WAVE_A:{...inspection,source_id:"different-source"}}}};
+  const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b",readback:{
+    "1:waveform":wave(1000,2,.5),"2:waveform":wave(2000,1,1),
+    "1:advanced":cw,"2:advanced":cw,topology,"1:catalog":catalog}},
+    stagedFile:{file_token:"fixture-token",inspection}});
+  await settled();
+  const open=(category,key)=>{
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
+  const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
+  const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  open(8,"group-output");
+  assert.ok(Math.abs(ui.inspect().stage4Preview().traces[0].value(.000125)-1.7071067811865475)<1e-12);
+  open(8,"voltage-coupling");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change("stage4-previewOperation","update");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  topology.data.voltage_coupling=true;
+  const voltage=ui.inspect().stage4Preview();
+  assert.ok(voltage && Math.abs(voltage.traces[1].high-.05)<1e-12);
+  topology.data.voltage_coupling=false;
+  open(8,"frequency-coupling");
+  ui.context.readback["1:waveform"]=wave(20e6,2,.5);
+  change("stage4-ratio",1000,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change("stage4-ratio",1,"input");
+  assert.ok(ui.inspect().stage4Preview());
+  change("stage4-reference_channel",2);
+  change("stage4-ratio",1000,"input");
+  assert.ok(ui.inspect().stage4Preview());
+  change("stage4-ratio",1000.1,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  open(7,"arbitrary-waveform");
+  const input=ui.get("stage4-file-csv");
+  input.files=[{name:"test.csv"}];
+  await input.listeners.get("change")(); await settled();
+  // A same-name segment from a different staged input is not proof.
+  assert.equal(button("Apply playback").disabled,true);
+  catalog.data.known_segments.WAVE_A=inspection;
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  // Catalog confirmation is enough even without any upload job in history
+  // (e.g. a lost response followed by authoritative readback).
+  assert.equal(button("Apply playback").disabled,false);
+  change("stage4-playback-sample-rate",160000001,"input");
+  assert.equal(button("Apply playback").disabled,true);
+  assert.ok(ui.get("preview-note").textContent.includes("unavailable") ||
+    ui.get("preview-note").textContent.includes("Unavailable"));
+  change("stage4-playback-sample-rate",1e6,"input");
+  catalog.data.known_segments.WAVE_A={...inspection,source_id:"different-source"};
+  ui.inspect().refresh();
+  // A new workspace render re-evaluates the current catalog.
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Apply playback").disabled,true);
+  delete catalog.data.known_segments.WAVE_A;
+  catalog.data.names=[];
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Apply playback").disabled,true);
 });

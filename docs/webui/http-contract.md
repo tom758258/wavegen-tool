@@ -227,7 +227,10 @@ the raw selected CSV bytes. It uses the existing local session, host,
 mutation-epoch and context gates before and after bounded reception and
 Core inspection. The response includes an opaque `file_token` and
 `inspection` (sample count, min/max, allocation points, indexed bounded
-preview). It does not establish instrument capacity. There is at most one
+preview and non-authorizing `source_id`). The source identifier is distinct
+from the file token and is retained with the verified upload's bounded catalog
+provenance; it cannot authorize file access. It does not establish instrument
+capacity. There is at most one
 staged CSV per channel and one incoming file request per host. Browser
 paths are never accepted or returned. Upload arguments are exactly
 `channel`, `name`, and `file_token`; the host resolves the current
@@ -250,6 +253,8 @@ channel. File inspection is not a playback operation.
 Readback adds the selected-channel `{channel}:catalog` source. It includes
 Core catalog names, free points and truncation; only verified uploads in
 the same simulator model and channel can contribute bounded sample
-provenance. Successful operations refresh affected sources within the
+provenance. CSV playback eligibility uses matching current catalog provenance,
+not retained job history; a missing or different source identifier is not
+proof of the staged input. Successful operations refresh affected sources within the
 same job; uncertain state is invalidated rather than synthesized. Dry-run
 returns plans only and does not change simulator, readback or catalog.
