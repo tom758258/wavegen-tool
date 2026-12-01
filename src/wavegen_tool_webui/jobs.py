@@ -10,7 +10,7 @@ from threading import Event
 from uuid import uuid4
 
 from wavegen_tool_core.capabilities import capabilities_for_model_id
-from wavegen_tool_core.errors import WavegenError
+from wavegen_tool_core.errors import ProductLiveFeatureError, WavegenError
 from wavegen_tool_webui.device import (
     Action,
     Context,
@@ -246,9 +246,10 @@ class Jobs:
                     self.device.execute, job.action, job.context, job.arguments, job.stop
                 )
             except WavegenError as exc:
-                outcome = Outcome(error=public_error(
-                    exc, channel=selected_channel(job.arguments),
-                ))
+                outcome = Outcome(
+                    error=public_error(exc, channel=selected_channel(job.arguments)),
+                    preflight_rejected=isinstance(exc, ProductLiveFeatureError),
+                )
             except Exception:
                 outcome = Outcome(error={"code": "internal_error"})
 
@@ -268,6 +269,11 @@ class Jobs:
 
     def update_readback(self, job: Job, outcome: Outcome) -> None:
         readback = outcome.readback or {}
+        # Feature-policy rejection occurs before opening an instrument session.
+        # Keep the existing identity and observations; the failed job still
+        # exposes the same structured Core error and any cleanup evidence.
+        if outcome.preflight_rejected:
+            return
         # Queued cancellation (or a read stopped before its first source)
         # has neither executed a write nor observed a new instrument state.
         if outcome.cancelled and not readback and outcome.error is None:

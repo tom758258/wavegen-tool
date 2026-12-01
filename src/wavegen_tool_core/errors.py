@@ -131,6 +131,10 @@ class UnsupportedInstrumentError(WavegenError):
     code = "unsupported_instrument"
 
 
+class ProductLiveFeatureError(UnsupportedInstrumentError):
+    """An operation is outside Product Live scope before instrument access."""
+
+
 class VisaCleanupError(WavegenError):
     """A VISA cleanup step could not be completed."""
 

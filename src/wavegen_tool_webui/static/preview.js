@@ -193,6 +193,7 @@ const WavegenPreview = (() => {
         if (b.mode === "gated") return view === "timing" ? null : {
           duration: 16 / f, xUnit: "s", yUnit: "V", quality: "schematic",
           low: offset - amp, high: offset + amp, value,
+          bounds: (lo, hi) => (hi - lo) * f >= 1 ? [offset - amp, offset + amp] : null,
         };
         if (b.mode !== "counted") return null;
         const window = countedWindow(b, f);
@@ -225,7 +226,9 @@ const WavegenPreview = (() => {
         // Unknown external gate: show the carrier during an illustrative active gate.
         if (view === "timing") return null;
         return {duration, xUnit: "s", yUnit: "V", quality: "schematic", low, high,
-          value: t => offset + amp * shape(kind, t * f + burstPhase, a)};
+          value: t => offset + amp * shape(kind, t * f + burstPhase, a),
+          bounds: (lo, hi) => periodicBounds(kind, lo * f + burstPhase, hi * f + burstPhase, a)
+            ?.map(x => offset + amp * x)};
       }
       const window = countedWindow(b, f);
       if (!window) return null;
@@ -252,8 +255,8 @@ const WavegenPreview = (() => {
         const standalone = {...a}; delete standalone[mode];
         return build(action, standalone);
       }
+      if (external && view === "source") return other?.kind ? build("configure-" + other.kind, other) : null;
       if (external && (!other || !positive(other.frequency_hz) || !other.kind)) return null;
-      if (external && view === "source") return build("configure-" + other.kind, other);
       // Other-channel modulation is a normalized schematic, not a claim
       // about analog scaling, source output state or relative phase.
       const rate = external ? other.frequency_hz : m.modulation_frequency_hz ?? m.rate_hz;

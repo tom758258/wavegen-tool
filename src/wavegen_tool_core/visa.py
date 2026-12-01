@@ -29,6 +29,7 @@ from wavegen_tool_core.errors import (
     ErrorQueueQueryError,
     IdnQueryError,
     MalformedIdnError,
+    ProductLiveFeatureError,
     ResourceDiscoveryError,
     ResourceManagerError,
     ResourceOpenError,
@@ -8083,7 +8084,7 @@ def _require_sync_validation(
         support_policy_mode == SUPPORT_POLICY_MODE_PRODUCT
         and not isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
     ):
-        raise UnsupportedInstrumentError(
+        raise ProductLiveFeatureError(
             "Sync configuration and ON are outside Product Live feature scope."
         )
 
@@ -8383,8 +8384,11 @@ def resolve_voltage_inputs(
             raise WaveformParameterError(
                 f"{waveform} high level must be greater than low level."
             )
-        amplitude = high - low
-        offset = (high + low) / 2
+        # Resolve the decimal input representation before binary subtraction.
+        # Do not round or relax the existing Vpp/peak validation limits.
+        high_decimal, low_decimal = Decimal(str(high)), Decimal(str(low))
+        amplitude = float(high_decimal - low_decimal)
+        offset = float((high_decimal + low_decimal) / 2)
     else:
         if amplitude_vpp is None:
             raise WaveformParameterError(
@@ -8842,7 +8846,7 @@ def _run_on_supported_instrument(
     factory = resource_manager_factory or create_resource_manager
     live_feature_error = None
     if validation_only_feature is not None and support_policy_mode != SUPPORT_POLICY_MODE_VALIDATION:
-        live_feature_error = UnsupportedInstrumentError(
+        live_feature_error = ProductLiveFeatureError(
             f"{validation_only_feature} is outside Product Live feature scope."
         )
         if not isinstance(factory, SimulatedResourceManagerFactory):

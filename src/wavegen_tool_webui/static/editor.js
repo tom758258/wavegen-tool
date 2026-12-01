@@ -15,6 +15,18 @@ const SettingsEditor = (() => {
     const exponent = Number(match[2] ?? 0) + (inverse ? -power : power);
     return Number(match[1] + "e" + exponent);
   }
+  // Decimal arithmetic for equivalent voltage forms, without rounding a
+  // genuinely invalid value onto the instrument's allowed boundary.
+  function decimalAdd(a, b) {
+    const parts = value => {
+      const [mantissa, exponent = "0"] = String(value).split("e");
+      const [whole, fraction = ""] = mantissa.split(".");
+      return [BigInt(whole + fraction), Number(exponent) - fraction.length];
+    };
+    const [x, xp] = parts(a), [y, yp] = parts(b);
+    const power = Math.min(xp, yp);
+    return Number(String(x * 10n ** BigInt(xp - power) + y * 10n ** BigInt(yp - power)) + "e" + power);
+  }
   const unitSets = {
     frequency: [["µHz", 1e-6], ["mHz", 1e-3], ["Hz", 1], ["kHz", 1e3], ["MHz", 1e6]],
     bandwidth: [["mHz", 1e-3], ["Hz", 1], ["kHz", 1e3], ["MHz", 1e6]],
@@ -295,7 +307,7 @@ const SettingsEditor = (() => {
     const lead = a.leading_edge_s ?? a.edge_time_s, trail = a.trailing_edge_s ?? a.edge_time_s;
     const margin = Math.max(minimum ?? 0, .625 * (lead + trail));
     const width = a.pulse_width_s;
-    if (width < margin - 1e-15 || period - width < margin - 1e-15) return false;
+    if (width < margin - 1e-12 || period - width < margin - 1e-12) return false;
     if (a.pwm) {
       const allowance = Math.max(minimum ?? 0, .8 * (lead + trail));
       if (a.pwm.deviation_s >= Math.min(width, period - width) - allowance) return false;
@@ -326,10 +338,16 @@ const SettingsEditor = (() => {
     return true;
   }
 
-  function payload(entry, carrier, values, model, mode, channel, {preview = false} = {}) {
+  function payload(entry, carrier, values, model, mode, channel, {preview = false, observed = false} = {}) {
     const op = action(entry, carrier);
     if (!op) return null;
     const visible = fields(entry, carrier, values, model, mode, channel);
+    // Readback-only previews may use a measured/configured resistance that
+    // is not a writable waveform load option. Never extend Apply choices.
+    if (preview && observed && finite(values.load) && values.load >= 1 && values.load <= 10000) {
+      const load = visible.find(spec => spec.key === "load");
+      if (load) load.options = [...load.options, values.load];
+    }
     if (visible.some(spec => !(preview && spec.key.startsWith("verify_")) && !valid(spec, values[spec.key]))) return null;
     const a = entry.key === "sync-output" ? {} : {channel};
     if (entry.key === "sync-output") {
@@ -385,8 +403,8 @@ const SettingsEditor = (() => {
     if (a.high_level_v !== undefined && a.low_level_v >= a.high_level_v) return null;
     const envelope = model?.settings_metadata?.limits?.voltage_by_load?.[String(a.load)];
     if (envelope && carrier !== "dc") {
-      const amplitude = a.amplitude_vpp ?? a.high_level_v - a.low_level_v;
-      const offset = a.offset_v ?? (a.high_level_v + a.low_level_v) / 2;
+      const amplitude = a.amplitude_vpp ?? decimalAdd(a.high_level_v, -a.low_level_v);
+      const offset = a.offset_v ?? decimalAdd(a.high_level_v, a.low_level_v) / 2;
       const effectiveAmplitude = a.sum ? amplitude * (1 + a.sum.amplitude_percent / 100) : amplitude;
       if (!finite(amplitude) || amplitude < envelope.amplitude_vpp[0]
           || effectiveAmplitude > envelope.amplitude_vpp[1]
@@ -397,11 +415,11 @@ const SettingsEditor = (() => {
   function convertForm(values, key, before) {
     if (key === "voltage_form" && values.voltage_form !== before) {
       if (values.voltage_form === "levels" && finite(values.amplitude_vpp) && finite(values.offset_v)) {
-        values.high_level_v = values.offset_v + values.amplitude_vpp / 2;
-        values.low_level_v = values.offset_v - values.amplitude_vpp / 2;
+        values.high_level_v = decimalAdd(values.offset_v, values.amplitude_vpp / 2);
+        values.low_level_v = decimalAdd(values.offset_v, -values.amplitude_vpp / 2);
       } else if (values.voltage_form === "amplitude" && finite(values.high_level_v) && finite(values.low_level_v)) {
-        values.amplitude_vpp = values.high_level_v - values.low_level_v;
-        values.offset_v = (values.high_level_v + values.low_level_v) / 2;
+        values.amplitude_vpp = decimalAdd(values.high_level_v, -values.low_level_v);
+        values.offset_v = decimalAdd(values.high_level_v, values.low_level_v) / 2;
       } else if (values.voltage_form === "levels") {
         values.high_level_v = ""; values.low_level_v = "";
       } else {
@@ -417,7 +435,7 @@ const SettingsEditor = (() => {
     }
   }
 
-  function readbackValues(entry, carrier, data, advanced) {
+  function readbackValues(entry, carrier, data, advanced, {observed = false} = {}) {
     if (!data) return {};
     const d = data.settings ?? data;
     if (entry.key === "sync-output") return {source_channel: data.source_channel, mode: d.sync_mode, polarity: d.polarity};
@@ -438,6 +456,10 @@ const SettingsEditor = (() => {
       "bandwidth_hz", "bit_rate_bps"]) if (finite(d[k])) values[k] = d[k];
     if (carrier === "dc" && finite(d.offset_v)) values.voltage_v = d.voltage_v ?? d.offset_v;
     if (d.load === "high-z" || d.load === 50 || d.load === "50") values.load = String(d.load);
+    else if (observed) {
+      const resistance = typeof d.load === "string" ? scaleDecimal(d.load, 1) : d.load;
+      if (finite(resistance) && resistance >= 1 && resistance <= 10000) values.load = resistance;
+    }
     if (d.amplitude_unit === "VPP" && finite(d.amplitude) && finite(d.offset_v)) {
       values.voltage_form = "amplitude"; values.amplitude_vpp = d.amplitude;
     } else if (finite(d.high_level_v) && finite(d.low_level_v) && d.high_level_v > d.low_level_v) {
@@ -452,9 +474,15 @@ const SettingsEditor = (() => {
     const s = advanced.settings ?? {};
     const raw = String(advanced.advanced_mode).toUpperCase();
     if (entry.category === "modulation") {
-      if (!["INTERNAL", "CH1", "CH2"].includes(String(s.source).toUpperCase())) return values;
-      if (["fsk", "bpsk"].includes(entry.key) && s.source !== "internal") return values;
-      if (s.source === "internal" && !["fsk", "bpsk"].includes(entry.key) && !s.shape) return values;
+      if (!["INTERNAL", "CH1", "CH2"].includes(String(s.source).toUpperCase())
+          || (["fsk", "bpsk"].includes(entry.key) && s.source !== "internal")) {
+        if (s.source !== undefined) values.source = s.source;
+        return values;
+      }
+      if (s.source === "internal" && !["fsk", "bpsk"].includes(entry.key) && !s.shape) {
+        values.shape = s.internal_function ?? "unknown";
+        return values;
+      }
       if (!["fsk", "bpsk"].includes(entry.key)) values.source = s.source;
       if (s.source === "internal" && !["fsk", "bpsk"].includes(entry.key)) {
         values.shape = s.shape;
@@ -470,6 +498,7 @@ const SettingsEditor = (() => {
       if (entry.key === "gated") values.polarity = s.gate_polarity;
       else {
         for (const k of ["count", "period_s", "trigger_timer_s"]) if (finite(s[k])) values[k] = s[k];
+        if (s.count === "infinite") values.count = s.count;
         for (const k of ["trigger_source", "trigger_slope"]) if (s[k] !== undefined) values[k] = s[k];
       }
     } else if (entry.category === "sweep") {
@@ -551,7 +580,10 @@ const SettingsEditor = (() => {
     if (!payload(entry, carrier, next, model, mode, channel)) return draft;
     return next;
   }
-  return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload,
+  function retainedReadbackFields(incoming, next) {
+    return Object.keys(incoming).filter(key => JSON.stringify(incoming[key]) !== JSON.stringify(next[key]));
+  }
+  return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload, retainedReadbackFields,
     convertForm, readbackValues, mergeReadback, scaleDecimal, label, option, modulation, outputFields};
 })();
 export {SettingsEditor};

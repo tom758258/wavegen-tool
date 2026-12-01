@@ -156,6 +156,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1 },
+      settings_metadata: {limits: {am_depth_percent: [0, 100]}},
     }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 },
       settings_metadata: {modulation_sources: {configurable_by_channel: {
         "1": ["internal", "ch2"], "2": ["internal", "ch1"],
@@ -1992,4 +1993,112 @@ test("known other-channel FM previews attribute Source and Carrier to the correc
     }
     assert.equal(ui.requests.length, before);
   }
+});
+
+test("minimum voltage forms, observed-only load, and pulse tolerance preserve valid settings", () => {
+  const sine = {key: "sine", category: "waveform"};
+  const model = {settings_metadata: {limits: {
+    voltage_by_load: {"50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5},
+      "high-z": {amplitude_vpp: [.002, 20], offset_v: [-10, 10], peak_limit_v: 10}},
+    pulse_min_width_s: 16e-9, edge_time_s: [8.4e-9, 1e-6], frequency_hz: [1e-6, 30e6],
+  }}};
+  for (const [load, amplitude_vpp, offset_v] of [["50", .001, 1], ["50", .001, 4], ["high-z", .002, 4]]) {
+    const draft = {...editorApi.defaults(sine, "sine"), load, amplitude_vpp, offset_v};
+    draft.voltage_form = "levels";
+    editorApi.convertForm(draft, "voltage_form", "amplitude");
+    assert.ok(editorApi.payload(sine, "sine", draft, model, "simulate", 1));
+    draft.voltage_form = "amplitude";
+    editorApi.convertForm(draft, "voltage_form", "levels");
+    assert.equal(draft.amplitude_vpp, amplitude_vpp);
+    assert.equal(draft.offset_v, offset_v);
+  }
+  const raw = {settings: {load: "75", amplitude: .1, amplitude_unit: "VPP", offset_v: 0,
+    frequency_hz: 1000, phase_deg: 0}};
+  const observed = editorApi.readbackValues(sine, "sine", raw, undefined, {observed: true});
+  assert.equal(observed.load, 75);
+  assert.equal(editorApi.readbackValues(sine, "sine", raw).load, undefined);
+  assert.equal(editorApi.payload(sine, "sine", observed, model, "simulate", 1), null);
+  const request = editorApi.payload(sine, "sine", observed, model, "simulate", 1, {preview: true, observed: true});
+  assert.equal(request.args.load, 75);
+  assert.ok(previewApi.build(request.action, request.args));
+  const pulse = {key: "pulse", category: "waveform"};
+  const draft = {...editorApi.defaults(pulse, "pulse"), edge_time_s: 1e-6, pulse_width_s: 1.2499995e-6};
+  assert.ok(editorApi.payload(pulse, "pulse", draft, model, "simulate", 1));
+  draft.pulse_width_s = 1.249998e-6;
+  assert.equal(editorApi.payload(pulse, "pulse", draft, model, "simulate", 1), null);
+});
+
+test("gated signal retains peaks and nonperiodic other-channel source is independently viewable", () => {
+  const args = {frequency_hz: 1000, amplitude_vpp: 1, offset_v: 0,
+    burst: {mode: "gated", start_phase_deg: 0, polarity: "normal"}};
+  const gated = previewApi.build("configure-sine", args);
+  const points = previewApi.samples(gated, 0, 4, 1000);
+  assert.equal(Math.min(...points.map(p => p.low)), -.5);
+  assert.equal(Math.max(...points.map(p => p.high)), .5);
+  const am = {...args, burst: undefined, am: {source: "ch2", depth_percent: 50}};
+  for (const other of [{kind: "dc", voltage_v: .1},
+    {kind: "noise", amplitude_vpp: .1, offset_v: 0, bandwidth_hz: 1000},
+    {kind: "prbs", amplitude_vpp: .1, offset_v: 0, bit_rate_bps: 1e6}]) {
+    assert.ok(previewApi.build("configure-sine", am, "source", other));
+    assert.equal(previewApi.build("configure-sine", am, "signal", other), null);
+  }
+});
+
+test("partial readback explicitly identifies retained AM depth", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 1000, amplitude: .1, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "AM", settings: {
+      source: "internal", shape: "sine", internal_frequency_hz: 20, depth_percent: 120}}},
+  }}});
+  await settled();
+  ui.get("category-modulation").listeners.get("click")();
+  ui.get("command-am").listeners.get("click")();
+  const requests = ui.requests.length;
+  ui.get("editor-use").listeners.get("click")();
+  assert.equal(ui.get("editor-depth_percent").value, "50");
+  assert.equal(ui.get("editor-modulation_frequency_hz").value, "20");
+  assert.ok(ui.get("editor-copy-note").textContent.includes("Not copied (draft retained): Depth (%)"));
+  assert.equal(ui.requests.length, requests);
+});
+
+test("list edits restore an editable row focus and localize the unit control", async () => {
+  const ui = browser();
+  await settled();
+  const before = ui.requests.length;
+  ui.get("category-sweep").listeners.get("click")();
+  ui.get("command-list-sweep").listeners.get("click")();
+  const list = () => ui.get("editor-fields").children.find(node => node.className === "editor-full editor-list");
+  const button = list().children.at(-1);
+  button.focus();
+  button.listeners.get("click")();
+  assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:3");
+  const move = list().children[1].children[3];
+  move.focus();
+  move.listeners.get("click")();
+  assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
+  const remove = list().children[2].children[4];
+  remove.focus();
+  remove.listeners.get("click")();
+  assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  const unit = list().children[1].children[1].children[1];
+  assert.equal(unit.attributes["aria-label"], "有序頻率清單 單位");
+  assert.equal(ui.requests.length, before);
+});
+
+test("readback preview remains usable after an output resistance change", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 1000, amplitude: .1, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: "75"}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "CW", settings: {}}},
+  }}});
+  await settled();
+  const before = ui.requests.length;
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(ui.get("preview-note").textContent.includes("Theoretical"));
+  assert.equal(ui.get("editor-load").value, "50");
+  assert.equal(ui.requests.length, before);
 });

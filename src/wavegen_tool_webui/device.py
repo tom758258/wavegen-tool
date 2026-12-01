@@ -144,6 +144,7 @@ class Outcome:
     detected_model: str | None = None
     cancelled: bool = False
     scan_resources: list[dict] | None = None
+    preflight_rejected: bool = False
 
 
 def models() -> list[dict]:

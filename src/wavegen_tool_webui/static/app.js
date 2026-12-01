@@ -138,6 +138,7 @@ Object.assign(zh, {
 
 Object.assign(en, {
   carrier: "Carrier", readSettings: "Read settings", useReadback: "Use readback values",
+  unitLabel: "unit", retainedReadback: "Not copied (draft retained)",
   resetDraft: "Reset draft", updateField: "Change", compatibleCopy: "Only compatible, available values copied. Review the draft before applying.",
   copyCombinationRejected: "Readback could not be combined into a valid draft. Existing values retained.",
   prbsPreviewNote: "Illustrative bits only; pattern, edge time and inactive voltage are not reproduced.",
@@ -166,6 +167,7 @@ Object.assign(en, {
 });
 Object.assign(zh, {
   carrier: "載波", readSettings: "讀取設定", useReadback: "使用讀回值",
+  unitLabel: "單位", retainedReadback: "未帶入（保留草稿）",
   resetDraft: "重設草稿", updateField: "修改", compatibleCopy: "僅帶入相容且有效的讀回值。套用前請檢查草稿。",
   copyCombinationRejected: "讀回值無法組成有效草稿，已保留原有數值。",
   prbsPreviewNote: "僅示意位元；不重現序列樣式、邊緣時間或非作用期間電壓。",
@@ -1283,14 +1285,14 @@ function readbackPreviewPayload(entry) {
   if (!sourceCurrent(advanced, ch + ":advanced")) return null;
   if (SettingsEditor.isAdvanced(entry) ? advancedEntry(advanced.data) !== entry.key
     : advanced.data.advanced_mode !== "CW") return null;
-  const values = SettingsEditor.readbackValues(entry, editorCarrier, main.data, advanced.data);
+  const values = SettingsEditor.readbackValues(entry, editorCarrier, main.data, advanced.data, {observed: true});
   values.delay_enabled = false;
   const delay = advanced.data.settings?.trigger_delay_s;
   if (Number.isFinite(delay) && delay >= 0) {
     values.delay_enabled = true;
     values.trigger_delay_s = delay;
   }
-  return SettingsEditor.payload(entry, editorCarrier, values, currentModel(), "simulate", Number(ch), {preview: true});
+  return SettingsEditor.payload(entry, editorCarrier, values, currentModel(), "simulate", Number(ch), {preview: true, observed: true});
 }
 
 function renderEditorEvidence() {
@@ -1341,7 +1343,7 @@ function editorNumber(spec, value, index) {
   let factor = 1;
   if (spec.units) {
     unit = document.createElement("select");
-    unit.setAttribute("aria-label", editorLabel(spec.key) + " unit");
+    unit.setAttribute("aria-label", editorLabel(spec.key) + " " + t("unitLabel"));
     const available = spec.units.map(([name, scale]) => [name, String(scale)]);
     const chosen = editorDraft.units[unitKey] ?? String(spec.units.find(([, scale]) => scale === 1)?.[1] ?? spec.units[0][1]);
     replaceOptions(unit, available.map(([name, scale]) => [scale, name]), chosen);
@@ -1362,6 +1364,7 @@ function moveListPoint(from, to) {
   const [value] = points.splice(from, 1); points.splice(to, 0, value);
   // Preserve physical values; display units are per row.
   renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
+  $("editor-frequencies_hz:" + to)?.focus?.({preventScroll: true});
 }
 
 function renderEditorList(spec) {
@@ -1377,6 +1380,7 @@ function renderEditorList(spec) {
       if (lockReason() || values.length <= spec.length[0]) return;
       values.splice(i, 1);
       renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
+      $("editor-frequencies_hz:" + Math.min(i, values.length - 1))?.focus?.({preventScroll: true});
     }, "secondary");
     row.append(index, editorNumber(spec, values[i], i), up, down, remove);
     editorListButtons.push([up, i === 0], [down, i === values.length - 1], [remove, values.length <= spec.length[0]]);
@@ -1386,6 +1390,7 @@ function renderEditorList(spec) {
     if (lockReason() || values.length >= spec.length[1]) return;
     values.push(values.at(-1) || 1000);
     renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
+    $("editor-frequencies_hz:" + (values.length - 1))?.focus?.({preventScroll: true});
   }, "secondary");
   editorListButtons.push([add, values.length >= spec.length[1]]);
   wrap.append(add);
@@ -1529,7 +1534,7 @@ function drawEditorPreview() {
     const w = keys[ch + ":waveform"], a = keys[ch + ":advanced"];
     if (sourceCurrent(w, ch + ":waveform") && sourceCurrent(a, ch + ":advanced") && a.data.advanced_mode === "CW") {
       const kind = waveformEntry(w.data);
-      const v = SettingsEditor.readbackValues({category: "waveform", key: kind}, kind, w.data);
+      const v = SettingsEditor.readbackValues({category: "waveform", key: kind}, kind, w.data, undefined, {observed: true});
       other = {...v, kind};
     }
   }
@@ -1542,7 +1547,9 @@ function drawEditorPreview() {
   $("preview-note").textContent = model && automatic && (previewGeometry || !$("preview-canvas").getContext)
     ? "CH" + previewChannel + " · " + t(model.quality) + " · " + t("previewDisclaimer")
     : t("previewUnavailable");
-  if (model && editorCarrier === "prbs") $("preview-note").textContent += " " + t("prbsPreviewNote");
+  if (model && (editorCarrier === "prbs" || (state.view === "source" && other?.kind === "prbs"))) {
+    $("preview-note").textContent += " " + t("prbsPreviewNote");
+  }
   if (model && request?.args?.burst?.mode === "counted"
       && !Number.isFinite(request.args.burst.trigger_delay_s)) {
     $("preview-note").textContent += " " + t("burstDelayUnknown");
@@ -1999,6 +2006,9 @@ $("editor-use").addEventListener("click", () => {
   const unchanged = JSON.stringify(previous) === JSON.stringify(next);
   $("editor-copy-note").textContent = t(next === previous
     ? "copyCombinationRejected" : unchanged ? "noCompatible" : "compatibleCopy") + " " + t("noAutomaticDelay");
+  const retained = SettingsEditor.retainedReadbackFields(incoming, next);
+  if (retained.length) $("editor-copy-note").textContent += " " + t("retainedReadback")
+    + ": " + retained.map(editorLabel).join(", ");
   updateButtons();
 });
 $("editor-reset").addEventListener("click", () => {

@@ -1598,3 +1598,68 @@ def test_full_settings_conflicts_use_current_overlapping_observations():
                 assert (await context(client))["readback"]["1:waveform"] == current["1:waveform"]
 
     asyncio.run(scenario())
+
+
+def test_minimum_voltage_levels_and_live_feature_rejection_preserve_context():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="dry-run")
+            for action, fields in (
+                ("configure-sine", {"frequency_hz": 1000}),
+                ("configure-square", {"frequency_hz": 1000, "duty_cycle_percent": 50}),
+                ("configure-ramp", {"frequency_hz": 1000, "symmetry_percent": 100}),
+                ("configure-triangle", {"frequency_hz": 1000}),
+                ("configure-pulse", {"frequency_hz": 1000, "pulse_width_s": 100e-6,
+                                     "edge_time_s": 10e-9}),
+                ("configure-noise", {"bandwidth_hz": 1000}),
+                ("configure-prbs", {"bit_rate_bps": 1e6, "pattern": "PN7",
+                                    "edge_time_s": 8.4e-9}),
+            ):
+                response = await client.post("/api/jobs", json={
+                    "revision": (await context(client))["revision"], "action": action,
+                    "arguments": {**fields, "channel": 1, "load": 50,
+                                  "high_level_v": 1.0005, "low_level_v": .9995},
+                })
+                assert response.status_code == 202, response.text
+                job = await detail(client, response.json()["job_id"])
+                assert job["status"] == "finished", job
+                assert job["result"]["executed"] is False
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "status", channel=1))["status"] == "finished"
+            before = await context(client)
+            opens, writes = list(visa.opens), list(visa.writes)
+            for action, fields in (
+                ("configure-square", {
+                    "frequency_hz": 1000, "duty_cycle_percent": 50,
+                    "am": {"shape": "square", "modulation_frequency_hz": 10,
+                           "depth_percent": 50},
+                }),
+                ("configure-square", {
+                    "frequency_hz": 1000, "duty_cycle_percent": 50,
+                    "burst": {"mode": "counted", "count": 5, "period_s": .02,
+                              "trigger_source": "immediate", "trigger_delay_s": 0},
+                }),
+                ("configure-square", {
+                    "frequency_hz": 1000, "duty_cycle_percent": 50,
+                    "burst": {"mode": "counted", "count": 5, "period_s": .02,
+                              "trigger_source": "immediate", "start_phase_deg": 45},
+                }),
+                ("configure-triangle-sweep", {
+                    "start_frequency_hz": 1000, "stop_frequency_hz": 2000,
+                    "spacing": "linear", "sweep_time_s": 1,
+                    "trigger_source": "external", "trigger_slope": "positive",
+                }),
+            ):
+                job = await run(client, action, channel=1, amplitude_vpp=.1, **fields)
+                assert job["status"] == "failed", job
+                assert job["error"]["code"] == "unsupported_instrument"
+                after = await context(client)
+                for key in ("detected_model", "authorized", "readback", "revision"):
+                    assert after[key] == before[key]
+                assert after["latest_results"]["status:1"] == before["latest_results"]["status:1"]
+                assert visa.opens == opens and visa.writes == writes
+
+    asyncio.run(scenario())
