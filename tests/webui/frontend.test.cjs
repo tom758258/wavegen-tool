@@ -2364,6 +2364,24 @@ test("tracked editor and arbitrary previews preserve physical units, bounds and 
     assert.equal(combined.value(time),first.value(time)+second.value(time)-3);
     assert.ok(Math.abs(previewApi.inverted(first,.5).value(time)-(1-first.value(time)))<1e-12);
   }
+  // A complete CSV remains drawable inside every known sample interval;
+  // min/max gaps and times outside the half-open duration stay unavailable.
+  const full=previewApi.arbitrary({...inspection,preview_representation:"samples",
+    preview:[[0,0],[1,-1],[2,0],[3,0],[4,0],[5,0],[6,1],[7,0]]},playback,"normalized");
+  const lines=[];
+  const ctx={clearRect(){},beginPath(){},moveTo(x,y){lines.push([x,y]);},lineTo(x,y){lines.push([x,y]);},
+    stroke(){},fillText(){},save(){},rect(){},clip(){},restore(){}};
+  const canvas={clientWidth:500,getContext:()=>ctx};
+  const draw=(m,start,end)=>previewApi.draw(canvas,m,{start,end,low:-2,high:2},{});
+  for(const index of [0,1,7]){
+    const g=draw(full,(index+.2)/1e6,(index+.8)/1e6);
+    assert.ok(g);
+    assert.equal(full.value((index+.5)/1e6),index===1?-1:0);
+    assert.equal(lines.at(-2)[0],g.left);
+    assert.equal(lines.at(-1)[0],g.right);
+  }
+  assert.equal(draw(full,8e-6,9e-6),null);
+  assert.equal(draw(a,2.2e-6,2.8e-6),null);
   const overlay=previewApi.dual([first,second]);
   assert.equal(overlay.low,Math.min(first.low,second.low));
   assert.equal(overlay.high,Math.max(first.high,second.high));
@@ -2425,6 +2443,16 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   await input.listeners.get("change")(); await settled();
   // A same-name segment from a different staged input is not proof.
   assert.equal(button("Apply playback").disabled,true);
+  ui.get("preview-in").listeners.get("click")();
+  assert.equal(ui.get("preview-start").value,"0.000002");
+  change("stage4-source","builtin");
+  assert.equal(ui.get("preview-start").value,"0");
+  assert.equal(ui.get("preview-end").value,"1");
+  ui.get("preview-in").listeners.get("click")();
+  change("stage4-source","csv");
+  assert.equal(ui.get("preview-end").value,"0.000008");
+  change("preview-view","voltage");
+  assert.equal(ui.get("preview-end").value,"0.000008");
   catalog.data.known_segments.WAVE_A=inspection;
   open(8,"group-output"); open(7,"arbitrary-waveform");
   // Catalog confirmation is enough even without any upload job in history
@@ -2436,6 +2464,9 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   open(8,"group-output"); open(7,"arbitrary-waveform");
   assert.equal(button("Apply playback").disabled,false);
   assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent.includes("Verified upload (outside catalog)")));
+  catalog.data.known_segments.WAVE_A={source_id:inspection.source_id,sample_count:8};
+  ui.inspect().refresh();
+  assert.equal(button("Apply playback").disabled,false);
   change("stage4-source","memory");
   assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"));
   change("stage4-memory","WAVE_A");
@@ -2490,6 +2521,21 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   // The previous name is visible only as an unconfirmed draft, never an admitted reference.
   assert.equal(ui.get("stage4-memory").value,"WAVE_A");
   assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  open(ui,7,"native-sequence");
+  // With a current empty catalog, a retained/imported name remains marked
+  // unconfirmed. Initial no-catalog input also transitions on explicit read.
+  const empty=browser({selection:{planning_model:"keysight-33512b"}});
+  await settled();
+  open(empty,7,"native-sequence");
+  change(empty,"stage4-step-wave-0","MISSING","input");
+  empty.get("stage4-step-wave-0").focus();
+  empty.context.readback["1:catalog"]={state:"available",data:{names:["NEW_WAVE"]}};
+  empty.inspect().refresh();
+  const step=empty.get("stage4-step-wave-0");
+  assert.equal(step.value,"MISSING");
+  assert.ok(step.children.some(o=>o.value==="NEW_WAVE"));
+  assert.ok(step.children.some(o=>o.value==="MISSING"&&o.label.includes("Not confirmed")));
+  assert.equal(empty.document.activeElement,step);
   open(ui,7,"arbitrary-memory");
   ui.inspect().watch({job_id:"clear-peer",action:"clear-arbitrary-memory",channel:1,mode:"simulate",
     status:"running",revision:1,context_revision:1,cancellable:false});
@@ -2547,6 +2593,30 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   change("preview-view","source"); assert.equal(strokes.at(-1),"#0b66c3");
   change("preview-view","result"); assert.equal(strokes.at(-1),"#7954ad");
   open(8,"group-output");
+  // A non-CW other-channel source cannot be replaced by its CW carrier.
+  topology.data.channel_status["1"].combine_source="none";
+  ui.context.readback["1:waveform"]=wave(1000,1);
+  ui.context.readback["2:waveform"]=wave(100,1);
+  ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"AM",settings:{source:"ch2",depth_percent:100}}};
+  ui.context.readback["2:advanced"]=cw;
+  assert.ok(Number.isFinite(ui.inspect().stage4Preview().traces[0].value(.00825)));
+  for(const settings of [
+    {advanced_mode:"FSK",settings:{source:"internal",hop_frequency_hz:200,rate_hz:100}},
+    {advanced_mode:"BPSK",settings:{source:"internal",phase_shift_deg:180,rate_hz:100}},
+  ]){
+    ui.context.readback["2:advanced"]={state:"available",data:settings};
+    ui.inspect().refresh();
+    const partial=ui.inspect().stage4Preview();
+    assert.deepEqual(partial.missingChannels,[1]);
+    assert.ok(Number.isNaN(partial.traces[0].value(.00825)));
+    assert.ok(Number.isFinite(partial.traces[1].value(.00825)));
+    change("preview-view","overlay");
+    assert.ok(ui.get("preview-note").textContent.includes("CH1 · Unavailable"));
+    change("preview-view","stacked");
+  }
+  ui.context.readback["1:advanced"]=cw;
+  ui.context.readback["2:advanced"]=cw;
+  ui.inspect().refresh();
   const start=ui.get("preview-start");
   start.focus(); start.value="-2"; start.listeners.get("input")();
   const before=ui.requests.length;
@@ -2564,6 +2634,25 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   change("stage4-step-wave-0","WAVE_A");
   button("Timing").listeners.get("click")();
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
+  const step=ui.get("stage4-step-wave-0");
+  step.focus();
+  catalog.data.names.push("NEW_WAVE");
+  ui.inspect().refresh();
+  assert.ok(step.children.some(o=>o.value==="NEW_WAVE"));
+  assert.equal(ui.document.activeElement,step);
+  assert.equal(step.value,"WAVE_A");
+  catalog.data.names=["NEW_WAVE"];
+  delete catalog.data.known_segments.WAVE_A;
+  ui.inspect().refresh();
+  assert.ok(step.children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  assert.equal(step.value,"WAVE_A");
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Unknown"));
+  change("stage4-step-wave-0","NEW_WAVE");
+  assert.equal(step.value,"NEW_WAVE");
+  catalog.data.names=["WAVE_A","NEW_WAVE"];
+  catalog.data.known_segments.WAVE_A={sample_count:8};
+  ui.inspect().refresh();
+  change("stage4-step-wave-0","WAVE_A");
   change("stage4-sequence-sample-rate",160000001,"input");
   assert.equal(button("Apply").disabled,true);
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Check the draft values"));

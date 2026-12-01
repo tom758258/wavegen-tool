@@ -246,6 +246,8 @@ Object.assign(en, {
   reason_independent_frequency: "Independent operation is blocked by frequency coupling.",
   reason_independent_voltage: "Independent operation is blocked by voltage coupling.",
   reason_independent_tracking: "Independent operation is blocked by channel tracking.",
+  reason_independent_combine: "Independent operation is blocked by active or unknown Combine.",
+  reason_independent_modulation: "Independent operation is blocked by active or unknown other-channel modulation.",
   reason_coupled_frequency_cw: "Coupled frequency updates require CW frequency mode.",
   reason_coupled_frequency_limit: "A resulting channel frequency exceeds its limits.",
   reason_joint_voltage_limit: "A resulting channel voltage exceeds its rating or programmed limits.",
@@ -278,6 +280,8 @@ Object.assign(zh, {
   reason_independent_frequency: "獨立操作受頻率耦合限制。",
   reason_independent_voltage: "獨立操作受電壓耦合限制。",
   reason_independent_tracking: "獨立操作受通道追蹤限制。",
+  reason_independent_combine: "獨立操作受啟用或未知的合併關係限制。",
+  reason_independent_modulation: "獨立操作受啟用或未知的其他通道調變限制。",
   reason_coupled_frequency_cw: "耦合頻率更新需要 CW 頻率模式。",
   reason_coupled_frequency_limit: "推導出的通道頻率超出限制。",
   reason_joint_voltage_limit: "推導出的通道電壓超出額定或已設定限制。",
@@ -1275,7 +1279,7 @@ function s4Note(parent, enText, zhText) {
   const note = s4Node("p", s4(enText,zhText), "muted"); parent.append(note); return note;
 }
 function s4Field(parent, owner, key, title, options = {}) {
-  const {choices, numeric, units, rebuild = false, id = "stage4-" + key, min, max, step} = options;
+  const {choices, numeric, units, rebuild = false, dynamicChoices = false, id = "stage4-" + key, min, max, step} = options;
   const label = s4Node("label");
   label.append(s4Node("span",title));
   const control = s4Node(choices ? "select" : "input");
@@ -1307,7 +1311,7 @@ function s4Field(parent, owner, key, title, options = {}) {
   }
   control.addEventListener(choices ? "change" : "input", () => {
     if (lockReason()) return;
-    owner[key] = choices ? (control === stage4MemoryControl ? control.value
+    owner[key] = choices ? (dynamicChoices ? control.value
       : choices.find(([v]) => String(v) === control.value)?.[0])
       : numeric ? control.value === "" ? "" : SettingsEditor.scaleDecimal(control.value,factor) : control.value;
     if (rebuild) { renderWorkspace(); updateButtons(); $(id)?.focus?.({preventScroll:true}); }
@@ -1383,19 +1387,38 @@ function s4ValidPlayback(doc) {
       && doc.amplitude_vpp <= envelope.amplitude_vpp[1]
       && Math.abs(doc.offset_v)+doc.amplitude_vpp/2 <= envelope.peak_limit_v + 1e-12));
 }
-function s4MemoryChoices(d, channel) {
-  const catalog = s4Catalog(channel);
-  const names = s4CatalogNames(catalog).filter(n => !/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
-  const choices = [["",s4("Select segment","選擇波形")], ...Array.from(new Set(names)).map(n => [n,n])];
-  // A retained draft is not a current catalog entry. Keep it visible and
-  // distinguish it from confirmed names while an operation is pending/stale.
-  if (d.memory && !names.includes(d.memory)) choices.push([d.memory, d.memory + (s4Match(catalog,d.memory)
+function s4KnownSegmentNames(catalog) {
+  const names = new Map();
+  for (const item of s4CatalogNames(catalog)) {
+    if (/\.seq$/i.test(item)) continue;
+    const name = s4BaseName(item);
+    if (!s4Name(name)) continue;
+    const key = name.toLowerCase();
+    names.set(key,names.has(key) ? null : name);
+  }
+  return [...names.values()].filter(Boolean);
+}
+function s4SegmentChoices(name, channel, names = s4KnownSegmentNames(s4Catalog(channel))) {
+  const choices = [["",s4("Select segment","選擇波形")], ...names.map(n => [n,n])];
+  // Preserve an edited/imported name even if its catalog is stale or it was
+  // removed. An ambiguous name is not a confirmed waveform reference.
+  if (name && !names.includes(name)) choices.push([name, name + (names.some(n=>n.toLowerCase()===name.toLowerCase())
     ? "" : " · " + s4("Not confirmed","未確認"))]);
   return choices;
+}
+function s4RefreshSegmentControl(control, name, channel, names) {
+  const choices = s4SegmentChoices(name,channel,names);
+  const options = Array.from(control.options ?? control.children);
+  if (options.length !== choices.length || choices.some(([value,label],i) =>
+    options[i]?.value !== value || options[i]?.label !== label)) {
+    replaceOptions(control,choices,name);
+  }
+  if (control.value !== name) control.value = name;
 }
 
 let stage4ReadbackPanel = null;
 let stage4MemoryControl = null;
+let stage4SequenceControls = [];
 function s4RefreshReadback() {
   const entry = commandByKey.get(selectedCommand), d = stage4Draft;
   if (!d || !entry || entryReason(entry)) return;
@@ -1405,13 +1428,13 @@ function s4RefreshReadback() {
     else if (entry.category === "arbitrary") s4CatalogView(stage4ReadbackPanel,s4Channel());
   }
   if (stage4MemoryControl && entry.key === "arbitrary-waveform" && d.source === "memory") {
-    const choices = s4MemoryChoices(d,s4Channel());
-    const options = Array.from(stage4MemoryControl.options ?? stage4MemoryControl.children);
-    if (options.length !== choices.length || choices.some(([value,label],i) =>
-      options[i]?.value !== value || options[i]?.label !== label)) {
-      replaceOptions(stage4MemoryControl,choices,d.memory);
-    }
-    if (stage4MemoryControl.value !== d.memory) stage4MemoryControl.value = d.memory;
+    s4RefreshSegmentControl(stage4MemoryControl,d.memory,s4Channel());
+  }
+  if (entry.key === "native-sequence") {
+    const channel = s4Channel(), catalog = s4Catalog(channel);
+    const names = s4KnownSegmentNames(catalog);
+    for (const record of stage4SequenceControls)
+      s4NativeWaveControl(record,channel,catalog,names);
   }
 }
 
@@ -1477,6 +1500,26 @@ function s4ReadButtons(panel, channel = null) {
   }
   panel.append(row);
 }
+function s4NativeWaveControl(record, channel, catalog, names) {
+  // Preserve the existing manual input before the first confirmed catalog.
+  // Once read, keep the same select during stale/empty transitions.
+  const select = record.select || Boolean(catalog);
+  if (record.control && record.select === select) {
+    if (select) s4RefreshSegmentControl(record.control,record.step.waveform,channel,names);
+    return;
+  }
+  const focused = document.activeElement === record.control;
+  if (record.control) {
+    stage4Controls = stage4Controls.filter(control => control !== record.control);
+    record.field.replaceChildren();
+  }
+  record.select = select;
+  record.control = s4Field(record.field,record.step,"waveform",
+    select ? s4("Waveform","波形") : s4("Waveform name","波形名稱"),
+    {id:record.id,...(select ? {choices:s4SegmentChoices(record.step.waveform,channel,names),dynamicChoices:true} : {})});
+  record.control.disabled = Boolean(lockReason());
+  if (focused && !record.control.disabled) record.control.focus?.({preventScroll:true});
+}
 function s4Native(panel,d,channel) {
   const doc = d.document;
   const {part,fields} = s4Section(panel,s4("Sequence playback","序列播放設定"));
@@ -1502,6 +1545,7 @@ function s4Native(panel,d,channel) {
   s4Button(files,s4("Save JSON","儲存 JSON"),null,null,()=>s4ValidSequence(doc),"secondary",exportDoc);
   const steps = s4Node("div",null,"stage4-panel"); panel.append(steps);
   const rebuild = () => { renderWorkspace(); updateButtons(); };
+  const catalog = s4Catalog(channel), names = s4KnownSegmentNames(catalog);
   for (const [i,step] of doc.steps.entries()) {
     const card = s4Node("details",null,"stage4-step"); card.open=d.expanded.has(i);
     card.addEventListener("toggle",()=>{ if(card.open)d.expanded.add(i);else d.expanded.delete(i); });
@@ -1509,11 +1553,11 @@ function s4Native(panel,d,channel) {
     summary.id="stage4-step-summary-"+i;
     card.append(summary);
     const fields=s4Node("div",null,"fields"); card.append(fields);
-    const catalog = s4Catalog(channel);
-    const known = s4CatalogNames(catalog).filter(n=>!/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
-    if (context.mode === "simulate" && known.length) {
-      const choices = [...new Set([step.waveform,...known])].map(n=>[n,n || "—"]);
-      s4Field(fields,step,"waveform",s4("Waveform","波形"),{choices,id:"stage4-step-wave-"+i,rebuild:true});
+    if (context.mode === "simulate") {
+      const field = s4Node("div"); fields.append(field);
+      const record = {field,step,id:"stage4-step-wave-"+i,select:false};
+      stage4SequenceControls.push(record);
+      s4NativeWaveControl(record,channel,catalog,names);
     } else s4Field(fields,step,"waveform",s4("Waveform name","波形名稱"),{id:"stage4-step-wave-"+i});
     s4Field(fields,step,"play_control",s4("Play control","播放控制"),{choices:[
       ["once",s4("Once","一次")],["repeat",s4("Repeat","重複")],
@@ -1732,7 +1776,7 @@ function renderStage4(entry) {
       } else {
         if (context.mode==="dry-run") s4Field(fields,d,"memory",s4("Planned segment name","規劃波形名稱"));
         else stage4MemoryControl = s4Field(fields,d,"memory",s4("Catalog segment","目錄波形"),
-          {choices:s4MemoryChoices(d,channel),rebuild:true});
+          {choices:s4SegmentChoices(d.memory,channel),dynamicChoices:true,rebuild:true});
       }
       const playback=section("Playback settings","播放設定");
       s4PlaybackFields(playback.fields,d.playback,"stage4-playback",false);
@@ -1789,7 +1833,9 @@ function s4Revalidate(req, channel, changes) {
 function s4BuildRequest(req,other) {
   if(!req)return null;
   const mod=Object.values(req.args).find(v=>v&&typeof v==="object"&&/^ch[12]$/.test(v.source??""));
-  if(mod && (!other || Object.values(other.args).some(v=>v&&typeof v==="object"&&v.source)))return null;
+  // The normalized other-channel model only describes a CW carrier. Do not
+  // silently substitute that carrier for FSK/BPSK, burst or another mode.
+  if(mod && other?.entry.category !== "waveform")return null;
   return WavegenPreview.build(req.action,req.args,"signal",mod?{...other.values,kind:other.kind}:null);
 }
 function s4Offset(args) {
@@ -1902,10 +1948,13 @@ function s4DualPreview(entry,d,view) {
     models[receiver-1]=m;
   } else if(["source","receiver","result"].includes(view))return null;
   if(currentModel()?.capabilities.channel_count===1)return models[0];
-  const model=WavegenPreview.dual(models);
+  const unsupportedSource = receiver === null && requests.some((req,i) => req &&
+    Object.values(req.args).some(v=>v&&typeof v==="object"&&/^ch[12]$/.test(v.source??""))
+    && requests[1-i] && requests[1-i].entry.category !== "waveform");
+  const model=WavegenPreview.dual(models,{allowPartial:unsupportedSource});
   if (model) {
-    model.conservativeBounds=models.some(m=>m.conservativeBounds);
-    model.combineLoadUncertain=models.some(m=>m.combineLoadUncertain);
+    model.conservativeBounds=models.some(m=>m?.conservativeBounds);
+    model.combineLoadUncertain=models.some(m=>m?.combineLoadUncertain);
   }
   return model;
 }
@@ -1940,7 +1989,12 @@ function drawStage4Preview(entry) {
   if (model?.combineLoadUncertain) extra+=s4(
     " Combine scaling and limits are not verified for differing or unknown loads.",
     " 負載不同或未知，合併比例及限制未經確認。");
+  if (model?.missingChannels?.length) extra += " " + model.missingChannels.map(ch=>"CH"+ch).join(" / ") +
+    " · " + s4("Unavailable: advanced other-channel source is not modeled.","無法預覽：未建立進階其他通道來源模型。");
+  if (model?.discrete && !model.decimated) extra += " " +
+    s4("Sample intervals are illustrative, not instrument interpolation.","樣本區間僅為示意，並非儀器內插。");
   const automatic=WavegenPreview.fit(model);
+  reconcilePreviewAxes(model,state);
   if(state.auto||!state.range)state.range=automatic;
   const range=state.range, stacked=state.view==="stacked"&&model?.traces?.length===2;
   const traceChannel=arb?s4Channel():model?.channel??1;
@@ -1950,7 +2004,7 @@ function drawStage4Preview(entry) {
   previewGeometry=WavegenPreview.draw($("preview-canvas"),main,range,colors);
   secondaryPreviewGeometry=stacked ? WavegenPreview.draw($("preview-canvas-secondary"),
     {...model.traces[1],tooltipTraces:model.traces},range,previewColors("2")) : null;
-  $("preview-note").textContent=model&&automatic&&(previewGeometry||!$("preview-canvas").getContext)
+  $("preview-note").textContent=model&&automatic&&(previewGeometry||secondaryPreviewGeometry||!$("preview-canvas").getContext)
     ? (model.traces?"CH1 / CH2 · ":"CH"+traceChannel+" · ")+t(model.quality)+" · "+t("previewDisclaimer")+" "+extra
     : t("previewUnavailable")+" "+extra;
   if(model?.conservativeBounds)$("preview-note").textContent+=" "+t("conservativeBounds");
@@ -1962,7 +2016,7 @@ function drawStage4Preview(entry) {
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
   stage4Draft = null; stage4Controls = []; stage4Buttons = [];
-  stage4ReadbackPanel = null; stage4MemoryControl = null;
+  stage4ReadbackPanel = null; stage4MemoryControl = null; stage4SequenceControls = [];
   secondaryPreviewGeometry = null;
   $("preview-canvas-secondary").hidden = true;
   renderWorkspaceRelationship();
@@ -2464,6 +2518,7 @@ function drawEditorPreview() {
   }
   const model = request ? WavegenPreview.build(request.action, request.args, state.view, other) : null;
   const automatic = WavegenPreview.fit(model);
+  reconcilePreviewAxes(model,state);
   if (state.auto || !state.range) state.range = automatic;
   const range = state.range;
   const previewChannel = externalSource && state.view === "source" ? m.source.slice(2) : $("channel").value || "1";
@@ -2491,12 +2546,21 @@ function drawEditorPreview() {
   $("preview-tooltip").textContent = "";
 }
 
+function reconcilePreviewAxes(model,state) {
+  if (!model) return;
+  const axes = model.xUnit + ":" + model.yUnit;
+  // A manual range is meaningful only in its original coordinate units.
+  if (state.rangeAxes && axes !== state.rangeAxes) {
+    delete state.rangeDraft;
+    state.range = null;
+    state.auto = true;
+  }
+  state.rangeAxes = axes;
+}
+
 function renderPreviewRangeFields(model, state) {
   // Unsubmitted numbers are local to this preview draft. Passive redraws
   // (including resize/readback) must not replace them with Auto Fit values.
-  const axes = model ? model.xUnit + ":" + model.yUnit : null;
-  if (axes && state.rangeAxes && axes !== state.rangeAxes) delete state.rangeDraft;
-  if (axes) state.rangeAxes = axes;
   for (const [key,label,axis] of [["start","startAxis","xUnit"],["end","endAxis","xUnit"],
     ["low","lowAxis","yUnit"],["high","highAxis","yUnit"]]) {
     $("preview-"+key+"-label").textContent=t(label)+(model?.[axis]?" ("+model[axis]+")":"");

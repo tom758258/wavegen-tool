@@ -209,6 +209,9 @@ def public_error_reason(exc: WavegenError) -> str | None:
         (r"Independent channel operation rejected: frequency coupling is active\.", "independent_frequency"),
         (r"Independent channel operation rejected: voltage coupling is active\.", "independent_voltage"),
         (r"Independent channel operation rejected: channel tracking is active\.", "independent_tracking"),
+        (r"Independent channel operation rejected: combine is active or unknown\.", "independent_combine"),
+        (r"Independent channel operation rejected: (?:other-channel modulation is active|unknown modulation source)\.",
+         "independent_modulation"),
         (r"Frequency coupling updates require CW frequency mode\.", "coupled_frequency_cw"),
         (r"Frequency exceeds Channel [12] limits\.", "coupled_frequency_limit"),
         (r"Voltage exceeds Channel [12] (?:output rating|programmed limits)\.", "joint_voltage_limit"),
@@ -306,8 +309,10 @@ class Device:
     def __init__(self, live_factory=None):
         self.live_factory = live_factory
         self.simulators: dict[str, SimulatedResourceManagerFactory] = {}
-        # Only our verified uploads have sample provenance. Bounded by host,
-        # model and channel; a catalog name alone is never sample evidence.
+        # Compact upload provenance lives as long as the simulator segment.
+        # Successful distinct uploads consume finite simulator memory; Clear
+        # releases the scope. Independently bound expensive preview arrays.
+        self.segment_provenance: dict[tuple[str, int, str], dict] = {}
         self.segment_previews: dict[tuple[str, int, str], dict] = {}
 
     def connection(self, context: Context) -> dict:
@@ -514,9 +519,10 @@ class Device:
         connection = self.connection(context)
         scope = (model, channel)
         def forget_segments():
-            for key in tuple(self.segment_previews):
+            for key in tuple(self.segment_provenance):
                 if key[:2] == scope:
-                    del self.segment_previews[key]
+                    del self.segment_provenance[key]
+                    self.segment_previews.pop(key, None)
 
         def catalog():
             data = public_result(run_arbitrary("list-arbitrary-memory", {
@@ -528,13 +534,14 @@ class Device:
             # that provenance. A truncated list cannot disprove an upload.
             # A complete list can, so remove absent records in that case.
             truncated = data["catalog_truncated"]
-            for segment in tuple(self.segment_previews):
+            for segment in tuple(self.segment_provenance):
                 if segment[:2] == scope and not truncated and segment[2] not in names:
-                    del self.segment_previews[segment]
+                    del self.segment_provenance[segment]
+                    self.segment_previews.pop(segment, None)
             data["known_segments"] = {
-                name: inspection
-                for (model_id, ch, name), inspection in self.segment_previews.items()
-                if (model_id, ch) == scope and (truncated or name in names)
+                segment[2]: {**evidence, **self.segment_previews.get(segment, {})}
+                for segment, evidence in self.segment_provenance.items()
+                if segment[:2] == scope and (truncated or segment[2] in names)
             }
             return data
 
@@ -548,13 +555,26 @@ class Device:
         except WavegenError as exc:
             preflight = (isinstance(exc, WaveformParameterError)
                          and exc.output_state is None and not exc.cleanup_errors)
+            # These exact Core diagnostics originate in the independent
+            # guard before the Clear write. Unknown or post-write failures
+            # still invalidate provenance; do not infer from generic codes.
+            if (action == "clear-arbitrary-memory" and exc.output_state is None
+                    and not exc.cleanup_errors and public_error_reason(exc) in {
+                        "independent_frequency", "independent_voltage", "independent_tracking",
+                        "independent_combine", "independent_modulation",
+                    }):
+                preflight = True
             if action == "clear-arbitrary-memory" and not preflight:
                 forget_segments()
             return Outcome(error=public_error(exc, channel=channel), preflight_rejected=preflight)
         if action == "clear-arbitrary-memory":
             forget_segments()
         if action == "upload-arbitrary" and arguments.inspection is not None:
-            self.segment_previews[(*scope, result["name"])] = arguments.inspection
+            segment = (*scope, result["name"])
+            self.segment_provenance[segment] = {
+                field: arguments.inspection[field] for field in ("source_id", "sample_count")
+            }
+            self.segment_previews[segment] = arguments.inspection
             if len(self.segment_previews) > 16:
                 del self.segment_previews[next(iter(self.segment_previews))]
         sources = {}

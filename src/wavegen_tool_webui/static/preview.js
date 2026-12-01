@@ -494,12 +494,18 @@ const WavegenPreview = (() => {
     return [model.low, model.high];
   }
 
-  function dual(models) {
-    if (models.length !== 2 || models.some(m => !m || m.yUnit !== "V" || m.xUnit !== "s")) return null;
-    return {duration: Math.max(...models.map(m => m.duration)), xUnit: "s", yUnit: "V",
-      low: Math.min(...models.map(m => m.low)), high: Math.max(...models.map(m => m.high)),
-      quality: models.every(m => m.quality === "analytic") ? "analytic" : "approximate",
-      value: models[0].value, traces: models};
+  function dual(models, {allowPartial = false} = {}) {
+    if (models.length !== 2 || models.some(m => m && (m.yUnit !== "V" || m.xUnit !== "s"))) return null;
+    const available = models.filter(Boolean);
+    if (!available.length || (!allowPartial && available.length !== 2)) return null;
+    const missingChannels = models.flatMap((m,i) => m ? [] : [i+1]);
+    // An unavailable trace has no samples or tooltip values. Its peer
+    // retains the common axes and original channel position/color.
+    const traces = models.map(m => m ?? {xUnit:"s",yUnit:"V",value:()=>NaN});
+    return {duration: Math.max(...available.map(m => m.duration)), xUnit: "s", yUnit: "V",
+      low: Math.min(...available.map(m => m.low)), high: Math.max(...available.map(m => m.high)),
+      quality: !missingChannels.length && available.every(m => m.quality === "analytic") ? "analytic" : "approximate",
+      value: traces[0].value, traces, missingChannels};
   }
 
   function combine(receiver, source, sourceOffset) {
@@ -613,6 +619,21 @@ const WavegenPreview = (() => {
     for (const [index, trace] of (model.traces ?? [model]).entries()) {
       ctx.strokeStyle = index ? colors.secondary ?? colors.signal : colors.signal;
       if (trace.discrete) {
+        if (!trace.decimated) {
+          // Full samples have known half-open sample intervals. Clip each
+          // independent illustrative hold to the viewport, including zoom
+          // windows wholly inside the first or last sample. No interpolation.
+          ctx.beginPath();
+          for (const [sample,value] of trace.discrete) {
+            const lo = Math.max(range.start,sample/trace.rate);
+            const hi = Math.min(range.end,(sample+1)/trace.rate);
+            if (hi <= lo) continue;
+            ctx.moveTo(x(lo),y(value)); ctx.lineTo(x(hi),y(value));
+            drawn = true;
+          }
+          ctx.stroke();
+          continue;
+        }
         // Only retained points, with actual indices. Never interpolate missing
         // samples in a min/max preview or invent data when zooming.
         const bins = new Map();

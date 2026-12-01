@@ -1884,12 +1884,57 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             assert catalog["known_segments"]["WAVE_B"]["source_id"] == outside["inspection"]["source_id"]
             other = await run(client, "list-arbitrary-memory", channel=2)
             assert "WAVE_B" not in other["result"]["known_segments"]
+            # Evict the expensive preview arrays without removing compact
+            # upload evidence from another channel's truncated catalog.
+            for index in range(16):
+                staged_other = (await stage(csv, channel=2)).json()
+                uploaded_other = await run(client, "upload-arbitrary", channel=2,
+                                           name=f"PEER_{index}", file_token=staged_other["file_token"])
+                assert uploaded_other["status"] == "finished", uploaded_other
+            refreshed = await run(client, "list-arbitrary-memory", channel=1)
+            known = refreshed["result"]["known_segments"]
+            assert known["WAVE_B"]["source_id"] == outside["inspection"]["source_id"]
+            assert known["WAVE_B"]["sample_count"] == 8
+            assert "preview" not in known["WAVE_B"]
             playback = await run(client, "configure-arbitrary", channel=1, name="WAVE_B",
                                  sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
             assert playback["status"] == "finished" and playback["result"]["output_state"] == "off"
+            # Core rejects an independent Clear before writing when a peer
+            # modulation route is active. Do not erase the upload evidence.
+            for ch in (1, 2):
+                assert (await run(client, "configure-sine", channel=ch))["status"] == "finished"
+            modulated = await run(client, "configure-sine", channel=1, am={
+                "source": "ch2", "depth_percent": 50,
+            })
+            assert modulated["status"] == "finished", modulated
+            rejected_clear = await run(client, "clear-arbitrary-memory", channel=1, confirm_clear=True)
+            assert rejected_clear["status"] == "failed"
+            assert rejected_clear["error"]["reason"] == "independent_modulation"
+            refreshed = await run(client, "list-arbitrary-memory", channel=1)
+            assert refreshed["result"]["known_segments"]["WAVE_B"]["source_id"] == outside["inspection"]["source_id"]
+            assert (await run(client, "configure-sine", channel=1))["status"] == "finished"
             assert (await run(client, "clear-arbitrary-memory", channel=1,
                               confirm_clear=True))["status"] == "finished"
             assert not (await context(client))["readback"]["1:catalog"]["data"]["known_segments"]
+            # Unknown post-write failures still discard provenance.
+            staged_again = (await stage(csv)).json()
+            assert (await run(client, "upload-arbitrary", channel=1, name="WAVE_C",
+                              file_token=staged_again["file_token"]))["status"] == "finished"
+            from wavegen_tool_core.errors import WaveformVerificationError
+            from wavegen_tool_webui import device
+            original = device.run_arbitrary
+
+            def uncertain_clear(action, values, **kwargs):
+                result = original(action, values, **kwargs)
+                if action == "clear-arbitrary-memory":
+                    raise WaveformVerificationError("Injected post-write verification failure.")
+                return result
+
+            monkeypatch.setattr(device, "run_arbitrary", uncertain_clear)
+            assert (await run(client, "clear-arbitrary-memory", channel=1,
+                              confirm_clear=True))["status"] == "failed"
+            refreshed = await run(client, "list-arbitrary-memory", channel=1)
+            assert not refreshed["result"]["known_segments"]
 
     asyncio.run(scenario())
 

@@ -255,11 +255,14 @@ channel. File inspection is not a playback operation.
 
 Readback adds the selected-channel `{channel}:catalog` source. It includes
 Core catalog names, free points and truncation; only verified uploads in
-the same simulator model and channel can contribute bounded sample
-provenance. When the Core catalog is truncated, bounded verified uploads may
-also appear in `known_segments` outside its `names` list; the list and its
-truncation flag remain unchanged. A complete catalog removes absent provenance,
-and Clear invalidates it. The UI identifies these supplemental entries as
+the same simulator model and channel can contribute sample provenance.
+Compact verified upload identifiers and sample counts are bounded by the
+simulator's finite segment memory, independently of the bounded preview arrays
+(which may be evicted without removing verified upload evidence). When the Core
+catalog is truncated, verified uploads may also appear in `known_segments`
+outside its `names` list; the list and its truncation flag remain unchanged.
+A complete catalog removes absent provenance; successful or uncertain Clear
+invalidates it, while confirmed pre-write guard rejection retains it. The UI identifies these supplemental entries as
 verified uploads, not a complete memory listing. Core still checks the full
 catalog for existence and ambiguity on playback or sequence application.
 CSV playback eligibility uses matching current catalog provenance,
