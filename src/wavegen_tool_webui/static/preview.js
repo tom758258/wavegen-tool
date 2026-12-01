@@ -444,12 +444,21 @@ const WavegenPreview = (() => {
     if (!finite(inspection.min_sample) || !finite(inspection.max_sample)
         || inspection.min_sample > inspection.max_sample) return null;
     const retained = new Map(points);
+    const duration = inspection.sample_count / rate;
     return {
-      duration: inspection.sample_count / rate, xUnit: "s", yUnit: normalized ? "normalized" : "V",
+      duration, xUnit: "s", yUnit: normalized ? "normalized" : "V",
       low: offset + inspection.min_sample * amp, high: offset + inspection.max_sample * amp,
       quality: "analytic", discrete: points, rate,
       decimated: inspection.preview_representation !== "samples",
-      value: at => retained.get(Math.floor(at * rate + .5)) ?? NaN,
+      // Half-open sample intervals; no values outside the recorded duration.
+      // Correct floating-point rounding at exact sample-time boundaries.
+      value: at => {
+        if (!finite(at) || at < 0 || at >= duration) return NaN;
+        let index = Math.min(inspection.sample_count - 1, Math.floor(at * rate));
+        if (index + 1 < inspection.sample_count && at >= (index + 1) / rate) index++;
+        if (at < index / rate) index--;
+        return retained.get(index) ?? NaN;
+      },
     };
   }
 

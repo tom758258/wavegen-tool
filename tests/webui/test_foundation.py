@@ -1872,6 +1872,25 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             known = (await context(client))["readback"]["1:catalog"]["data"]["known_segments"]
             assert known["WAVE_A"]["source_id"] == replacement["inspection"]["source_id"]
 
+            # Exercise the Core truncation boundary without filling 1024 entries.
+            monkeypatch.setattr("wavegen_tool_core.arbitrary._MAX_CATALOG_ENTRIES", 1)
+            outside = (await stage(csv)).json()
+            uploaded = await run(client, "upload-arbitrary", channel=1, name="WAVE_B",
+                                 file_token=outside["file_token"])
+            assert uploaded["status"] == "finished", uploaded
+            catalog = (await context(client))["readback"]["1:catalog"]["data"]
+            assert catalog["catalog_truncated"] and len(catalog["names"]) == 1
+            assert "WAVE_B" not in catalog["names"]
+            assert catalog["known_segments"]["WAVE_B"]["source_id"] == outside["inspection"]["source_id"]
+            other = await run(client, "list-arbitrary-memory", channel=2)
+            assert "WAVE_B" not in other["result"]["known_segments"]
+            playback = await run(client, "configure-arbitrary", channel=1, name="WAVE_B",
+                                 sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
+            assert playback["status"] == "finished" and playback["result"]["output_state"] == "off"
+            assert (await run(client, "clear-arbitrary-memory", channel=1,
+                              confirm_clear=True))["status"] == "finished"
+            assert not (await context(client))["readback"]["1:catalog"]["data"]["known_segments"]
+
     asyncio.run(scenario())
 
 
@@ -1914,5 +1933,64 @@ def test_joint_failure_projects_only_confirmed_channel_evidence(monkeypatch):
             assert sources["2:basic"]["state"] == "stale"
             assert sources["topology"]["state"] == "stale"
             assert "output:all" not in (await context(client))["latest_results"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("model", ["keysight-33512b", "keysight-33521b"])
+def test_phase_sync_readback_preservation_and_uncertain_failure(monkeypatch, model):
+    from wavegen_tool_core.errors import WaveformVerificationError
+    from wavegen_tool_webui import device
+
+    original_joint = device.run_dual_channel
+    fail_after_write = False
+
+    def joint(action, args, **kwargs):
+        result = original_joint(action, args, **kwargs)
+        if action == "phase-sync" and fail_after_write:
+            raise WaveformVerificationError("Injected post-write verification failure", output_state="off")
+        return result
+
+    async def scenario():
+        nonlocal fail_after_write
+        monkeypatch.setattr(device, "run_dual_channel", joint)
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate", planning_model=model)
+            channels = (1, 2) if model == "keysight-33512b" else (1,)
+            for ch in channels:
+                assert (await run(client, "configure-sine", channel=ch,
+                                  phase_deg=20))["status"] == "finished"
+                assert (await run(client, "read-settings", channel=ch))["status"] == "finished"
+            if len(channels) == 2:
+                assert (await run(client, "dual-channel-status"))["status"] == "finished"
+            before = (await context(client))["readback"]
+            assert before["1:waveform"]["state"] == "available"
+            sync = await run(client, "phase-sync")
+            assert sync["status"] == "finished" and sync["result"]["phase_settings_preserved"]
+            assert (await context(client))["readback"] == before
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            before_reject = (await context(client))["readback"]
+            rejected = await run(client, "phase-sync")
+            assert rejected["status"] == "failed"
+            assert rejected["error"]["reason"] == "joint_outputs_off"
+            assert (await context(client))["readback"] == before_reject
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            for ch in channels:
+                assert (await run(client, "read-settings", channel=ch))["status"] == "finished"
+            if len(channels) == 2:
+                assert (await run(client, "dual-channel-status"))["status"] == "finished"
+            fail_after_write = True
+            failed = await run(client, "phase-sync")
+            assert failed["status"] == "failed"
+            assert failed["error"]["code"] == "waveform_verification_error"
+            state = (await context(client))["readback"]
+            for ch in channels:
+                assert state[f"{ch}:waveform"]["state"] == "stale"
+                assert state[f"{ch}:basic"]["state"] == "stale"
+            if len(channels) == 2:
+                assert state["topology"]["state"] == "stale"
+            assert (await run(client, "read-settings", channel=1))["status"] == "finished"
+            assert (await context(client))["readback"]["1:waveform"]["state"] == "available"
 
     asyncio.run(scenario())

@@ -410,7 +410,16 @@ class Jobs:
                     for kind in ("basic", "waveform", "advanced", "output"):
                         stale(f"{channel}:{kind}")
             elif joint_action(job.action, job.arguments):
-                if job.action != "phase-sync":
+                if job.action == "phase-sync":
+                    # Success verifies phase preservation. Unknown failures
+                    # may have reached the write or output cleanup.
+                    if outcome.error:
+                        stale("topology")
+                        caps = capabilities_for_model_id(job.context.selection.planning_model)
+                        for affected in range(1, caps.channel_count + 1):
+                            for kind in ("basic", "waveform", "advanced", "output"):
+                                stale(f"{affected}:{kind}")
+                else:
                     stale("topology")
                     for affected in (1, 2):
                         kinds = ("basic", "output", "waveform") if job.action == "output" else (

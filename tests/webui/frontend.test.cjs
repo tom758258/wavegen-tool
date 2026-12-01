@@ -2344,6 +2344,14 @@ test("tracked editor and arbitrary previews preserve physical units, bounds and 
   assert.equal(a.value(1e-6),.4);assert.equal(a.value(6e-6),.6);
   assert.ok(Number.isNaN(a.value(3e-6)));
   assert.equal(a.decimated,true);
+  for (const view of ["normalized","voltage"]) {
+    const m=previewApi.arbitrary(inspection,playback,view);
+    assert.ok(Number.isNaN(m.value(-.25e-6)));
+    assert.ok(Number.isNaN(m.value(8e-6)));
+    assert.ok(Number.isNaN(m.value(9e-6)));
+    assert.ok(Number.isNaN(m.value(2.75e-6)));
+    assert.equal(m.value(7.75e-6),view==="normalized"?0:.5);
+  }
   for(const name of ["CARDIAC","EXP_RISE","EXP_FALL","GAUSSIAN","HAVERSINE","LORENTZ","D_LORENTZ","NEG_RAMP","SINC"]){
     const built=previewApi.builtin(name,playback,"normalized");
     assert.equal(built.quality,"schematic");
@@ -2422,6 +2430,18 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   // Catalog confirmation is enough even without any upload job in history
   // (e.g. a lost response followed by authoritative readback).
   assert.equal(button("Apply playback").disabled,false);
+  // The bounded verified upload can be outside the truncated Core list.
+  catalog.data.catalog_truncated=true;
+  catalog.data.names=["OTHER"];
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Apply playback").disabled,false);
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent.includes("Verified upload (outside catalog)")));
+  change("stage4-source","memory");
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"));
+  change("stage4-memory","WAVE_A");
+  assert.equal(button("Apply playback").disabled,false);
+  change("stage4-source","csv");
+  catalog.data.names=["WAVE_A"]; catalog.data.catalog_truncated=false;
   change("stage4-playback-sample-rate",160000001,"input");
   assert.equal(button("Apply playback").disabled,true);
   assert.ok(ui.get("preview-note").textContent.includes("unavailable") ||
@@ -2503,13 +2523,41 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   };
   const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
   const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const strokes=[];
+  const canvasContext={strokeStyle:"",clearRect(){},beginPath(){},moveTo(){},lineTo(){},
+    stroke(){strokes.push(this.strokeStyle)},fillText(){},save(){},rect(){},clip(){},restore(){}};
+  ui.get("preview-canvas").getContext=()=>canvasContext;
   open(8,"combine"); change("stage4-combine","ch2"); change("preview-view","result");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  strokes.length=0; change("preview-view","source");
+  assert.equal(ui.inspect().stage4Preview()?.channel,2);
+  assert.equal(strokes.at(-1),"#7954ad");
+  assert.ok(ui.get("preview-note").textContent.startsWith("CH2"));
+  change("preview-view","receiver");
+  assert.equal(ui.inspect().stage4Preview()?.channel,1);
+  assert.equal(strokes.at(-1),"#0b66c3");
+  change("preview-view","result");
   assert.equal(ui.inspect().stage4Preview(),null);
   ui.context.readback["2:waveform"]=wave(1000,1);
   assert.ok(ui.inspect().stage4Preview());
   ui.context.readback["2:waveform"]=wave(1000,8,"high-z");
   assert.equal(ui.inspect().stage4Preview()?.combineLoadUncertain,true);
+  // Receiver reversal uses the same channel attribution for source and result.
+  change("stage4-receiver",2); change("stage4-combine","ch1");
+  change("preview-view","source"); assert.equal(strokes.at(-1),"#0b66c3");
+  change("preview-view","result"); assert.equal(strokes.at(-1),"#7954ad");
   open(8,"group-output");
+  const start=ui.get("preview-start");
+  start.focus(); start.value="-2"; start.listeners.get("input")();
+  const before=ui.requests.length;
+  ui.peer.get("resize")();
+  assert.equal(start.value,"-2"); assert.equal(ui.requests.length,before);
+  ui.get("preview-fit").listeners.get("click")();
+  assert.equal(start.value,"0");
+  open(7,"arbitrary-waveform"); change("channel",2); change("stage4-source","builtin");
+  assert.equal(strokes.at(-1),"#7954ad");
+  assert.ok(ui.get("preview-note").textContent.startsWith("CH2"));
+  change("channel",1); open(8,"group-output");
   for(const event of ["wheel","pointerdown","pointerup","pointercancel","pointermove","pointerleave"])
     assert.ok(ui.get("preview-canvas-secondary").listeners.has(event));
   open(7,"native-sequence");

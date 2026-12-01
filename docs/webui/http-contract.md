@@ -256,7 +256,13 @@ channel. File inspection is not a playback operation.
 Readback adds the selected-channel `{channel}:catalog` source. It includes
 Core catalog names, free points and truncation; only verified uploads in
 the same simulator model and channel can contribute bounded sample
-provenance. CSV playback eligibility uses matching current catalog provenance,
+provenance. When the Core catalog is truncated, bounded verified uploads may
+also appear in `known_segments` outside its `names` list; the list and its
+truncation flag remain unchanged. A complete catalog removes absent provenance,
+and Clear invalidates it. The UI identifies these supplemental entries as
+verified uploads, not a complete memory listing. Core still checks the full
+catalog for existence and ambiguity on playback or sequence application.
+CSV playback eligibility uses matching current catalog provenance,
 not retained job history; a missing or different source identifier is not
 proof of the staged input. Successful operations refresh affected sources within the
 same job; uncertain state is invalidated rather than synthesized. Dry-run

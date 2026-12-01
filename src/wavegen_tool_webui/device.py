@@ -466,6 +466,13 @@ class Device:
             if (isinstance(exc, WaveformParameterError) and exc.output_state is None
                     and not exc.cleanup_errors):
                 return Outcome(error=public_error(exc), preflight_rejected=True)
+            if action == "phase-sync" and (
+                exc.output_state is None and not exc.cleanup_errors
+                and public_error_reason(exc) == "joint_outputs_off"
+            ):
+                # Core rejected before writing; a post-write failure carries
+                # OFF or cleanup evidence from the joint configuration guard.
+                return Outcome(error=public_error(exc), preflight_rejected=True)
             if action != "output":
                 raise
             sources, _ = read_status(connection, model, topology=True, basic_only=True)
@@ -516,9 +523,18 @@ class Device:
                 "channel": channel,
             }, **connection))
             names = data["names"]
+            # Core verifies uploads by name and point count. Only this host
+            # owns the simulator; Clear (including uncertain Clear) discards
+            # that provenance. A truncated list cannot disprove an upload.
+            # A complete list can, so remove absent records in that case.
+            truncated = data["catalog_truncated"]
+            for segment in tuple(self.segment_previews):
+                if segment[:2] == scope and not truncated and segment[2] not in names:
+                    del self.segment_previews[segment]
             data["known_segments"] = {
-                name: self.segment_previews[(*scope, name)]
-                for name in names if (*scope, name) in self.segment_previews
+                name: inspection
+                for (model_id, ch, name), inspection in self.segment_previews.items()
+                if (model_id, ch) == scope and (truncated or name in names)
             }
             return data
 

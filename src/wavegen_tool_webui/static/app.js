@@ -736,8 +736,9 @@ function sourceAffected(key) {
       return key === channel + ":catalog";
     return key === "topology" || key.startsWith(channel + ":");
   }
+  if (active.action === "phase-sync") return key === "topology"
+    || (active.affected_channels ?? []).some(ch => key.startsWith(ch + ":") && !key.endsWith(":catalog"));
   if (active.affected_channels?.length === 2 && (stage4Actions.has(active.action) || active.variant === "all")) {
-    if (active.action === "phase-sync") return false;
     return key === "topology" || (active.action === "configure-tracking" && key === "sync")
       || (active.variant === "all" ? /^[12]:(basic|waveform|output)$/.test(key)
         : /^[12]:(basic|waveform|advanced|output)$/.test(key));
@@ -1217,9 +1218,15 @@ function s4Catalog(channel = s4Channel()) {
   const key = channel + ":catalog", record = context?.readback?.[key];
   return sourceCurrent(record,key) ? record.data : null;
 }
+function s4CatalogNames(catalog) {
+  // Keep the bounded Core list honest; verified uploads outside a truncated
+  // list are separately identified by the host's current sample provenance.
+  return [...new Set([...(catalog?.names ?? []),
+    ...(catalog?.catalog_truncated ? Object.keys(catalog.known_segments ?? {}) : [])])];
+}
 function s4Match(catalog, name, waveOnly = true) {
   if (!s4Name(name)) return null;
-  const matches = (catalog?.names ?? []).filter(value => s4BaseName(value).toLowerCase() === name.toLowerCase()
+  const matches = s4CatalogNames(catalog).filter(value => s4BaseName(value).toLowerCase() === name.toLowerCase()
     && (!waveOnly || !/\.seq$/i.test(value)));
   return matches.length === 1 ? matches[0] : null;
 }
@@ -1378,7 +1385,7 @@ function s4ValidPlayback(doc) {
 }
 function s4MemoryChoices(d, channel) {
   const catalog = s4Catalog(channel);
-  const names = (catalog?.names ?? []).filter(n => !/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
+  const names = s4CatalogNames(catalog).filter(n => !/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
   const choices = [["",s4("Select segment","選擇波形")], ...Array.from(new Set(names)).map(n => [n,n])];
   // A retained draft is not a current catalog entry. Keep it visible and
   // distinguish it from confirmed names while an operation is pending/stale.
@@ -1423,8 +1430,10 @@ function s4CatalogView(panel, channel) {
   const table = s4Node("table",null,"stage4-table");
   const head = s4Node("tr");
   head.append(s4Node("th",s4("Name","名稱")),s4Node("th",s4("Type","類型"))); table.append(head);
-  for (const name of data.names ?? []) {
-    const kind = /\.seq$/i.test(name) ? s4("Sequence","序列")
+  for (const name of s4CatalogNames(data)) {
+    const outside = !(data.names ?? []).includes(name);
+    const kind = outside ? s4("Waveform · Verified upload (outside catalog)","波形 · 已驗證上傳（截斷目錄外）")
+      : /\.seq$/i.test(name) ? s4("Sequence","序列")
       : data.known_segments?.[name] || /\.(arb|barb)$/i.test(name) ? s4("Waveform","波形") : t("unknown");
     const row = s4Node("tr"); row.append(s4Node("td",name),s4Node("td",kind)); table.append(row);
   }
@@ -1501,7 +1510,7 @@ function s4Native(panel,d,channel) {
     card.append(summary);
     const fields=s4Node("div",null,"fields"); card.append(fields);
     const catalog = s4Catalog(channel);
-    const known = (catalog?.names ?? []).filter(n=>!/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
+    const known = s4CatalogNames(catalog).filter(n=>!/\.seq$/i.test(n)).map(s4BaseName).filter(s4Name);
     if (context.mode === "simulate" && known.length) {
       const choices = [...new Set([step.waveform,...known])].map(n=>[n,n || "—"]);
       s4Field(fields,step,"waveform",s4("Waveform","波形"),{choices,id:"stage4-step-wave-"+i,rebuild:true});
@@ -1867,6 +1876,10 @@ function s4DualPreview(entry,d,view) {
     return ["INV","inverted"].includes(polarity) ? WavegenPreview.inverted(model,s4Offset(req?.args)) : model;
   });
   if(receiver!=null) {
+    // Individual components remain useful even when the combined result is
+    // unavailable or exceeds the receiver's allowed envelope.
+    if(view==="source")return models[source-1] ? {...models[source-1],channel:source} : null;
+    if(view==="receiver")return models[receiver-1] ? {...models[receiver-1],channel:receiver} : null;
     if (requests.some(req=>!req||req.kind==="dc")) return null;
     const m=WavegenPreview.combine(models[receiver-1],models[source-1],s4Offset(requests[source-1]?.args));
     if (!m) return null;
@@ -1885,9 +1898,7 @@ function s4DualPreview(entry,d,view) {
            s4Finite(limits.voltage_limit_high) &&
            (m.low<limits.voltage_limit_low || m.high>limits.voltage_limit_high))) return null;
     }
-    if(view==="source")return models[source-1];
-    if(view==="receiver")return models[receiver-1];
-    if(view==="result")return m;
+    if(view==="result")return {...m,channel:receiver};
     models[receiver-1]=m;
   } else if(["source","receiver","result"].includes(view))return null;
   if(currentModel()?.capabilities.channel_count===1)return models[0];
@@ -1932,21 +1943,18 @@ function drawStage4Preview(entry) {
   const automatic=WavegenPreview.fit(model);
   if(state.auto||!state.range)state.range=automatic;
   const range=state.range, stacked=state.view==="stacked"&&model?.traces?.length===2;
-  const colors={...previewColors("1"),secondary:previewColors("2").signal};
+  const traceChannel=arb?s4Channel():model?.channel??1;
+  const colors={...previewColors(String(traceChannel)),secondary:previewColors("2").signal};
   const main=stacked?{...model.traces[0],tooltipTraces:model.traces}:model;
   $("preview-canvas-secondary").hidden=!stacked;
   previewGeometry=WavegenPreview.draw($("preview-canvas"),main,range,colors);
   secondaryPreviewGeometry=stacked ? WavegenPreview.draw($("preview-canvas-secondary"),
     {...model.traces[1],tooltipTraces:model.traces},range,previewColors("2")) : null;
   $("preview-note").textContent=model&&automatic&&(previewGeometry||!$("preview-canvas").getContext)
-    ? (model.traces?"CH1 / CH2 · ":"")+t(model.quality)+" · "+t("previewDisclaimer")+" "+extra
+    ? (model.traces?"CH1 / CH2 · ":"CH"+traceChannel+" · ")+t(model.quality)+" · "+t("previewDisclaimer")+" "+extra
     : t("previewUnavailable")+" "+extra;
   if(model?.conservativeBounds)$("preview-note").textContent+=" "+t("conservativeBounds");
-  for(const [key,label,axis] of [["start","startAxis","xUnit"],["end","endAxis","xUnit"],
-    ["low","lowAxis","yUnit"],["high","highAxis","yUnit"]]){
-    $("preview-"+key+"-label").textContent=t(label)+(model?.[axis]?" ("+model[axis]+")":"");
-    $("preview-"+key).value=range?.[key]===undefined?"":String(range[key]);
-  }
+  renderPreviewRangeFields(model,state);
   for(const id of ["preview-fit","preview-in","preview-out","preview-left","preview-right","preview-set"])$(id).disabled=!automatic;
   $("preview-tooltip").textContent="";
 }
@@ -2476,15 +2484,24 @@ function drawEditorPreview() {
       + (model.triggerDelay === null ? t("sweepDelayUnknown") : t("sweepDelayKnown") + " " + model.triggerDelay);
   }
   if (!model) previewGeometry = null;
-  for (const [key, label, axis] of [["start", "startAxis", "xUnit"], ["end", "endAxis", "xUnit"],
-    ["low", "lowAxis", "yUnit"], ["high", "highAxis", "yUnit"]]) {
-    $("preview-" + key + "-label").textContent = t(label) + (model?.[axis] ? " (" + model[axis] + ")" : "");
-    $("preview-" + key).value = range?.[key] !== undefined ? String(range[key]) : "";
-  }
+  renderPreviewRangeFields(model,state);
   for (const id of ["preview-fit", "preview-in", "preview-out", "preview-left", "preview-right", "preview-set"]) {
     $(id).disabled = !automatic;
   }
   $("preview-tooltip").textContent = "";
+}
+
+function renderPreviewRangeFields(model, state) {
+  // Unsubmitted numbers are local to this preview draft. Passive redraws
+  // (including resize/readback) must not replace them with Auto Fit values.
+  const axes = model ? model.xUnit + ":" + model.yUnit : null;
+  if (axes && state.rangeAxes && axes !== state.rangeAxes) delete state.rangeDraft;
+  if (axes) state.rangeAxes = axes;
+  for (const [key,label,axis] of [["start","startAxis","xUnit"],["end","endAxis","xUnit"],
+    ["low","lowAxis","yUnit"],["high","highAxis","yUnit"]]) {
+    $("preview-"+key+"-label").textContent=t(label)+(model?.[axis]?" ("+model[axis]+")":"");
+    $("preview-"+key).value=state.rangeDraft?.[key] ?? (state.range?.[key]===undefined?"":String(state.range[key]));
+  }
 }
 
 function currentPreviewState() {
@@ -2499,6 +2516,7 @@ function changePreviewRange(zoom = 1, shift = 0) {
   const center = (r.start + r.end) / 2 + width * shift;
   const start = center - width * zoom / 2, end = center + width * zoom / 2;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+  delete state.rangeDraft;
   state.range = {...r, start, end}; state.auto = false; drawEditorPreview();
 }
 
@@ -2951,6 +2969,7 @@ $("editor-reset").addEventListener("click", () => {
   editorDraft.values = SettingsEditor.defaults(entry, editorCarrier);
   editorDraft.units = {};
   editorDraft.preview.auto = true; editorDraft.preview.range = null;
+  delete editorDraft.preview.rangeDraft;
   renderSettingsEditor(entry); updateButtons();
 });
 $("sync-on").addEventListener("click", () => submitCommand("sync-output", {state: "on", confirm_output: true}));
@@ -2959,12 +2978,13 @@ for (const key of ["source", "view"]) $("preview-" + key).addEventListener("chan
   const state = currentPreviewState();
   if (!state) return;
   state[key] = $("preview-" + key).value;
+  delete state.rangeDraft;
   state.auto = true;
   drawEditorPreview();
 });
 $("preview-fit").addEventListener("click", () => {
   const state = currentPreviewState();
-  if (state) { state.auto = true; drawEditorPreview(); }
+  if (state) { delete state.rangeDraft; state.auto = true; drawEditorPreview(); }
 });
 $("preview-in").addEventListener("click", () => changePreviewRange(.5));
 $("preview-out").addEventListener("click", () => changePreviewRange(2));
@@ -2980,6 +3000,7 @@ $("preview-set").addEventListener("click", () => {
     range[key] = Number(value);
   }
   if (range.end <= range.start || range.high <= range.low) { $("preview-note").textContent = t("draftInvalid"); return; }
+  delete state.rangeDraft;
   state.range = range; state.auto = false; drawEditorPreview();
 });
 $("editor-preview").addEventListener("toggle", () => { if ($("editor-preview").open) drawEditorPreview(); });
@@ -3054,6 +3075,10 @@ sine.addEventListener("wheel", preventNumericWheel, {passive: false});
 $("max-reads").addEventListener("wheel", preventNumericWheel, {passive: false});
 for (const key of ["start", "end", "low", "high"]) {
   $("preview-" + key).addEventListener("wheel", preventNumericWheel, {passive: false});
+  $("preview-" + key).addEventListener("input", () => {
+    const state = currentPreviewState();
+    if (state) (state.rangeDraft ??= {})[key] = $("preview-" + key).value;
+  });
 }
 $("workspace-execute").addEventListener("click", () => {
   const entry = commandByKey.get(selectedCommand);

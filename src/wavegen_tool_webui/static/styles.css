@@ -3,6 +3,8 @@
   --bg: #f5f7fa;
   --panel: #fff;
   --ink: #1f2937;
+  --operation-ink: #24313f;
+  --operation-panel: #fff;
   --muted: #536174;
   --line: #ccd5df;
   --line-strong: #c7d0da;
@@ -24,6 +26,8 @@
   --bg: #151a20;
   --panel: #1e252d;
   --ink: #e8edf3;
+  --operation-ink: #f2f2f4;
+  --operation-panel: #222326;
   --muted: #abb9c8;
   --line: #475563;
   --line-strong: #565960;
@@ -46,6 +50,8 @@
     --bg: #151a20;
     --panel: #1e252d;
     --ink: #e8edf3;
+    --operation-ink: #f2f2f4;
+    --operation-panel: #222326;
     --muted: #abb9c8;
     --line: #475563;
     --line-strong: #565960;
@@ -119,8 +125,8 @@ button.secondary, button.primary, button.danger {
   padding: 6px 12px;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
-  background: var(--panel);
-  color: var(--ink);
+  background: var(--operation-panel);
+  color: var(--operation-ink);
   font-size: 12px;
   font-weight: 600;
   line-height: 20px;
@@ -128,7 +134,7 @@ button.secondary, button.primary, button.danger {
 button.secondary:enabled:hover { border-color: var(--accent); color: var(--accent); }
 button.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
 button.primary:enabled:hover { border-color: var(--primary-strong); background: var(--primary-strong); }
-button.danger { color: var(--danger); border-color: var(--danger); background: var(--panel); }
+button.danger { color: var(--danger); border-color: var(--danger); background: var(--operation-panel); }
 button.danger:not(:disabled):hover { background: var(--danger); color: white; }
 button.icon { min-width: 34px; font-size: 17px; }
 #device-options {
