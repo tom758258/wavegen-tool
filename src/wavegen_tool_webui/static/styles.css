@@ -219,5 +219,5 @@ button.icon { min-width: 34px; font-size: 17px; }
 }
 @media (max-width: 700px) {
   .command-browser { grid-template-columns: minmax(100px, 35%) minmax(0,1fr); }
-  .state-grid, .channel-grid, #sine-form .fields { grid-template-columns: 1fr; }
+  .state-grid, .channel-grid, .fields, .options { grid-template-columns: 1fr; }
 }

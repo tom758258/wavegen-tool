@@ -1444,9 +1444,17 @@ $("language").addEventListener("change", () => {
   localStorage.setItem("wavegen-language", language);
   renderPreferences();
 });
+function setDeviceOptions(expanded) {
+  $("options").hidden = !expanded;
+  $("device-options").setAttribute("aria-expanded", String(expanded));
+}
 $("device-options").addEventListener("click", () => {
-  $("options").hidden = !$("options").hidden;
-  $("device-options").setAttribute("aria-expanded", String(!$("options").hidden));
+  if ($("device-content").hidden) {
+    toggleSection("device-collapse", "device-content", true);
+    setDeviceOptions(true);
+  } else {
+    setDeviceOptions($("options").hidden);
+  }
 });
 $("resource").addEventListener("input", updateButtons);
 $("resource").addEventListener("change", updateButtons);
@@ -1497,7 +1505,10 @@ $("channel").addEventListener("change", () => {
   renderWorkspace();
   updateButtons();
 });
-$("device-collapse").addEventListener("click", () => toggleSection("device-collapse", "device-content"));
+$("device-collapse").addEventListener("click", () => {
+  toggleSection("device-collapse", "device-content");
+  if ($("device-content").hidden) setDeviceOptions(false);
+});
 $("workbench-toggle").addEventListener("click", () => toggleSection("workbench-toggle", "workbench"));
 $("show-commands").addEventListener("click", () => {
   toggleSection("workbench-toggle", "workbench", true);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from threading import Event
@@ -254,40 +255,36 @@ class Jobs:
                 job.live_generation = self.live_generation
                 self.context = self.context.identify(outcome.detected_model)
                 self.readback = {}
+
         def stale(source: str) -> None:
             previous = self.readback.get(source)
-            if previous and "data" in previous and source not in readback:
+            if previous and "data" in previous:
                 self.readback[source] = {**previous, "state": "stale"}
 
         channel = selected_channel(job.arguments)
         if channel is not None and job.context.selection.mode != "dry-run":
-            basic, advanced = f"{channel}:basic", f"{channel}:advanced"
             if job.action in {"configure-sine", "output"}:
-                # The topology snapshot also contains channel settings/output.
-                # Do not refresh unrelated channels or present that old snapshot as new.
                 stale("topology")
                 if outcome.error:
-                    stale(basic)
+                    stale(f"{channel}:basic")
                     if job.action == "configure-sine":
-                        stale(advanced)
-            # A newly observed carrier or active-mode transition is evidence that
-            # an older, separately observed companion may no longer describe it.
-            # Keep the evidence and timestamps, without a parallel compatibility
-            # validator or another instrument query. A complete batch replaces both.
-            for source, companion, field in (
-                (basic, advanced, "function"), (advanced, basic, "advanced_mode"),
-            ):
-                incoming = readback.get(source, {})
-                if incoming.get("state") != "available":
-                    continue
-                previous = self.readback.get(source, {}).get("data", {})
-                data = incoming["data"]
-                if not previous or previous.get(field) != data.get(field):
-                    stale(companion)
-                    stale("topology")
-                elif source == basic and previous != data:
-                    # Full dual status includes the observed channel values.
-                    stale("topology")
+                        stale(f"{channel}:advanced")
+
+        # Compare every successful source, including a cancelled aggregate's
+        # partial results. Fresh entries below replace invalidated old evidence.
+        for source, incoming in readback.items():
+            prefix, _, kind = source.partition(":")
+            if kind not in {"basic", "advanced"} or incoming["state"] != "available":
+                continue
+            field = "function" if kind == "basic" else "advanced_mode"
+            companion = f"{prefix}:advanced" if kind == "basic" else f"{prefix}:basic"
+            previous = self.readback.get(source, {}).get("data", {})
+            data = incoming["data"]
+            if not previous or previous.get(field) != data.get(field):
+                stale(companion)
+                stale("topology")
+            elif kind == "basic" and previous != data:
+                stale("topology")
 
         for source, entry in readback.items():
             entry = {**entry, "context_revision": self.context.revision}
@@ -297,6 +294,34 @@ class Jobs:
             if entry["state"] == "error" and "data" in previous:
                 entry = {**previous, **entry, "state": "stale"}
             self.readback[source] = entry
+
+        # Topology is also an observation of channel settings. Invalidate
+        # contradictory Basic evidence without fabricating a full Basic result.
+        # Compare shared fields; compare amplitude only in compatible Vpp units.
+        topology = readback.get("topology", {})
+        if topology.get("state") == "available":
+            for channel, data in topology["data"]["channel_status"].items():
+                basic = f"{channel}:basic"
+                previous = self.readback.get(basic, {}).get("data", {})
+                changed = {
+                    field for field in (
+                        "function", "output_state", "frequency_hz", "offset_v", "load",
+                        "amplitude_unit",
+                    )
+                    if previous.get(field) is not None and data.get(field) is not None
+                    and previous[field] != data[field]
+                }
+                amplitude = previous.get("amplitude")
+                amplitude_vpp = data.get("amplitude_vpp")
+                amplitude_changed = (
+                    previous.get("amplitude_unit") == data.get("amplitude_unit") == "VPP"
+                    and amplitude is not None and amplitude_vpp is not None
+                    and not math.isclose(amplitude, amplitude_vpp, abs_tol=1e-12)
+                )
+                if changed or amplitude_changed:
+                    stale(basic)
+                if "function" in changed:
+                    stale(f"{channel}:advanced")
 
     def latest_results(self) -> dict[str, str]:
         """Retained results for the selection and current Live identification generation."""

@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("fastapi")
 httpx = pytest.importorskip("httpx")
 
-from wavegen_tool_core import AMConfig, configure_dc, configure_sine  # noqa: E402
+from wavegen_tool_core import AMConfig, configure_dc, configure_sine, set_output  # noqa: E402
 from wavegen_tool_core.simulator import (  # noqa: E402
     Simulated33521BState,
     SimulatedResourceManagerFactory,
@@ -934,6 +934,150 @@ def test_selected_readback_invalidates_companion_after_observed_transition():
             await run(client, "read-status")
             assert all(entry["state"] == "available"
                        for entry in (await context(client))["readback"].values())
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("mode", "change"), [
+    ("live", "carrier"),
+    ("simulate", "carrier"),
+    ("simulate", "output"),
+    ("simulate", "unchanged"),
+])
+def test_cancelled_aggregate_preserves_only_consistent_cached_sources(monkeypatch, mode, change):
+    from wavegen_tool_webui import device
+
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa if mode == "live" else never_open) as (client, app):
+            if mode == "live":
+                await select(client, resource=FAKE_RESOURCE)
+                assert (await run(client, "identify"))["status"] == "finished"
+                simulator = visa.simulator
+                model = "keysight-33521b"
+            else:
+                model = "keysight-33512b"
+                await select(client, mode=mode, planning_model=model)
+                await run(client, "read-status")
+                simulator = app.state.jobs.device.simulators[model]
+            connection = {
+                "resource": simulator.resource_name,
+                "expected_model_id": model,
+                "resource_manager_factory": simulator,
+                "channel": 1,
+            }
+            configure_sine(
+                **connection, frequency_hz=1000, amplitude_vpp=0.1,
+                am=AMConfig(modulation_frequency_hz=100, depth_percent=20),
+            )
+            baseline = await run(client, "read-status")
+            assert baseline["result"]["ok"]
+            previous = (await context(client))["readback"]
+            assert previous["1:advanced"]["data"]["advanced_mode"] == "AM"
+
+            if change == "carrier":
+                configure_dc(**connection, voltage_v=0.1)
+            elif change == "output":
+                set_output(**connection, state="on")
+
+            started, release = Event(), Event()
+            query = device.query_status
+
+            def pause_basic(**kwargs):
+                assert kwargs["channel"] == 1
+                result = query(**kwargs)
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("Timed out waiting for test cancellation")
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_status", pause_basic)
+                submitted = await submit(client, "read-status")
+                assert submitted.status_code == 202
+                job_id = submitted.json()["job_id"]
+                try:
+                    assert await asyncio.to_thread(started.wait, 3)
+                    response = await client.post("/api/jobs/" + job_id + "/cancel", json={})
+                    assert response.status_code == 202
+                finally:
+                    release.set()
+                cancelled = await detail(client, job_id)
+            assert cancelled["status"] == "cancelled"
+            assert not cancelled["result"]["complete"]
+            assert set(cancelled["result"]["sources"]) == {"1:basic"}
+            current = await context(client)
+            sources = current["readback"]
+            assert sources["1:basic"]["state"] == "available"
+            if change == "carrier":
+                assert sources["1:basic"]["data"]["function"] == "DC"
+                assert sources["1:advanced"] == {**previous["1:advanced"], "state": "stale"}
+            else:
+                assert sources["1:advanced"] == previous["1:advanced"]
+                if change == "output":
+                    assert sources["1:basic"]["data"]["output_state"] == "on"
+            if mode == "simulate":
+                for source in ("2:basic", "2:advanced"):
+                    assert sources[source] == previous[source]
+                expected = "available" if change == "unchanged" else "stale"
+                assert sources["topology"] == {**previous["topology"], "state": expected}
+            assert current["latest_results"]["read-status"] == baseline["job_id"]
+            assert not visa.writes
+            assert (await run(client, "read-status"))["result"]["ok"]
+            assert all(entry["state"] == "available"
+                       for entry in (await context(client))["readback"].values())
+
+    asyncio.run(scenario())
+
+
+def test_topology_read_invalidates_contradictory_channel_evidence():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            await run(client, "read-status")
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            connection = {
+                "resource": simulator.resource_name,
+                "expected_model_id": "keysight-33512b",
+                "resource_manager_factory": simulator,
+                "channel": 1,
+            }
+
+            def configure_am(amplitude):
+                configure_sine(
+                    **connection, frequency_hz=1000, amplitude_vpp=amplitude,
+                    am=AMConfig(modulation_frequency_hz=100, depth_percent=20),
+                )
+
+            configure_am(0.1)
+            await run(client, "read-status")
+            previous = (await context(client))["readback"]
+            unchanged = await run(client, "dual-channel-status")
+            assert unchanged["status"] == "finished"
+            current = (await context(client))["readback"]
+            for source in ("1:basic", "1:advanced", "2:basic", "2:advanced"):
+                assert current[source] == previous[source]
+
+            for change in ("amplitude", "output", "carrier"):
+                previous = (await context(client))["readback"]
+                if change == "amplitude":
+                    configure_am(0.2)
+                elif change == "output":
+                    set_output(**connection, state="on")
+                else:
+                    configure_dc(**connection, voltage_v=0.1)
+                observed = await run(client, "dual-channel-status")
+                assert observed["status"] == "finished"
+                current = (await context(client))["readback"]
+                assert current["topology"]["state"] == "available"
+                assert current["1:basic"] == {**previous["1:basic"], "state": "stale"}
+                expected = "stale" if change == "carrier" else "available"
+                assert current["1:advanced"] == {**previous["1:advanced"], "state": expected}
+                for source in ("2:basic", "2:advanced"):
+                    assert current[source] == previous[source]
+                assert (await run(client, "read-status"))["result"]["ok"]
+                assert all(entry["state"] == "available"
+                           for entry in (await context(client))["readback"].values())
 
     asyncio.run(scenario())
 

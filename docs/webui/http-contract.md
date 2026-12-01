@@ -94,10 +94,14 @@ Advanced sources; selected Output changes refresh only its Basic source.
 Aggregate status reads Basic and Advanced for each supported channel;
 dual-channel Simulate also reads topology. Individual status and advanced
 requests query only their own source. An observed carrier or active-mode
-transition can invalidate older companion evidence without querying it.
+transition can invalidate older companion evidence without querying it,
+including when an aggregate read is cancelled after a successful source.
 A selected write or observed channel change can invalidate the cached full
-topology snapshot; it is not implicitly refreshed. Unaffected sources retain
-their existing evidence and timestamps. A running selected read does not
+topology snapshot; it is not implicitly refreshed. Conversely, a fresh
+topology observation can invalidate contradictory Basic evidence, and a
+confirmed carrier change can invalidate older Advanced evidence. It does not
+synthesize a Basic or Advanced result. Unaffected sources retain their
+existing evidence and timestamps. A running selected read does not
 mark unrelated sources stale; context uncertainty remains conservative.
 Dual status has no Product Live admission. Bus Trigger is one instrument-wide
 operation and does not assert playback completion. Diagnostics is never part of
