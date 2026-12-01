@@ -15,6 +15,10 @@ from wavegen_tool_core import (
     identify_instrument,
     list_resources,
     query_advanced_mode,
+    query_waveform_settings,
+    query_output_settings,
+    query_sync_settings,
+    set_sync_output,
     query_status,
     read_error_queue,
     run_dual_channel,
@@ -31,11 +35,22 @@ from wavegen_tool_core.identity import (
 )
 from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 
+from wavegen_tool_webui.settings import (
+    SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, other_channel_source,
+)
+
 Mode = Literal["live", "simulate", "dry-run"]
 Backend = Literal["system", "@py"]
 Action = Literal[
     "scan", "identify", "read-status", "configure-sine", "status",
     "readback-advanced", "output", "trigger", "read-errors", "dual-channel-status",
+    "configure-square", "configure-ramp", "configure-triangle", "configure-pulse",
+    "configure-dc", "configure-noise", "configure-prbs",
+    "configure-sine-sweep", "configure-square-sweep", "configure-ramp-sweep",
+    "configure-triangle-sweep", "configure-sine-list-sweep", "configure-square-list-sweep",
+    "configure-ramp-list-sweep", "configure-triangle-list-sweep",
+    "configure-output", "configure-sync", "sync-output",
+    "readback-waveform", "readback-output", "readback-sync", "read-settings",
 ]
 
 
@@ -114,11 +129,11 @@ class ErrorSettings:
     max_reads: int = 20
 
 
-JobArguments = SineSettings | ChannelSettings | OutputSettings | ErrorSettings | None
+JobArguments = SineSettings | ChannelSettings | OutputSettings | ErrorSettings | SettingsArguments | None
 
 
 def selected_channel(arguments: JobArguments) -> int | None:
-    return arguments.channel if isinstance(arguments, (SineSettings, ChannelSettings)) else None
+    return arguments.channel if isinstance(arguments, (SineSettings, ChannelSettings, SettingsArguments)) else None
 
 
 @dataclass
@@ -129,6 +144,7 @@ class Outcome:
     detected_model: str | None = None
     cancelled: bool = False
     scan_resources: list[dict] | None = None
+    preflight_rejected: bool = False
 
 
 def models() -> list[dict]:
@@ -277,6 +293,9 @@ class Device:
                 error=readback_cleanup_error(readback),
             )
 
+        if isinstance(arguments, SettingsArguments) and action in SETTINGS_ACTIONS:
+            return self.execute_settings(action, context, arguments.values, stop)
+
         if selection.mode == "dry-run":
             if action == "configure-sine":
                 planned = dry_run_sine(selection.planning_model, **asdict(arguments))
@@ -345,6 +364,11 @@ class Device:
         readback, _ = read_status(
             connection, model, channel=arguments.channel, basic_only=action == "output",
         )
+        if topology and action == "configure-sine":
+            readback[f"{arguments.channel}:waveform"] = read_source(
+                lambda: query_waveform_settings(channel=arguments.channel, **connection),
+                channel=arguments.channel,
+            )
         return Outcome(
             result={
                 **public_result(configured),
@@ -353,4 +377,74 @@ class Device:
             },
             readback=readback,
             error=readback_cleanup_error(readback),
+        )
+
+    def execute_settings(self, action: Action, context: Context, values: dict, stop: Event) -> Outcome:
+        selection = context.selection
+        if selection.mode == "dry-run":
+            result = configure(action, values, model=selection.planning_model)
+            return Outcome(result={**public_result(result), "executed": False})
+        connection = self.connection(context)
+        channel = values.get("channel")
+        simulate = selection.mode == "simulate"
+        sources = {}
+
+        def read(name, query, selected=channel):
+            key = f"{selected}:{name}" if selected is not None else name
+            args = {"channel": selected} if selected is not None else {}
+            sources[key] = read_source(
+                lambda: query(**connection, **args), channel=selected,
+            )
+
+        if action in {"readback-waveform", "readback-output", "readback-sync"}:
+            name, query = {
+                "readback-waveform": ("waveform", query_waveform_settings),
+                "readback-output": ("output", query_output_settings),
+                "readback-sync": ("sync", query_sync_settings),
+            }[action]
+            read(name, query)
+            entry = next(iter(sources.values()))
+            return Outcome(result=entry.get("data"), error=entry.get("error"), readback=sources)
+        if action == "read-settings":
+            for name, query in (
+                (("basic", query_status), ("advanced", query_advanced_mode))
+                + ((("waveform", query_waveform_settings),) if simulate else ())
+            ):
+                if stop.is_set():
+                    break
+                read(name, query)
+            cancelled = stop.is_set() and len(sources) < (3 if simulate else 2)
+            result = refresh_details(sources, cancelled=cancelled)
+            return Outcome(
+                result=result, readback=sources, cancelled=cancelled,
+                error=readback_cleanup_error(sources) or (
+                    {"code": "readback_failed"} if sources and all(
+                        entry["state"] == "error" for entry in sources.values()
+                    ) else None
+                ),
+            )
+        if action == "sync-output":
+            result = set_sync_output(**connection, state=values["state"])
+        else:
+            result = configure(action, values, connection=connection)
+        if action in WAVEFORM_ACTIONS:
+            read("basic", query_status)
+            read("advanced", query_advanced_mode)
+            if simulate:
+                read("waveform", query_waveform_settings)
+                if other_channel_source(values):
+                    read("basic", query_status, 3 - channel)
+                    read("advanced", query_advanced_mode, 3 - channel)
+                    read("waveform", query_waveform_settings, 3 - channel)
+        elif action == "configure-output":
+            read("basic", query_status)
+            if simulate:
+                read("output", query_output_settings)
+                read("waveform", query_waveform_settings)
+        elif simulate:
+            read("sync", query_sync_settings, None)
+        return Outcome(
+            result={**public_result(result), "executed": True,
+                    **({"refresh": refresh_details(sources)} if sources else {})},
+            readback=sources, error=readback_cleanup_error(sources),
         )

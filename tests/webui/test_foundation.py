@@ -59,7 +59,7 @@ async def submit(client, action, **args):
     payload = {"revision": (await context(client))["revision"], "action": action}
     if action == "configure-sine":
         payload["arguments"] = {"frequency_hz": 1000, "amplitude_vpp": 0.1, **args}
-    elif args:
+    elif args or action == "readback-sync":
         payload["arguments"] = args
     return await client.post("/api/jobs", json=payload)
 
@@ -163,7 +163,7 @@ def test_simulator_uses_per_model_state_and_dry_run_does_not_mutate_it():
             assert observation["jobs"][0]["mode"] == "dry-run"
             await select(client, mode="simulate", planning_model="keysight-33512b")
             other = await run(client, "configure-sine", frequency_hz=2222)
-            assert set(other["result"]["refresh"]["sources"]) == {"1:basic", "1:advanced"}
+            assert set(other["result"]["refresh"]["sources"]) == {"1:basic", "1:advanced", "1:waveform"}
             assert other["model_id"] == "keysight-33512b"
             assert other["sequence"] > configured["sequence"]
             prior = (await client.get("/api/jobs/" + configured["job_id"])).json()
@@ -844,7 +844,7 @@ def test_dual_readback_and_planning_stay_in_their_modes(monkeypatch):
                 previous = (await context(client))["readback"]
                 configured = await run(client, "configure-sine", channel=2, frequency_hz=2345)
                 assert configured["status"] == "finished"
-                assert set(configured["result"]["refresh"]["sources"]) == {"2:basic", "2:advanced"}
+                assert set(configured["result"]["refresh"]["sources"]) == {"2:basic", "2:advanced", "2:waveform"}
                 after = (await context(client))["readback"]
                 assert after["1:basic"] == previous["1:basic"]
                 assert after["1:advanced"] == previous["1:advanced"]
@@ -1264,5 +1264,402 @@ def test_live_latest_results_require_current_identification_generation():
             assert (await context(client))["latest_results"] == {}
             await select(client, mode="simulate")
             assert (await context(client))["latest_results"]["configure-sine:1"] == sim["job_id"]
+
+    asyncio.run(scenario())
+
+def test_extended_waveform_planners_and_advanced_mapping():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="dry-run")
+            models = (await client.get("/api/models")).json()
+            for model in models:
+                limits = model["settings_metadata"]["limits"]
+                assert limits["counted_burst_max_sine_square_frequency_hz"] == 6e6
+                assert limits["counted_burst_min_timed_carrier_rate_hz"] == 0.002001
+                assert limits["fm_upper_frequency_margin_hz"] == 100000
+            common = {"amplitude_vpp": 0.1, "offset_v": 0, "load": 50}
+            static = {
+                "sine": {"frequency_hz": 1000},
+                "square": {"frequency_hz": 1000, "duty_cycle_percent": 40},
+                "ramp": {"frequency_hz": 1000, "symmetry_percent": 30},
+                "triangle": {"frequency_hz": 1000},
+                "pulse": {"frequency_hz": 1000, "pulse_width_s": 100e-6,
+                          "leading_edge_s": 10e-9, "trailing_edge_s": 20e-9},
+                "noise": {"bandwidth_hz": 1000},
+                "prbs": {"bit_rate_bps": 1e6, "pattern": "PN7", "edge_time_s": 8.4e-9},
+            }
+            for name, fields in static.items():
+                planned = await run(client, "configure-" + name, **common, **fields)
+                assert planned["status"] == "finished", planned
+                assert planned["result"]["executed"] is False
+                assert planned["result"]["commands"]
+            dc = await run(client, "configure-dc", voltage_v=0.1, load=50)
+            assert dc["status"] == "finished", dc
+            modulation = {
+                "am": ("sine", {"modulation_frequency_hz": 10, "depth_percent": 50}),
+                "fm": ("square", {"modulation_frequency_hz": 10, "deviation_hz": 100}),
+                "pm": ("ramp", {"modulation_frequency_hz": 10, "deviation_deg": 45}),
+                "fsk": ("triangle", {"rate_hz": 10, "hop_frequency_hz": 2000}),
+                "bpsk": ("sine", {"rate_hz": 10, "phase_shift_deg": 180}),
+                "pwm": ("pulse", {"modulation_frequency_hz": 10, "deviation_s": 10e-6}),
+                "sum": ("sine", {"modulation_frequency_hz": 10, "amplitude_percent": 10}),
+            }
+            for mode, (name, options) in modulation.items():
+                fields = static[name]
+                if mode == "pwm":
+                    fields = {"frequency_hz": 1000, "pulse_width_s": 100e-6,
+                              "edge_time_s": 10e-9}
+                planned = await run(client, "configure-" + name, **common,
+                                    **fields, **{mode: options})
+                assert planned["status"] == "finished", planned
+                assert planned["variant"] == mode
+                assert planned["result"]["executed"] is False
+            for mode, options in (
+                ("counted", {"count": 5, "period_s": 0.02, "trigger_source": "immediate"}),
+                ("gated", {"polarity": "normal"}),
+            ):
+                planned = await run(client, "configure-sine", **common, frequency_hz=1000,
+                                    burst={"mode": mode, **options})
+                assert planned["status"] == "finished", planned
+                assert planned["variant"] == mode
+            for carrier in ("sine", "square", "ramp", "triangle"):
+                plan = await run(client, f"configure-{carrier}-sweep", **common,
+                                 start_frequency_hz=1000, stop_frequency_hz=2000,
+                                 spacing="linear", sweep_time_s=1)
+                assert plan["status"] == "finished", plan
+                plan = await run(client, f"configure-{carrier}-list-sweep", **common,
+                                 frequencies_hz=[1000, 2000, 1000], dwell_s=0.001)
+                assert plan["status"] == "finished", plan
+            # Exercise the browser's nonzero decimal-second delay payloads
+            # through both existing HTTP-to-Core planner routes.
+            burst = await run(client, "configure-sine", **common, frequency_hz=1000,
+                              burst={"mode": "counted", "count": 5, "period_s": 0.02,
+                                     "trigger_delay_s": 12e-9})
+            sweep = await run(client, "configure-sine-sweep", **common,
+                              start_frequency_hz=1000, stop_frequency_hz=2000,
+                              spacing="linear", sweep_time_s=1, trigger_delay_s=28e-9)
+            for planned in (burst, sweep):
+                assert planned["status"] == "finished", planned
+                assert planned["result"]["executed"] is False
+            assert (await context(client))["readback"] == {}
+            for action, args in (
+                ("readback-waveform", {"channel": 1}),
+                ("readback-output", {"channel": 1}),
+                ("readback-sync", {}),
+                ("sync-output", {"state": "off"}),
+            ):
+                assert (await submit(client, action, **args)).status_code == 400
+
+    asyncio.run(scenario())
+
+
+def test_settings_readback_output_sync_and_variant_results():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            square = await run(client, "configure-square", channel=2, frequency_hz=1234,
+                               high_level_v=0.25, low_level_v=-0.15, duty_cycle_percent=40)
+            assert square["status"] == "finished", square
+            assert square["result"]["output_state"] == "off"
+            wave = await run(client, "readback-waveform", channel=2)
+            assert wave["status"] == "finished", wave
+            assert wave["result"]["settings"]["duty_cycle_percent"] == 40
+            assert wave["result"]["settings"]["high_level_v"] == pytest.approx(0.25)
+            for mode, options in (
+                ("am", {"modulation_frequency_hz": 10, "depth_percent": 25}),
+                ("fm", {"modulation_frequency_hz": 10, "deviation_hz": 100}),
+            ):
+                job = await run(client, "configure-sine", channel=1, **{mode: options})
+                assert job["status"] == "finished", job
+                assert job["variant"] == mode
+            latest = (await context(client))["latest_results"]
+            assert "configure-sine:1:am" in latest and "configure-sine:1:fm" in latest
+            read = await run(client, "read-settings", channel=1)
+            assert read["status"] == "finished", read
+            assert set(read["result"]["sources"]) == {"1:basic", "1:advanced", "1:waveform"}
+            output = await run(client, "configure-output", channel=2, polarity="inverted")
+            assert output["status"] == "finished", output
+            result = await run(client, "readback-output", channel=2)
+            assert result["status"] == "finished", result
+            assert result["result"]["settings"]["polarity"] == "inverted"
+            assert result["result"]["settings"]["output_state"] == "off"
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            sync = await run(client, "configure-sync", source_channel=2,
+                             mode="carrier", polarity="normal")
+            assert sync["status"] == "finished", sync
+            assert sync["channel"] is None
+            result = await run(client, "readback-sync")
+            assert result["result"]["source_channel"] == 2
+            assert (await submit(client, "sync-output", state="on")).status_code == 400
+            for state in ("on", "off"):
+                job = await run(client, "sync-output", state=state, confirm_output=state == "on")
+                assert job["status"] == "finished", job
+                result = await run(client, "readback-sync")
+                assert result["result"]["settings"]["sync_state"] == state
+            basic = await run(client, "status", channel=1)
+            assert basic["result"]["output_state"] == "on"
+            await run(client, "output", channel=1, enabled=False)
+            # An independent full settings observation must invalidate an
+            # older contradictory carrier without fabricating Basic evidence.
+            factory = app.state.jobs.device.simulators["keysight-33512b"]
+            configure_dc(factory.resource_name, 0.2, channel=2,
+                         expected_model_id="keysight-33512b", resource_manager_factory=factory)
+            wave = await run(client, "readback-waveform", channel=2)
+            assert wave["result"]["function"] == "DC"
+            cached = (await context(client))["readback"]
+            assert cached["2:basic"]["state"] == "stale"
+            assert cached["2:waveform"]["state"] == "available"
+
+    asyncio.run(scenario())
+
+
+def test_extended_live_admission_and_strict_request_fields():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            current = await context(client)
+            await client.post("/api/authorization", json={
+                "revision": current["revision"], "authorized": False,
+            })
+            opens = list(visa.opens)
+            assert (await submit(client, "configure-square", frequency_hz=1000,
+                                 amplitude_vpp=0.1)).status_code == 403
+            for action, args in (
+                ("readback-waveform", {"channel": 1}),
+                ("readback-output", {"channel": 1}),
+                ("readback-sync", {}),
+            ):
+                assert (await submit(client, action, **args)).status_code == 400
+            assert visa.opens == opens
+            assert not visa.writes
+            sync_off = await run(client, "sync-output", state="off")
+            assert sync_off["status"] == "finished", sync_off
+            assert not any(command in {"*RST", "*CLS", "*RCL"} for command in visa.writes)
+            read = await run(client, "read-settings", channel=1)
+            assert set(read["result"]["sources"]) == {"1:basic", "1:advanced"}
+            await select(client, mode="simulate")
+            for bad in (
+                {"frequency_hz": True, "amplitude_vpp": 0.1},
+                {"frequency_hz": 1000, "amplitude_vpp": 0.1, "unexpected": 1},
+                {"frequency_hz": 1000, "amplitude_vpp": 0.1, "am": {"depth_percent": 10}},
+            ):
+                assert (await submit(client, "configure-square", **bad)).status_code == 422
+
+    asyncio.run(scenario())
+
+
+def test_full_settings_observation_order_preserves_newer_evidence(monkeypatch):
+    from dataclasses import asdict
+
+    from wavegen_tool_webui import device
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            await run(client, "configure-sine", channel=1)
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            configure_dc(simulator.resource_name, voltage_v=0.2, channel=1,
+                         expected_model_id="keysight-33512b", resource_manager_factory=simulator)
+            await run(client, "dual-channel-status")
+            old = (await context(client))["readback"]
+            assert old["1:basic"]["state"] == "stale"
+            assert old["topology"]["state"] == "available"
+            await run(client, "readback-waveform", channel=1)
+            current = (await context(client))["readback"]
+            assert current["1:waveform"]["state"] == "available"
+            assert current["topology"] == old["topology"]
+
+            original = device.query_output_settings
+
+            def earlier_output(**kwargs):
+                data = asdict(original(**kwargs))
+                data["settings"]["output_state"] = "on"
+                return data
+
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_output_settings", earlier_output)
+                applied = await run(client, "configure-output", channel=1, polarity="inverted")
+            assert applied["status"] == "finished"
+            current = (await context(client))["readback"]
+            assert current["1:output"]["state"] == "stale"
+            assert current["1:waveform"]["state"] == "available"
+            assert current["1:waveform"]["data"]["settings"]["output_state"] == "off"
+
+    asyncio.run(scenario())
+
+
+
+def test_full_settings_conflicts_use_current_overlapping_observations():
+    from wavegen_tool_core import OutputConfig, configure_noise, configure_output, configure_prbs
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            await run(client, "configure-sine", channel=1)
+            await run(client, "readback-output", channel=1)
+            await run(client, "readback-waveform", channel=2)
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            connection = {
+                "resource": simulator.resource_name,
+                "expected_model_id": "keysight-33512b",
+                "resource_manager_factory": simulator,
+                "channel": 1,
+            }
+
+            def sine(amplitude, phase=0):
+                configure_sine(**connection, frequency_hz=1000, amplitude_vpp=amplitude,
+                               phase_deg=phase)
+
+            sine(0.2)
+            await run(client, "readback-waveform", channel=1)
+            previous = (await context(client))["readback"]
+            assert previous["1:basic"]["state"] == "stale"
+            assert previous["1:waveform"]["state"] == "available"
+            await run(client, "status", channel=1)
+            matching = (await context(client))["readback"]
+            assert matching["1:waveform"] == previous["1:waveform"]
+            sine(0.25)
+            await run(client, "readback-waveform", channel=1)
+            previous = (await context(client))["readback"]
+            sine(0.3)
+            await run(client, "status", channel=1)
+            current = (await context(client))["readback"]
+            assert current["1:basic"]["state"] == "available"
+            assert current["1:waveform"] == {**previous["1:waveform"], "state": "stale"}
+            assert current["2:waveform"] == previous["2:waveform"]
+            # An agreeing Output settings observation must not age out a
+            # different source simply because the amplitude changed.
+            assert current["1:output"] == previous["1:output"]
+
+            await run(client, "readback-waveform", channel=1)
+            await run(client, "readback-output", channel=1)
+            await run(client, "dual-channel-status")
+            previous = (await context(client))["readback"]
+            assert previous["1:output"]["state"] == "available"
+            assert previous["1:waveform"]["state"] == "available"
+            sine(0.3, 90)
+            configure_output(**connection, config=OutputConfig(autorange_enabled=False, polarity="inverted"))
+            await run(client, "dual-channel-status")
+            current = (await context(client))["readback"]
+            assert current["1:waveform"] == {**previous["1:waveform"], "state": "stale"}
+            assert current["1:output"] == {**previous["1:output"], "state": "stale"}
+            assert current["topology"]["state"] == "available"
+            await run(client, "readback-waveform", channel=1)
+            await run(client, "readback-output", channel=1)
+            matching = (await context(client))["readback"]
+            assert matching["topology"] == current["topology"]
+            assert matching["1:output"]["state"] == "available"
+            sine(0.3, 45)
+            await run(client, "readback-waveform", channel=1)
+            changed = (await context(client))["readback"]
+            assert changed["topology"] == {**matching["topology"], "state": "stale"}
+            await run(client, "dual-channel-status")
+            previous = (await context(client))["readback"]
+            configure_output(**connection, config=OutputConfig(autorange_enabled=True, polarity="normal"))
+            await run(client, "readback-output", channel=1)
+            current = (await context(client))["readback"]
+            assert current["topology"] == {**previous["topology"], "state": "stale"}
+            assert current["1:output"]["state"] == "available"
+            assert current["2:waveform"] == previous["2:waveform"]
+
+            for configure, field, rates in (
+                (configure_noise, "bandwidth_hz", (1000, 2000, 3000)),
+                (configure_prbs, "bit_rate_bps", (1e6, 2e6, 3e6)),
+            ):
+                configure(**connection, amplitude_vpp=0.1, **{field: rates[0]})
+                await run(client, "read-settings", channel=1)
+                await run(client, "readback-output", channel=1)
+                previous = (await context(client))["readback"]
+                assert previous["1:basic"]["state"] == "available"
+                assert previous["1:waveform"]["state"] == "available"
+                configure(**connection, amplitude_vpp=0.1, **{field: rates[1]})
+                await run(client, "status", channel=1)
+                current = (await context(client))["readback"]
+                assert current["1:basic"]["data"][field] == rates[1]
+                assert current["1:waveform"] == {**previous["1:waveform"], "state": "stale"}
+                assert current["1:output"] == previous["1:output"]
+                assert current["2:waveform"] == previous["2:waveform"]
+                await run(client, "readback-waveform", channel=1)
+                matching = (await context(client))["readback"]
+                assert matching["1:basic"] == current["1:basic"]
+                assert matching["1:waveform"]["data"]["settings"][field] == rates[1]
+                configure(**connection, amplitude_vpp=0.1, **{field: rates[2]})
+                await run(client, "readback-waveform", channel=1)
+                current = (await context(client))["readback"]
+                assert current["1:waveform"]["state"] == "available"
+                assert current["1:waveform"]["data"]["settings"][field] == rates[2]
+                assert current["1:basic"] == {**matching["1:basic"], "state": "stale"}
+                assert current["1:output"] == matching["1:output"]
+                assert current["2:waveform"] == matching["2:waveform"]
+                await run(client, "status", channel=1)
+                assert (await context(client))["readback"]["1:waveform"] == current["1:waveform"]
+
+    asyncio.run(scenario())
+
+
+def test_minimum_voltage_levels_and_live_feature_rejection_preserve_context():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="dry-run")
+            for action, fields in (
+                ("configure-sine", {"frequency_hz": 1000}),
+                ("configure-square", {"frequency_hz": 1000, "duty_cycle_percent": 50}),
+                ("configure-ramp", {"frequency_hz": 1000, "symmetry_percent": 100}),
+                ("configure-triangle", {"frequency_hz": 1000}),
+                ("configure-pulse", {"frequency_hz": 1000, "pulse_width_s": 100e-6,
+                                     "edge_time_s": 10e-9}),
+                ("configure-noise", {"bandwidth_hz": 1000}),
+                ("configure-prbs", {"bit_rate_bps": 1e6, "pattern": "PN7",
+                                    "edge_time_s": 8.4e-9}),
+            ):
+                response = await client.post("/api/jobs", json={
+                    "revision": (await context(client))["revision"], "action": action,
+                    "arguments": {**fields, "channel": 1, "load": 50,
+                                  "high_level_v": 1.0005, "low_level_v": .9995},
+                })
+                assert response.status_code == 202, response.text
+                job = await detail(client, response.json()["job_id"])
+                assert job["status"] == "finished", job
+                assert job["result"]["executed"] is False
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "status", channel=1))["status"] == "finished"
+            before = await context(client)
+            opens, writes = list(visa.opens), list(visa.writes)
+            for action, fields in (
+                ("configure-square", {
+                    "frequency_hz": 1000, "duty_cycle_percent": 50,
+                    "am": {"shape": "square", "modulation_frequency_hz": 10,
+                           "depth_percent": 50},
+                }),
+                ("configure-square", {
+                    "frequency_hz": 1000, "duty_cycle_percent": 50,
+                    "burst": {"mode": "counted", "count": 5, "period_s": .02,
+                              "trigger_source": "immediate", "trigger_delay_s": 0},
+                }),
+                ("configure-square", {
+                    "frequency_hz": 1000, "duty_cycle_percent": 50,
+                    "burst": {"mode": "counted", "count": 5, "period_s": .02,
+                              "trigger_source": "immediate", "start_phase_deg": 45},
+                }),
+                ("configure-triangle-sweep", {
+                    "start_frequency_hz": 1000, "stop_frequency_hz": 2000,
+                    "spacing": "linear", "sweep_time_s": 1,
+                    "trigger_source": "external", "trigger_slope": "positive",
+                }),
+            ):
+                job = await run(client, action, channel=1, amplitude_vpp=.1, **fields)
+                assert job["status"] == "failed", job
+                assert job["error"]["code"] == "unsupported_instrument"
+                after = await context(client)
+                for key in ("detected_model", "authorized", "readback", "revision"):
+                    assert after[key] == before[key]
+                assert after["latest_results"]["status:1"] == before["latest_results"]["status:1"]
+                assert visa.opens == opens and visa.writes == writes
 
     asyncio.run(scenario())

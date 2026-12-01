@@ -24,13 +24,15 @@ in Simulate, not Product Live.
 Expand Command Workbench to browse commands by category, filter the current
 category, and open a workspace. Available operations include system
 information and capabilities, selected-channel Basic and Advanced readback,
-Sine configuration, Output ON/OFF, Bus Trigger, bounded Diagnostics, and
-dual-channel status in supported modes. Entries without an executable editor
+basic waveform configuration (Sine, Square, Ramp, Triangle, Pulse, DC,
+Noise and PRBS), modulation, counted/gated burst, frequency/list sweep,
+selected-channel Output Setup and Output ON/OFF, instrument-wide Sync,
+Bus Trigger, bounded Diagnostics, and dual-channel status in supported modes. Entries without an executable editor
 display an unavailable reason. Dry-run displays supported command plans;
 it does not change simulator or physical state. Live requires an explicitly
 selected resource, exact identification, and Core Product Live admission.
 
-Sine configuration leaves the selected output OFF. Output ON is explicit and
+Waveform and output configuration leave the affected outputs OFF. Output ON is explicit and
 requires Live write authorization in Live mode, as does Bus Trigger. Output
 OFF still requires the existing identity, safety and busy guards. An unknown
 or stale readback is not confirmed OFF. Bus Trigger does not wait for playback
@@ -38,7 +40,22 @@ completion. Diagnostics drains error entries only on request and retains
 bounded error codes, not arbitrary raw instrument text.
 
 The workspace separates editable drafts, readback, and latest successful
-results. Read-only results are readback, not applied settings. Live latest
+results. Drafts are retained per context, channel, command and carrier.
+Shared editors expose applicable parameters and units for the selected
+model and mode. Read Settings explicitly refreshes applicable sources;
+Use Readback Values copies compatible values into the draft without writing
+to the instrument. Full waveform, output and Sync settings readback are
+available in Simulate; Live uses admitted Basic and Advanced readback.
+Output Setup writes only checked fields. Sync configuration and Sync ON
+are available in Simulate, with Dry-run planning for configuration; explicit
+Sync OFF remains available in admitted Live contexts. Configuration does
+not implicitly enable main outputs or Sync.
+
+The canvas preview is a local theoretical or schematic representation of
+draft or current readback settings, not an acquisition or measurement.
+Unknown or incomplete readback is not replaced with draft values. No preview
+interaction issues instrument commands. Zoom, pan, range and auto-fit are
+local display controls. Read-only results are readback, not applied settings. Live latest
 results are scoped to the current successful identification; re-identifying
 or leaving that connection keeps old results only in history. History and
 selected detail are session-local and bounded; choosing an old result does

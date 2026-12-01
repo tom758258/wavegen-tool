@@ -3,9 +3,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
-const appSource = fs.readFileSync(
-  path.join(__dirname, "../../src/wavegen_tool_webui/static/app.js"), "utf8"
+const staticSource = name => fs.readFileSync(
+  path.join(__dirname, "../../src/wavegen_tool_webui/static/", name), "utf8"
 );
+const editorSource = staticSource("editor.js").replace("export {SettingsEditor};", "");
+const previewSource = staticSource("preview.js").replace("export {WavegenPreview};", "");
+const appSource = editorSource + "\n" + previewSource + "\n"
+  + staticSource("app.js").replace(/^import .*;\n/gm, "");
+const editorApi = new Function(editorSource + "\nreturn SettingsEditor;")();
+const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
 
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
@@ -36,9 +42,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
-  const field = { name: "frequency_hz", value: "1000", defaultValue: "1000" };
   function element() {
-    return {
+    const node = {
       value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
       replaceChildren(...children) {
         this.children = children;
@@ -51,12 +56,17 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       scrollIntoView() { this.scrolledIntoView = true; },
       querySelectorAll() { return []; },
     };
+    let id;
+    Object.defineProperty(node, "id", {
+      get() { return id; },
+      set(value) { id = value; elements.set(value, node); },
+    });
+    return node;
   }
   const document = {
     getElementById(id) {
       if (!elements.has(id)) {
         const next = element();
-        if (id === "sine-form" && draftField) next.querySelectorAll = () => [field];
         if (id === "max-reads") next.value = "20";
         elements.set(id, next);
       }
@@ -146,7 +156,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1 },
-    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 } }];
+      settings_metadata: {limits: {am_depth_percent: [0, 100]}},
+    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 },
+      settings_metadata: {modulation_sources: {configurable_by_channel: {
+        "1": ["internal", "ch2"], "2": ["internal", "ch1"],
+      }}} }];
     else if (url === "/api/observation") {
       if (beforeObservation) {
         const callback = beforeObservation;
@@ -198,12 +212,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size });")(
+    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input });")(
     document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator
   );
   return {
     get: id => document.getElementById(id),
-    document, context, requests, sources, peer, posted, field, inspect, clipboardWrites,
+    document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     beforeObservation: callback => { beforeObservation = callback; },
@@ -971,7 +985,7 @@ test("command workbench retains all 45 entries, filters within category and pres
   assert.equal(entries().length, 1);
   assert.equal(entries()[0].textContent, "Ramp");
   entries()[0].listeners.get("click")();
-  assert.equal(ui.get("sine-form").hidden, true);
+  assert.equal(ui.get("sine-form").hidden, false);
   assert.equal(ui.get("workspace-execute").hidden, true);
   assert.equal(ui.requests.length, initialRequests);
 });
@@ -1426,4 +1440,804 @@ test("selected detail copy failure relocalizes without refetching or changing JS
   assert.equal(ui.get("copy-status").textContent, "複製失敗");
   assert.equal(ui.get("result").textContent, json);
   assert.equal(ui.requests.length, before);
+});
+
+
+test("shared editor covers admitted carrier shapes and omits inapplicable fields", () => {
+  const basic = ["sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"];
+  const actions = basic.map(name => "configure-" + name);
+  const meta = {settings_metadata: {
+    advanced_modes_by_waveform: {
+      sine: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      square: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      ramp: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      triangle: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      pulse: ["am", "pwm", "sum", "burst"], prbs: ["burst"], dc: [], noise: [],
+    },
+    modulation_sources: {configurable_by_channel: {"1": ["internal", "ch2"], "2": ["internal", "ch1"]}},
+  }};
+  for (const name of basic) {
+    const entry = {key: name, category: "waveform", actions: ["configure-" + name]};
+    const result = editorApi.payload(entry, name, editorApi.defaults(entry, name), meta, "simulate", 1);
+    assert.equal(result.action, "configure-" + name);
+    assert.equal(result.args.channel, 1);
+    if (name === "dc") assert.deepEqual(result.args, {channel: 1, load: 50, voltage_v: .1});
+    if (name === "pulse") assert.ok(!("duty_cycle_percent" in result.args));
+    if (["noise", "dc", "prbs"].includes(name)) assert.ok(!("phase_deg" in result.args));
+  }
+  for (const key of ["am", "fm", "pm", "fsk", "bpsk", "pwm", "sum"]) {
+    const entry = {key, advanced: key, category: "modulation", actions};
+    const carriers = editorApi.carriers(entry, meta);
+    assert.ok(carriers.length);
+    for (const carrier of carriers) {
+      const draft = editorApi.defaults(entry, carrier);
+      const request = editorApi.payload(entry, carrier, draft, meta, "simulate", 1);
+      assert.ok(request.args[key]);
+      if (["am", "fm", "pm", "pwm", "sum"].includes(key)) {
+        draft.source = "ch2";
+        const other = editorApi.payload(entry, carrier, draft, meta, "simulate", 1);
+        assert.equal(other.args[key].source, "ch2");
+        assert.ok(!("shape" in other.args[key]));
+        assert.ok(!("modulation_frequency_hz" in other.args[key]));
+        assert.equal(editorApi.payload(entry, carrier, draft, meta, "live", 1), null);
+      }
+    }
+  }
+  const counted = {key: "counted", advanced: "burst", category: "burst", actions};
+  const draft = editorApi.defaults(counted, "sine");
+  const omitted = editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst;
+  assert.ok(!("trigger_delay_s" in omitted));
+  draft.delay_enabled = true;
+  assert.equal(editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst.trigger_delay_s, 0);
+  assert.ok(!("trigger_delay_s" in editorApi.payload(counted, "sine", draft, meta, "live", 1).args.burst));
+  for (const [input, factor, expected] of [
+    ["0", 1e-9, 0], ["4", 1e-9, 4e-9], ["8", 1e-9, 8e-9], ["12", 1e-9, 12e-9],
+    ["28", 1e-9, 28e-9], ["100", 1e-9, 100e-9], ["1000", 1e-9, 1e-6],
+    [".012", 1e-6, 12e-9], ["1.2e-8", 1, 12e-9], ["1", 1e-9, 1e-9],
+  ]) {
+    const delay = editorApi.scaleDecimal(input, factor);
+    assert.equal(delay, expected);
+    assert.equal(editorApi.scaleDecimal(delay, factor, true), Number(input));
+    for (const entry of [counted, {key: "frequency-sweep", category: "sweep"}]) {
+      const values = {...editorApi.defaults(entry, "sine"), delay_enabled: true, trigger_delay_s: delay};
+      const result = editorApi.payload(entry, "sine", values, meta, "simulate", 1);
+      if (expected === 1e-9) assert.equal(result, null);
+      else {
+        assert.equal((result.args.burst ?? result.args).trigger_delay_s, expected);
+        const live = editorApi.payload(entry, "sine", values, meta, "live", 1).args;
+        assert.ok(!("trigger_delay_s" in (live.burst ?? live)));
+      }
+    }
+  }
+  for (const [input, factor, expected] of [
+    ["12", 1e3, 12000], ["3.3", .001, .0033], ["8.4", 1e-9, 8.4e-9], ["0.1", 1, .1],
+  ]) assert.equal(editorApi.scaleDecimal(input, factor), expected);
+  draft.trigger_source = "bus";
+  const bus = editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst;
+  assert.ok(!("period_s" in bus) && !("trigger_timer_s" in bus));
+  const gated = {...counted, key: "gated"};
+  assert.deepEqual(editorApi.payload(gated, "sine", draft, meta, "simulate", 1).args.burst,
+    {start_phase_deg: 0, polarity: "normal", mode: "gated"});
+  for (const key of ["frequency-sweep", "list-sweep"]) {
+    const entry = {key, category: "sweep", actions: ["configure-sine-sweep"]};
+    const d = editorApi.defaults(entry, "sine");
+    d.trigger_source = "bus"; d.frequencies_hz = [1000, 2000, 1000];
+    const req = editorApi.payload(entry, "sine", d, meta, "simulate", 1);
+    assert.ok(!("frequency_hz" in req.args));
+    if (key === "list-sweep") {
+      assert.deepEqual(req.args.frequencies_hz, [1000, 2000, 1000]);
+      assert.ok(!("dwell_s" in req.args));
+    }
+  }
+});
+
+test("voltage forms, output updates and readback copy preserve explicit draft semantics", () => {
+  const sine = {key: "sine", category: "waveform", actions: ["configure-sine"]};
+  const d = editorApi.defaults(sine, "sine");
+  d.amplitude_vpp = 2; d.offset_v = .25;
+  d.voltage_form = "levels";
+  editorApi.convertForm(d, "voltage_form", "amplitude");
+  assert.equal(d.high_level_v, 1.25); assert.equal(d.low_level_v, -.75);
+  d.voltage_form = "amplitude";
+  editorApi.convertForm(d, "voltage_form", "levels");
+  assert.equal(d.amplitude_vpp, 2); assert.equal(d.offset_v, .25);
+  const raw = {function: "SIN", settings: {amplitude: -30, amplitude_unit: "DBM",
+    high_level_v: .4, low_level_v: -.2, load: 50}};
+  const values = editorApi.readbackValues(sine, "sine", raw);
+  const copied = editorApi.mergeReadback(sine, "sine", d, values, null, "simulate", 1);
+  assert.equal(copied.voltage_form, "levels"); assert.equal(copied.high_level_v, .4);
+  assert.equal(copied.amplitude_vpp, 2);
+  const output = {key: "output-setup", category: "output"};
+  const od = editorApi.defaults(output, null);
+  assert.equal(editorApi.payload(output, null, od, null, "simulate", 1), null);
+  const read = editorApi.mergeReadback(output, null, od,
+    {voltage_limit_low: -.5, voltage_limit_high: .5, polarity: "inverted"}, null, "simulate", 1);
+  assert.equal(read.voltage_limit_low, -.5);
+  assert.equal(read.update_voltage_limit_low, false);
+  read.update_polarity = true;
+  assert.deepEqual(editorApi.payload(output, null, read, null, "simulate", 1).args,
+    {channel: 1, polarity: "inverted"});
+  for (const mode of ["simulate", "live"]) {
+    for (const [load, expected] of [
+      ["50", 50], ["100", 100], ["75.5", 75.5], ["1", 1], ["10000", 10000],
+      ["1e2", 100], ["high-z", "high-z"], [100, 100],
+      ["", 123], ["invalid", 123], ["0", 123], ["10001", 123], [null, 123], [undefined, 123],
+    ]) {
+      const record = mode === "simulate" ? {settings: {load}} : {load};
+      const incoming = editorApi.readbackValues(output, null, record);
+      const original = {...od, load_ohm: 123};
+      const next = editorApi.mergeReadback(output, null, original, incoming, null, mode, 1);
+      assert.equal(next.update_load, false);
+      assert.equal(editorApi.payload(output, null, next, null, mode, 1), null);
+      const selected = {...original, update_load: true};
+      const copied = editorApi.mergeReadback(output, null, selected, incoming, null, mode, 1);
+      assert.deepEqual(editorApi.payload(output, null, copied, null, mode, 1).args,
+        {channel: 1, load: expected});
+      assert.equal(copied.update_polarity, false);
+    }
+    for (const load of ["50", "high-z", "75.5"]) {
+      const incoming = editorApi.readbackValues(sine, "sine", {settings: {load}});
+      assert.equal(incoming.load, load === "75.5" ? undefined : load);
+    }
+  }
+});
+
+test("theoretical preview is bounded and distinguishes frequency, timing and unknown data", () => {
+  const sine = {frequency_hz: 1000, amplitude_vpp: .1, offset_v: 0, phase_deg: 0};
+  const model = previewApi.build("configure-sine", sine);
+  assert.ok(Math.abs(model.value(.00025) - .05) < 1e-12);
+  const high = previewApi.build("configure-sine", {...sine, frequency_hz: 30e6});
+  const samples = previewApi.samples(high, 0, 1, 10000000);
+  assert.equal(samples.length, 2048);
+  assert.ok(samples.every(p => p.low === -.05 && p.high === .05));
+  assert.equal(previewApi.build("configure-sine", {...sine, frequency_hz: ""}), null);
+  assert.equal(previewApi.build("configure-sine", {...sine, burst: {mode: "gated", start_phase_deg: 0}}, "timing"), null);
+  const am = previewApi.build("configure-sine", {...sine, am: {modulation_frequency_hz: 10, depth_percent: 0}});
+  assert.ok(Math.abs(am.value(.00025) - .025) < 1e-12);
+  for (const am_type of ["normal", "dssc"]) {
+    const modulated = previewApi.build("configure-sine", {
+      frequency_hz: 1e6, amplitude_vpp: 2, offset_v: .2,
+      am: {modulation_frequency_hz: 1, shape: "sine", depth_percent: 100, am_type},
+    });
+    const trough = am_type === "normal" ? .75 : .5;
+    const interval = modulated.bounds(trough - .0005, trough + .0005);
+    assert.ok(interval[0] > .196 && interval[1] < .204, interval);
+    const crest = modulated.bounds(.2495, .2505);
+    assert.ok(crest[0] < -.79 && crest[1] > 1.19);
+  }
+  // The integrated source phase is continuous across cycles and retains
+  // non-zero mean for asymmetric Square; Ramp supports arbitrary symmetry.
+  for (const other of [
+    {kind: "square", duty_cycle_percent: 25},
+    {kind: "ramp", symmetry_percent: 30},
+    {kind: "pulse", pulse_width_s: .025, leading_edge_s: .001, trailing_edge_s: .002},
+  ]) {
+    Object.assign(other, {frequency_hz: 10, amplitude_vpp: .1, offset_v: 0});
+    const args = {...sine, fm: {source: "ch2", deviation_hz: 100}};
+    const signal = previewApi.build("configure-sine", args, "signal", other);
+    assert.ok(signal && Number.isFinite(signal.value(.123)));
+    assert.ok(previewApi.build("configure-sine", args, "source", other));
+    assert.ok(previewApi.build("configure-sine", args, "carrier", other));
+  }
+  const squareSource = {kind: "square", frequency_hz: 10, amplitude_vpp: .1, offset_v: 0,
+    duty_cycle_percent: 25};
+  const fm = previewApi.build("configure-sine", {...sine, frequency_hz: 101,
+    fm: {source: "ch2", deviation_hz: 10}}, "signal", squareSource);
+  // One 0.1 s source cycle integrates to -0.05 s at 25% duty.
+  assert.ok(Math.abs(fm.value(.1) - .05 * Math.sin(2 * Math.PI * 9.6)) < 1e-12);
+  const list = previewApi.build("configure-sine-list-sweep", {frequencies_hz: [1000, 2000, 1000], trigger_source: "bus"});
+  assert.equal(list.xUnit, "step"); assert.equal(list.value(2.5), 1000);
+  const log = previewApi.build("configure-sine-sweep", {start_frequency_hz: 100, stop_frequency_hz: 10000,
+    sweep_time_s: 2, hold_time_s: 1, return_time_s: 1, spacing: "logarithmic", trigger_source: "immediate"});
+  assert.ok(Math.abs(log.value(1) - 1000) < 1e-9);
+  assert.ok(Math.abs(log.value(3.5) - 5050) < 1e-9);
+  for (const trigger_delay_s of [undefined, 0, 2]) {
+    const sweep = previewApi.build("configure-sine-sweep", {start_frequency_hz: 1000,
+      stop_frequency_hz: 2000, sweep_time_s: 1, hold_time_s: 0, return_time_s: 0,
+      spacing: "linear", trigger_source: "bus",
+      ...(trigger_delay_s === undefined ? {} : {trigger_delay_s})});
+    assert.equal(sweep.timeOrigin, "sweep-start");
+    assert.equal(sweep.triggerDelay, trigger_delay_s ?? null);
+    assert.equal(sweep.duration, 1);
+    assert.equal(sweep.value(.5), 1500);
+  }
+  assert.equal(list.timeOrigin, undefined);
+});
+
+test("waveform navigation, readback copy and preview do not submit jobs or overwrite other drafts", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 3333, amplitude: .2, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "CW", settings: {}}},
+  }}});
+  await settled();
+  const requests = ui.requests.length;
+  ui.field.value = "2222"; ui.get("sine-form").listeners.get("input")();
+  ui.get("editor-use").listeners.get("click")();
+  assert.equal(ui.field.value, "3333");
+  ui.get("command-square").listeners.get("click")();
+  assert.equal(ui.field.value, "1000");
+  ui.field.value = "4321"; ui.get("sine-form").listeners.get("input")();
+  ui.get("command-sine").listeners.get("click")();
+  assert.equal(ui.field.value, "3333");
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(ui.get("preview-note").textContent.includes("Theoretical"));
+  ui.get("editor-reset").listeners.get("click")();
+  assert.equal(ui.field.value, "1000");
+  assert.equal(ui.requests.length, requests);
+});
+
+test("counted burst timing uses delay and period for PRBS bits and periodic cycles", () => {
+  for (const kind of ["prbs", "sine"]) {
+    const args = {bit_rate_bps: 1e6, frequency_hz: 1e6, amplitude_vpp: .1, offset_v: 0,
+      burst: {mode: "counted", count: 100, start_phase_deg: 0, trigger_delay_s: .0002}};
+    for (const [trigger_source, periodKey] of [["immediate", "period_s"], ["timer", "trigger_timer_s"], ["bus", null]]) {
+      const burst = {...args.burst, trigger_source, ...(periodKey ? {[periodKey]: .001} : {})};
+      const model = previewApi.build("configure-" + kind, {...args, burst}, "timing");
+      assert.equal(model.value(0), 0);
+      assert.equal(model.value(.0002), 1);
+      assert.equal(model.value(.00031), 0);
+      assert.ok(model.duration >= (periodKey ? .001 : .0003));
+    }
+  }
+});
+
+test("invalid cross-field settings cannot be copied or previewed", () => {
+  const model = {settings_metadata: {limits: {
+    voltage_by_load: {
+      "50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5},
+      "high-z": {amplitude_vpp: [.002, 20], offset_v: [-10, 10], peak_limit_v: 10},
+    },
+    pulse_min_width_s: 16e-9, edge_time_s: [8.4e-9, 1e-6], frequency_hz: [1e-6, 30e6],
+    prbs_bit_rate_bps: [.001, 50e6], duty_cycle_percent: [.01, 99.99], sum_amplitude_percent: [0, 100],
+    trigger_delay_s: [0, 1000], trigger_delay_step_s: 4e-9,
+    ramp_triangle_max_frequency_hz: 200000, fsk_hop_frequency_hz: [1e-6, 30e6],
+    fm_deviation_hz: [1e-6, 15e6], fm_upper_frequency_margin_hz: 100000,
+    counted_burst_max_sine_square_frequency_hz: 6e6, counted_burst_min_timed_carrier_rate_hz: .002001,
+    sweep_time_s_by_spacing: {linear: [.001, 8000], logarithmic: [.001, 500]},
+  }}};
+  const sine = {key: "sine", category: "waveform"};
+  const original = editorApi.defaults(sine, "sine");
+  const copied = editorApi.mergeReadback(sine, "sine", original,
+    {load: "50", voltage_form: "amplitude", amplitude_vpp: 8, offset_v: 4}, model, "simulate", 1);
+  assert.equal(copied, original);
+  const pulse = {key: "pulse", category: "waveform"};
+  const p = {...editorApi.defaults(pulse, "pulse"), pulse_width_s: 16e-9, edge_time_s: 1e-6};
+  assert.equal(editorApi.payload(pulse, "pulse", p, model, "simulate", 1, {preview: true}), null);
+  const square = {key: "square", category: "waveform"};
+  const s = {...editorApi.defaults(square, "square"), frequency_hz: 20e6, duty_cycle_percent: 10};
+  assert.equal(editorApi.payload(square, "square", s, model, "simulate", 1, {preview: true}), null);
+  const pwm = {key: "pwm", category: "modulation"};
+  const w = {...editorApi.defaults(pwm, "pulse"), pulse_width_s: 100e-9, deviation_s: 95e-9};
+  assert.equal(editorApi.payload(pwm, "pulse", w, model, "simulate", 1, {preview: true}), null);
+  const counted = {key: "counted", category: "burst"};
+  const gated = {key: "gated", category: "burst"};
+  const sweep = {key: "frequency-sweep", category: "sweep"};
+  const validDraft = (entry, carrier, patch, valid) => {
+    const values = {...editorApi.defaults(entry, carrier), ...patch};
+    for (const preview of [false, true]) {
+      assert.equal(Boolean(editorApi.payload(entry, carrier, values, model, "simulate", 1, {preview})), valid);
+    }
+  };
+  for (const carrier of ["sine", "prbs"]) {
+    const rate = carrier === "sine" ? 1000 : 1e6;
+    const boundary = 5 / rate + 1e-6;
+    for (const [trigger_source, period] of [["immediate", "period_s"], ["timer", "trigger_timer_s"]]) {
+      validDraft(counted, carrier, {trigger_source, [period]: 5 / rate}, false);
+      validDraft(counted, carrier, {trigger_source, [period]: boundary}, true);
+    }
+    validDraft(counted, carrier, {trigger_source: "bus", period_s: 0}, true);
+    for (const entry of [counted, gated]) {
+      validDraft(entry, carrier, {start_phase_deg: .05}, false);
+      validDraft(entry, carrier, {start_phase_deg: -45.1}, true);
+      const draft = editorApi.defaults(entry, carrier);
+      const incoming = {start_phase_deg: .05, ...(carrier === "sine" ? {frequency_hz: 2000} : {bit_rate_bps: 2e6})};
+      const copied = editorApi.mergeReadback(entry, carrier, draft, incoming, model, "simulate", 1);
+      assert.equal(copied.start_phase_deg, draft.start_phase_deg);
+      assert.equal(carrier === "sine" ? copied.frequency_hz : copied.bit_rate_bps, carrier === "sine" ? 2000 : 2e6);
+      assert.equal(copied.delay_enabled, false);
+    }
+  }
+  for (const carrier of ["sine", "square", "ramp", "triangle"]) {
+    validDraft(sweep, carrier, {spacing: "logarithmic", sweep_time_s: 500, hold_time_s: 1}, false);
+    validDraft(sweep, carrier, {spacing: "logarithmic", sweep_time_s: 499, hold_time_s: 1}, true);
+    validDraft(sweep, carrier, {trigger_source: "timer", trigger_timer_s: .5}, false);
+    validDraft(sweep, carrier, {trigger_source: "timer", trigger_timer_s: 1}, true);
+    validDraft(sweep, carrier, {delay_enabled: true, trigger_delay_s: 1e-9}, false);
+    validDraft(sweep, carrier, {delay_enabled: true, trigger_delay_s: 12e-9}, true);
+  }
+  validDraft(counted, "sine", {delay_enabled: true, trigger_delay_s: 1e-9}, false);
+  for (const carrier of ["sine", "square"]) {
+    for (const trigger_source of ["immediate", "timer", "bus", "external"]) {
+      for (const frequency_hz of [6e6, 6000001, 10e6]) {
+        validDraft(counted, carrier, {trigger_source, frequency_hz}, frequency_hz === 6e6);
+      }
+    }
+    validDraft(gated, carrier, {frequency_hz: 10e6}, true);
+    const draft = editorApi.defaults(counted, carrier);
+    const copied = editorApi.mergeReadback(counted, carrier, draft, {frequency_hz: 10e6}, model, "simulate", 1);
+    assert.equal(copied.frequency_hz, draft.frequency_hz);
+  }
+  for (const trigger_source of ["immediate", "timer", "bus", "external"]) {
+    for (const frequency_hz of [.002, .002001]) {
+      validDraft(counted, "sine", {trigger_source, frequency_hz, period_s: 8000, trigger_timer_s: 8000},
+        frequency_hz >= .002001 || !["immediate", "timer"].includes(trigger_source));
+    }
+  }
+  const fsk = {key: "fsk", category: "modulation"};
+  const fm = {key: "fm", category: "modulation"};
+  for (const carrier of ["sine", "square", "ramp", "triangle"]) {
+    const maximum = ["ramp", "triangle"].includes(carrier) ? 200000 : 30e6;
+    for (const hop_frequency_hz of [maximum, maximum + 1]) {
+      validDraft(fsk, carrier, {hop_frequency_hz}, hop_frequency_hz === maximum);
+    }
+    for (const deviation_hz of [100000, 100001, 150000]) {
+      validDraft(fm, carrier, {frequency_hz: maximum, deviation_hz}, deviation_hz === 100000);
+    }
+    validDraft(fm, carrier, {frequency_hz: 1000, deviation_hz: 1001}, false);
+    validDraft(fm, carrier, {frequency_hz: 1000, deviation_hz: 1000}, true);
+    const fskDraft = editorApi.defaults(fsk, carrier);
+    const fskCopy = editorApi.mergeReadback(fsk, carrier, fskDraft,
+      {hop_frequency_hz: maximum + 1}, model, "simulate", 1);
+    assert.equal(fskCopy.hop_frequency_hz, fskDraft.hop_frequency_hz);
+    const fmDraft = {...editorApi.defaults(fm, carrier), frequency_hz: maximum};
+    const fmCopy = editorApi.mergeReadback(fm, carrier, fmDraft,
+      {deviation_hz: 150000}, model, "simulate", 1);
+    assert.equal(fmCopy.deviation_hz, fmDraft.deviation_hz);
+  }
+
+  // Use the same payload gate for Apply, Preview and Readback Copy.
+  const checkCopy = (entry, carrier, initial, incoming, accepted) => {
+    const draft = {...editorApi.defaults(entry, carrier), ...initial};
+    const next = editorApi.mergeReadback(entry, carrier, draft, incoming, model, "simulate", 1);
+    if (accepted) {
+      for (const [key, value] of Object.entries(incoming)) assert.deepEqual(next[key], value);
+      assert.ok(editorApi.payload(entry, carrier, next, model, "simulate", 1));
+    } else assert.equal(next, draft);
+  };
+  for (const entry of [{key: "prbs", category: "waveform"}, counted, gated]) {
+    const initial = {bit_rate_bps: 50e6, trigger_source: "bus", edge_time_s: 20e-9};
+    for (const edge_time_s of [8.4e-9, 20e-9, 21e-9, 1e-6]) {
+      const accepted = edge_time_s <= 20e-9;
+      validDraft(entry, "prbs", {...initial, edge_time_s}, accepted);
+      checkCopy(entry, "prbs", initial, {edge_time_s}, accepted);
+    }
+  }
+  for (const [entry, settings] of [[fm, {deviation_hz: 10e6}], [fsk, {hop_frequency_hz: 20e6}]]) {
+    const initial = {frequency_hz: 10e6, ...settings, duty_cycle_percent: 50};
+    for (const duty_cycle_percent of [20, 31.99, 32, 50, 68, 68.01, 80]) {
+      const accepted = duty_cycle_percent >= 32 && duty_cycle_percent <= 68;
+      validDraft(entry, "square", {...initial, duty_cycle_percent}, accepted);
+      checkCopy(entry, "square", initial, {duty_cycle_percent}, accepted);
+    }
+    validDraft(entry, "sine", initial, true);
+  }
+  const sum = {key: "sum", category: "modulation"};
+  for (const carrier of ["sine", "square", "ramp", "triangle", "pulse"]) {
+    for (const [load, amplitude_vpp, offset_v, boundary] of [
+      ["50", 8, 0, 25], ["50", 8, 1, 0], ["high-z", 16, 0, 25], ["high-z", 16, 2, 0],
+    ]) {
+      for (const voltage_form of ["amplitude", "levels"]) {
+        const initial = {load, amplitude_vpp, offset_v, voltage_form,
+          high_level_v: offset_v + amplitude_vpp / 2, low_level_v: offset_v - amplitude_vpp / 2,
+          amplitude_percent: boundary};
+        for (const amplitude_percent of [boundary, boundary + 1, 50]) {
+          const accepted = amplitude_percent === boundary;
+          validDraft(sum, carrier, {...initial, amplitude_percent}, accepted);
+          checkCopy(sum, carrier, initial, {amplitude_percent}, accepted);
+        }
+      }
+    }
+  }
+  const list = {key: "list-sweep", category: "sweep"};
+  for (const carrier of ["sine", "square", "ramp", "triangle"]) {
+    for (const spacing of ["linear", "logarithmic"]) {
+      const initial = {spacing, start_frequency_hz: 1000, stop_frequency_hz: 2000};
+      for (const stop_frequency_hz of [500, 1000, 2000]) {
+        const accepted = stop_frequency_hz !== 1000;
+        validDraft(sweep, carrier, {...initial, stop_frequency_hz}, accepted);
+        checkCopy(sweep, carrier, initial, {stop_frequency_hz}, accepted);
+      }
+    }
+    validDraft(list, carrier, {frequencies_hz: [1000, 1000, 500]}, true);
+  }
+  // Output partial updates must never select unrequested fields.
+  const output = {key: "output-setup", category: "output"};
+  const pair = {update_voltage_limit_low: true, update_voltage_limit_high: true};
+  const state = {update_voltage_limits_enabled: true};
+  for (const [patch, expected] of [
+    [{update_voltage_limit_low: true}, null],
+    [{update_voltage_limit_high: true}, null],
+    [pair, {channel: 1, voltage_limit_low: -1, voltage_limit_high: 1}],
+    [{...pair, update_load: true}, null],
+    [{...pair, update_load: true, ...state, voltage_limits_enabled: true},
+      {channel: 1, load: 50, voltage_limit_low: -1, voltage_limit_high: 1, voltage_limits_enabled: true}],
+    [{update_load: true, ...state}, {channel: 1, load: 50, voltage_limits_enabled: false}],
+    [state, {channel: 1, voltage_limits_enabled: false}],
+    [{...state, voltage_limits_enabled: true}, null],
+    [{update_load: true}, {channel: 1, load: 50}],
+    [{...pair, voltage_limit_low: 0, voltage_limit_high: .001}, {channel: 1, voltage_limit_low: 0, voltage_limit_high: .001}],
+    [{...pair, voltage_limit_low: 0, voltage_limit_high: .0009}, null],
+  ]) {
+    const draft = {...editorApi.defaults(output, null), ...patch};
+    const payload = editorApi.payload(output, null, draft, model, "simulate", 1);
+    assert.deepEqual(payload?.args ?? null, expected);
+  }
+  const pm = {key: "pm", category: "modulation"};
+  const base = editorApi.defaults(pm, "sine");
+  for (const frequency_hz of [100, 200, 201]) {
+    const draft = {...base, frequency_hz, modulation_frequency_hz: 10};
+    const valid = frequency_hz > 200;
+    assert.equal(Boolean(editorApi.payload(pm, "sine", draft, model, "simulate", 1)), valid);
+    assert.equal(Boolean(editorApi.payload(pm, "sine", draft, model, "simulate", 1, {preview: true})), valid);
+    const copied = editorApi.mergeReadback(pm, "sine", base,
+      {frequency_hz, source: "internal", shape: "sine", modulation_frequency_hz: 10},
+      model, "simulate", 1);
+    assert.equal(copied.frequency_hz, valid ? frequency_hz : base.frequency_hz);
+    assert.equal(Boolean(previewApi.build("configure-sine", {
+      frequency_hz, amplitude_vpp: .1, offset_v: 0,
+      pm: {modulation_frequency_hz: 10, deviation_deg: 45},
+    })), valid);
+  }
+});
+
+test("sweep preview labels trigger delay separately from sweep time without issuing jobs", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 1000, amplitude: .1, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "SWEEP", settings: {
+      start_frequency_hz: 1000, stop_frequency_hz: 2000, sweep_time_s: 1, hold_time_s: 0,
+      return_time_s: 0, spacing: "linear", trigger_source: "bus", trigger_delay_s: 2}}},
+  }}});
+  await settled();
+  const before = ui.requests.length;
+  ui.get("category-sweep").listeners.get("click")();
+  ui.get("command-frequency-sweep").listeners.get("click")();
+  const note = () => ui.get("preview-note").textContent;
+  assert.ok(note().includes("Time zero is the sweep start"));
+  assert.ok(note().includes("Stored trigger delay is unknown"));
+  const field = ui.get("editor-delay_enabled");
+  field.checked = true; ui.get("sine-form").listeners.get("input")({target: field});
+  assert.ok(note().includes("Trigger delay (s): 0"));
+  const wrap = ui.get("editor-fields").children.find(label => label.children[1]?.children[0]?.id === "editor-trigger_delay_s").children[1];
+  const [delay, unit] = wrap.children;
+  unit.value = "1e-9"; ui.get("sine-form").listeners.get("input")({target: unit});
+  delay.value = "12"; ui.get("sine-form").listeners.get("input")({target: delay});
+  assert.ok(note().includes("Trigger delay (s): 1.2e-8"));
+  assert.equal(ui.get("apply").disabled, false);
+  unit.value = "0.000001"; ui.get("sine-form").listeners.get("input")({target: unit});
+  assert.equal(delay.value, "0.012");
+  delay.value = "0.001"; ui.get("sine-form").listeners.get("input")({target: delay});
+  assert.equal(ui.get("apply").disabled, true);
+  assert.ok(note().includes("Preview unavailable"));
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(note().includes("Trigger delay (s): 2"));
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  assert.ok(note().includes("時間零點為掃頻開始"));
+  assert.ok(note().includes("觸發延遲（秒）： 2"));
+  assert.equal(ui.requests.length, before);
+});
+
+test("offline information lists registered models and preview range protects focused numbers", async () => {
+  const ui = browser();
+  await settled();
+  const before = ui.requests.length;
+  ui.get("category-system").listeners.get("click")();
+  ui.get("command-information").listeners.get("click")();
+  const data = JSON.parse(ui.get("workspace-info").children[0].textContent);
+  assert.equal(data.manifest.tool_id, "wavegen");
+  assert.equal(data.manifest.registered_models.length, 2);
+  assert.equal(ui.requests.length, before);
+  for (const key of ["start", "end", "low", "high"]) {
+    const field = ui.get("preview-" + key);
+    field.type = "number"; field.focus();
+    let prevented = false;
+    field.listeners.get("wheel")({target: field, preventDefault() { prevented = true; }});
+    assert.ok(prevented);
+  }
+});
+
+test("Sync workspace shows the latest successful operation rather than an older configuration", async () => {
+  const off = {job_id: "sync-off-result", sequence: 3, action: "sync-output", mode: "simulate",
+    context_revision: 1, status: "finished", revision: 3, result: {executed: true, sync_state: "off"}};
+  const config = {...off, job_id: "sync-config-result", sequence: 2, action: "configure-sync",
+    result: {executed: true, source_channel: 1}};
+  for (const mode of ["live", "simulate"]) {
+    const previous = mode === "simulate";
+    const currentOff = {...off, mode};
+    const failed = {...currentOff, job_id: "sync-failed", sequence: 4, status: "failed",
+      result: null, error: {code: "fixture_failure"}};
+    const ui = browser({selection: {mode,
+      ...(mode === "live" ? {resource: "TCPIP::fixture::INSTR", detected_model: "keysight-33521b"} : {}),
+      latest_results: {
+        "sync-output": currentOff.job_id, ...(previous ? {"configure-sync": config.job_id} : {})
+      }
+    }});
+    ui.setJobs(previous ? [failed, currentOff, config] : [currentOff]);
+    ui.setDetail(currentOff.job_id, currentOff);
+    await settled();
+    ui.get("category-trigger-sync").listeners.get("click")();
+    ui.get("command-sync-output").listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("latest-result").textContent.includes('"sync_state": "off"'));
+  }
+});
+
+
+test("known other-channel FM previews attribute Source and Carrier to the correct channel", async () => {
+  for (const receiver of ["1", "2"]) {
+    const source = receiver === "1" ? "2" : "1";
+    const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+      [source + ":waveform"]: {state: "available", data: {function: "SQU", settings: {
+        frequency_hz: 10, amplitude: .2, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0,
+        duty_cycle_percent: 25, load: 50}}},
+      [source + ":advanced"]: {state: "available", data: {advanced_mode: "CW", settings: {}}},
+    }}});
+    await settled();
+    const before = ui.requests.length;
+    ui.get("channel").value = receiver;
+    ui.get("channel").listeners.get("change")();
+    ui.get("category-modulation").listeners.get("click")();
+    ui.get("command-fm").listeners.get("click")();
+    const input = ui.get("editor-source");
+    input.value = "ch" + source;
+    ui.get("sine-form").listeners.get("input")({target: input});
+    for (const view of ["source", "carrier", "signal"]) {
+      ui.get("preview-view").value = view;
+      ui.get("preview-view").listeners.get("change")();
+      const note = ui.get("preview-note").textContent;
+      assert.ok(note.startsWith("CH" + (view === "source" ? source : receiver) + " · "), note);
+    }
+    assert.equal(ui.requests.length, before);
+  }
+});
+
+test("minimum voltage forms, observed-only load, and pulse tolerance preserve valid settings", () => {
+  const sine = {key: "sine", category: "waveform"};
+  const model = {settings_metadata: {limits: {
+    voltage_by_load: {"50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5},
+      "high-z": {amplitude_vpp: [.002, 20], offset_v: [-10, 10], peak_limit_v: 10}},
+    pulse_min_width_s: 16e-9, edge_time_s: [8.4e-9, 1e-6], frequency_hz: [1e-6, 30e6],
+  }}};
+  for (const [load, amplitude_vpp, offset_v] of [["50", .001, 1], ["50", .001, 4], ["high-z", .002, 4]]) {
+    const draft = {...editorApi.defaults(sine, "sine"), load, amplitude_vpp, offset_v};
+    draft.voltage_form = "levels";
+    editorApi.convertForm(draft, "voltage_form", "amplitude");
+    assert.ok(editorApi.payload(sine, "sine", draft, model, "simulate", 1));
+    draft.voltage_form = "amplitude";
+    editorApi.convertForm(draft, "voltage_form", "levels");
+    assert.equal(draft.amplitude_vpp, amplitude_vpp);
+    assert.equal(draft.offset_v, offset_v);
+  }
+  const raw = {settings: {load: "75", amplitude: .1, amplitude_unit: "VPP", offset_v: 0,
+    frequency_hz: 1000, phase_deg: 0}};
+  const observed = editorApi.readbackValues(sine, "sine", raw, undefined, {observed: true});
+  assert.equal(observed.load, 75);
+  assert.equal(editorApi.readbackValues(sine, "sine", raw).load, undefined);
+  assert.equal(editorApi.payload(sine, "sine", observed, model, "simulate", 1), null);
+  const request = editorApi.payload(sine, "sine", observed, model, "simulate", 1, {preview: true, observed: true});
+  assert.equal(request.args.load, 75);
+  assert.ok(previewApi.build(request.action, request.args));
+  const pulse = {key: "pulse", category: "waveform"};
+  const draft = {...editorApi.defaults(pulse, "pulse"), edge_time_s: 1e-6, pulse_width_s: 1.2499995e-6};
+  assert.ok(editorApi.payload(pulse, "pulse", draft, model, "simulate", 1));
+  draft.pulse_width_s = 1.249998e-6;
+  assert.equal(editorApi.payload(pulse, "pulse", draft, model, "simulate", 1), null);
+  // A midpoint within 1 ps of both bounds is not valid when the entire
+  // width window itself is inverted by more than 1 ps.
+  for (const entry of [pulse, {key: "am", category: "modulation"},
+    {key: "sum", category: "modulation"}, {key: "counted", category: "burst"},
+    {key: "gated", category: "burst"}]) {
+    for (const [edge_time_s, accepted] of [[400e-9, true], [400.0003e-9, true], [400.00064e-9, false]]) {
+      const values = {...editorApi.defaults(entry, "pulse"), frequency_hz: 1e6,
+        edge_time_s, pulse_width_s: 500e-9};
+      for (const preview of [false, true]) {
+        assert.equal(Boolean(editorApi.payload(entry, "pulse", values, model, "simulate", 1, {preview})), accepted);
+      }
+    }
+  }
+});
+
+test("gated signal retains peaks and nonperiodic other-channel source is independently viewable", () => {
+  const args = {frequency_hz: 1000, amplitude_vpp: 1, offset_v: 0,
+    burst: {mode: "gated", start_phase_deg: 0, polarity: "normal"}};
+  const gated = previewApi.build("configure-sine", args);
+  const points = previewApi.samples(gated, 0, 4, 1000);
+  assert.equal(Math.min(...points.map(p => p.low)), -.5);
+  assert.equal(Math.max(...points.map(p => p.high)), .5);
+  const am = {...args, burst: undefined, am: {source: "ch2", depth_percent: 50}};
+  for (const other of [{kind: "dc", voltage_v: .1},
+    {kind: "noise", amplitude_vpp: .1, offset_v: 0, bandwidth_hz: 1000},
+    {kind: "prbs", amplitude_vpp: .1, offset_v: 0, bit_rate_bps: 1e6}]) {
+    assert.ok(previewApi.build("configure-sine", am, "source", other));
+    assert.equal(previewApi.build("configure-sine", am, "signal", other), null);
+  }
+});
+
+test("partial readback explicitly identifies retained AM depth", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 1000, amplitude: .1, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "AM", settings: {
+      source: "internal", shape: "sine", internal_frequency_hz: 20, depth_percent: 120}}},
+  }}});
+  await settled();
+  ui.get("category-modulation").listeners.get("click")();
+  ui.get("command-am").listeners.get("click")();
+  const requests = ui.requests.length;
+  ui.get("editor-use").listeners.get("click")();
+  assert.equal(ui.get("editor-depth_percent").value, "50");
+  assert.equal(ui.get("editor-modulation_frequency_hz").value, "20");
+  assert.ok(ui.get("editor-copy-note").textContent.includes("Not copied (draft retained): Depth (%)"));
+  assert.equal(ui.requests.length, requests);
+});
+
+test("list edits restore an editable row focus and localize the unit control", async () => {
+  const ui = browser();
+  await settled();
+  const before = ui.requests.length;
+  ui.get("category-sweep").listeners.get("click")();
+  ui.get("command-list-sweep").listeners.get("click")();
+  const list = () => ui.get("editor-fields").children.find(node => node.className === "editor-full editor-list");
+  const button = list().children.at(-1);
+  button.focus();
+  button.listeners.get("click")();
+  assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:3");
+  const move = list().children[1].children[3];
+  move.focus();
+  move.listeners.get("click")();
+  assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
+  const remove = list().children[2].children[4];
+  remove.focus();
+  remove.listeners.get("click")();
+  assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  const unit = list().children[1].children[1].children[1];
+  assert.equal(unit.attributes["aria-label"], "有序頻率清單 單位");
+  assert.equal(ui.requests.length, before);
+});
+
+test("readback preview remains usable after an output resistance change", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 1000, amplitude: .1, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: "75"}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "CW", settings: {}}},
+  }}});
+  await settled();
+  const before = ui.requests.length;
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(ui.get("preview-note").textContent.includes("Theoretical"));
+  assert.equal(ui.get("editor-load").value, "50");
+  ui.get("editor-use").listeners.get("click")();
+  assert.ok(ui.get("editor-copy-note").textContent.includes("Load (75 Ω → 50 Ω)"));
+  assert.equal(ui.get("editor-load").value, "50");
+  assert.equal(ui.requests.length, before);
+  for (const amplitude_unit of ["VRMS", "DBM"]) {
+    const incoming = {function: "SIN", settings: {frequency_hz: 2000, amplitude: 1, amplitude_unit, load: 50}};
+    const omitted = {};
+    const values = editorApi.readbackValues({key: "sine", category: "waveform"}, "sine", incoming, undefined, {omitted});
+    assert.equal(omitted.voltage_form, "1 " + amplitude_unit);
+    assert.equal(values.amplitude_vpp, undefined);
+    assert.equal(editorApi.readbackValues({key: "sine", category: "waveform"}, "sine",
+      {settings: {...incoming.settings, high_level_v: .4, low_level_v: -.2}}).voltage_form, "levels");
+  }
+});
+
+test("basic Read Settings obtains active-mode evidence without overwriting draft", async () => {
+  for (const mode of ["simulate", "live"]) {
+    const ui = browser({selection: {mode, planning_model: "keysight-33512b",
+      ...(mode === "live" ? {resource: "TCPIP::fixture::INSTR", detected_model: "keysight-33512b"} : {})},
+      lostPath: "/api/jobs", rejectMutation: true});
+    await settled();
+    ui.get("channel").value = "2";
+    ui.get("channel").listeners.get("change")();
+    ui.field.value = "2222";
+    ui.get("sine-form").listeners.get("input")();
+    await ui.get("editor-read").listeners.get("click")();
+    const posts = ui.requests.filter(r => r.url === "/api/jobs" && r.method === "POST");
+    assert.equal(posts.length, 1);
+    const sent = JSON.parse(posts[0].body);
+    assert.equal(sent.action, "read-settings");
+    assert.deepEqual(sent.arguments, {channel: 2});
+    assert.equal(ui.field.value, "2222");
+  }
+  const w = {state: "available", data: {function: "SIN", settings: {
+    frequency_hz: 3333, amplitude: .2, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}};
+  const ui = browser({selection: {readback: {"1:waveform": w}}});
+  await settled();
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(ui.get("preview-note").textContent.includes("Preview unavailable"));
+  for (const [state, advanced_mode, available] of [["available", "CW", true],
+    ["stale", "CW", false], ["available", "AM", false]]) {
+    ui.context.readback = {"1:waveform": w, "1:advanced": {state, data: {advanced_mode, settings: {}}}};
+    ui.peer.get("focus")();
+    await settled();
+    assert.equal(ui.get("preview-note").textContent.includes("Theoretical"), available);
+  }
+});
+
+test("modulated interval bounds retain local extrema without inventing opposite peaks", () => {
+  const a = {frequency_hz: 1000, amplitude_vpp: 1, offset_v: 0};
+  const common = {modulation_frequency_hz: 1, source: "internal", shape: "sine"};
+  for (const [action, args] of [
+    ["configure-sine", {...a, fm: {...common, deviation_hz: 10}}],
+    ["configure-sine", {...a, pm: {...common, deviation_deg: 1}}],
+    ["configure-sine", {...a, fsk: {rate_hz: 1, hop_frequency_hz: 2000}}],
+    ["configure-sine", {...a, bpsk: {rate_hz: 1, phase_shift_deg: 180}}],
+    ["configure-pulse", {...a, pulse_width_s: .0001, edge_time_s: 1e-8,
+      pwm: {...common, deviation_s: 1e-6}}],
+    ["configure-sine", {...a, am: {...common, depth_percent: 50}}],
+    ["configure-sine", {...a, sum: {...common, amplitude_percent: 10}}],
+    ["configure-sine", a],
+  ]) {
+    const model = previewApi.build(action, args);
+    const lo = .00055, hi = .00081;
+    const [point] = previewApi.samples(model, lo, hi, 1);
+    assert.ok(point.high < 0, JSON.stringify(point));
+    for (let i = 0; i <= 100; i++) {
+      const v = model.value(lo + (hi - lo) * i / 100);
+      assert.ok(v >= point.low - 1e-10 && v <= point.high + 1e-10);
+    }
+    if (action === "configure-pulse") assert.deepEqual([point.low, point.high], [-.5, -.5]);
+  }
+  const bpsk = previewApi.build("configure-sine", {...a, bpsk: {rate_hz: 1, phase_shift_deg: 180}});
+  const crossing = bpsk.bounds(.4999, .5001);
+  assert.ok(crossing[0] < 0 && crossing[1] <= 1e-10);
+  assert.equal(previewApi.samples(bpsk, 0, 1000, 100000).length, 2048);
+  const extreme = previewApi.build("configure-sine", {...a,
+    bpsk: {rate_hz: 1, phase_shift_deg: 180}});
+  assert.ok(extreme.bounds((Number.MAX_SAFE_INTEGER - 4) / 2, Number.MAX_SAFE_INTEGER / 2).every(Number.isFinite));
+  const pwm = previewApi.build("configure-pulse", {...a, pulse_width_s: .0001, edge_time_s: 1e-8,
+    pwm: {...common, deviation_s: 1e-6}});
+  assert.ok(pwm.bounds(.000099, .000101)[1] > .4);
+  const detail = previewApi.build("configure-sine", {...a, fsk: {rate_hz: 1, hop_frequency_hz: 2000}}, "detail");
+  assert.deepEqual(detail.bounds(.1, .2), [1000, 1000]);
+  assert.deepEqual(detail.bounds(.49, .51), [1000, 2000]);
+});
+
+test("periodic preview preserves peaks at large absolute phase boundaries", () => {
+  // A sawtooth discontinuity must retain its one-sided limits even when
+  // the absolute phase's floating-point spacing exceeds a fixed epsilon.
+  for (const symmetry_percent of [100, 0]) {
+    const a = {frequency_hz: 100000, amplitude_vpp: 1, offset_v: 0, symmetry_percent};
+    for (const options of [{fm: {source: "internal", shape: "sine",
+      modulation_frequency_hz: 1, deviation_hz: 1}}, {fsk: {rate_hz: 1, hop_frequency_hz: 100001}}, {}]) {
+      const model = previewApi.build("configure-ramp", {...a, ...options});
+      for (const base of [20, 0, -20]) {
+        const lo = base + .000008, hi = base + .000011;
+        const [point] = previewApi.samples(model, lo, hi, 1);
+        assert.ok(point.low <= -.5 + 1e-8 && point.high >= .5 - 1e-8, JSON.stringify(point));
+        for (let i = 0; i <= 100; i++) {
+          const v = model.value(lo + (hi - lo) * i / 100);
+          assert.ok(v >= point.low - 1e-10 && v <= point.high + 1e-10);
+        }
+      }
+    }
+  }
+  // A boundary at the start excludes the preceding side, and an interval
+  // wholly inside one segment must not invent the opposite peak.
+  for (const cycle of [0, 2000000, -2000000]) {
+    for (const [kind, args, expected] of [
+      ["ramp", {symmetry_percent: 100}, [-1, -.5]],
+      ["ramp", {symmetry_percent: 0}, [.5, 1]],
+      ["square", {duty_cycle_percent: 50}, [1, 1]],
+    ]) {
+      assert.deepEqual(previewApi.periodicBounds(kind, cycle, cycle + .25, args), expected);
+      assert.deepEqual(previewApi.periodicBounds(kind, cycle - .1, cycle, args), [-1, 1]);
+    }
+    assert.deepEqual(previewApi.periodicBounds("square", cycle + .25, cycle + .5, {}), [-1, 1]);
+    assert.deepEqual(previewApi.periodicBounds("square", cycle + .5, cycle + .75, {}), [-1, -1]);
+    assert.deepEqual(previewApi.periodicBounds("triangle", cycle + .4, cycle + .6, {}), [
+      Math.min(previewApi.shape("triangle", cycle + .4), previewApi.shape("triangle", cycle + .6)), 1]);
+    assert.deepEqual(previewApi.periodicBounds("sine", cycle + .55, cycle + .81, {}).slice(0, 1), [-1]);
+    const pulse = {frequency_hz: 100000, pulse_width_s: 1e-6, leading_edge_s: 10e-9, trailing_edge_s: 20e-9};
+    assert.deepEqual(previewApi.periodicBounds("pulse", cycle + .2, cycle + .4, pulse), [-1, -1]);
+    assert.deepEqual(previewApi.periodicBounds("pulse", cycle - .01, cycle + .01, pulse), [-1, 1]);
+  }
 });

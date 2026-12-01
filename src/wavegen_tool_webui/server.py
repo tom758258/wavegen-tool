@@ -20,6 +20,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from wavegen_tool_core.capabilities import capabilities_for_model_id
+from wavegen_tool_core.errors import WaveformParameterError
+from wavegen_tool_webui.settings import prepare_arguments
 from wavegen_tool_webui.device import (
     Backend, ChannelSettings, Device, ErrorSettings, Mode, OutputSettings,
     Selection, SineSettings, models,
@@ -59,8 +61,16 @@ class SineRequest(BaseModel):
 
 
 class ConfigureRequest(RevisionRequest):
-    action: Literal["configure-sine"]
-    arguments: SineRequest
+    action: Literal[
+        "configure-sine", "configure-square", "configure-ramp", "configure-triangle",
+        "configure-pulse", "configure-dc", "configure-noise", "configure-prbs",
+        "configure-sine-sweep", "configure-square-sweep", "configure-ramp-sweep",
+        "configure-triangle-sweep", "configure-sine-list-sweep", "configure-square-list-sweep",
+        "configure-ramp-list-sweep", "configure-triangle-list-sweep",
+        "configure-output", "configure-sync", "sync-output",
+        "readback-waveform", "readback-output", "readback-sync", "read-settings",
+    ]
+    arguments: dict
 
 
 class ReadRequest(RevisionRequest):
@@ -291,7 +301,14 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         check_epoch(request)
         arguments = None
         if isinstance(data, ConfigureRequest):
-            arguments = SineSettings(**data.arguments.model_dump())
+            try:
+                if (data.action == "configure-sine"
+                        and data.arguments.keys() <= SineRequest.model_fields.keys()):
+                    arguments = SineSettings(**SineRequest.model_validate(data.arguments).model_dump())
+                else:
+                    arguments = prepare_arguments(data.action, data.arguments)
+            except (WaveformParameterError, ValueError, OverflowError) as exc:
+                raise Rejected("invalid_request", 422) from exc
         elif isinstance(data, SelectedReadRequest):
             arguments = ChannelSettings(**data.arguments.model_dump())
         elif isinstance(data, OutputRequest):

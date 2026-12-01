@@ -42,12 +42,27 @@ unadmitted requests from that epoch; affected tabs reconcile rather than replay.
 | --- | --- | --- |
 | `scan`, `identify` | None | Live |
 | `read-status` | None | Live, Simulate |
-| `configure-sine` | `frequency_hz`, `amplitude_vpp`; optional `offset_v`, `phase_deg`, `load`, `channel` | Live, Simulate, Dry-run |
+| `configure-{sine,square,ramp,triangle,pulse,dc,noise,prbs}` | Core waveform arguments, including optional supported modulation/burst objects and channel | Live (admitted settings), Simulate, Dry-run |
+| `configure-{sine,square,ramp,triangle}-{sweep,list-sweep}` | Core sweep arguments, channel | Live (admitted settings), Simulate, Dry-run |
+| `configure-output` | Selected channel and explicit partial output fields | Live (admitted settings), Simulate, Dry-run |
+| `configure-sync` | `source_channel`, `mode`, `polarity` | Simulate, Dry-run |
+| `sync-output` | `state` (on/off); explicit `confirm_output: true` for ON | Simulate; Live OFF only |
+| `readback-waveform`, `readback-output` | Selected channel | Simulate |
+| `readback-sync` | Empty arguments object | Simulate |
+| `read-settings` | Selected channel | Live, Simulate |
 | `status`, `readback-advanced` | `channel` (integer) | Live, Simulate |
 | `output` | `channel` (integer), `enabled` (boolean), optional `confirm_output` (boolean; required true for ON) | Live, Simulate |
 | `trigger` | None | Live, Simulate |
 | `read-errors` | Optional `max_reads` (integer 1–100, default 20) | Live, Simulate |
 | `dual-channel-status` | None | Simulate, Dry-run (two-channel profiles only) |
+
+Waveform and sweep configuration use the existing Core structured argument
+contract, including amplitude/offset or high/low voltage, applicable
+carrier-specific fields, nested modulation/burst options, and optional
+trigger parameters. Verification is available only for applicable operations.
+Unknown fields and incorrect JSON types are rejected; Core validates model
+capabilities and physical limits. Dry-run returns plans without readback.
+Sync configuration and ON are not admitted in Product Live.
 
 All Live operations remain subject to Core Product Live policy. Selected
 Output OFF does not accept a group channel. Invalid new selected-channel or
@@ -65,7 +80,7 @@ Raw instrument error text is excluded from generic browser results.
 - `GET /api/jobs` lists recent job snapshots.
 - `GET /api/jobs/{job_id}` returns the current snapshot and result.
   `POST /api/jobs/{job_id}/cancel` requests cancellation for queued jobs
-  and running Read Status batches. A running Core call completes before
+  and running Read Status or Read Settings batches. A running Core call completes before
   cancellation is observed. The final result distinguishes completion,
   cancellation, and failure.
 
@@ -89,8 +104,16 @@ planning modes; they cannot silently restore revoked authorization. Simulation k
 a plan only.
 
 Successful Live identification requests aggregate status readback in the same
-job. Sine configuration refreshes only the selected channel's Basic and
-Advanced sources; selected Output changes refresh only its Basic source.
+job. Waveform configuration refreshes affected Basic and Advanced sources
+and, in Simulate, full waveform settings; other-channel modulation can
+affect both channels. Output Setup refreshes Basic and, in Simulate, full
+output settings. Selected Output changes refresh Basic and invalidate old
+full output and waveform settings. Sync operations refresh Sync settings
+in Simulate; Live Sync OFF returns operation evidence only. Read Settings
+refreshes Basic and Advanced for the selected channel and full waveform
+settings in Simulate. Explicit full settings queries refresh their own
+sources. Contradictory newer observations invalidate overlapping older
+evidence without synthesizing missing fields.
 Aggregate status reads Basic and Advanced for each supported channel;
 dual-channel Simulate also reads topology. Individual status and advanced
 requests query only their own source. An observed carrier or active-mode
@@ -124,7 +147,8 @@ monotonic creation sequence and UTC creation/completion timestamps; browsing
 history does not change execution order or current context. A Scan has no
 selected model/channel; Identify reports its resolved model only if available.
 Context and observation also provide `latest_results`: retained job IDs keyed
-by action or action:channel for successful operations in the selected
+by action, action:channel, or action:channel:variant (for modulation and
+burst configuration) for successful operations in the selected
 mode/model/resource/backend context. Live results also belong to the current
 private identification generation: a new selection, loss of identity or a
 new identification invalidates previous Live latest references, even when the
@@ -167,7 +191,9 @@ notifications recover the latest retained selection without scanning again.
 Same-origin tabs exchange change notifications only, not instrument data or
 write authorization. These checks are event-driven, not periodic polling.
 Clearing a selected resource changes the context without identifying or scanning.
-The client retains at most 64 per-context/channel Sine drafts in memory.
+The client retains at most 64 per-context/channel/command/carrier drafts in
+memory. Preview computation and copying readback into a draft are local
+operations and never submit an instrument job.
 
 Health, job queries, SSE, and browser disconnects are observation operations.
 A disconnected browser can subscribe again while the job record is available.

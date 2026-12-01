@@ -117,7 +117,7 @@
           <div class="section-head">
             <h3 id="workspace-title" tabindex="-1">Sine</h3>
             <label id="workspace-channel"><span data-text="channel">Channel</span>
-              <select id="channel" name="channel" form="sine-form"><option value="1">CH1</option></select>
+              <select id="channel" name="channel"><option value="1">CH1</option></select>
             </label>
           </div>
           <p id="workspace-reason" class="muted" role="status"></p>
@@ -127,20 +127,50 @@
           </div>
           <p id="workspace-readback-state" class="muted" hidden></p>
           <div id="workspace-info"></div>
+          <div id="editor-readback" hidden></div>
           <form id="sine-form">
-        <h3 data-text="draft">Draft</h3>
-        <p class="muted" data-text="sineOffWarning">Applying Sine leaves the selected output OFF.</p>
-        <div class="fields">
-          <label><span data-text="frequency">Frequency (Hz)</span><input name="frequency_hz" type="number" step="any" value="1000" required></label>
-          <label><span data-text="amplitude">Amplitude (Vpp)</span><input name="amplitude_vpp" type="number" step="any" value="0.1" required></label>
-          <label><span data-text="offset">Offset (V)</span><input name="offset_v" type="number" step="any" value="0" required></label>
-          <label><span data-text="phase">Phase (°)</span><input name="phase_deg" type="number" step="any" value="0" required></label>
-          <label><span data-text="load">Load</span><select name="load"><option value="50">50 Ω</option><option value="high-z">High Z</option></select></label>
-        </div>
-        <div class="row actions">
-          <button type="submit" class="primary" id="apply" data-text="apply">Apply</button>
-        </div>
-      </form>
+            <h3 data-text="draft">Draft</h3>
+            <p id="editor-warning" class="muted"></p>
+            <label id="editor-carrier-field" hidden><span data-text="carrier">Carrier</span>
+              <select id="editor-carrier"></select>
+            </label>
+            <div id="editor-fields" class="fields"></div>
+            <p id="editor-other-note" class="muted" data-text="otherSourceWarning" hidden></p>
+            <p id="editor-delay-note" class="muted" data-text="delayNote" hidden></p>
+            <div class="row actions">
+              <button id="editor-read" type="button" class="secondary" data-text="readSettings">Read settings</button>
+              <button id="editor-use" type="button" class="secondary" data-text="useReadback">Use readback values</button>
+              <button id="editor-reset" type="button" class="secondary" data-text="resetDraft">Reset draft</button>
+              <button type="submit" class="primary" id="apply" data-text="apply">Apply</button>
+            </div>
+            <p id="editor-copy-note" class="muted" role="status"></p>
+            <div id="editor-sync-controls" class="row" hidden>
+              <button id="sync-on" type="button" class="primary" data-text="syncTurnOn">Turn Sync on</button>
+              <button id="sync-off" type="button" class="danger" data-text="syncTurnOff">Turn Sync off</button>
+            </div>
+          </form>
+          <details id="editor-preview" open hidden>
+            <summary data-text="preview">Waveform preview</summary>
+            <div class="row">
+              <label><span data-text="previewSource">Source</span><select id="preview-source"></select></label>
+              <label><span data-text="previewView">View</span><select id="preview-view"></select></label>
+              <button id="preview-in" class="secondary" type="button" data-text="zoomIn">Zoom in</button>
+              <button id="preview-out" class="secondary" type="button" data-text="zoomOut">Zoom out</button>
+              <button id="preview-left" class="secondary" type="button" data-text="panLeft">Pan left</button>
+              <button id="preview-right" class="secondary" type="button" data-text="panRight">Pan right</button>
+              <button id="preview-fit" class="secondary" type="button" data-text="autoFit">Auto fit</button>
+            </div>
+            <canvas id="preview-canvas" aria-label="Waveform preview" data-label="preview"></canvas>
+            <p id="preview-note" class="muted" role="status"></p>
+            <p id="preview-tooltip" class="muted"></p>
+            <div class="fields preview-range">
+              <label><span id="preview-start-label">Start</span><input type="number" step="any" id="preview-start"></label>
+              <label><span id="preview-end-label">End</span><input type="number" step="any" id="preview-end"></label>
+              <label><span id="preview-low-label">Low</span><input type="number" step="any" id="preview-low"></label>
+              <label><span id="preview-high-label">High</span><input type="number" step="any" id="preview-high"></label>
+            </div>
+            <button id="preview-set" class="secondary" type="button" data-text="setRange">Set range</button>
+          </details>
           <div id="workspace-output" class="row" hidden>
             <button id="workspace-on" type="button" class="primary" data-text="turnOn">Turn on</button>
             <button id="workspace-off" type="button" class="danger" data-text="turnOff">Turn off</button>
