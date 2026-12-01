@@ -18,6 +18,7 @@ Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控�
 - 所選通道的狀態、輸出設定、輸出控制與有界限的錯誤佇列讀取
 - 透過已允許的 VISA Backend 明確使用 USB 或 TCPIP/LAN Product Live
 - 可供人員閱讀及 JSON 格式的 Direct CLI 輸出；僅限 loopback 的 Worker 生命週期及儀器命令
+- 選用本機 WebUI 提供通道控制、指令工作區、狀態、明確輸出與觸發操作，以及工作階段內的結果
 - 無硬體 Preflight 與另行核准的實機驗證
 
 確切命令、參數、安全規則及實用範例請參閱 [CLI 指南](docs/cli/README.zh-TW.md)。

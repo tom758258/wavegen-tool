@@ -20,7 +20,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from wavegen_tool_core.capabilities import capabilities_for_model_id
-from wavegen_tool_webui.device import Backend, Device, Mode, Selection, SineSettings, models
+from wavegen_tool_webui.device import (
+    Backend, ChannelSettings, Device, ErrorSettings, Mode, OutputSettings,
+    Selection, SineSettings, models,
+)
 from wavegen_tool_webui.jobs import EVENT_NAMES, TERMINAL, Job, Jobs, Rejected
 
 HOST = "127.0.0.1"
@@ -61,10 +64,43 @@ class ConfigureRequest(RevisionRequest):
 
 
 class ReadRequest(RevisionRequest):
-    action: Literal["scan", "identify", "read-status"]
+    action: Literal["scan", "identify", "read-status", "trigger", "dual-channel-status"]
 
 
-JobRequest = Annotated[ConfigureRequest | ReadRequest, Field(discriminator="action")]
+class ChannelRequest(BaseModel):
+    model_config = RevisionRequest.model_config
+    channel: int = Field(ge=1)
+
+
+class SelectedReadRequest(RevisionRequest):
+    action: Literal["status", "readback-advanced"]
+    arguments: ChannelRequest
+
+
+class OutputArguments(ChannelRequest):
+    enabled: bool
+    confirm_output: bool = False
+
+
+class OutputRequest(RevisionRequest):
+    action: Literal["output"]
+    arguments: OutputArguments
+
+
+class ErrorArguments(BaseModel):
+    model_config = RevisionRequest.model_config
+    max_reads: int = Field(default=20, ge=1, le=100)
+
+
+class DiagnosticsRequest(RevisionRequest):
+    action: Literal["read-errors"]
+    arguments: ErrorArguments = Field(default_factory=ErrorArguments)
+
+
+JobRequest = Annotated[
+    ConfigureRequest | ReadRequest | SelectedReadRequest | OutputRequest | DiagnosticsRequest,
+    Field(discriminator="action"),
+]
 
 
 def error(code: str, status: int) -> JSONResponse:
@@ -167,6 +203,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             "authorized": context.authorized,
             "revision": context.revision,
             "readback": jobs.readback,
+            "latest_results": jobs.latest_results(),
             "active_job": jobs.active.snapshot() if jobs.active else None,
         }
 
@@ -252,12 +289,16 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     @app.post("/api/jobs", status_code=202)
     async def submit(data: JobRequest, request: Request):
         check_epoch(request)
-        sine = (
-            SineSettings(**data.arguments.model_dump())
-            if isinstance(data, ConfigureRequest)
-            else None
-        )
-        job = jobs.submit(data.action, data.revision, sine)
+        arguments = None
+        if isinstance(data, ConfigureRequest):
+            arguments = SineSettings(**data.arguments.model_dump())
+        elif isinstance(data, SelectedReadRequest):
+            arguments = ChannelSettings(**data.arguments.model_dump())
+        elif isinstance(data, OutputRequest):
+            arguments = OutputSettings(**data.arguments.model_dump())
+        elif isinstance(data, DiagnosticsRequest):
+            arguments = ErrorSettings(**data.arguments.model_dump())
+        job = jobs.submit(data.action, data.revision, arguments)
         return job.snapshot()
 
     @app.get("/api/jobs/{job_id}")

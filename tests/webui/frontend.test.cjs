@@ -10,10 +10,15 @@ const appSource = fs.readFileSync(
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
-  loseFence = false } = {}) {
+  loseFence = false, clipboardError = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
+  const clipboardWrites = [];
+  const navigator = { clipboard: { async writeText(value) {
+    if (clipboardError) throw new Error("Fixture clipboard unavailable");
+    clipboardWrites.push(value);
+  } } };
   const context = {
     mode: "simulate", backend: "system", resource: "", expected_model: null,
     planning_model: "keysight-33521b", detected_model: null, authorized: false,
@@ -27,20 +32,23 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   let responseLost = false;
   let lateEpoch = null;
   let fenceLost = false;
+  let heldDetail = null;
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
   const field = { name: "frequency_hz", value: "1000", defaultValue: "1000" };
   function element() {
     return {
-      value: "", textContent: "", children: [], listeners: new Map(), dataset: {},
+      value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
       replaceChildren(...children) {
         this.children = children;
         if (children[0]?.value !== undefined) this.value = children[0].value;
       },
       append(...children) { this.children.push(...children); },
       addEventListener(name, callback) { this.listeners.set(name, callback); },
-      setAttribute() {},
+      setAttribute(name, value) { this.attributes[name] = value; },
+      focus() { document.activeElement = this; },
+      scrollIntoView() { this.scrolledIntoView = true; },
       querySelectorAll() { return []; },
     };
   }
@@ -49,6 +57,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       if (!elements.has(id)) {
         const next = element();
         if (id === "sine-form" && draftField) next.querySelectorAll = () => [field];
+        if (id === "max-reads") next.value = "20";
         elements.set(id, next);
       }
       return elements.get(id);
@@ -110,7 +119,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       }
       if (url === "/api/jobs") {
         const accepted = { job_id: peerJob ? "peer-job" : "lost-response", action: body.action, mode: context.mode,
-          context_revision: context.revision, status: fastTerminal ? "finished" : "running",
+          context_revision: context.revision, channel: body.arguments?.channel ?? null,
+          status: fastTerminal ? "finished" : "running",
           revision: fastTerminal ? 3 : 2, cancellable: body.action === "read-status" && !fastTerminal };
         context.active_job = fastTerminal ? null : accepted;
         currentJobs = [accepted];
@@ -178,17 +188,22 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       const resources = payload.result.resources;
       payload = { ...payload, scan_resources: resources, result: { resource_count: resources.length } };
     }
+    if (heldDetail?.url === url) {
+      const gate = heldDetail;
+      heldDetail = null;
+      await gate.promise;
+    }
     return { ok: true, json: async () => payload };
   }
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", appSource + "\nreturn () => ({ draftCount: drafts.size });")(
-    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData
+    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size });")(
+    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator
   );
   return {
     get: id => document.getElementById(id),
-    document, context, requests, sources, peer, posted, field, inspect,
+    document, context, requests, sources, peer, posted, field, inspect, clipboardWrites,
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     beforeObservation: callback => { beforeObservation = callback; },
@@ -196,6 +211,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     recover: () => { responseLost = false; },
     lateRejected: () => lateEpoch !== null && lateEpoch < context.mutation_epoch,
     expireDetail: () => { detailMissing = true; },
+    holdDetail: id => {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      heldDetail = { url: "/api/jobs/" + id, promise };
+      return release;
+    },
   };
 }
 
@@ -241,7 +262,31 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   ui.get("language").listeners.get("change")();
   ui.get("theme").value = "dark";
   ui.get("theme").listeners.get("change")();
-  ui.get("device-options").listeners.get("click")();
+  const gear = ui.get("device-options");
+  const collapse = ui.get("device-collapse");
+  const device = ui.get("device-content");
+  const options = ui.get("options");
+  device.hidden = false;
+  options.hidden = true;
+  gear.listeners.get("click")();
+  assert.equal(options.hidden, false);
+  assert.equal(gear.attributes["aria-expanded"], "true");
+  collapse.listeners.get("click")();
+  assert.equal(device.hidden, true);
+  assert.equal(options.hidden, true);
+  assert.equal(gear.attributes["aria-expanded"], "false");
+  gear.listeners.get("click")();
+  assert.equal(device.hidden, false);
+  assert.equal(collapse.attributes["aria-expanded"], "true");
+  assert.equal(options.hidden, false);
+  assert.equal(gear.attributes["aria-expanded"], "true");
+  gear.listeners.get("click")();
+  assert.equal(options.hidden, true);
+  collapse.listeners.get("click")();
+  assert.equal(device.hidden, true);
+  gear.listeners.get("click")();
+  assert.equal(device.hidden, false);
+  assert.equal(options.hidden, false);
   await settled();
   assert.equal(ui.document.documentElement.lang, "zh-TW");
   assert.equal(ui.document.documentElement.dataset.theme, "dark");
@@ -722,25 +767,48 @@ test("uncertain mutation is fenced before observation; lost fence acknowledgemen
 
 test("history preserves safe provenance and order while browsing older results", async () => {
   const old = { ...finished, job_id: "old", sequence: 1, model_id: "keysight-33521b",
-    channel: 1, created_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:01Z" };
-  const recent = { ...old, job_id: "recent", sequence: 2, model_id: "keysight-33512b", channel: 2,
+    action: "trigger", channel: null, created_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:01Z" };
+  const recent = { ...old, job_id: "recent", sequence: 2, model_id: "keysight-33512b",
+    action: "output", channel: 2, status: "failed",
     created_at: "2026-01-01T00:01:00Z", completed_at: "2026-01-01T00:01:01Z" };
   const ui = browser();
   ui.setJobs([recent, old]);
   ui.setDetail(old.job_id, { ...old, result: { executed: true } });
+  ui.setDetail(recent.job_id, { ...recent, result: null, error: {code: "fixture_failure"} });
   await settled();
   const labels = () => ui.get("history").children.map(row => row.children[0].textContent);
   const before = labels();
   assert.ok(before[0].includes(recent.model_id));
   assert.ok(before[1].includes(old.model_id));
-  ui.get("history").children[1].children[0].listeners.get("click")();
+  const oldButton = ui.get("history").children[1].children[0];
+  oldButton.focus();
+  oldButton.listeners.get("click")();
   await settled();
   assert.deepEqual(labels(), before);
+  assert.equal(ui.document.activeElement, ui.get("history").children[1].children[0]);
   const result = JSON.parse(ui.get("result").textContent);
   assert.equal(result.job.model_id, old.model_id);
-  assert.equal(result.job.channel, 1);
+  assert.equal(result.job.channel, null);
+  assert.equal(result.job.action, "trigger");
+  await ui.get("copy-result").listeners.get("click")();
+  assert.deepEqual(JSON.parse(ui.clipboardWrites[0]), result);
+  ui.get("history").children[0].children[0].listeners.get("click")();
+  await settled();
+  const failed = JSON.parse(ui.get("result").textContent);
+  assert.equal(failed.job.action, "output");
+  assert.equal(failed.job.channel, 2);
+  assert.equal(failed.job.status, "failed");
+  assert.equal(failed.error.code, "fixture_failure");
+  await ui.get("copy-result").listeners.get("click")();
+  assert.deepEqual(JSON.parse(ui.clipboardWrites[1]), failed);
+  assert.deepEqual(labels(), before);
   assert.equal(result.job.created_at, old.created_at);
   assert.equal(ui.context.planning_model, "keysight-33521b");
+  // A peer refresh must not steal focus from an unrelated control.
+  ui.get("language").focus();
+  ui.peer.get("message")();
+  await settled();
+  assert.equal(ui.document.activeElement, ui.get("language"));
 });
 
 test("one authoritative observation reconciles every implemented action and current Scan", async () => {
@@ -867,4 +935,495 @@ test("a Scan detail invalidated after observation cannot retain or restore old c
   assert.equal(reload.get("history").children.length, 2);
   assert.deepEqual(choices(reload), [""]);
   assert.ok(reload.requests.every(r => r.method === "GET"));
+});
+
+
+
+test("command workbench retains all 45 entries, filters within category and preserves group collapse", async () => {
+  const ui = browser();
+  await settled();
+  const initialRequests = ui.requests.length;
+  const allCategories = () => ui.get("categories").children;
+  const entries = () => ui.get("command-list").children.flatMap(panel =>
+    panel.children.filter(button => button.attributes["aria-pressed"] !== undefined));
+  assert.equal(allCategories().length, 10);
+  const counts = [];
+  for (let i = 0; i < 10; i++) {
+    allCategories()[i].listeners.get("click")();
+    counts.push(entries().length);
+  }
+  assert.deepEqual(counts, [5, 8, 7, 2, 2, 2, 3, 3, 6, 7]);
+  assert.equal(counts.reduce((a, b) => a + b, 0), 45);
+  allCategories()[2].listeners.get("click")();
+  const firstGroup = () => ui.get("command-list").children[0].children[0];
+  firstGroup().listeners.get("click")();
+  assert.equal(entries().length, 1);
+  ui.get("command-filter").value = "AM";
+  ui.get("command-filter").listeners.get("input")();
+  assert.equal(entries().length, 1);
+  assert.equal(entries()[0].textContent, "AM");
+  ui.get("command-filter").value = "";
+  ui.get("command-filter").listeners.get("input")();
+  assert.equal(entries().length, 1);
+  allCategories()[1].listeners.get("click")();
+  ui.get("command-filter").value = "AM";
+  ui.get("command-filter").listeners.get("input")();
+  assert.equal(entries().length, 1);
+  assert.equal(entries()[0].textContent, "Ramp");
+  entries()[0].listeners.get("click")();
+  assert.equal(ui.get("sine-form").hidden, true);
+  assert.equal(ui.get("workspace-execute").hidden, true);
+  assert.equal(ui.requests.length, initialRequests);
+});
+
+test("adaptive channel and relationship summaries do not invent independent or OFF state", async () => {
+  const single = browser();
+  await settled();
+  assert.equal(single.get("readback").children.length, 1);
+  assert.equal(single.get("relationship").hidden, true);
+  assert.ok(single.get("readback").children[0].textContent.includes("Output: Unknown"));
+  const entry = data => ({ state: "available", data });
+  const dual = browser({ selection: { planning_model: "keysight-33512b", readback: {
+    "1:advanced": entry({advanced_mode: "CW", settings: {}}),
+    "2:advanced": entry({advanced_mode: "CW", settings: {}}),
+    topology: entry({frequency_coupling: {enabled: false}, voltage_coupling: false,
+      channel_status: {"1": {tracking: "off", combine_source: "none"},
+        "2": {tracking: "off", combine_source: "none"}}}),
+  } } });
+  await settled();
+  assert.equal(dual.get("readback").children.length, 2);
+  assert.equal(dual.get("relationship").hidden, false);
+  assert.equal(dual.get("relationship-status").textContent, "Independent");
+  dual.context.readback = { ...dual.context.readback, "2:advanced": {state: "error"} };
+  dual.peer.get("focus")();
+  await settled();
+  assert.equal(dual.get("relationship-status").textContent, "Partial");
+  dual.context.readback = { "1:advanced": entry({advanced_mode: "CW", settings: {}}),
+    "2:advanced": entry({advanced_mode: "AM", settings: {source: "ch1"}}) };
+  dual.peer.get("focus")();
+  await settled();
+  assert.equal(dual.get("relationship-status").textContent, "CH1 → CH2 Other-channel modulation · Partial");
+  const live = browser({ selection: { mode: "live", resource: "fixture", detected_model: null } });
+  await settled();
+  assert.equal(live.get("readback").children.length, 0);
+});
+
+
+test("confirmed channel relationships guide independent operations without replacing Core admission", async () => {
+  const available = data => ({state: "available", data});
+  const cases = [
+    ["Frequency coupling", {frequency_coupling: {enabled: true, mode: "ratio", ratio: 1}}, {}],
+    ["Voltage coupling", {voltage_coupling: true}, {}],
+    ["Tracking", {channel_status: {"1": {tracking: "on", combine_source: "none"},
+      "2": {tracking: "on", combine_source: "none"}}}, {}],
+    ["Combine", {channel_status: {"1": {tracking: "off", combine_source: "ch2"},
+      "2": {tracking: "off", combine_source: "none"}}}, {}],
+    ["Other-channel modulation", {}, {"1:advanced": available({advanced_mode: "AM", settings: {source: "ch2"}})}],
+  ];
+  for (const [label, topology, sources] of cases) {
+    const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+      "1:basic": available({function: "SIN", output_state: "off"}),
+      "2:basic": available({function: "SIN", output_state: "off"}),
+      "1:advanced": available({advanced_mode: "CW", settings: {}}),
+      "2:advanced": available({advanced_mode: "CW", settings: {}}),
+      topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
+        channel_status: {"1": {tracking: "off", combine_source: "none"},
+          "2": {tracking: "off", combine_source: "none"}}, ...topology}),
+      ...sources,
+    }}});
+    await settled();
+    assert.equal(ui.get("relationship-guidance").hidden, false);
+    assert.ok(ui.get("relationship-guidance").textContent.includes("independent"));
+    for (const ch of [1, 2]) {
+      const buttons = ui.get("readback").children[ch - 1].children[0].children;
+      buttons[0].listeners.get("click")();
+      assert.equal(ui.get("workspace-relationship").hidden, false);
+      assert.ok(ui.get("workspace-relationship-status").textContent.includes(label));
+      buttons[2].listeners.get("click")();
+      assert.equal(ui.get("workspace-relationship").hidden, false);
+      ui.get("categories").children[5].listeners.get("click")();
+      assert.equal(ui.get("workspace-relationship").hidden, false);
+      assert.equal(ui.get("workspace-off").disabled, false);
+      assert.equal(ui.get("read-status").disabled, false);
+      assert.equal(ui.get("main-trigger").disabled, false);
+    }
+    ui.get("workspace-manage-relationship").listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, "Dual Channel Status");
+    assert.equal(ui.get("workspace-relationship").hidden, true);
+    ui.get("categories").children[1].listeners.get("click")();
+    ui.get("language").value = "zh-TW";
+    ui.get("language").listeners.get("change")();
+    assert.ok(ui.get("workspace-relationship-status").textContent.includes("通道關係"));
+    const previous = ui.context.readback;
+    ui.context.readback = Object.fromEntries(Object.entries(previous).map(([key, entry]) =>
+      [key, {...entry, state: "stale"}]));
+    ui.peer.get("message")();
+    await settled();
+    assert.equal(ui.get("relationship-guidance").hidden, true);
+    assert.equal(ui.get("workspace-relationship").hidden, true);
+    ui.context.readback = {};
+    ui.peer.get("focus")();
+    await settled();
+    assert.equal(ui.get("relationship-guidance").hidden, true);
+    assert.equal(ui.get("workspace-relationship").hidden, true);
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
+  const independent = browser({selection: {planning_model: "keysight-33512b", readback: {
+    "1:advanced": available({advanced_mode: "CW", settings: {}}),
+    "2:advanced": available({advanced_mode: "CW", settings: {}}),
+    topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
+      channel_status: {"1": {tracking: "off", combine_source: "none"},
+        "2": {tracking: "off", combine_source: "none"}}}),
+  }}});
+  await settled();
+  assert.equal(independent.get("relationship-status").textContent, "Independent");
+  assert.equal(independent.get("relationship-guidance").hidden, true);
+  assert.equal(independent.get("workspace-relationship").hidden, true);
+  const partial = browser({selection: {mode: "live", resource: "fixture",
+    detected_model: "keysight-33512b", authorized: false, readback: {
+      "1:advanced": available({advanced_mode: "AM", settings: {source: "ch2"}}),
+    }}});
+  await settled();
+  assert.equal(partial.get("relationship-guidance").hidden, false);
+  assert.ok(partial.get("relationship-status").textContent.includes("Unavailable"));
+  assert.equal(partial.get("workspace-off").disabled, false);
+  assert.equal(partial.get("workspace-on").disabled, true);
+  assert.ok(partial.requests.every(r => r.method === "GET"));
+});
+
+test("explicit output actions and trigger obey mode, authorization and unknown-state rules", async () => {
+  const live = browser({ selection: { mode: "live", resource: "fixture",
+    detected_model: "keysight-33521b", authorized: false },
+    lostPath: "/api/jobs", rejectMutation: true });
+  await settled();
+  assert.equal(live.get("workspace-on").disabled, true);
+  assert.equal(live.get("workspace-off").disabled, false);
+  assert.equal(live.get("main-trigger").disabled, true);
+  await live.get("workspace-on").listeners.get("click")();
+  await live.get("main-trigger").listeners.get("click")();
+  assert.equal(live.requests.filter(r => r.method === "POST").length, 0);
+  await live.get("workspace-off").listeners.get("click")();
+  await settled();
+  const off = JSON.parse(live.requests.find(r => r.method === "POST").body);
+  assert.deepEqual(off.arguments, {channel: 1, enabled: false, confirm_output: false});
+
+  const sim = browser({ lostPath: "/api/jobs", rejectMutation: true });
+  await settled();
+  assert.equal(sim.get("workspace-on").disabled, false);
+  await sim.get("workspace-on").listeners.get("click")();
+  await settled();
+  const on = JSON.parse(sim.requests.find(r => r.method === "POST").body);
+  assert.deepEqual(on.arguments, {channel: 1, enabled: true, confirm_output: true});
+  await sim.get("main-trigger").listeners.get("click")();
+  await settled();
+  assert.equal(JSON.parse(sim.requests.filter(r => r.method === "POST").at(-1).body).action, "trigger");
+
+  const dry = browser({ selection: { mode: "dry-run" } });
+  await settled();
+  assert.equal(dry.get("workspace-on").disabled, true);
+  assert.equal(dry.get("workspace-off").disabled, true);
+  assert.equal(dry.get("main-trigger").disabled, true);
+});
+
+test("latest successful result is separate from history selection and current draft", async () => {
+  const good = { ...completed, model_id: "keysight-33521b", channel: 1, sequence: 1 };
+  const failed = { ...good, job_id: "failed-job", sequence: 2, status: "failed",
+    result: null, error: {code: "fixture_error"} };
+  const ui = browser({ job: good, activeJob: null, complete: good, draftField: true,
+    selection: { latest_results: {"configure-sine:1": good.job_id} } });
+  ui.setJobs([failed, good]);
+  ui.setDetail(failed.job_id, failed);
+  await settled();
+  assert.ok(ui.get("latest-result").textContent.includes("Applied"));
+  ui.field.value = "3333";
+  ui.get("sine-form").listeners.get("input")();
+  const initialLatest = ui.get("latest-result").textContent;
+  ui.get("history").children[0].children[0].listeners.get("click")();
+  await settled();
+  assert.ok(ui.get("result").textContent.includes("fixture_error"));
+  assert.equal(ui.get("latest-result").textContent, initialLatest);
+  assert.equal(ui.field.value, "3333");
+  assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
+});
+
+test("latest results wait for confirmed context and ignore late detail during recovery", async () => {
+  const good = { ...completed, mode: "live", model_id: "keysight-33521b", channel: 1,
+    sequence: 1, result: {executed: true, frequency_hz: 2222} };
+  const live = { mode: "live", resource: "TCPIP::fixture::INSTR", detected_model: "keysight-33521b",
+    authorized: true, latest_results: {"configure-sine:1": good.job_id} };
+  for (const [id, value] of [["mode", "simulate"], ["expected-model", "keysight-33512b"],
+    ["clear-resource", ""], ["authorized", false]]) {
+    const ui = browser({job: good, activeJob: null, complete: good, draftField: true,
+      selection: live, lostPath: id === "authorized" ? "/api/authorization" : "/api/context",
+      failRecovery: true});
+    await settled();
+    assert.ok(ui.get("latest-result").textContent.includes("2222"));
+    ui.field.value = "3333";
+    ui.get("sine-form").listeners.get("input")();
+    if (id === "clear-resource") ui.get(id).listeners.get("click")();
+    else {
+      if (id === "authorized") ui.get(id).checked = value;
+      else ui.get(id).value = value;
+      ui.get(id).listeners.get("change")();
+    }
+    await settled();
+    assert.equal(ui.get("apply").disabled, true);
+    assert.equal(ui.get("latest-result").textContent, "Result context not confirmed.");
+    ui.get("language").value = "zh-TW";
+    ui.get("language").listeners.get("change")();
+    await settled();
+    assert.ok(!ui.get("latest-result").textContent.includes("2222"));
+    ui.get("history").children[0].children[0].listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("result").textContent.includes("2222"));
+    assert.ok(!ui.get("latest-result").textContent.includes("2222"));
+    if (id !== "authorized") ui.context.latest_results = {};
+    ui.recover();
+    ui.peer.get("focus")();
+    await settled();
+    assert.equal(ui.get("latest-result").textContent.includes("2222"), id === "authorized");
+    if (id === "authorized") assert.equal(ui.field.value, "3333");
+    assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
+  }
+
+  // Observation contains a summary, not a result. Hold the detail response
+  // while a context change has an uncertain outcome.
+  const {result, ...snapshot} = good;
+  const ui = browser({selection: {...live, latest_results: {}}, lostPath: "/api/context",
+    failRecovery: true});
+  await settled();
+  ui.setJobs([snapshot]);
+  ui.setDetail(good.job_id, good);
+  ui.context.latest_results = live.latest_results;
+  const release = ui.holdDetail(good.job_id);
+  ui.peer.get("message")();
+  await settled();
+  assert.ok(ui.requests.some(r => r.url === "/api/jobs/" + good.job_id));
+  ui.get("mode").value = "simulate";
+  ui.get("mode").listeners.get("change")();
+  await settled();
+  release();
+  await settled();
+  assert.equal(ui.get("latest-result").textContent, "Result context not confirmed.");
+  ui.context.latest_results = {};
+  ui.recover();
+  ui.peer.get("focus")();
+  await settled();
+  assert.equal(ui.get("latest-result").textContent, "No successful result for this selection.");
+  assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
+
+  // A peer's re-identification can invalidate latest references without
+  // changing the selection or numeric revision.
+  const peer = browser({selection: {...live, latest_results: {}}});
+  await settled();
+  peer.setJobs([snapshot]);
+  peer.setDetail(good.job_id, good);
+  peer.context.latest_results = live.latest_results;
+  const releasePeer = peer.holdDetail(good.job_id);
+  peer.peer.get("message")();
+  await settled();
+  assert.ok(peer.requests.some(r => r.url === "/api/jobs/" + good.job_id));
+  peer.context.latest_results = {};
+  peer.peer.get("message")();
+  await settled();
+  releasePeer();
+  await settled();
+  assert.equal(peer.get("latest-result").textContent, "No successful result for this selection.");
+  assert.ok(peer.requests.every(r => r.method === "GET"));
+});
+
+test("channel shortcuts select the confirmed mode or a neutral choice and preserve a locked draft", async () => {
+  const available = data => ({state: "available", data});
+  const cases = [
+    ["SIN", "CW", {}, "Select advanced mode", "Sine"],
+    ["SIN", "AM", {}, "AM", "Sine"],
+    ["SQU", "BURST", {burst_mode: "counted"}, "Counted", "Square"],
+    ["SQU", "BURST", {burst_mode: "gated"}, "Gated", "Square"],
+    ["SIN", "SWEEP", {}, "Frequency Sweep", "Sine"],
+    ["SIN", "LIST", {}, "List Sweep", "Sine"],
+    ["ARB", "CW", {}, "Select advanced mode", "Arbitrary Waveform"],
+  ];
+  for (const [fn, mode, settings, advancedTitle, waveTitle] of cases) {
+    const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+      "2:basic": available({function: fn, output_state: "off"}),
+      "2:advanced": available({advanced_mode: mode, settings}),
+    }}});
+    await settled();
+    const shortcuts = () => ui.get("readback").children[1].children[0].children;
+    shortcuts()[1].listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, advancedTitle);
+    assert.equal(ui.get("channel").value, "2");
+    assert.equal(ui.get("workspace-channel").hidden, false);
+    assert.equal(ui.document.activeElement, ui.get("workspace-title"));
+    assert.equal(ui.get("workspace-title").scrolledIntoView, true);
+    shortcuts()[0].listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, waveTitle);
+    assert.equal(ui.get("workspace-channel").hidden, false);
+    shortcuts()[2].listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, "Output Setup");
+    assert.equal(ui.get("workspace-channel").hidden, false);
+    assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
+  }
+  const unknown = browser({selection: {readback: {
+    "1:advanced": {state: "stale", data: {advanced_mode: "AM", settings: {}}},
+  }}});
+  await settled();
+  unknown.get("readback").children[0].children[0].children[1].listeners.get("click")();
+  assert.equal(unknown.get("workspace-title").textContent, "Select advanced mode");
+  for (const state of ["running", "cancel_requested"]) {
+    const activeJob = {...running, status: state, channel: 1, cancellable: false};
+    const ui = browser({job: activeJob, draftField: true,
+      selection: {planning_model: "keysight-33512b"}});
+    await settled();
+    ui.field.value = "3333";
+    ui.get("sine-form").listeners.get("input")();
+    const shortcuts = ui.get("readback").children[1].children[0].children.slice(0, 3);
+    for (const button of shortcuts) {
+      assert.equal(button.disabled, true);
+      button.listeners.get("click")();
+    }
+    assert.equal(ui.get("channel").value, "1");
+    assert.equal(ui.field.value, "3333");
+    assert.equal(ui.get("apply").title, state === "running"
+      ? "Another job is active." : "Waiting for the active job to stop.");
+    assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
+  }
+});
+
+test("selected read marks the requested source reading and result labels reflect action semantics", async () => {
+  for (const [action, source] of [["status", "basic"], ["readback-advanced", "advanced"]]) {
+    const activeJob = {...running, action, channel: 2};
+    const ui = browser({job: activeJob, selection: {planning_model: "keysight-33512b"}});
+    await settled();
+    assert.ok(ui.get("readback").children[1].textContent.includes(
+      (source === "basic" ? "Waveform" : "Advanced Mode") + ": — · Reading"));
+    assert.ok(!ui.get("readback").children[0].textContent.includes("Reading"));
+  }
+  const cases = [
+    ["dual-channel-status", 8, "dual-channel-status", "simulate", true, "Readback"],
+    ["dual-channel-status", 8, "dual-channel-status", "dry-run", false, "Planned"],
+    ["trigger", 6, "trigger", "simulate", true, "Executed"],
+    ["read-errors", 0, "diagnostics", "simulate", undefined, "Drain result"],
+    ["output", 5, "output", "simulate", true, "Applied"],
+    ["configure-sine", 1, "sine", "simulate", true, "Applied"],
+    ["status", 0, "status", "simulate", undefined, "Readback"],
+    ["readback-advanced", 0, "readback-advanced", "simulate", undefined, "Readback"],
+  ];
+  for (const [action, cat, key, mode, executed, label] of cases) {
+    const channel = ["output", "configure-sine", "status", "readback-advanced"].includes(action) ? 1 : null;
+    const job = {...completed, action, mode, channel, result: {executed,
+      ...(action === "configure-sine" ? {refresh: {ok: false}} : {})}};
+    const latestKey = channel ? action + ":" + channel : action;
+    const ui = browser({job, activeJob: null, complete: job, selection: {
+      mode, planning_model: "keysight-33512b", latest_results: {[latestKey]: job.job_id},
+    }});
+    await settled();
+    ui.get("categories").children[cat].listeners.get("click")();
+    const command = ui.get("command-list").children.flatMap(panel => panel.children)
+      .find(button => button.id === "command-" + key);
+    command.listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("latest-result").textContent.startsWith(label + " ·"));
+    ui.get("history").children[0].children[0].listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("result-summary").textContent.includes(label));
+    const json = ui.get("result").textContent;
+    const before = ui.requests.length;
+    await ui.get("copy-result").listeners.get("click")();
+    assert.equal(ui.clipboardWrites.at(-1), json);
+    ui.get("language").value = "zh-TW";
+    ui.get("language").listeners.get("change")();
+    await settled();
+    const localized = {Readback: "讀回", Planned: "已規劃", Executed: "已執行",
+      "Drain result": "錯誤佇列讀取結果", Applied: "已套用"}[label];
+    assert.ok(ui.get("result-summary").textContent.includes(localized));
+    assert.ok(ui.get("latest-result").textContent.startsWith(localized + " · "
+      + (mode === "dry-run" ? "僅規劃" : "模擬")));
+    if (action === "configure-sine") assert.ok(ui.get("result-summary").textContent.includes("未能完整更新讀回狀態"));
+    assert.equal(ui.get("copy-status").textContent, "已複製");
+    assert.equal(ui.get("result").textContent, json);
+    assert.equal(ui.get("result-panel").open, true);
+    ui.get("language").value = "en";
+    ui.get("language").listeners.get("change")();
+    assert.ok(ui.get("result-summary").textContent.includes(label));
+    assert.ok(ui.get("latest-result").textContent.startsWith(label + " · "
+      + (mode === "dry-run" ? "Dry-run" : "Simulate")));
+    assert.equal(ui.get("copy-status").textContent, "Copied");
+    assert.equal(ui.get("result").textContent, json);
+    assert.equal(ui.requests.length, before);
+  }
+});
+
+test("selected read preserves unaffected sources and stale companion is not confirmed", async () => {
+  const available = data => ({state: "available", data});
+  const baseline = {
+    "1:basic": available({function: "SIN", output_state: "off"}),
+    "2:basic": available({function: "SIN", output_state: "off"}),
+    "1:advanced": available({advanced_mode: "CW", settings: {}}),
+    "2:advanced": available({advanced_mode: "CW", settings: {}}),
+    topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
+      channel_status: {"1": {tracking: "off", combine_source: "none"},
+        "2": {tracking: "off", combine_source: "none"}}}),
+  };
+  for (const action of ["status", "readback-advanced", "dual-channel-status"]) {
+    const job = {...running, action, channel: action === "dual-channel-status" ? null : 1};
+    const ui = browser({job, selection: {planning_model: "keysight-33512b", readback: baseline}});
+    await settled();
+    assert.ok(ui.get("readback").children[1].textContent.includes("Output: OFF"));
+    assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: CW · Available"));
+    assert.equal(ui.get("live-state").textContent, "Partial");
+    if (action === "status") assert.equal(ui.get("relationship-status").textContent, "Independent");
+    assert.equal(ui.get("workspace-off").disabled, true);
+  }
+  const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+    ...baseline,
+    "2:basic": available({function: "DC", output_state: "off"}),
+    "2:advanced": {...available({advanced_mode: "AM", settings: {source: "ch1"}}), state: "stale"},
+    topology: {...baseline.topology, state: "stale"},
+  }}});
+  await settled();
+  assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: AM · Stale"));
+  assert.equal(ui.get("live-state").textContent, "Partial");
+  assert.equal(ui.get("relationship-guidance").hidden, true);
+  ui.get("readback").children[1].children[0].children[1].listeners.get("click")();
+  assert.equal(ui.get("workspace-title").textContent, "Select advanced mode");
+  assert.equal(ui.get("channel").value, "2");
+  assert.ok(ui.requests.every(r => r.method === "GET"));
+});
+
+test("empty copy and focused numeric wheel do not mutate data", async () => {
+  const ui = browser({draftField: true});
+  await settled();
+  assert.equal(ui.get("copy-result").disabled, true);
+  await ui.get("copy-result").listeners.get("click")();
+  assert.equal(ui.clipboardWrites.length, 0);
+  assert.equal(ui.get("copy-status").textContent, "");
+  for (const id of ["sine-form", "max-reads"]) {
+    const target = {type: "number"};
+    let prevented = false;
+    const event = {target, preventDefault() { prevented = true; }};
+    ui.document.activeElement = null;
+    ui.get(id).listeners.get("wheel")(event);
+    assert.equal(prevented, false);
+    ui.document.activeElement = target;
+    ui.get(id).listeners.get("wheel")(event);
+    assert.equal(prevented, true);
+  }
+  assert.ok(ui.requests.every(r => r.method === "GET"));
+});
+
+test("selected detail copy failure relocalizes without refetching or changing JSON", async () => {
+  const ui = browser({job: completed, activeJob: null, complete: completed, clipboardError: true});
+  await settled();
+  ui.get("history").children[0].children[0].listeners.get("click")();
+  await settled();
+  const json = ui.get("result").textContent;
+  const before = ui.requests.length;
+  await ui.get("copy-result").listeners.get("click")();
+  assert.equal(ui.get("copy-status").textContent, "Copy failed");
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  assert.equal(ui.get("copy-status").textContent, "複製失敗");
+  assert.equal(ui.get("result").textContent, json);
+  assert.equal(ui.requests.length, before);
 });

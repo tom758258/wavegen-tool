@@ -16,6 +16,10 @@ from wavegen_tool_core import (
     list_resources,
     query_advanced_mode,
     query_status,
+    read_error_queue,
+    run_dual_channel,
+    send_bus_trigger,
+    set_output,
 )
 from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.capabilities import capabilities_for_model_id
@@ -29,7 +33,10 @@ from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 
 Mode = Literal["live", "simulate", "dry-run"]
 Backend = Literal["system", "@py"]
-Action = Literal["scan", "identify", "read-status", "configure-sine"]
+Action = Literal[
+    "scan", "identify", "read-status", "configure-sine", "status",
+    "readback-advanced", "output", "trigger", "read-errors", "dual-channel-status",
+]
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,29 @@ class SineSettings:
     channel: int = 1
 
 
+@dataclass(frozen=True)
+class ChannelSettings:
+    channel: int
+
+
+@dataclass(frozen=True)
+class OutputSettings(ChannelSettings):
+    enabled: bool
+    confirm_output: bool = False
+
+
+@dataclass(frozen=True)
+class ErrorSettings:
+    max_reads: int = 20
+
+
+JobArguments = SineSettings | ChannelSettings | OutputSettings | ErrorSettings | None
+
+
+def selected_channel(arguments: JobArguments) -> int | None:
+    return arguments.channel if isinstance(arguments, (SineSettings, ChannelSettings)) else None
+
+
 @dataclass
 class Outcome:
     result: dict | None = None
@@ -127,33 +157,51 @@ def public_error(
 
 
 def public_result(value) -> dict:
+    fields = value if isinstance(value, dict) else asdict(value)
+    return {key: field for key, field in fields.items() if key not in {"resource", "identity"}}
+
+
+def read_source(query, *, channel: int | None = None) -> dict:
+    stamp = datetime.now(timezone.utc).isoformat()
+    try:
+        data = public_result(query())
+    except WavegenError as exc:
+        return {
+            "state": "error",
+            "error": public_error(exc, channel=channel, stage="readback"),
+            "attempted_at": stamp,
+        }
     return {
-        key: field for key, field in asdict(value).items() if key not in {"resource", "identity"}
+        "state": "available",
+        "data": data,
+        "last_success_at": datetime.now(timezone.utc).isoformat(),
+        "attempted_at": stamp,
     }
 
 
-def read_status(connection: dict, model: str, stop: Event | None = None) -> tuple[dict, bool]:
+def read_status(
+    connection: dict, model: str, stop: Event | None = None, *,
+    topology: bool = False, channel: int | None = None, basic_only: bool = False,
+) -> tuple[dict, bool]:
     capabilities = capabilities_for_model_id(model)
     sources = {}
-    for channel in range(1, capabilities.channel_count + 1):
-        for name, query in (("basic", query_status), ("advanced", query_advanced_mode)):
+    channels = (channel,) if channel is not None else range(1, capabilities.channel_count + 1)
+    queries = (("basic", query_status),) if basic_only else (
+        ("basic", query_status), ("advanced", query_advanced_mode),
+    )
+    for selected in channels:
+        for name, query in queries:
             if stop is not None and stop.is_set():
                 return sources, True
-            stamp = datetime.now(timezone.utc).isoformat()
-            try:
-                status = query(channel=channel, **connection)
-            except WavegenError as exc:
-                entry = {
-                    "state": "error",
-                    "error": public_error(exc, channel=channel, stage="readback"),
-                }
-            else:
-                entry = {
-                    "state": "available",
-                    "data": public_result(status),
-                    "last_success_at": datetime.now(timezone.utc).isoformat(),
-                }
-            sources[f"{channel}:{name}"] = {**entry, "attempted_at": stamp}
+            sources[f"{selected}:{name}"] = read_source(
+                lambda: query(channel=selected, **connection), channel=selected,
+            )
+    if topology and capabilities.channel_count == 2:
+        if stop is not None and stop.is_set():
+            return sources, True
+        sources["topology"] = read_source(
+            lambda: run_dual_channel("dual-channel-status", {}, **connection),
+        )
     return sources, False
 
 
@@ -203,7 +251,7 @@ class Device:
         }
 
     def execute(
-        self, action: Action, context: Context, sine: SineSettings | None, stop: Event
+        self, action: Action, context: Context, arguments: JobArguments, stop: Event
     ) -> Outcome:
         selection = context.selection
         if action == "scan":
@@ -230,13 +278,19 @@ class Device:
             )
 
         if selection.mode == "dry-run":
-            planned = dry_run_sine(selection.planning_model, **asdict(sine))
+            if action == "configure-sine":
+                planned = dry_run_sine(selection.planning_model, **asdict(arguments))
+            elif action == "dual-channel-status":
+                planned = run_dual_channel(action, {}, model=selection.planning_model)
+            else:
+                raise ValueError("Action has no dry-run planner")
             return Outcome(result=public_result(planned))
 
         connection = self.connection(context)
         model = connection["expected_model_id"]
+        topology = selection.mode == "simulate"
         if action == "read-status":
-            readback, cancelled = read_status(connection, model, stop)
+            readback, cancelled = read_status(connection, model, stop, topology=topology)
             result = refresh_details(readback, cancelled=cancelled)
             errors = [entry["error"] for entry in readback.values() if entry["state"] == "error"]
             cleanup_error = readback_cleanup_error(readback)
@@ -248,8 +302,49 @@ class Device:
                 cancelled=cancelled,
             )
 
-        configured = configure_sine(**connection, **asdict(sine))
-        readback, _ = read_status(connection, model)
+        if action in {"status", "readback-advanced", "dual-channel-status"}:
+            if action == "dual-channel-status":
+                key = "topology"
+                entry = read_source(lambda: run_dual_channel(action, {}, **connection))
+            else:
+                channel = arguments.channel
+                name, query = (
+                    ("basic", query_status) if action == "status"
+                    else ("advanced", query_advanced_mode)
+                )
+                key = f"{channel}:{name}"
+                entry = read_source(lambda: query(channel=channel, **connection), channel=channel)
+            return Outcome(
+                result=entry.get("data"),
+                error=entry.get("error"),
+                readback={key: entry},
+            )
+
+        if action == "read-errors":
+            result = read_error_queue(**connection, max_reads=arguments.max_reads)
+            # Instrument-provided text may contain private command or identity data.
+            # Keep diagnostic codes and bounded drain evidence in generic job results.
+            data = public_result(result)
+            data["errors"] = [{"code": entry.code} for entry in result.errors]
+            data["has_errors"] = bool(result.errors)
+            return Outcome(result=data)
+
+        if action == "trigger":
+            triggered = send_bus_trigger(**connection)
+            return Outcome(result={**public_result(triggered), "executed": True})
+
+        if action == "output":
+            configured = set_output(
+                **connection, channel=arguments.channel,
+                state="on" if arguments.enabled else "off",
+            )
+        elif action == "configure-sine":
+            configured = configure_sine(**connection, **asdict(arguments))
+        else:
+            raise ValueError("Unsupported action")
+        readback, _ = read_status(
+            connection, model, channel=arguments.channel, basic_only=action == "output",
+        )
         return Outcome(
             result={
                 **public_result(configured),
