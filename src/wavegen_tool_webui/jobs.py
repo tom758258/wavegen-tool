@@ -13,6 +13,7 @@ from uuid import uuid4
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.errors import ProductLiveFeatureError, WavegenError
+from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles
 from wavegen_tool_webui.device import (
     Action,
     Context,
@@ -111,8 +112,9 @@ class Job:
 class Jobs:
     """State changes stay on the ASGI loop. Core operations run off the loop."""
 
-    def __init__(self, device: Device):
+    def __init__(self, device: Device, files: InputFiles):
         self.device = device
+        self.files = files
         self.context = Context()
         self.readback: dict = {}
         # Last known carrier per channel for comparison, not a readback source.
@@ -275,8 +277,8 @@ class Jobs:
 
         if job.action == "upload-arbitrary":
             try:
-                Path(job.arguments.values["path"]).unlink(missing_ok=True)
-            except OSError:
+                self.files.cleanup_path(Path(job.arguments.values["path"]))
+            except FileInputError:
                 outcome.error = {**(outcome.error or {"code": "file_cleanup_error"}),
                                  "cleanup_failed": True}
         self.update_readback(job, outcome)

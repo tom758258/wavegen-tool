@@ -1686,6 +1686,17 @@ def test_joint_webui_operations_use_core_and_isolate_group_results():
                 planned = await run(client, action, **args)
                 assert planned["status"] == "finished", planned
                 assert planned["result"]["executed"] is False
+            # Core defaults these joint updates to CH1 when channel is absent.
+            for action, args in (
+                ("update-coupled-frequency", {"frequency_hz": 3000}),
+                ("update-coupled-voltage", {"amplitude_vpp": 0.2, "offset_v": 0.05}),
+            ):
+                planned = await run(client, action, **args)
+                assert planned["status"] == "finished"
+                assert planned["channel"] == planned["result"]["channel"] == 1
+                latest = (await context(client))["latest_results"]
+                assert latest[f"{action}:1"] == planned["job_id"]
+                assert action not in latest
             assert not app.state.jobs.device.simulators
             assert not (await context(client))["readback"]
             assert (await submit(client, "output", channel="all", enabled=True)).status_code == 400
@@ -1824,6 +1835,63 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             retried = await select(client, planning_model="keysight-33521b")
             assert "warning" not in retried and not failed_paths[0].exists()
             await select(client, planning_model="keysight-33512b")
+
+            # Explicit discard, unfinished reception and terminal Job deletion
+            # all revoke ownership before retrying physical file cleanup.
+            old = (await stage(csv)).json()["file_token"]
+            peer = (await stage(csv, channel=2)).json()["file_token"]
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "unlink", fail_old_unlink)
+                discarded = await client.post("/api/arbitrary/discard", json={
+                    "revision": (await context(client))["revision"],
+                    "channel": 1, "file_token": old,
+                })
+                assert discarded.status_code == 400
+                assert discarded.json()["error"]["code"] == "file_cleanup_error"
+                invalid_token = await submit(client, "upload-arbitrary", channel=1,
+                                             name="OLD", file_token=old)
+                assert invalid_token.json()["error"]["code"] == "invalid_file_token"
+                assert (await run(client, "upload-arbitrary", channel=2,
+                                  name="PEER", file_token=peer))["status"] == "finished"
+            assert (await stage(csv)).status_code == 200
+            assert not failed_paths[-1].exists()
+
+            # Fault injection uses the host-owned directory, not a real instrument.
+            directory = Path(app.state.jobs.files.directory.name)
+            for kind in ("csv", "sequence"):
+                def fail_input_unlink(path, *args, **kwargs):
+                    if path.parent == directory:
+                        raise PermissionError("private path")
+                    return original_unlink(path, *args, **kwargs)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(Path, "unlink", fail_input_unlink)
+                    # Use CH2 so a valid staged CH1 file is not superseded.
+                    rejected = await stage(b"invalid", channel=2, kind=kind)
+                    assert rejected.json()["error"]["code"] == "file_cleanup_error"
+                    residue = set(directory.iterdir())
+                    assert len(residue) == 2
+                    for _ in range(2):
+                        rejected = await stage(csv, channel=2)
+                        assert rejected.json()["error"]["code"] == "file_cleanup_error"
+                        assert set(directory.iterdir()) == residue
+                await select(client, planning_model="keysight-33512b")
+                # An unchanged context retains CH1, but retries revoked inputs.
+                assert len(list(directory.iterdir())) == 1
+
+            terminal = (await stage(csv, channel=2)).json()["file_token"]
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "unlink", fail_input_unlink)
+                uploaded = await run(client, "upload-arbitrary", channel=2,
+                                     name="TERMINAL", file_token=terminal)
+                assert uploaded["status"] == "failed"
+                assert uploaded["result"]["executed"] is False
+                assert uploaded["error"] == {"code": "file_cleanup_error", "cleanup_failed": True}
+                assert (directory / terminal).exists()
+                assert (await submit(client, "upload-arbitrary", channel=2,
+                                     name="OLD", file_token=terminal)).status_code == 400
+            await select(client, planning_model="keysight-33512b")
+            assert not (directory / terminal).exists()
 
             staged = await stage(csv)
             assert staged.status_code == 200, staged.text

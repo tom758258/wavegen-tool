@@ -248,8 +248,13 @@ input. A new selection, explicit discard via
 or host shutdown releases remaining staged files. A new CSV reception
 revokes the previous same-channel token before inspecting the new bytes,
 including when the replacement is invalid; sequence import does not replace
-a CSV. A failed deletion leaves the old token revoked and the file eligible
-for cleanup on a later selection, CSV replacement or shutdown. If a committed
+a CSV. A failed deletion leaves any old token revoked. Failed deletion
+of staged, incoming (including JSON) or completed Job inputs retains a
+non-authorizing cleanup record. Selection and subsequent file reception
+retry pending cleanup; new file allocation fails with `file_cleanup_error`
+while unresolved deletion would allow residue to accumulate. Previously
+staged valid inputs remain independently scoped. Shutdown cleans the
+host-owned directory. If a committed
 context selection encounters such a failure, its successful response still
 contains the authoritative new context plus `warning: {"code":"file_cleanup_error"}`.
 The token is not a job history or SSE field. A lost mutation response is reconciled without

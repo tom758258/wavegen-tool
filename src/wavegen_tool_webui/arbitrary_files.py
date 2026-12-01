@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterable, Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import secrets
 import stat
@@ -35,6 +35,7 @@ class InputFiles:
     def __init__(self):
         self.directory = TemporaryDirectory(prefix="wavegen-input-")
         self.staged: dict[int, StagedCsv] = {}
+        self.pending_cleanup: set[Path] = set()
         self.receiving = False
         self.closed = False
 
@@ -49,14 +50,18 @@ class InputFiles:
         token = secrets.token_urlsafe(32)
         path = Path(self.directory.name) / token
         keep = False
+        created = False
         try:
             # A new CSV selection supersedes the previous staged input even
             # if the new bytes fail validation. Sequence import is independent.
             if not sequence:
                 self._discard(channel)
+            # Never allocate another input while a previous deletion is unresolved.
+            self._retry_cleanup()
             size = 0
             limit = MAX_SEQUENCE_BYTES if sequence else MAX_CSV_BYTES
             with path.open("xb") as stream:
+                created = True
                 async for chunk in chunks:
                     size += len(chunk)
                     if size > limit:
@@ -108,11 +113,27 @@ class InputFiles:
             raise FileInputError("file_storage_error") from exc
         finally:
             self.receiving = False
-            if not keep:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError as exc:
-                    raise FileInputError("file_cleanup_error") from exc
+            if created and not keep:
+                self.cleanup_path(path)
+
+    def cleanup_path(self, path: Path) -> None:
+        """Release an input after its receiving or Job owner is finished."""
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            self.pending_cleanup.add(path)
+            raise FileInputError("file_cleanup_error") from exc
+        self.pending_cleanup.discard(path)
+
+    def _retry_cleanup(self) -> None:
+        failed = False
+        for path in tuple(self.pending_cleanup):
+            try:
+                self.cleanup_path(path)
+            except FileInputError:
+                failed = True
+        if failed:
+            raise FileInputError("file_cleanup_error")
 
     def resolve(self, token: str, revision: int, channel: int) -> StagedCsv:
         staged = self.staged.get(channel)
@@ -127,32 +148,25 @@ class InputFiles:
         return staged
 
     def release(self, token: str, revision: int, channel: int) -> None:
-        staged = self.resolve(token, revision, channel)
-        try:
-            staged.path.unlink(missing_ok=True)
-        except OSError as exc:
-            raise FileInputError("file_cleanup_error") from exc
-        del self.staged[channel]
+        self.resolve(token, revision, channel)
+        self._discard(channel)
 
     def take(self, staged: StagedCsv) -> None:
         # Called synchronously after Job admission. The Job now owns cleanup.
         del self.staged[staged.channel]
 
     def _discard(self, channel: int) -> None:
-        staged = self.staged.get(channel)
-        if staged is None:
-            return
-        # Revoke before deletion. If the OS refuses cleanup, retain only an
-        # inaccessible record for retry on a later selection/CSV or shutdown.
-        self.staged[channel] = replace(staged, revision=-1)
-        try:
-            staged.path.unlink(missing_ok=True)
-        except OSError as exc:
-            raise FileInputError("file_cleanup_error") from exc
-        del self.staged[channel]
+        staged = self.staged.pop(channel, None)
+        if staged is not None:
+            # Revoke before deletion; failed paths have no authorizing token.
+            self.cleanup_path(staged.path)
 
     def discard_old(self, revision: int) -> None:
         failed = False
+        try:
+            self._retry_cleanup()
+        except FileInputError:
+            failed = True
         for channel, staged in tuple(self.staged.items()):
             if staged.revision != revision:
                 try:
@@ -166,3 +180,4 @@ class InputFiles:
         self.closed = True
         self.directory.cleanup()
         self.staged.clear()
+        self.pending_cleanup.clear()

@@ -17,7 +17,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
-  rejectCsvName = null, stagedSequence = null, contextWarning = null } = {}) {
+  rejectCsvName = null, stagedSequence = null, contextWarning = null,
+  rejectCode = "invalid_request" } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -124,7 +125,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       && url === "/api/observation") throw new Error("Fixture recovery unavailable");
     if (url === lostPath && options.method === "POST") {
       if (rejectMutation) return { ok: false, status: 422, json: async () => ({
-        error: { code: "invalid_request", ...(rejectReason ? {reason: rejectReason} : {}) }
+        error: { code: rejectCode, ...(rejectReason ? {reason: rejectReason} : {}) }
       }) };
       const body = JSON.parse(options.body);
       if (lostResponse === "delayed") {
@@ -2288,6 +2289,10 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   await settled();
   assert.deepEqual(post().arguments,{state:"off"});
   open(8,"group-output");
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>
+    n.textContent?.includes("Turn All OFF does not require outputs to be OFF first")));
+  assert.ok(!descendants(ui.get("workspace-info")).some(n=>
+    n.textContent?.includes("Joint configuration requires both")));
   await button("Turn All ON").listeners.get("click")();
   await settled();
   assert.deepEqual(post().arguments,{channel:"all",enabled:true,confirm_output:true});
@@ -2523,6 +2528,31 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.equal(button("Apply playback").disabled,true);
   assert.ok(!descendants(ui.get("workspace-info")).some(n=>n.textContent?.startsWith("test.csv ·")));
   assert.ok(ui.get("error").textContent.includes("finite number"));
+
+  // A second tab can replace the token while this tab still holds its draft.
+  // A definite rejection must not re-enable the same Upload or Discard.
+  for (const [lostPath, rejectCode, label] of [
+    ["/api/jobs", "invalid_file_token", "Upload CSV"],
+    ["/api/arbitrary/discard", "file_cleanup_error", "Discard staged file"],
+  ]) {
+    const peer = browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+      stagedFile:{file_token:"old-token",inspection},lostPath,rejectMutation:true,rejectCode});
+    await settled();
+    peer.get("categories").children[7].listeners.get("click")();
+    peer.get("command-list").children.flatMap(p=>p.children)
+      .find(b=>b.id==="command-arbitrary-waveform").listeners.get("click")();
+    const file=peer.get("stage4-file-csv");
+    file.files=[{name:"old.csv"}];
+    await file.listeners.get("change")(); await settled();
+    const find=caption=>descendants(peer.get("workspace-info"))
+      .find(n=>n.textContent===caption&&n.listeners?.has("click"));
+    assert.equal(find("Upload CSV").disabled,false);
+    await find(label).listeners.get("click")(); await settled();
+    assert.equal(find("Upload CSV").disabled,true);
+    assert.equal(find("Discard staged file"),undefined);
+    assert.ok(!descendants(peer.get("workspace-info")).some(n=>n.textContent?.startsWith("old.csv ·")));
+    assert.equal(peer.requests.filter(x=>x.url===lostPath&&x.method==="POST").length,1);
+  }
 });
 
 

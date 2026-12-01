@@ -231,7 +231,7 @@ Object.assign(en, {
   reason_arbitrary_ambiguous: "Multiple catalog entries match the name. Read the catalog before resolving the conflict.",
   reason_arbitrary_missing: "A referenced waveform is missing from the selected channel's memory.",
   reason_arbitrary_short_segment: "A referenced sequence waveform has too few samples.",
-  reason_arbitrary_output_off: "Turn the selected main output OFF explicitly before uploading CSV.",
+  reason_arbitrary_output_off: "The selected main output must be confirmed OFF. Check its state and turn it OFF explicitly before retrying.",
   reason_arbitrary_capacity: "Insufficient volatile memory for this upload. Read the catalog and review available points.",
   reason_arbitrary_rate_coupling: "Arbitrary sample rate coupling must be confirmed OFF before configuring playback.",
   reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
@@ -268,7 +268,7 @@ Object.assign(zh, {
   reason_arbitrary_ambiguous: "目錄中有多個相符名稱，請讀取目錄後處理衝突。",
   reason_arbitrary_missing: "所選通道記憶體缺少被引用的波形。",
   reason_arbitrary_short_segment: "序列引用的波形樣本數不足。",
-  reason_arbitrary_output_off: "上傳 CSV 前，請明確關閉所選通道的主輸出。",
+  reason_arbitrary_output_off: "必須確認所選通道的主輸出為 OFF。請檢查輸出狀態，明確關閉後再試。",
   reason_arbitrary_capacity: "揮發性記憶體容量不足，請讀取目錄並確認可用點數。",
   reason_arbitrary_rate_coupling: "設定播放前，須確認任意波形取樣率耦合已關閉。",
   reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
@@ -1671,8 +1671,10 @@ function renderStage4(entry) {
   const section=(a,b)=>s4Section(panel,s4(a,b));
   const addRead=()=>s4ReadButtons(panel);
   if (entry.category === "dual-channel" && entry.key !== "dual-channel-status") {
-    s4Note(panel,"Joint writes require both main outputs OFF. Resolve conflicts explicitly; no automatic release.",
-      "聯合寫入要求兩個主輸出 OFF。請明確解除衝突，不會自動解除關係。");
+    if (entry.key !== "group-output") {
+      s4Note(panel,"Joint configuration requires both main outputs OFF. Resolve conflicts explicitly; no automatic release.",
+        "聯合設定要求兩個主輸出 OFF。請明確解除衝突，不會自動解除關係。");
+    }
     const relations=confirmedRelationships();
     if (relations.length) panel.append(s4Node("p",relations.join(" · "),"muted"));
   }
@@ -1742,7 +1744,9 @@ function renderStage4(entry) {
     const row=s4Node("div",null,"row");
     s4Button(row,s4("Turn All ON","全部開啟"),"output",()=>({channel:"all",enabled:true,confirm_output:true}),()=>true,"danger");
     s4Button(row,s4("Turn All OFF","全部關閉"),"output",()=>({channel:"all",enabled:false,confirm_output:false}));
-    panel.append(row); s4Note(panel,"Explicit group operation. Simultaneous switching is not guaranteed; partial ON failure requests Core OFF cleanup.",
+    panel.append(row); s4Note(panel,"Turn All ON requires both main outputs OFF and valid settings. Turn All OFF does not require outputs to be OFF first.",
+      "全部開啟要求兩個主輸出 OFF 且設定有效。全部關閉不要求輸出事先為 OFF。");
+    s4Note(panel,"Explicit group operation. Simultaneous switching is not guaranteed; partial ON failure requests Core OFF cleanup.",
       "明確群組操作。不保證同時切換；部分開啟失敗由 Core 嘗試關閉兩通道。"); addRead();
   } else if (entry.key === "phase-sync") {
     s4Button(panel,s4("Synchronize phase","同步相位"),"phase-sync",()=>({}),()=>true,"primary");
@@ -1790,7 +1794,14 @@ function renderStage4(entry) {
           if(d.file.file_token) s4Button(part,s4("Discard staged file","捨棄暫存檔"),null,null,()=>Boolean(d.file?.file_token),
             "secondary",()=>perform(async()=>{
               const token=d.file.file_token;
-              await api("/api/arbitrary/discard",{revision:context.revision,channel,file_token:token});
+              try {
+                await api("/api/arbitrary/discard",{revision:context.revision,channel,file_token:token});
+              } catch (error) {
+                // Discard may have revoked the input even when deletion failed.
+                if (error.ambiguous || ["invalid_file_token","file_cleanup_error","stale_host"].includes(error.message))
+                  d.file=null;
+                throw error;
+              }
               d.file=null; renderWorkspace();
             }));
         }
@@ -1802,9 +1813,12 @@ function renderStage4(entry) {
             try {
               await startJob("upload-arbitrary",args);
             } catch (error) {
-              // A rejected admission has not consumed the file; never replay
-              // or restore an opaque token after an ambiguous admission.
-              if (!error.ambiguous && d.file.revision===context?.revision)
+              // A definite invalid token is no longer usable (including a
+              // replacement by another tab). Only retry a still-valid input
+              // after a definite admission rejection; never replay ambiguity.
+              if (error.message === "invalid_file_token" || error.message === "stale_host")
+                d.file=null;
+              else if (!error.ambiguous && d.file?.revision===context?.revision)
                 d.file.file_token=args.file_token;
               throw error;
             }

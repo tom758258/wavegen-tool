@@ -131,6 +131,9 @@ def prepare_arguments(action: str, raw: dict) -> SettingsArguments:
     if verify is not None and action not in VERIFY_WAVEFORM:
         raise ActionArgumentError("Waveform verification is unavailable for this action.")
     validate_action_arguments(action, values)
+    if action in {"update-coupled-frequency", "update-coupled-voltage"}:
+        # Core plans these optional-channel operations on CH1 by default.
+        values.setdefault("channel", 1)
     if verify is not None:
         values["verify_waveform_readback"] = verify
     return SettingsArguments(values)

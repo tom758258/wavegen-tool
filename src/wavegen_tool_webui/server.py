@@ -152,8 +152,8 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     session_cookie = f"wavegen_session_{port}"
     session_token = secrets.token_urlsafe(32).encode()
     host_id = secrets.token_hex(16)
-    jobs = Jobs(Device(live_factory))
     files = InputFiles()
+    jobs = Jobs(Device(live_factory), files)
     mutation_epoch = 0
     application_version = version("wavegen-tool")
 
