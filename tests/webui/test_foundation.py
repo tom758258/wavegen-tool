@@ -1324,6 +1324,17 @@ def test_extended_waveform_planners_and_advanced_mapping():
                 plan = await run(client, f"configure-{carrier}-list-sweep", **common,
                                  frequencies_hz=[1000, 2000, 1000], dwell_s=0.001)
                 assert plan["status"] == "finished", plan
+            # Exercise the browser's nonzero decimal-second delay payloads
+            # through both existing HTTP-to-Core planner routes.
+            burst = await run(client, "configure-sine", **common, frequency_hz=1000,
+                              burst={"mode": "counted", "count": 5, "period_s": 0.02,
+                                     "trigger_delay_s": 12e-9})
+            sweep = await run(client, "configure-sine-sweep", **common,
+                              start_frequency_hz=1000, stop_frequency_hz=2000,
+                              spacing="linear", sweep_time_s=1, trigger_delay_s=28e-9)
+            for planned in (burst, sweep):
+                assert planned["status"] == "finished", planned
+                assert planned["result"]["executed"] is False
             assert (await context(client))["readback"] == {}
             for action, args in (
                 ("readback-waveform", {"channel": 1}),

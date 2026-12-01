@@ -130,7 +130,10 @@ const WavegenPreview = (() => {
       : start + (stop - start) * fraction;
     const value = t => t <= time ? interp(clamp(t / time, 0, 1))
       : t <= time + hold || !back ? stop : stop + (start - stop) * clamp((t - time - hold) / back, 0, 1);
-    return {duration, xUnit: "s", yUnit: "Hz",
+    // Plot the sweep itself, not an assumed frequency before the event.
+    // Explicit zero and an omitted (unknown) trigger delay stay distinct.
+    return {duration, xUnit: "s", yUnit: "Hz", timeOrigin: "sweep-start",
+      triggerDelay: finite(a.trigger_delay_s) && a.trigger_delay_s >= 0 ? a.trigger_delay_s : null,
       quality: a.trigger_source === "immediate" ? "analytic" : "schematic",
       low: Math.min(start, stop), high: Math.max(start, stop), value,
       bounds: (lo, hi) => {

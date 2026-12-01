@@ -6,6 +6,15 @@ const SettingsEditor = (() => {
   const verification = new Set(["configure-square", "configure-ramp", "configure-triangle",
     "configure-prbs", "configure-square-sweep", "configure-ramp-sweep"]);
   const finite = v => typeof v === "number" && Number.isFinite(v);
+  // All editor unit factors are powers of ten. Shift the decimal exponent
+  // before converting to Number; never round an input onto a valid grid.
+  function scaleDecimal(value, factor, inverse = false) {
+    const match = String(value).match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e([+-]?\d+))?$/i);
+    const power = Math.log10(Number(factor));
+    if (!match || !Number.isInteger(power)) return NaN;
+    const exponent = Number(match[2] ?? 0) + (inverse ? -power : power);
+    return Number(match[1] + "e" + exponent);
+  }
   const unitSets = {
     frequency: [["µHz", 1e-6], ["mHz", 1e-3], ["Hz", 1], ["kHz", 1e3], ["MHz", 1e6]],
     bandwidth: [["mHz", 1e-3], ["Hz", 1], ["kHz", 1e3], ["MHz", 1e6]],
@@ -215,7 +224,8 @@ const SettingsEditor = (() => {
       else if (m === "sum") number("amplitude_percent", null, limits.sum_amplitude_percent);
     }
     if (entry.category === "burst") {
-      number("start_phase_deg", null, live ? [0, 0] : phaseRange ?? [-360, 360]);
+      number("start_phase_deg", null, live ? [0, 0] : phaseRange ?? [-360, 360],
+        {grid: [10, 1]});
       if (entry.key === "gated") select("polarity", ["normal", "inverted"]);
       else {
         number("count", null, limits.burst_count, {integer: true, bits: carrier === "prbs"});
@@ -236,7 +246,8 @@ const SettingsEditor = (() => {
     }
     if (!live && ((entry.key === "counted" && entry.category === "burst") || (sweeping && !listSweep))) {
       check("delay_enabled", true);
-      if (values.delay_enabled) number("trigger_delay_s", "time", limits.trigger_delay_s);
+      if (values.delay_enabled) number("trigger_delay_s", "time", limits.trigger_delay_s,
+        {grid: [1e9, scaleDecimal(limits.trigger_delay_step_s ?? 4e-9, 1e9)]});
     }
     if (mode !== "dry-run" && isAdvanced(entry)) check("verify_readback");
     if (mode !== "dry-run" && verification.has(action(entry, carrier))) check("verify_waveform_readback");
@@ -247,7 +258,8 @@ const SettingsEditor = (() => {
     if (spec.type === "check") return typeof value === "boolean";
     const range = spec.range;
     const validNumber = x => finite(x) && (!spec.integer || Number.isInteger(x))
-      && (!range || (x >= range[0] && x <= range[1]));
+      && (!range || (x >= range[0] && x <= range[1]))
+      && (!spec.grid || scaleDecimal(x, spec.grid[0]) % spec.grid[1] === 0);
     if (spec.type === "list") return Array.isArray(value) && value.length >= spec.length[0]
       && value.length <= spec.length[1] && value.every(validNumber);
     return validNumber(value);
@@ -271,6 +283,26 @@ const SettingsEditor = (() => {
     if (a.pwm) {
       const allowance = Math.max(minimum ?? 0, .8 * (lead + trail));
       if (a.pwm.deviation_s >= Math.min(width, period - width) - allowance) return false;
+    }
+    return true;
+  }
+
+  // Check the timing relationships needed for a meaningful local preview.
+  // Core remains authoritative for actual instrument configuration.
+  function timingValid(entry, carrier, a, limits) {
+    if (a.burst?.mode === "counted") {
+      const b = a.burst;
+      const rate = carrier === "prbs" ? a.bit_rate_bps : a.frequency_hz;
+      const period = b.trigger_source === "immediate" ? b.period_s
+        : b.trigger_source === "timer" ? b.trigger_timer_s : null;
+      // Complete burst plus the documented 1 µs inter-burst margin.
+      if (period !== null && (!finite(rate) || rate <= 0 || period < b.count / rate + 1e-6)) return false;
+    }
+    if (entry.category === "sweep" && entry.key !== "list-sweep") {
+      const total = a.sweep_time_s + a.hold_time_s + a.return_time_s;
+      const maximum = limits.sweep_time_s_by_spacing?.[a.spacing]?.[1];
+      if (finite(maximum) && total > maximum) return false;
+      if (a.trigger_source === "timer" && a.trigger_timer_s < total) return false;
     }
     return true;
   }
@@ -318,7 +350,8 @@ const SettingsEditor = (() => {
     // Core still owns admission, including the actual other-channel source.
     if (a.pm && a.pm.source === "internal"
         && a.frequency_hz <= 20 * a.pm.modulation_frequency_hz) return null;
-    if (!geometryValid(carrier, a, model?.settings_metadata?.limits ?? {})) return null;
+    const limits = model?.settings_metadata?.limits ?? {};
+    if (!geometryValid(carrier, a, limits) || !timingValid(entry, carrier, a, limits)) return null;
     if (a.high_level_v !== undefined && a.low_level_v >= a.high_level_v) return null;
     const envelope = model?.settings_metadata?.limits?.voltage_by_load?.[String(a.load)];
     if (envelope && carrier !== "dc") {
@@ -480,6 +513,6 @@ const SettingsEditor = (() => {
     return next;
   }
   return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload,
-    convertForm, readbackValues, mergeReadback, label, option, modulation, outputFields};
+    convertForm, readbackValues, mergeReadback, scaleDecimal, label, option, modulation, outputFields};
 })();
 export {SettingsEditor};

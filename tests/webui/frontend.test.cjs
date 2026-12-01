@@ -1489,6 +1489,28 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
   draft.delay_enabled = true;
   assert.equal(editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst.trigger_delay_s, 0);
   assert.ok(!("trigger_delay_s" in editorApi.payload(counted, "sine", draft, meta, "live", 1).args.burst));
+  for (const [input, factor, expected] of [
+    ["0", 1e-9, 0], ["4", 1e-9, 4e-9], ["8", 1e-9, 8e-9], ["12", 1e-9, 12e-9],
+    ["28", 1e-9, 28e-9], ["100", 1e-9, 100e-9], ["1000", 1e-9, 1e-6],
+    [".012", 1e-6, 12e-9], ["1.2e-8", 1, 12e-9], ["1", 1e-9, 1e-9],
+  ]) {
+    const delay = editorApi.scaleDecimal(input, factor);
+    assert.equal(delay, expected);
+    assert.equal(editorApi.scaleDecimal(delay, factor, true), Number(input));
+    for (const entry of [counted, {key: "frequency-sweep", category: "sweep"}]) {
+      const values = {...editorApi.defaults(entry, "sine"), delay_enabled: true, trigger_delay_s: delay};
+      const result = editorApi.payload(entry, "sine", values, meta, "simulate", 1);
+      if (expected === 1e-9) assert.equal(result, null);
+      else {
+        assert.equal((result.args.burst ?? result.args).trigger_delay_s, expected);
+        const live = editorApi.payload(entry, "sine", values, meta, "live", 1).args;
+        assert.ok(!("trigger_delay_s" in (live.burst ?? live)));
+      }
+    }
+  }
+  for (const [input, factor, expected] of [
+    ["12", 1e3, 12000], ["3.3", .001, .0033], ["8.4", 1e-9, 8.4e-9], ["0.1", 1, .1],
+  ]) assert.equal(editorApi.scaleDecimal(input, factor), expected);
   draft.trigger_source = "bus";
   const bus = editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst;
   assert.ok(!("period_s" in bus) && !("trigger_timer_s" in bus));
@@ -1585,6 +1607,17 @@ test("theoretical preview is bounded and distinguishes frequency, timing and unk
     sweep_time_s: 2, hold_time_s: 1, return_time_s: 1, spacing: "logarithmic", trigger_source: "immediate"});
   assert.ok(Math.abs(log.value(1) - 1000) < 1e-9);
   assert.ok(Math.abs(log.value(3.5) - 5050) < 1e-9);
+  for (const trigger_delay_s of [undefined, 0, 2]) {
+    const sweep = previewApi.build("configure-sine-sweep", {start_frequency_hz: 1000,
+      stop_frequency_hz: 2000, sweep_time_s: 1, hold_time_s: 0, return_time_s: 0,
+      spacing: "linear", trigger_source: "bus",
+      ...(trigger_delay_s === undefined ? {} : {trigger_delay_s})});
+    assert.equal(sweep.timeOrigin, "sweep-start");
+    assert.equal(sweep.triggerDelay, trigger_delay_s ?? null);
+    assert.equal(sweep.duration, 1);
+    assert.equal(sweep.value(.5), 1500);
+  }
+  assert.equal(list.timeOrigin, undefined);
 });
 
 test("waveform navigation, readback copy and preview do not submit jobs or overwrite other drafts", async () => {
@@ -1630,6 +1663,8 @@ test("invalid cross-field settings cannot be copied or previewed", () => {
   const model = {settings_metadata: {limits: {
     voltage_by_load: {"50": {amplitude_vpp: [.001, 10], offset_v: [-5, 5], peak_limit_v: 5}},
     pulse_min_width_s: 16e-9, edge_time_s: [8.4e-9, 1e-6], frequency_hz: [1e-6, 30e6],
+    trigger_delay_s: [0, 1000], trigger_delay_step_s: 4e-9,
+    sweep_time_s_by_spacing: {linear: [.001, 8000], logarithmic: [.001, 500]},
   }}};
   const sine = {key: "sine", category: "waveform"};
   const original = editorApi.defaults(sine, "sine");
@@ -1645,6 +1680,43 @@ test("invalid cross-field settings cannot be copied or previewed", () => {
   const pwm = {key: "pwm", category: "modulation"};
   const w = {...editorApi.defaults(pwm, "pulse"), pulse_width_s: 100e-9, deviation_s: 95e-9};
   assert.equal(editorApi.payload(pwm, "pulse", w, model, "simulate", 1, {preview: true}), null);
+  const counted = {key: "counted", category: "burst"};
+  const gated = {key: "gated", category: "burst"};
+  const sweep = {key: "frequency-sweep", category: "sweep"};
+  const validDraft = (entry, carrier, patch, valid) => {
+    const values = {...editorApi.defaults(entry, carrier), ...patch};
+    for (const preview of [false, true]) {
+      assert.equal(Boolean(editorApi.payload(entry, carrier, values, model, "simulate", 1, {preview})), valid);
+    }
+  };
+  for (const carrier of ["sine", "prbs"]) {
+    const rate = carrier === "sine" ? 1000 : 1e6;
+    const boundary = 5 / rate + 1e-6;
+    for (const [trigger_source, period] of [["immediate", "period_s"], ["timer", "trigger_timer_s"]]) {
+      validDraft(counted, carrier, {trigger_source, [period]: 5 / rate}, false);
+      validDraft(counted, carrier, {trigger_source, [period]: boundary}, true);
+    }
+    validDraft(counted, carrier, {trigger_source: "bus", period_s: 0}, true);
+    for (const entry of [counted, gated]) {
+      validDraft(entry, carrier, {start_phase_deg: .05}, false);
+      validDraft(entry, carrier, {start_phase_deg: -45.1}, true);
+      const draft = editorApi.defaults(entry, carrier);
+      const incoming = {start_phase_deg: .05, ...(carrier === "sine" ? {frequency_hz: 2000} : {bit_rate_bps: 2e6})};
+      const copied = editorApi.mergeReadback(entry, carrier, draft, incoming, model, "simulate", 1);
+      assert.equal(copied.start_phase_deg, draft.start_phase_deg);
+      assert.equal(carrier === "sine" ? copied.frequency_hz : copied.bit_rate_bps, carrier === "sine" ? 2000 : 2e6);
+      assert.equal(copied.delay_enabled, false);
+    }
+  }
+  for (const carrier of ["sine", "square", "ramp", "triangle"]) {
+    validDraft(sweep, carrier, {spacing: "logarithmic", sweep_time_s: 500, hold_time_s: 1}, false);
+    validDraft(sweep, carrier, {spacing: "logarithmic", sweep_time_s: 499, hold_time_s: 1}, true);
+    validDraft(sweep, carrier, {trigger_source: "timer", trigger_timer_s: .5}, false);
+    validDraft(sweep, carrier, {trigger_source: "timer", trigger_timer_s: 1}, true);
+    validDraft(sweep, carrier, {delay_enabled: true, trigger_delay_s: 1e-9}, false);
+    validDraft(sweep, carrier, {delay_enabled: true, trigger_delay_s: 12e-9}, true);
+  }
+  validDraft(counted, "sine", {delay_enabled: true, trigger_delay_s: 1e-9}, false);
   const pm = {key: "pm", category: "modulation"};
   const base = editorApi.defaults(pm, "sine");
   for (const frequency_hz of [100, 200, 201]) {
@@ -1661,6 +1733,45 @@ test("invalid cross-field settings cannot be copied or previewed", () => {
       pm: {modulation_frequency_hz: 10, deviation_deg: 45},
     })), valid);
   }
+});
+
+test("sweep preview labels trigger delay separately from sweep time without issuing jobs", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 1000, amplitude: .1, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "SWEEP", settings: {
+      start_frequency_hz: 1000, stop_frequency_hz: 2000, sweep_time_s: 1, hold_time_s: 0,
+      return_time_s: 0, spacing: "linear", trigger_source: "bus", trigger_delay_s: 2}}},
+  }}});
+  await settled();
+  const before = ui.requests.length;
+  ui.get("category-sweep").listeners.get("click")();
+  ui.get("command-frequency-sweep").listeners.get("click")();
+  const note = () => ui.get("preview-note").textContent;
+  assert.ok(note().includes("Time zero is the sweep start"));
+  assert.ok(note().includes("Stored trigger delay is unknown"));
+  const field = ui.get("editor-delay_enabled");
+  field.checked = true; ui.get("sine-form").listeners.get("input")({target: field});
+  assert.ok(note().includes("Trigger delay (s): 0"));
+  const wrap = ui.get("editor-fields").children.find(label => label.children[1]?.children[0]?.id === "editor-trigger_delay_s").children[1];
+  const [delay, unit] = wrap.children;
+  unit.value = "1e-9"; ui.get("sine-form").listeners.get("input")({target: unit});
+  delay.value = "12"; ui.get("sine-form").listeners.get("input")({target: delay});
+  assert.ok(note().includes("Trigger delay (s): 1.2e-8"));
+  assert.equal(ui.get("apply").disabled, false);
+  unit.value = "0.000001"; ui.get("sine-form").listeners.get("input")({target: unit});
+  assert.equal(delay.value, "0.012");
+  delay.value = "0.001"; ui.get("sine-form").listeners.get("input")({target: delay});
+  assert.equal(ui.get("apply").disabled, true);
+  assert.ok(note().includes("Preview unavailable"));
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(note().includes("Trigger delay (s): 2"));
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  assert.ok(note().includes("時間零點為掃頻開始"));
+  assert.ok(note().includes("觸發延遲（秒）： 2"));
+  assert.equal(ui.requests.length, before);
 });
 
 test("offline information lists registered models and preview range protects focused numbers", async () => {

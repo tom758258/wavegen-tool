@@ -142,6 +142,8 @@ Object.assign(en, {
   copyCombinationRejected: "Readback could not be combined into a valid draft. Existing values retained.",
   prbsPreviewNote: "Illustrative bits only; pattern, edge time and inactive voltage are not reproduced.",
   burstDelayUnknown: "Stored delay is unknown; timing uses an illustrative zero-delay origin.",
+  sweepTimeOrigin: "Time zero is the sweep start, not the trigger.",
+  sweepDelayKnown: "Trigger delay (s):", sweepDelayUnknown: "Stored trigger delay is unknown.",
   noCompatible: "No compatible current readback values.", fullReadUnavailable: "Complete settings readback is unavailable in Product Live.",
   waveformOffWarning: "Applying changes may replace the active advanced mode and leaves the selected main output OFF.",
   outputOffWarning: "Only selected fields are written. Applying leaves the selected main output OFF.",
@@ -168,6 +170,8 @@ Object.assign(zh, {
   copyCombinationRejected: "讀回值無法組成有效草稿，已保留原有數值。",
   prbsPreviewNote: "僅示意位元；不重現序列樣式、邊緣時間或非作用期間電壓。",
   burstDelayUnknown: "既有延遲未知；時序以示意零延遲為起點。",
+  sweepTimeOrigin: "時間零點為掃頻開始，並非觸發時刻。",
+  sweepDelayKnown: "觸發延遲（秒）：", sweepDelayUnknown: "既有觸發延遲未知。",
   noCompatible: "沒有相容的目前讀回值。", fullReadUnavailable: "Product Live 尚不支援完整設定讀回。",
   waveformOffWarning: "套用可能取代目前進階模式，並保持所選主輸出關閉。",
   outputOffWarning: "僅寫入選取的欄位。套用後所選主輸出保持關閉。",
@@ -1344,7 +1348,7 @@ function editorNumber(spec, value, index) {
     factor = Number(unit.value || chosen);
     editorDraft.units[unitKey] = String(factor);
   }
-  input.value = typeof value === "number" ? String(value / factor) : value ?? "";
+  input.value = typeof value === "number" ? String(SettingsEditor.scaleDecimal(value, factor, true)) : value ?? "";
   if (spec.range) input.title = spec.range.map(x => Number.isFinite(x) ? String(x / factor) : "∞").join(" – ");
   wrap.append(input);
   if (unit) wrap.append(unit);
@@ -1456,14 +1460,14 @@ function storeEditorFields(event) {
     if (event?.target === unit && unit) {
       const value = index === undefined ? values[spec.key] : values[spec.key][index];
       editorDraft.units[editorUnitKey(spec, index)] = unit.value;
-      input.value = typeof value === "number" ? String(value / Number(unit.value)) : value ?? "";
+      input.value = typeof value === "number" ? String(SettingsEditor.scaleDecimal(value, unit.value, true)) : value ?? "";
       if (spec.range) input.title = spec.range.map(x => Number.isFinite(x) ? String(x / Number(unit.value)) : "∞").join(" – ");
       continue;
     }
     const old = values[spec.key];
     const value = spec.type === "check" ? Boolean(input.checked)
       : spec.type === "select" ? spec.options.find(x => String(x) === input.value)
-        : input.value === "" ? "" : Number(input.value) * Number(unit?.value || 1);
+        : input.value === "" ? "" : SettingsEditor.scaleDecimal(input.value, unit?.value || 1);
     if (index !== undefined) values[spec.key][index] = value;
     else {
       values[spec.key] = value;
@@ -1542,6 +1546,10 @@ function drawEditorPreview() {
   if (model && request?.args?.burst?.mode === "counted"
       && !Number.isFinite(request.args.burst.trigger_delay_s)) {
     $("preview-note").textContent += " " + t("burstDelayUnknown");
+  }
+  if (model?.timeOrigin === "sweep-start") {
+    $("preview-note").textContent += " " + t("sweepTimeOrigin") + " "
+      + (model.triggerDelay === null ? t("sweepDelayUnknown") : t("sweepDelayKnown") + " " + model.triggerDelay);
   }
   if (!model) previewGeometry = null;
   for (const [key, label, axis] of [["start", "startAxis", "xUnit"], ["end", "endAxis", "xUnit"],
