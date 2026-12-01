@@ -1498,11 +1498,11 @@ function updateSettingsButtons() {
   applyReason($("sync-off"), actionReason("sync-output", null, false));
 }
 
-function previewColors() {
+function previewColors(channel) {
   const style = typeof getComputedStyle === "function" ? getComputedStyle(document.documentElement) : null;
   const value = (key, fallback) => style?.getPropertyValue(key).trim() || fallback;
   return {grid: value("--line", "#ccd5df"), text: value("--ink", "#1f2937"),
-    signal: $("channel").value === "2" ? value("--channel-two", "#7954ad") : value("--accent", "#0b66c3")};
+    signal: channel === "2" ? value("--channel-two", "#7954ad") : value("--accent", "#0b66c3")};
 }
 
 function drawEditorPreview() {
@@ -1533,9 +1533,10 @@ function drawEditorPreview() {
   const automatic = WavegenPreview.fit(model);
   if (state.auto || !state.range) state.range = automatic;
   const range = state.range;
-  previewGeometry = WavegenPreview.draw($("preview-canvas"), model, range, previewColors());
+  const previewChannel = externalSource && state.view === "source" ? m.source.slice(2) : $("channel").value || "1";
+  previewGeometry = WavegenPreview.draw($("preview-canvas"), model, range, previewColors(previewChannel));
   $("preview-note").textContent = model && automatic && (previewGeometry || !$("preview-canvas").getContext)
-    ? "CH" + ($("channel").value || "1") + " · " + t(model.quality) + " · " + t("previewDisclaimer")
+    ? "CH" + previewChannel + " · " + t(model.quality) + " · " + t("previewDisclaimer")
     : t("previewUnavailable");
   if (model && editorCarrier === "prbs") $("preview-note").textContent += " " + t("prbsPreviewNote");
   if (model && request?.args?.burst?.mode === "counted"

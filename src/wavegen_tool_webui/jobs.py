@@ -295,6 +295,12 @@ class Jobs:
             if previous and "data" in previous:
                 self.readback[source] = {**previous, "state": "stale"}
 
+        def canonical_function(value):
+            return {
+                "SINE": "SIN", "SINUSOID": "SIN", "SQUARE": "SQU",
+                "TRIANGLE": "TRI", "PULSE": "PULS", "NOISE": "NOIS",
+            }.get(value, value)
+
         def observe_carrier(channel: str, data: dict) -> tuple[bool, bool]:
             # A stale Basic snapshot may predate a newer topology observation.
             # Compare with the last observed carrier, regardless of source.
@@ -302,28 +308,62 @@ class Jobs:
             current = data.get("function")
             if current is None:
                 return False, False
-            if current in {"SIN", "SINE", "SINUSOID"}:
-                current = "SIN"
+            current = canonical_function(current)
             self._observed_carriers[channel] = current
             return previous is not None, previous is not None and previous != current
 
-        def contradicts(basic: dict, topology: dict) -> bool:
-            if any(
-                basic.get(field) is not None and topology.get(field) is not None
-                and basic[field] != topology[field]
-                for field in (
-                    "function", "output_state", "frequency_hz", "offset_v", "load",
-                    "amplitude_unit",
-                )
-            ):
-                return True
-            amplitude = basic.get("amplitude")
-            amplitude_vpp = topology.get("amplitude_vpp")
+        def comparable(fields: dict) -> dict:
+            # Compare Core result representations, not instrument replies.
+            values = dict(fields)
+            if "function" in values:
+                values["function"] = canonical_function(values["function"])
+            if "polarity" in values:
+                values["polarity"] = {
+                    "NORM": "normal", "NORMAL": "normal",
+                    "INV": "inverted", "INVERTED": "inverted",
+                }.get(values["polarity"], values["polarity"])
+            if values.get("amplitude_unit") == "VPP" and "amplitude_vpp" not in values:
+                values["amplitude_vpp"] = values.get("amplitude")
+            return values
+
+        def contradicts(left: dict, right: dict) -> bool:
+            left, right = comparable(left), comparable(right)
+            for key in ("function", "output_state", "frequency_hz", "offset_v", "load",
+                        "amplitude_unit", "phase_deg", "autorange_enabled", "polarity",
+                        "amplitude_vpp"):
+                a, b = left.get(key), right.get(key)
+                if a is None or b is None:
+                    continue
+                if key in {"amplitude_vpp", "phase_deg"}:
+                    if not math.isclose(a, b, abs_tol=1e-12):
+                        return True
+                elif a != b:
+                    return True
             return (
-                basic.get("amplitude_unit") == topology.get("amplitude_unit") == "VPP"
-                and amplitude is not None and amplitude_vpp is not None
-                and not math.isclose(amplitude, amplitude_vpp, abs_tol=1e-12)
+                left.get("amplitude_unit") == right.get("amplitude_unit")
+                and left.get("amplitude") is not None and right.get("amplitude") is not None
+                and not math.isclose(left["amplitude"], right["amplitude"], abs_tol=1e-12)
             )
+
+        def cached_fields(source: str, channel: str) -> dict:
+            entry = self.readback.get(source, {})
+            if entry.get("state") != "available":
+                return {}
+            data = entry["data"]
+            if source == "topology":
+                return data["channel_status"].get(channel, {})
+            if source.endswith(":basic"):
+                return data
+            fields = dict(data["settings"])
+            if source.endswith(":waveform"):
+                fields["function"] = data["function"]
+            return fields
+
+        def invalidate_conflicts(channel: str, source: str, fields: dict) -> None:
+            for other in (f"{channel}:basic", f"{channel}:waveform",
+                          f"{channel}:output", "topology"):
+                if other != source and contradicts(fields, cached_fields(other, channel)):
+                    stale(other)
 
         channel = selected_channel(job.arguments)
         if job.context.selection.mode != "dry-run":
@@ -370,15 +410,7 @@ class Jobs:
                 if not known or changed:
                     stale(f"{prefix}:advanced")
                     stale(f"{prefix}:waveform")
-                if previous.get("state") == "available" and previous["data"] != data:
-                    stale(f"{prefix}:output")
-                    stale(f"{prefix}:waveform")
-                topology = self.readback.get("topology", {}).get("data", {})
-                topology_channel = topology.get("channel_status", {}).get(prefix, {})
-                if contradicts(data, topology_channel) or (
-                    previous.get("state") == "available" and previous["data"] != data
-                ):
-                    stale("topology")
+                invalidate_conflicts(prefix, source, data)
             elif previous.get("data", {}).get("advanced_mode") != data.get("advanced_mode"):
                 stale(f"{prefix}:basic")
                 if previous.get("data"):
@@ -407,27 +439,7 @@ class Jobs:
                 if changed:
                     stale(f"{prefix}:advanced")
 
-            def differs(other: dict) -> bool:
-                return any(
-                    fields.get(key) is not None and other.get(key) is not None
-                    and fields[key] != other[key]
-                    for key in ("function", "output_state", "load", "amplitude_unit",
-                                "amplitude", "offset_v", "frequency_hz")
-                )
-
-            basic = self.readback.get(f"{prefix}:basic", {})
-            if basic.get("state") == "available" and differs(basic["data"]):
-                stale(f"{prefix}:basic")
-            companion = "output" if kind == "waveform" else "waveform"
-            earlier = self.readback.get(f"{prefix}:{companion}", {})
-            if earlier.get("state") == "available" and differs(earlier["data"]["settings"]):
-                stale(f"{prefix}:{companion}")
-            topology = self.readback.get("topology", {})
-            topology_state = topology.get("data", {}).get("channel_status", {}).get(prefix, {})
-            if topology.get("state") == "available" and (
-                differs(topology_state) or contradicts(fields, topology_state)
-            ):
-                stale("topology")
+            invalidate_conflicts(prefix, source, fields)
 
         # Topology is a later observation of the shared channel fields. It
         # can contradict even a Basic/Advanced source obtained in this batch.
@@ -436,18 +448,8 @@ class Jobs:
         topology = readback.get("topology", {})
         if topology.get("state") == "available":
             for channel, data in topology["data"]["channel_status"].items():
-                basic = f"{channel}:basic"
-                previous = self.readback.get(basic, {}).get("data", {})
                 _, changed = observe_carrier(channel, data)
-                if contradicts(previous, data):
-                    stale(basic)
-                for kind in ("waveform", "output"):
-                    previous_settings = self.readback.get(f"{channel}:{kind}", {}).get("data", {})
-                    fields = dict(previous_settings.get("settings", {}))
-                    if kind == "waveform":
-                        fields["function"] = previous_settings.get("function")
-                    if contradicts(fields, data):
-                        stale(f"{channel}:{kind}")
+                invalidate_conflicts(channel, "topology", data)
                 if changed:
                     stale(f"{channel}:advanced")
                     stale(f"{channel}:waveform")

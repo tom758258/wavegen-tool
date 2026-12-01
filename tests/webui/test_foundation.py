@@ -1472,3 +1472,80 @@ def test_full_settings_observation_order_preserves_newer_evidence(monkeypatch):
             assert current["1:waveform"]["data"]["settings"]["output_state"] == "off"
 
     asyncio.run(scenario())
+
+
+
+def test_full_settings_conflicts_use_current_overlapping_observations():
+    from wavegen_tool_core import OutputConfig, configure_output
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            await run(client, "configure-sine", channel=1)
+            await run(client, "readback-output", channel=1)
+            await run(client, "readback-waveform", channel=2)
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            connection = {
+                "resource": simulator.resource_name,
+                "expected_model_id": "keysight-33512b",
+                "resource_manager_factory": simulator,
+                "channel": 1,
+            }
+
+            def sine(amplitude, phase=0):
+                configure_sine(**connection, frequency_hz=1000, amplitude_vpp=amplitude,
+                               phase_deg=phase)
+
+            sine(0.2)
+            await run(client, "readback-waveform", channel=1)
+            previous = (await context(client))["readback"]
+            assert previous["1:basic"]["state"] == "stale"
+            assert previous["1:waveform"]["state"] == "available"
+            await run(client, "status", channel=1)
+            matching = (await context(client))["readback"]
+            assert matching["1:waveform"] == previous["1:waveform"]
+            sine(0.25)
+            await run(client, "readback-waveform", channel=1)
+            previous = (await context(client))["readback"]
+            sine(0.3)
+            await run(client, "status", channel=1)
+            current = (await context(client))["readback"]
+            assert current["1:basic"]["state"] == "available"
+            assert current["1:waveform"] == {**previous["1:waveform"], "state": "stale"}
+            assert current["2:waveform"] == previous["2:waveform"]
+            # An agreeing Output settings observation must not age out a
+            # different source simply because the amplitude changed.
+            assert current["1:output"] == previous["1:output"]
+
+            await run(client, "readback-waveform", channel=1)
+            await run(client, "readback-output", channel=1)
+            await run(client, "dual-channel-status")
+            previous = (await context(client))["readback"]
+            assert previous["1:output"]["state"] == "available"
+            assert previous["1:waveform"]["state"] == "available"
+            sine(0.3, 90)
+            configure_output(**connection, config=OutputConfig(autorange_enabled=False, polarity="inverted"))
+            await run(client, "dual-channel-status")
+            current = (await context(client))["readback"]
+            assert current["1:waveform"] == {**previous["1:waveform"], "state": "stale"}
+            assert current["1:output"] == {**previous["1:output"], "state": "stale"}
+            assert current["topology"]["state"] == "available"
+            await run(client, "readback-waveform", channel=1)
+            await run(client, "readback-output", channel=1)
+            matching = (await context(client))["readback"]
+            assert matching["topology"] == current["topology"]
+            assert matching["1:output"]["state"] == "available"
+            sine(0.3, 45)
+            await run(client, "readback-waveform", channel=1)
+            changed = (await context(client))["readback"]
+            assert changed["topology"] == {**matching["topology"], "state": "stale"}
+            await run(client, "dual-channel-status")
+            previous = (await context(client))["readback"]
+            configure_output(**connection, config=OutputConfig(autorange_enabled=True, polarity="normal"))
+            await run(client, "readback-output", channel=1)
+            current = (await context(client))["readback"]
+            assert current["topology"] == {**previous["topology"], "state": "stale"}
+            assert current["1:output"]["state"] == "available"
+            assert current["2:waveform"] == previous["2:waveform"]
+
+    asyncio.run(scenario())

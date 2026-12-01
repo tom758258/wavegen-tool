@@ -314,6 +314,10 @@ const SettingsEditor = (() => {
       a.burst = {...adv, mode: entry.key};
       if (["sine", "square", "ramp", "triangle", "pulse"].includes(carrier)) a.phase_deg = 0;
     }
+    // Known PM geometry must be valid for a draft or theoretical preview.
+    // Core still owns admission, including the actual other-channel source.
+    if (a.pm && a.pm.source === "internal"
+        && a.frequency_hz <= 20 * a.pm.modulation_frequency_hz) return null;
     if (!geometryValid(carrier, a, model?.settings_metadata?.limits ?? {})) return null;
     if (a.high_level_v !== undefined && a.low_level_v >= a.high_level_v) return null;
     const envelope = model?.settings_metadata?.limits?.voltage_by_load?.[String(a.load)];

@@ -30,14 +30,38 @@ const WavegenPreview = (() => {
     return NaN;
   }
 
-  function primitive(kind, cycles) {
-    // Integral of each zero-mean internal modulation shape, in cycles.
+  function primitive(kind, cycles, a = {}) {
+    // Integral in cycles, including the mean of asymmetric source waveforms.
     const p = mod(cycles);
     if (kind === "sine") return (1 - Math.cos(TAU * p)) / TAU;
-    if (kind === "square") return p < .5 ? p : 1 - p;
-    if (kind === "up-ramp") return p * p - p;
-    if (kind === "down-ramp") return p - p * p;
-    if (kind === "triangle") return p < .5 ? 2 * p * p - p : 3 * p - 2 * p * p - 1;
+    if (kind === "square") {
+      const duty = (a.duty_cycle_percent ?? 50) / 100;
+      if (!(duty > 0 && duty < 1)) return NaN;
+      return Math.floor(cycles) * (2 * duty - 1) + 2 * Math.min(p, duty) - p;
+    }
+    if (["ramp", "triangle", "up-ramp", "down-ramp"].includes(kind)) {
+      const s = kind === "triangle" ? .5 : kind === "up-ramp" ? 1
+        : kind === "down-ramp" ? 0 : (a.symmetry_percent ?? 100) / 100;
+      if (s < 0 || s > 1) return NaN;
+      return p < s ? p * p / s - p : (p - s) - (p - s) ** 2 / (1 - s);
+    }
+    // A CW pulse has piecewise linear edges; integrate the same shape as
+    // the source preview, with a half-height crossing at cycle zero.
+    if (kind === "pulse") {
+      const width = a.pulse_width_s * a.frequency_hz;
+      const lead = (a.leading_edge_s ?? a.edge_time_s) * a.frequency_hz;
+      const trail = (a.trailing_edge_s ?? a.edge_time_s) * a.frequency_hz;
+      const fall = width + lead / 2 - trail / 2;
+      if (![width, lead, trail].every(positive) || fall < lead || fall + trail > 1) return NaN;
+      const integrate = x => {
+        const q = mod(x), rise = Math.min(q, lead);
+        const flat = clamp(q - lead, 0, fall - lead);
+        const drop = clamp(q - fall, 0, trail);
+        return Math.floor(x) * (2 * width - 1) - rise + rise * rise / lead
+          + flat + drop - drop * drop / trail - Math.max(0, q - fall - trail);
+      };
+      return integrate(cycles + lead / 2) - integrate(lead / 2);
+    }
     return NaN;
   }
 
@@ -56,6 +80,7 @@ const WavegenPreview = (() => {
     const extrema = kind === "sine" ? [.25, .75]
       : kind === "square" ? [0, (a.duty_cycle_percent ?? 50) / 100]
         : kind === "triangle" ? [0, .5] : kind === "ramp" ? [0, (a.symmetry_percent ?? 100) / 100]
+          : ["up-ramp", "down-ramp"].includes(kind) ? [0]
           : kind === "pulse" ? [
             -(a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
             (a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
@@ -231,8 +256,11 @@ const WavegenPreview = (() => {
       const rate = external ? other.frequency_hz : m.modulation_frequency_hz ?? m.rate_hz;
       const internalShape = external ? other.kind : m.shape ?? "sine";
       if (!positive(rate)) return null;
-      const modulating = t => shape(internalShape, t * rate, external ? other : {});
+      const sourceArgs = external ? other : {};
+      const modulating = t => shape(internalShape, t * rate, sourceArgs);
       if (!finite(modulating(0))) return null;
+      const modBounds = (lo, hi) => periodicBounds(internalShape, lo * rate, hi * rate, sourceArgs);
+      let signalBounds;
       duration = 2 / rate;
       const switchHigh = t => mod(t * rate) >= .5;
       let detail, detailLow, detailHigh, detailUnit;
@@ -247,16 +275,24 @@ const WavegenPreview = (() => {
         const maximum = amp * (dssc ? depth : (1 + depth) / 2);
         low = offset - maximum; high = offset + maximum;
         detail = t => factor(t) * amp; detailLow = dssc ? -maximum : 0; detailHigh = maximum; detailUnit = "V";
+        signalBounds = (lo, hi) => {
+          const range = modBounds(lo, hi);
+          if (!range) return null;
+          const factors = range.map(m => dssc ? depth * m : (1 + depth * m) / 2);
+          const carrierRange = periodicBounds(kind, lo * f + phase, hi * f + phase, a);
+          const products = factors.flatMap(factor => carrierRange.map(c => offset + amp * factor * c));
+          return [Math.min(...products), Math.max(...products)];
+        };
       } else if (mode === "fm") {
         const d = m.deviation_hz;
         if (!positive(d) || f - d < 0) return null;
-        if (external && !["sine", "triangle"].includes(internalShape)) return null;
-        value = t => offset + amp * shape(kind, t * f + phase + d / rate * primitive(internalShape, t * rate), a);
+        if (!finite(primitive(internalShape, .25, sourceArgs))) return null;
+        value = t => offset + amp * shape(kind, t * f + phase + d / rate * primitive(internalShape, t * rate, sourceArgs), a);
         detail = t => f + d * modulating(t); detailLow = f - d; detailHigh = f + d; detailUnit = "Hz";
         fastest = Math.max(f + d, rate);
       } else if (mode === "pm") {
         const d = m.deviation_deg;
-        if (!finite(d) || d < 0) return null;
+        if (!finite(d) || d < 0 || f <= 20 * rate) return null;
         value = t => offset + amp * shape(kind, t * f + phase + d / 360 * modulating(t), a);
         detail = t => d * modulating(t); detailLow = -d; detailHigh = d; detailUnit = "°";
         fastest += rate * Math.abs(d) / 90;
@@ -286,6 +322,13 @@ const WavegenPreview = (() => {
         value = t => offset + amp * (carrier(t) + percent * modulating(t));
         low = offset - amp * (1 + percent); high = offset + amp * (1 + percent);
         detail = t => amp * percent * modulating(t); detailLow = -amp * percent; detailHigh = amp * percent; detailUnit = "V";
+        signalBounds = (lo, hi) => {
+          const range = modBounds(lo, hi);
+          if (!range) return null;
+          const carrierRange = periodicBounds(kind, lo * f + phase, hi * f + phase, a);
+          return [offset + amp * (carrierRange[0] + percent * range[0]),
+            offset + amp * (carrierRange[1] + percent * range[1])];
+        };
       }
       quality = external ? "schematic" : "approximate";
       if (view === "detail") return {duration, xUnit: "s", yUnit: detailUnit, quality,
@@ -293,7 +336,8 @@ const WavegenPreview = (() => {
         bounds: (lo, hi) => (hi - lo) * rate >= .5 ? [detailLow, detailHigh] : null};
       // Use a conservative envelope when the carrier is too fast for pixel
       // sampling. Never draw a misleading aliased low-frequency waveform.
-      bounds = (lo, hi) => (hi - lo) * fastest > .25 ? [low, high] : null;
+      bounds = (lo, hi) => (hi - lo) * fastest > .25
+        ? (signalBounds?.(lo, hi) ?? [low, high]) : null;
     }
     return {duration, xUnit: "s", yUnit: "V", quality, low, high, value, bounds};
   }

@@ -156,7 +156,10 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1 },
-    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 } }];
+    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 },
+      settings_metadata: {modulation_sources: {configurable_by_channel: {
+        "1": ["internal", "ch2"], "2": ["internal", "ch1"],
+      }}} }];
     else if (url === "/api/observation") {
       if (beforeObservation) {
         const callback = beforeObservation;
@@ -1545,6 +1548,37 @@ test("theoretical preview is bounded and distinguishes frequency, timing and unk
   assert.equal(previewApi.build("configure-sine", {...sine, burst: {mode: "gated", start_phase_deg: 0}}, "timing"), null);
   const am = previewApi.build("configure-sine", {...sine, am: {modulation_frequency_hz: 10, depth_percent: 0}});
   assert.ok(Math.abs(am.value(.00025) - .025) < 1e-12);
+  for (const am_type of ["normal", "dssc"]) {
+    const modulated = previewApi.build("configure-sine", {
+      frequency_hz: 1e6, amplitude_vpp: 2, offset_v: .2,
+      am: {modulation_frequency_hz: 1, shape: "sine", depth_percent: 100, am_type},
+    });
+    const trough = am_type === "normal" ? .75 : .5;
+    const interval = modulated.bounds(trough - .0005, trough + .0005);
+    assert.ok(interval[0] > .196 && interval[1] < .204, interval);
+    const crest = modulated.bounds(.2495, .2505);
+    assert.ok(crest[0] < -.79 && crest[1] > 1.19);
+  }
+  // The integrated source phase is continuous across cycles and retains
+  // non-zero mean for asymmetric Square; Ramp supports arbitrary symmetry.
+  for (const other of [
+    {kind: "square", duty_cycle_percent: 25},
+    {kind: "ramp", symmetry_percent: 30},
+    {kind: "pulse", pulse_width_s: .025, leading_edge_s: .001, trailing_edge_s: .002},
+  ]) {
+    Object.assign(other, {frequency_hz: 10, amplitude_vpp: .1, offset_v: 0});
+    const args = {...sine, fm: {source: "ch2", deviation_hz: 100}};
+    const signal = previewApi.build("configure-sine", args, "signal", other);
+    assert.ok(signal && Number.isFinite(signal.value(.123)));
+    assert.ok(previewApi.build("configure-sine", args, "source", other));
+    assert.ok(previewApi.build("configure-sine", args, "carrier", other));
+  }
+  const squareSource = {kind: "square", frequency_hz: 10, amplitude_vpp: .1, offset_v: 0,
+    duty_cycle_percent: 25};
+  const fm = previewApi.build("configure-sine", {...sine, frequency_hz: 101,
+    fm: {source: "ch2", deviation_hz: 10}}, "signal", squareSource);
+  // One 0.1 s source cycle integrates to -0.05 s at 25% duty.
+  assert.ok(Math.abs(fm.value(.1) - .05 * Math.sin(2 * Math.PI * 9.6)) < 1e-12);
   const list = previewApi.build("configure-sine-list-sweep", {frequencies_hz: [1000, 2000, 1000], trigger_source: "bus"});
   assert.equal(list.xUnit, "step"); assert.equal(list.value(2.5), 1000);
   const log = previewApi.build("configure-sine-sweep", {start_frequency_hz: 100, stop_frequency_hz: 10000,
@@ -1611,6 +1645,22 @@ test("invalid cross-field settings cannot be copied or previewed", () => {
   const pwm = {key: "pwm", category: "modulation"};
   const w = {...editorApi.defaults(pwm, "pulse"), pulse_width_s: 100e-9, deviation_s: 95e-9};
   assert.equal(editorApi.payload(pwm, "pulse", w, model, "simulate", 1, {preview: true}), null);
+  const pm = {key: "pm", category: "modulation"};
+  const base = editorApi.defaults(pm, "sine");
+  for (const frequency_hz of [100, 200, 201]) {
+    const draft = {...base, frequency_hz, modulation_frequency_hz: 10};
+    const valid = frequency_hz > 200;
+    assert.equal(Boolean(editorApi.payload(pm, "sine", draft, model, "simulate", 1)), valid);
+    assert.equal(Boolean(editorApi.payload(pm, "sine", draft, model, "simulate", 1, {preview: true})), valid);
+    const copied = editorApi.mergeReadback(pm, "sine", base,
+      {frequency_hz, source: "internal", shape: "sine", modulation_frequency_hz: 10},
+      model, "simulate", 1);
+    assert.equal(copied.frequency_hz, valid ? frequency_hz : base.frequency_hz);
+    assert.equal(Boolean(previewApi.build("configure-sine", {
+      frequency_hz, amplitude_vpp: .1, offset_v: 0,
+      pm: {modulation_frequency_hz: 10, deviation_deg: 45},
+    })), valid);
+  }
 });
 
 test("offline information lists registered models and preview range protects focused numbers", async () => {
@@ -1655,5 +1705,34 @@ test("Sync workspace shows the latest successful operation rather than an older 
     ui.get("command-sync-output").listeners.get("click")();
     await settled();
     assert.ok(ui.get("latest-result").textContent.includes('"sync_state": "off"'));
+  }
+});
+
+
+test("known other-channel FM previews attribute Source and Carrier to the correct channel", async () => {
+  for (const receiver of ["1", "2"]) {
+    const source = receiver === "1" ? "2" : "1";
+    const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+      [source + ":waveform"]: {state: "available", data: {function: "SQU", settings: {
+        frequency_hz: 10, amplitude: .2, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0,
+        duty_cycle_percent: 25, load: 50}}},
+      [source + ":advanced"]: {state: "available", data: {advanced_mode: "CW", settings: {}}},
+    }}});
+    await settled();
+    const before = ui.requests.length;
+    ui.get("channel").value = receiver;
+    ui.get("channel").listeners.get("change")();
+    ui.get("category-modulation").listeners.get("click")();
+    ui.get("command-fm").listeners.get("click")();
+    const input = ui.get("editor-source");
+    input.value = "ch" + source;
+    ui.get("sine-form").listeners.get("input")({target: input});
+    for (const view of ["source", "carrier", "signal"]) {
+      ui.get("preview-view").value = view;
+      ui.get("preview-view").listeners.get("change")();
+      const note = ui.get("preview-note").textContent;
+      assert.ok(note.startsWith("CH" + (view === "source" ? source : receiver) + " · "), note);
+    }
+    assert.equal(ui.requests.length, before);
   }
 });
