@@ -221,6 +221,10 @@ and `output` with `channel: "all"`, are admitted only in Simulate and
 Dry-run on applicable models. Group ON requires `confirm_output: true`;
 Clear requires `confirm_clear: true` in both modes. The group result is
 keyed separately as `output:all` with affected channels in the job snapshot.
+A failed group operation retains its safe per-channel post-failure observations
+in the job detail's `error.refresh` when those queries were attempted. They
+remain distinct from the mutable current readback and do not mark the job
+successful.
 Tracked waveform results identify channel and waveform variant. Phase Sync
 uses an empty arguments object. All writes use the same foreground slot
 and Core safety rules. No operation auto-releases topology.
@@ -241,8 +245,14 @@ token and transfers temporary-file ownership to the admitted job.
 Terminal jobs, including queued cancellation, remove their temporary
 input. A new selection, explicit discard via
 `POST /api/arbitrary/discard` (revision, channel, file_token), replacement,
-or host shutdown releases remaining staged files. The token is not a job
-history or SSE field. A lost mutation response is reconciled without
+or host shutdown releases remaining staged files. A new CSV reception
+revokes the previous same-channel token before inspecting the new bytes,
+including when the replacement is invalid; sequence import does not replace
+a CSV. A failed deletion leaves the old token revoked and the file eligible
+for cleanup on a later selection, CSV replacement or shutdown. If a committed
+context selection encounters such a failure, its successful response still
+contains the authoritative new context plus `warning: {"code":"file_cleanup_error"}`.
+The token is not a job history or SSE field. A lost mutation response is reconciled without
 replaying an upload. The maximum CSV transport size follows the Core row
 and sample limits. File validation is Core-owned, with no instrument I/O.
 

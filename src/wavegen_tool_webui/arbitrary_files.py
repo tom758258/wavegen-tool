@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 import secrets
 import stat
@@ -50,6 +50,10 @@ class InputFiles:
         path = Path(self.directory.name) / token
         keep = False
         try:
+            # A new CSV selection supersedes the previous staged input even
+            # if the new bytes fail validation. Sequence import is independent.
+            if not sequence:
+                self._discard(channel)
             size = 0
             limit = MAX_SEQUENCE_BYTES if sequence else MAX_CSV_BYTES
             with path.open("xb") as stream:
@@ -70,9 +74,14 @@ class InputFiles:
                     }, model=model)
                     # Core supplies canonical playback defaults; preserve the
                     # version-one document, not the plan/SCPI representation.
-                    return {**document, "offset_v": plan["offset_v"], "load": plan["load"],
-                            **({"trigger_slope": plan["trigger_slope"]}
-                               if "trigger_slope" in plan else {})}
+                    return {
+                        **document,
+                        **{key: plan[key] for key in (
+                            "sample_rate_hz", "amplitude_vpp", "offset_v", "load",
+                        )},
+                        **({"trigger_slope": plan["trigger_slope"]}
+                           if "trigger_slope" in plan else {}),
+                    }
                 # Non-authorizing provenance, distinct from the single-use file token.
                 return {**asdict(inspect_arbitrary_csv(path)), "source_id": secrets.token_hex(16)}
 
@@ -91,9 +100,6 @@ class InputFiles:
                 raise FileInputError("file_receive_busy")
             if sequence:
                 return {"document": result}
-            previous = self.staged.get(channel)
-            if previous:
-                previous.path.unlink(missing_ok=True)
             staged = StagedCsv(token, revision, channel, path, result)
             self.staged[channel] = staged
             keep = True
@@ -132,11 +138,29 @@ class InputFiles:
         # Called synchronously after Job admission. The Job now owns cleanup.
         del self.staged[staged.channel]
 
+    def _discard(self, channel: int) -> None:
+        staged = self.staged.get(channel)
+        if staged is None:
+            return
+        # Revoke before deletion. If the OS refuses cleanup, retain only an
+        # inaccessible record for retry on a later selection/CSV or shutdown.
+        self.staged[channel] = replace(staged, revision=-1)
+        try:
+            staged.path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise FileInputError("file_cleanup_error") from exc
+        del self.staged[channel]
+
     def discard_old(self, revision: int) -> None:
+        failed = False
         for channel, staged in tuple(self.staged.items()):
             if staged.revision != revision:
-                staged.path.unlink(missing_ok=True)
-                del self.staged[channel]
+                try:
+                    self._discard(channel)
+                except FileInputError:
+                    failed = True
+        if failed:
+            raise FileInputError("file_cleanup_error")
 
     def close(self) -> None:
         self.closed = True

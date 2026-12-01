@@ -180,6 +180,11 @@ def public_error_reason(exc: WavegenError) -> str | None:
     reasons = (
         (r"Arbitrary CSV exceeds the 16 MSa input limit\.", "csv_count"),
         (r"Arbitrary CSV requires at least 8 samples\.", "csv_count"),
+        (r"Selected output must be OFF for this Arbitrary operation\.", "arbitrary_output_off"),
+        (r"Arbitrary upload requires \d+ allocated points but only \d+ are available\.",
+         "arbitrary_capacity"),
+        (r"Arbitrary sample rate coupling must be confirmed off before configuring playback\.",
+         "arbitrary_rate_coupling"),
         (r"Arbitrary CSV row \d+ is too long\.", "csv_row_length"),
         (r"Arbitrary CSV row \d+ must contain one finite number\.", "csv_number"),
         (r"Arbitrary CSV row \d+ must be within \[-1, 1\]\.", "csv_range"),
@@ -481,7 +486,12 @@ class Device:
             if action != "output":
                 raise
             sources, _ = read_status(connection, model, topology=True, basic_only=True)
-            return Outcome(error=public_error(exc), readback=sources)
+            # Preserve the observations with this failed operation as well as
+            # in the mutable current cache. Never infer a peer's OFF state.
+            return Outcome(
+                error={**public_error(exc), "refresh": refresh_details(sources)},
+                readback=sources,
+            )
         if action == "phase-sync":
             return Outcome(result=result)
         sources, _ = read_status(connection, model, topology=True)

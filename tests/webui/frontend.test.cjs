@@ -16,7 +16,8 @@ const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
-  loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null } = {}) {
+  loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
+  rejectCsvName = null, stagedSequence = null, contextWarning = null } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -183,13 +184,19 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         callback();
       }
     }
-    else if (url.startsWith("/api/arbitrary/files/csv/") && stagedFile) payload = stagedFile;
+    else if (url.startsWith("/api/arbitrary/files/csv/") && stagedFile) {
+      if (options.body?.name === rejectCsvName) return { ok:false, status:422,
+        json:async()=>({error:{code:"waveform_parameter_error",reason:"csv_number"}}) };
+      payload = stagedFile;
+    }
+    else if (url.startsWith("/api/arbitrary/files/sequence/") && stagedSequence)
+      payload = {document:stagedSequence};
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
       Object.assign(context, selection, { revision: context.revision + 1,
         detected_model: null, authorized: false, readback: {} });
-      payload = { ...context };
+      payload = { ...context, ...(contextWarning ? {warning:{code:contextWarning}} : {}) };
     }
     else if (url === "/api/context") payload = { ...context };
     else if (jobDetails.has(url)) {
@@ -699,6 +706,17 @@ test("ambiguous context, authorization and cancel reconcile without repeating mu
   assert.equal(ui.get("cancel").hidden, true);
   assert.equal(ui.get("apply").disabled, true);
   assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
+});
+
+test("committed context cleanup warning keeps the new selection and reports the failure", async () => {
+  const ui=browser({selection:{mode:"dry-run"},contextWarning:"file_cleanup_error"});
+  await settled();
+  ui.get("planning-model").value="keysight-33512b";
+  await ui.get("planning-model").listeners.get("change")(); await settled();
+  assert.equal(ui.context.planning_model,"keysight-33512b");
+  assert.equal(ui.get("planning-model").value,"keysight-33512b");
+  assert.ok(ui.get("error").textContent.includes("Temporary file cleanup failed"));
+  assert.equal(ui.requests.filter(x=>x.method==="POST").length,1);
 });
 
 test("host replacement with same revision discards previous observation and locks old page", async () => {
@@ -2407,7 +2425,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b",readback:{
     "1:waveform":wave(1000,2,.5),"2:waveform":wave(2000,1,1),
     "1:advanced":cw,"2:advanced":cw,topology,"1:catalog":catalog}},
-    stagedFile:{file_token:"fixture-token",inspection}});
+    stagedFile:{file_token:"fixture-token",inspection},rejectCsvName:"invalid.csv"});
   await settled();
   const open=(category,key)=>{
     ui.get("categories").children[category].listeners.get("click")();
@@ -2438,9 +2456,15 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   change("stage4-ratio",1000.1,"input");
   assert.equal(ui.inspect().stage4Preview(),null);
   open(7,"arbitrary-waveform");
+  delete ui.context.readback["1:catalog"];
+  ui.inspect().refresh();
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="Free points: Unknown"));
   const input=ui.get("stage4-file-csv");
   input.files=[{name:"test.csv"}];
   await input.listeners.get("change")(); await settled();
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="Free points: Unknown"));
+  ui.context.readback["1:catalog"]=catalog;
+  ui.inspect().refresh();
   // A same-name segment from a different staged input is not proof.
   assert.equal(button("Apply playback").disabled,true);
   ui.get("preview-in").listeners.get("click")();
@@ -2487,6 +2511,18 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   catalog.data.names=[];
   open(8,"group-output"); open(7,"arbitrary-waveform");
   assert.equal(button("Apply playback").disabled,true);
+  catalog.data.names=["WAVE_A"];
+  catalog.data.known_segments.WAVE_A=inspection;
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Upload CSV").disabled,false);
+  assert.equal(button("Apply playback").disabled,false);
+  const replacement=ui.get("stage4-file-csv");
+  replacement.files=[{name:"invalid.csv"}];
+  await replacement.listeners.get("change")(); await settled();
+  assert.equal(button("Upload CSV").disabled,true);
+  assert.equal(button("Apply playback").disabled,true);
+  assert.ok(!descendants(ui.get("workspace-info")).some(n=>n.textContent?.startsWith("test.csv ·")));
+  assert.ok(ui.get("error").textContent.includes("finite number"));
 });
 
 
@@ -2527,6 +2563,8 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   const empty=browser({selection:{planning_model:"keysight-33512b"}});
   await settled();
   open(empty,7,"native-sequence");
+  const card=empty.get("stage4-step-0");
+  card.open=true; card.listeners.get("toggle")();
   change(empty,"stage4-step-wave-0","MISSING","input");
   empty.get("stage4-step-wave-0").focus();
   empty.context.readback["1:catalog"]={state:"available",data:{names:["NEW_WAVE"]}};
@@ -2631,6 +2669,8 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   for(const event of ["wheel","pointerdown","pointerup","pointercancel","pointermove","pointerleave"])
     assert.ok(ui.get("preview-canvas-secondary").listeners.has(event));
   open(7,"native-sequence");
+  const firstCard=ui.get("stage4-step-0");
+  firstCard.open=true; firstCard.listeners.get("toggle")();
   change("stage4-step-wave-0","WAVE_A");
   button("Timing").listeners.get("click")();
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
@@ -2662,4 +2702,39 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   assert.equal(ui.document.activeElement.id,"stage4-step-summary-1");
   button("Move down").listeners.get("click")();
   assert.equal(ui.document.activeElement.id,"stage4-step-summary-1");
+
+  // Both supported capacity limits at once: collapsed cards must not own
+  // 512 copies of the catalog. Expand, update and close only one step.
+  const names=Array.from({length:1024},(_,i)=>"W"+i);
+  const largeCatalog={state:"available",data:{names,free_points:1000}};
+  const large=browser({selection:{planning_model:"keysight-33512b",readback:{"1:catalog":largeCatalog}},
+    stagedSequence:{version:1,name:"LARGE",sample_rate_hz:1e6,amplitude_vpp:.1,offset_v:0,
+      load:"50",trigger_source:"bus",steps:Array.from({length:512},(_,i)=>({waveform:"W"+i,play_control:"once"}))}});
+  await settled();
+  large.get("categories").children[7].listeners.get("click")();
+  large.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
+  const file=large.get("stage4-file-sequence"); file.files=[{name:"large.json"}];
+  await file.listeners.get("change")(); await settled();
+  const fields=()=>descendants(large.get("workspace-info")).filter(n=>n.id?.startsWith("stage4-step-wave-"));
+  assert.equal(descendants(large.get("workspace-info")).filter(n=>n.className==="stage4-step").length,512);
+  assert.equal(fields().length,0);
+  assert.ok(large.get("stage4-step-summary-511").textContent.includes("W511"));
+  const last=large.get("stage4-step-511");
+  last.open=true;last.listeners.get("toggle")();
+  assert.equal(fields().length,1);
+  const select=fields()[0];
+  assert.equal(select.children.length,1025);
+  assert.equal(select.value,"W511");
+  select.focus();
+  names[0]="NEW_WAVE"; large.inspect().refresh();
+  assert.equal(fields()[0],select);
+  assert.ok(select.children.some(o=>o.value==="NEW_WAVE"));
+  assert.equal(large.document.activeElement,select);
+  select.value="NEW_WAVE";select.listeners.get("change")();
+  last.open=false;last.listeners.get("toggle")();
+  assert.equal(fields().length,0);
+  assert.ok(large.get("stage4-step-summary-511").textContent.includes("NEW_WAVE"));
+  last.open=true;last.listeners.get("toggle")();
+  assert.equal(fields()[0].value,"NEW_WAVE");
+  assert.equal(large.requests.filter(x=>x.method==="POST").length,1);
 });

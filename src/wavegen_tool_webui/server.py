@@ -281,7 +281,12 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             ),
             data.revision,
         )
-        files.discard_old(jobs.context.revision)
+        try:
+            files.discard_old(jobs.context.revision)
+        except FileInputError:
+            # Selection already committed; return its authoritative snapshot,
+            # not an admission rejection or an ambiguous mutation response.
+            return {**current_context(), "warning": {"code": "file_cleanup_error"}}
         return current_context()
 
     @app.post("/api/authorization")

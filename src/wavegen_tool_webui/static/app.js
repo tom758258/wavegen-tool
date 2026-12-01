@@ -231,6 +231,9 @@ Object.assign(en, {
   reason_arbitrary_ambiguous: "Multiple catalog entries match the name. Read the catalog before resolving the conflict.",
   reason_arbitrary_missing: "A referenced waveform is missing from the selected channel's memory.",
   reason_arbitrary_short_segment: "A referenced sequence waveform has too few samples.",
+  reason_arbitrary_output_off: "Turn the selected main output OFF explicitly before uploading CSV.",
+  reason_arbitrary_capacity: "Insufficient volatile memory for this upload. Read the catalog and review available points.",
+  reason_arbitrary_rate_coupling: "Arbitrary sample rate coupling must be confirmed OFF before configuring playback.",
   reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
   reason_frequency_coupling_conflict: "Explicitly disable tracking or existing frequency coupling first.",
   reason_frequency_coupling_required: "Frequency coupling must be active and tracking must be OFF.",
@@ -265,6 +268,9 @@ Object.assign(zh, {
   reason_arbitrary_ambiguous: "目錄中有多個相符名稱，請讀取目錄後處理衝突。",
   reason_arbitrary_missing: "所選通道記憶體缺少被引用的波形。",
   reason_arbitrary_short_segment: "序列引用的波形樣本數不足。",
+  reason_arbitrary_output_off: "上傳 CSV 前，請明確關閉所選通道的主輸出。",
+  reason_arbitrary_capacity: "揮發性記憶體容量不足，請讀取目錄並確認可用點數。",
+  reason_arbitrary_rate_coupling: "設定播放前，須確認任意波形取樣率耦合已關閉。",
   reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
   reason_frequency_coupling_conflict: "請先明確停用追蹤或既有頻率耦合。",
   reason_frequency_coupling_required: "頻率耦合必須啟用且追蹤必須為 OFF。",
@@ -1346,7 +1352,7 @@ function updateStage4Buttons() {
 function s4Actions(part) {
   const row = s4Node("div",null,"row actions"); part.append(row); return row;
 }
-function s4File(parent, labelText, kind, channel, complete) {
+function s4File(parent, labelText, kind, channel, complete, begin = null) {
   const label = s4Node("label"); label.append(s4Node("span",labelText));
   const input = s4Node("input"); input.type = "file";
   input.id = "stage4-file-" + kind;
@@ -1357,6 +1363,8 @@ function s4File(parent, labelText, kind, channel, complete) {
     if (!file || context?.revision !== revision || channel !== s4Channel()
         || lockReason() || entryReason(commandByKey.get(selectedCommand))) return;
     return perform(async () => {
+      begin?.();
+      updateStage4Buttons();
       const result = await api("/api/arbitrary/files/" + kind + "/" + channel + "?revision=" + revision,file);
       if (context.revision === revision) complete(result,file.name,revision);
       renderWorkspace();
@@ -1432,9 +1440,11 @@ function s4RefreshReadback() {
   }
   if (entry.key === "native-sequence") {
     const channel = s4Channel(), catalog = s4Catalog(channel);
-    const names = s4KnownSegmentNames(catalog);
-    for (const record of stage4SequenceControls)
-      s4NativeWaveControl(record,channel,catalog,names);
+    const openRecords = stage4SequenceControls.filter(record => record.card.open);
+    if (openRecords.length) {
+      const names = s4KnownSegmentNames(catalog);
+      for (const record of openRecords) s4NativeWaveControl(record,channel,catalog,names);
+    }
   }
 }
 
@@ -1445,9 +1455,9 @@ function s4CatalogView(panel, channel) {
   panel.append(line);
   if (context?.mode === "dry-run") s4Note(panel,"Memory references and capacity are not verified in Dry-run.",
     "僅規劃模式不會驗證記憶體參照及容量。");
+  panel.append(s4Node("p",s4("Free points: ","可用點數：")+(catalog?.free_points ?? t("unknown"))));
   const data = record?.data;
   if (!data) return;
-  panel.append(s4Node("p",s4("Free points: ","可用點數：")+(catalog?.free_points ?? "—")));
   if (data.catalog_truncated) s4Note(panel,"Catalog is truncated; the list is incomplete.","目錄已截斷，清單不完整。");
   const list = s4Node("div",null,"stage4-catalog");
   const table = s4Node("table",null,"stage4-table");
@@ -1501,6 +1511,16 @@ function s4ReadButtons(panel, channel = null) {
   panel.append(row);
 }
 function s4NativeWaveControl(record, channel, catalog, names) {
+  // Collapsed steps keep their document/summary but no catalog option list.
+  // Materialize the selected step's field on expansion and release on close.
+  if (!record.card.open) {
+    if (record.control) {
+      stage4Controls = stage4Controls.filter(control => control !== record.control);
+      record.field.replaceChildren();
+      record.control = null;
+    }
+    return;
+  }
   // Preserve the existing manual input before the first confirmed catalog.
   // Once read, keep the same select during stale/empty transitions.
   const select = record.select || Boolean(catalog);
@@ -1545,17 +1565,28 @@ function s4Native(panel,d,channel) {
   s4Button(files,s4("Save JSON","儲存 JSON"),null,null,()=>s4ValidSequence(doc),"secondary",exportDoc);
   const steps = s4Node("div",null,"stage4-panel"); panel.append(steps);
   const rebuild = () => { renderWorkspace(); updateButtons(); };
-  const catalog = s4Catalog(channel), names = s4KnownSegmentNames(catalog);
+  const catalog = s4Catalog(channel), names = d.expanded.size ? s4KnownSegmentNames(catalog) : [];
   for (const [i,step] of doc.steps.entries()) {
-    const card = s4Node("details",null,"stage4-step"); card.open=d.expanded.has(i);
-    card.addEventListener("toggle",()=>{ if(card.open)d.expanded.add(i);else d.expanded.delete(i); });
+    const card = s4Node("details",null,"stage4-step"); card.id="stage4-step-"+i;
+    card.open=d.expanded.has(i);
+    let record=null;
+    card.addEventListener("toggle",()=>{
+      // Ignore a delayed native toggle from an already replaced workspace.
+      if ($("stage4-step-"+i)!==card) return;
+      if(card.open)d.expanded.add(i);else d.expanded.delete(i);
+      if(record) {
+        const current=s4Catalog(channel);
+        s4NativeWaveControl(record,channel,current,card.open?s4KnownSegmentNames(current):[]);
+        updateStage4Buttons();
+      }
+    });
     const summary = s4Node("summary",s4("Step ","步驟 ")+(i+1)+" · "+(step.waveform || "—")+" · "+step.play_control);
     summary.id="stage4-step-summary-"+i;
     card.append(summary);
     const fields=s4Node("div",null,"fields"); card.append(fields);
     if (context.mode === "simulate") {
       const field = s4Node("div"); fields.append(field);
-      const record = {field,step,id:"stage4-step-wave-"+i,select:false};
+      record = {card,field,step,id:"stage4-step-wave-"+i,select:false};
       stage4SequenceControls.push(record);
       s4NativeWaveControl(record,channel,catalog,names);
     } else s4Field(fields,step,"waveform",s4("Waveform name","波形名稱"),{id:"stage4-step-wave-"+i});
@@ -1607,7 +1638,12 @@ function s4SequencePreview() {
   const target=$("stage4-sequence-preview"), d=stage4Draft, doc=d.document;
   if (!target || entryReason(commandByKey.get(selectedCommand))) return;
   const valid=s4ValidSequence(doc);
-  const timing=valid ? WavegenPreview.sequenceTiming(doc,n=>s4Segment(s4Catalog(),n)?.sample_count) : null;
+  const catalog=d.timing?s4Catalog():null, counts=new Map();
+  const timing=valid&&d.timing ? WavegenPreview.sequenceTiming(doc,n=>{
+    const key=n.toLowerCase();
+    if(!counts.has(key))counts.set(key,s4Segment(catalog,n)?.sample_count);
+    return counts.get(key);
+  }) : null;
   const lines=doc.steps.map((step,i)=>{
     const info=timing?.steps[i];
     const summary=$("stage4-step-summary-"+i);
@@ -1740,6 +1776,10 @@ function renderStage4(entry) {
       if (d.source==="csv") {
         s4File(fields,s4("Select and inspect CSV","選擇並檢查 CSV"),"csv",channel,(result,name,revision)=>{
           d.file={...result,name,revision};
+        },()=>{
+          // Selecting new bytes is never permission to upload the old file.
+          // A rejected or ambiguous response must not restore its token.
+          d.file=null;
         });
         s4Field(fields,d.playback,"name",s4("Segment name","波形名稱"),{id:"stage4-csv-name"});
         if (fileCurrent()) {
@@ -2916,6 +2956,7 @@ async function changeSelection(resource = context.resource) {
   });
   renderContext(next);
   notifyTabs();
+  if (next.warning?.code === "file_cleanup_error") showError(new Error(next.warning.code));
 }
 
 async function startJob(action, args) {

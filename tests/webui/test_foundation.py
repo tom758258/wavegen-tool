@@ -1781,6 +1781,50 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             out_of_range = await stage(b"2\n" + csv)
             assert out_of_range.status_code == 422
             assert out_of_range.json()["error"]["reason"] == "csv_range"
+
+            # An invalid replacement must revoke the previous same-channel
+            # input, not leave it available for an unintended upload.
+            old = (await stage(csv)).json()["file_token"]
+            peer = (await stage(csv, channel=2)).json()["file_token"]
+            assert (await stage(b"header\n")).status_code == 422
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="OLD", file_token=old)).status_code == 400
+            peer_upload = await run(client, "upload-arbitrary", channel=2,
+                                    name="PEER", file_token=peer)
+            assert peer_upload["status"] == "finished"
+
+            # A failed OS cleanup after context commit must report the new
+            # context and revoke the old token, retaining a bounded retry path.
+            from pathlib import Path
+            old = (await stage(csv)).json()["file_token"]
+            peer = (await stage(csv, channel=2)).json()["file_token"]
+            original_unlink = Path.unlink
+            failed_paths = []
+            peer_paths = []
+
+            def fail_old_unlink(path, *args, **kwargs):
+                if path.name == old:
+                    failed_paths.append(path)
+                    raise PermissionError("private path")
+                if path.name == peer:
+                    peer_paths.append(path)
+                return original_unlink(path, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "unlink", fail_old_unlink)
+                changed = await select(client, planning_model="keysight-33521b")
+                assert changed["planning_model"] == "keysight-33521b"
+                assert changed["warning"] == {"code": "file_cleanup_error"}
+                assert "private path" not in json.dumps(changed)
+                assert (await context(client))["revision"] == changed["revision"]
+                assert (await submit(client, "upload-arbitrary", channel=1,
+                                     name="OLD", file_token=old)).status_code == 400
+                assert failed_paths and failed_paths[0].exists()
+                assert peer_paths and not peer_paths[0].exists()
+            retried = await select(client, planning_model="keysight-33521b")
+            assert "warning" not in retried and not failed_paths[0].exists()
+            await select(client, planning_model="keysight-33512b")
+
             staged = await stage(csv)
             assert staged.status_code == 200, staged.text
             record = staged.json()
@@ -1799,7 +1843,6 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             assert upload["result"]["executed"] is False
             assert not app.state.jobs.device.simulators
             job = app.state.jobs.get(upload["job_id"])
-            from pathlib import Path
             assert not Path(job.arguments.values["path"]).exists()
             assert token not in json.dumps(upload)
             assert job.arguments.values["path"] not in json.dumps(upload)
@@ -1810,6 +1853,33 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             assert "names" not in catalog["result"] and "free_points" not in catalog["result"]
 
             await select(client, mode="simulate")
+            # Exercise Core's real guard paths through the HTTP adapter.
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            token_on = (await stage(csv)).json()["file_token"]
+            blocked_upload = await run(client, "upload-arbitrary", channel=1,
+                                       name="BLOCKED", file_token=token_on)
+            assert blocked_upload["status"] == "failed"
+            assert blocked_upload["error"]["reason"] == "arbitrary_output_off"
+            assert (await run(client, "status", channel=1))["result"]["output_state"] == "on"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+
+            from wavegen_tool_core.simulator import SimulatedResource
+            original_query = SimulatedResource.query
+
+            def low_capacity(resource, command):
+                if command == "SOURce1:DATA:VOLatile:FREe?":
+                    return "0"
+                return original_query(resource, command)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(SimulatedResource, "query", low_capacity)
+                token_full = (await stage(csv)).json()["file_token"]
+                no_space = await run(client, "upload-arbitrary", channel=1,
+                                     name="BLOCKED", file_token=token_full)
+                assert no_space["status"] == "failed"
+                assert no_space["error"]["reason"] == "arbitrary_capacity"
+
             fresh_record = (await stage(csv)).json()
             fresh = fresh_record["file_token"]
             source_id = fresh_record["inspection"]["source_id"]
@@ -1833,6 +1903,19 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             assert "WAVE_A" not in other["result"]["names"]
             assert not other["result"]["known_segments"]
 
+            def coupled_rate(resource, command):
+                if command == "RATE:COUPle:STATe?":
+                    return "1"
+                return original_query(resource, command)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(SimulatedResource, "query", coupled_rate)
+                blocked_playback = await run(
+                    client, "configure-arbitrary", channel=1, name="WAVE_A",
+                    sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50",
+                )
+                assert blocked_playback["status"] == "failed"
+                assert blocked_playback["error"]["reason"] == "arbitrary_rate_coupling"
             playback = await run(client, "configure-arbitrary", channel=1, name="WAVE_A",
                                  sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
             assert playback["status"] == "finished", playback
@@ -1847,6 +1930,15 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             loaded = await stage(json.dumps(document).encode(), kind="sequence")
             assert loaded.status_code == 200, loaded.text
             assert loaded.json()["document"] == document
+            normalized = {**document, "sample_rate_hz": "1000000",
+                          "amplitude_vpp": "0.1", "offset_v": "0"}
+            loaded_numeric = await stage(json.dumps(normalized).encode(), kind="sequence")
+            assert loaded_numeric.status_code == 200
+            canonical = loaded_numeric.json()["document"]
+            assert canonical == document
+            assert type(canonical["sample_rate_hz"]) is float
+            assert type(canonical["amplitude_vpp"]) is float
+            assert type(canonical["offset_v"]) is float
             invalid = {**document, "trigger_slope": "negative"}
             assert (await stage(json.dumps(invalid).encode(), kind="sequence")).status_code == 422
             missing = {**document, "steps": [{"waveform": "MISSING", "play_control": "once"}]}
@@ -1977,6 +2069,20 @@ def test_joint_failure_projects_only_confirmed_channel_evidence(monkeypatch):
             assert sources["1:basic"]["data"]["output_state"] == "off"
             assert sources["2:basic"]["state"] == "stale"
             assert sources["topology"]["state"] == "stale"
+            assert "output:all" not in (await context(client))["latest_results"]
+            assert result["result"] is None
+            evidence = result["error"]["refresh"]
+            assert evidence["complete"] and not evidence["ok"]
+            assert evidence["sources"]["1:basic"]["data"]["output_state"] == "off"
+            assert evidence["sources"]["2:basic"]["state"] == "error"
+            assert "data" not in evidence["sources"]["2:basic"]
+            monkeypatch.setattr(device, "run_dual_channel", original_joint)
+            monkeypatch.setattr(device, "query_status", original_status)
+            assert (await run(client, "read-status"))["status"] == "finished"
+            assert (await context(client))["readback"]["2:basic"]["state"] == "available"
+            retained = await detail(client, result["job_id"])
+            assert retained["error"]["refresh"] == evidence
+            assert retained["status"] == "failed"
             assert "output:all" not in (await context(client))["latest_results"]
 
     asyncio.run(scenario())
