@@ -89,6 +89,7 @@ Object.assign(en, {
   sineOffWarning: "Applying Sine leaves the selected output OFF.", noResult: "No successful result for this selection.",
   frequencyCoupling: "Frequency coupling", voltageCoupling: "Voltage coupling",
   tracking: "Tracking", combine: "Combine", otherChannel: "Other-channel modulation",
+  relationshipRestriction: "Reported channel relationships restrict independent waveform and output operations. Use Manage to review joint settings; no relationship is released automatically.",
   latestContextUnconfirmed: "Result context not confirmed.",
   latestUnavailable: "Result detail unavailable", output_confirmation_required: "Explicit output ON confirmation required.",
   unsupported_channel: "Channel is not supported.", operation_not_admitted: "Operation is not admitted.",
@@ -122,6 +123,7 @@ Object.assign(zh, {
   sineOffWarning: "套用正弦波後，所選通道的輸出保持關閉。", noResult: "此選擇尚無成功結果。",
   frequencyCoupling: "頻率耦合", voltageCoupling: "電壓耦合",
   tracking: "追蹤", combine: "合併", otherChannel: "另一通道調變",
+  relationshipRestriction: "讀回的通道關係會限制獨立波形設定及輸出操作。請使用「管理」檢視聯合設定；不會自動解除通道關係。",
   latestContextUnconfirmed: "結果所屬的裝置設定尚未確認。",
   latestUnavailable: "無法取得結果明細", output_confirmation_required: "需明確確認開啟輸出。",
   unsupported_channel: "不支援此通道。", operation_not_admitted: "尚未允許此操作。",
@@ -244,6 +246,8 @@ let statusKey = "";
 let errorKey = "";
 let activeStream;
 let shownJob = null;
+let shownDetailSummary = null;
+let copyStatusKey = "";
 let detailRequest = 0;
 let syncing = false;
 let syncRequested = false;
@@ -274,13 +278,15 @@ function invalidateHost() {
   drafts.clear();
   draftKey = null;
   shownJob = null;
+  shownDetailSummary = null;
+  copyStatusKey = "";
   ++detailRequest;
   selectScan(null);
   $("resource").value = "";
   $("authorized").checked = false;
   $("detected-model").textContent = "—";
   $("result").textContent = "";
-  $("result-summary").textContent = "";
+  renderDetailSummary();
   $("result-panel").hidden = true;
   statusKey = "unknown";
   errorKey = "stale_host";
@@ -566,13 +572,9 @@ function makeButton(label, handler, cls = "") {
   return button;
 }
 
-function renderRelationship(count) {
-  $("relationship").hidden = count !== 2;
-  if (count !== 2) return;
-  const topology = context?.readback?.topology;
+function relationshipDescriptions(topology, advanced) {
   const relations = [];
   const data = topology?.data;
-  const advanced = [1, 2].map(ch => context?.readback?.[ch + ":advanced"]);
   if (data?.frequency_coupling?.enabled === true) {
     const f = data.frequency_coupling;
     relations.push(t("frequencyCoupling") + ": " + f.mode + " " +
@@ -588,6 +590,37 @@ function renderRelationship(count) {
       relations.push(source.toUpperCase() + " → CH" + ch + " " + t("otherChannel"));
     }
   }
+  return relations;
+}
+
+function confirmedRelationships() {
+  if (currentModel()?.capabilities.channel_count !== 2) return [];
+  const sources = context?.readback ?? {};
+  const current = entry => sourceCurrent(entry) ? entry : undefined;
+  return relationshipDescriptions(current(sources.topology),
+    [1, 2].map(ch => current(sources[ch + ":advanced"])));
+}
+
+function renderWorkspaceRelationship() {
+  const entry = commandByKey.get(selectedCommand);
+  const relevant = entry && (["waveform", "modulation", "burst", "sweep"].includes(entry.category)
+    || ["output", "output-setup", "arbitrary-waveform"].includes(entry.key));
+  const relations = relevant ? confirmedRelationships() : [];
+  $("workspace-relationship").hidden = !relations.length;
+  $("workspace-relationship-status").textContent = relations.length
+    ? relations.join(" · ") + " — " + t("relationshipRestriction") : "";
+}
+
+function renderRelationship(count) {
+  $("relationship").hidden = count !== 2;
+  const guidance = $("relationship-guidance");
+  guidance.hidden = !confirmedRelationships().length;
+  guidance.textContent = guidance.hidden ? "" : t("relationshipRestriction");
+  if (count !== 2) return;
+  const topology = context?.readback?.topology;
+  const data = topology?.data;
+  const advanced = [1, 2].map(ch => context?.readback?.[ch + ":advanced"]);
+  const relations = relationshipDescriptions(topology, advanced);
   const complete = sourceCurrent(topology) && advanced.every(sourceCurrent)
     && typeof data?.frequency_coupling?.enabled === "boolean"
     && typeof data?.voltage_coupling === "boolean"
@@ -688,6 +721,7 @@ function renderReadback() {
   $("device-summary").textContent = context
     ? [t(context.mode), currentModel()?.display_name ?? t("unknown")].join(" · ") : "—";
   renderRelationship(count);
+  renderWorkspaceRelationship();
   renderWorkspaceReadbackState();
   renderLatest();
 }
@@ -884,6 +918,7 @@ function renderWorkspaceReadbackState() {
 
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  renderWorkspaceRelationship();
   if (!entry) {
     const advanced = choiceKind === "advancedMode";
     $("workspace-title").textContent = t(advanced ? "selectAdvancedMode" : "selectWaveform");
@@ -994,6 +1029,7 @@ function renderPreferences() {
   renderReadback();
   renderHistory();
   renderStatus();
+  renderDetailSummary();
   renderWorkbench();
   updateButtons();
 }
@@ -1165,6 +1201,16 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
   }
 }
 
+function renderDetailSummary() {
+  const detail = shownDetailSummary;
+  $("result-summary").textContent = detail ? [
+    t(detail.action), t(detail.mode), detail.modelId, detail.channel ? "CH" + detail.channel : null,
+    t(detail.status), detail.completedAt, detail.kind ? t(detail.kind) : null,
+    detail.refreshFailed ? t("refreshFailed") : null, detail.errorCode,
+  ].filter(Boolean).join(" · ") : "";
+  $("copy-status").textContent = copyStatusKey ? t(copyStatusKey) : "";
+}
+
 async function showDetail(jobId, supplied = null) {
   const request = ++detailRequest;
   let job;
@@ -1190,13 +1236,16 @@ async function showDetail(jobId, supplied = null) {
       created_at: job.created_at, completed_at: job.completed_at };
   }
   if (job.error) result.error = job.error;
-  $("result-summary").textContent = [
-    t(job.action), t(job.mode), job.model_id, job.channel ? "CH" + job.channel : null,
-    t(job.status), job.completed_at, resultKind(job) ? t(resultKind(job)) : null,
-    job.result?.refresh?.ok === false ? t("refreshFailed") : null, job.error?.code,
-  ].filter(Boolean).join(" · ");
+  // Retain only safe presentation fields for the selected detail, independently
+  // of bounded history and the current workspace/context.
+  shownDetailSummary = {
+    action: job.action, mode: job.mode, modelId: job.model_id, channel: job.channel,
+    status: job.status, completedAt: job.completed_at, kind: resultKind(job),
+    refreshFailed: job.result?.refresh?.ok === false, errorCode: job.error?.code,
+  };
   $("result").textContent = JSON.stringify(result, null, 2);
-  $("copy-status").textContent = "";
+  copyStatusKey = "";
+  renderDetailSummary();
   $("result-panel").hidden = false;
   $("result-panel").open = true;
 }
@@ -1427,7 +1476,9 @@ $("device-collapse").addEventListener("click", () => toggleSection("device-colla
 $("workbench-toggle").addEventListener("click", () => toggleSection("workbench-toggle", "workbench"));
 $("show-commands").addEventListener("click", () => toggleSection("workbench-toggle", "workbench", true));
 $("history-toggle").addEventListener("click", () => toggleSection("history-toggle", "history"));
-$("manage-relationship").addEventListener("click", () => openCommand("dual-channel-status"));
+for (const id of ["manage-relationship", "workspace-manage-relationship"]) {
+  $(id).addEventListener("click", () => openCommand("dual-channel-status"));
+}
 $("main-trigger").addEventListener("click", () => submitCommand("trigger"));
 $("workspace-on").addEventListener("click", () => setOutput(Number($("channel").value), true));
 $("workspace-off").addEventListener("click", () => setOutput(Number($("channel").value), false));
@@ -1448,12 +1499,17 @@ $("workspace-execute").addEventListener("click", () => {
   if (["trigger", "dual"].includes(entry.editor)) return submitCommand(entry.actions[0]);
 });
 $("copy-result").addEventListener("click", async () => {
+  const detail = shownDetailSummary;
+  let status;
   try {
     await navigator.clipboard.writeText($("result").textContent);
-    $("copy-status").textContent = t("copied");
+    status = "copied";
   } catch (_) {
-    $("copy-status").textContent = t("copyFailed");
+    status = "copyFailed";
   }
+  if (hostInvalid || detail !== shownDetailSummary) return;
+  copyStatusKey = status;
+  renderDetailSummary();
 });
 sine.addEventListener("submit", (event) => {
   event.preventDefault();

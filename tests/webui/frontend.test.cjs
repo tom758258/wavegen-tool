@@ -10,10 +10,15 @@ const appSource = fs.readFileSync(
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
-  loseFence = false } = {}) {
+  loseFence = false, clipboardError = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
+  const clipboardWrites = [];
+  const navigator = { clipboard: { async writeText(value) {
+    if (clipboardError) throw new Error("Fixture clipboard unavailable");
+    clipboardWrites.push(value);
+  } } };
   const context = {
     mode: "simulate", backend: "system", resource: "", expected_model: null,
     planning_model: "keysight-33521b", detected_model: null, authorized: false,
@@ -191,12 +196,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", appSource + "\nreturn () => ({ draftCount: drafts.size });")(
-    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData
+    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size });")(
+    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator
   );
   return {
     get: id => document.getElementById(id),
-    document, context, requests, sources, peer, posted, field, inspect,
+    document, context, requests, sources, peer, posted, field, inspect, clipboardWrites,
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     beforeObservation: callback => { beforeObservation = callback; },
@@ -954,6 +959,89 @@ test("adaptive channel and relationship summaries do not invent independent or O
   assert.equal(live.get("readback").children.length, 0);
 });
 
+
+test("confirmed channel relationships guide independent operations without replacing Core admission", async () => {
+  const available = data => ({state: "available", data});
+  const cases = [
+    ["Frequency coupling", {frequency_coupling: {enabled: true, mode: "ratio", ratio: 1}}, {}],
+    ["Voltage coupling", {voltage_coupling: true}, {}],
+    ["Tracking", {channel_status: {"1": {tracking: "on", combine_source: "none"},
+      "2": {tracking: "on", combine_source: "none"}}}, {}],
+    ["Combine", {channel_status: {"1": {tracking: "off", combine_source: "ch2"},
+      "2": {tracking: "off", combine_source: "none"}}}, {}],
+    ["Other-channel modulation", {}, {"1:advanced": available({advanced_mode: "AM", settings: {source: "ch2"}})}],
+  ];
+  for (const [label, topology, sources] of cases) {
+    const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+      "1:basic": available({function: "SIN", output_state: "off"}),
+      "2:basic": available({function: "SIN", output_state: "off"}),
+      "1:advanced": available({advanced_mode: "CW", settings: {}}),
+      "2:advanced": available({advanced_mode: "CW", settings: {}}),
+      topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
+        channel_status: {"1": {tracking: "off", combine_source: "none"},
+          "2": {tracking: "off", combine_source: "none"}}, ...topology}),
+      ...sources,
+    }}});
+    await settled();
+    assert.equal(ui.get("relationship-guidance").hidden, false);
+    assert.ok(ui.get("relationship-guidance").textContent.includes("independent"));
+    for (const ch of [1, 2]) {
+      const buttons = ui.get("readback").children[ch - 1].children[0].children;
+      buttons[0].listeners.get("click")();
+      assert.equal(ui.get("workspace-relationship").hidden, false);
+      assert.ok(ui.get("workspace-relationship-status").textContent.includes(label));
+      buttons[2].listeners.get("click")();
+      assert.equal(ui.get("workspace-relationship").hidden, false);
+      ui.get("categories").children[5].listeners.get("click")();
+      assert.equal(ui.get("workspace-relationship").hidden, false);
+      assert.equal(ui.get("workspace-off").disabled, false);
+      assert.equal(ui.get("read-status").disabled, false);
+      assert.equal(ui.get("main-trigger").disabled, false);
+    }
+    ui.get("workspace-manage-relationship").listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, "Dual Channel Status");
+    assert.equal(ui.get("workspace-relationship").hidden, true);
+    ui.get("categories").children[1].listeners.get("click")();
+    ui.get("language").value = "zh-TW";
+    ui.get("language").listeners.get("change")();
+    assert.ok(ui.get("workspace-relationship-status").textContent.includes("通道關係"));
+    const previous = ui.context.readback;
+    ui.context.readback = Object.fromEntries(Object.entries(previous).map(([key, entry]) =>
+      [key, {...entry, state: "stale"}]));
+    ui.peer.get("message")();
+    await settled();
+    assert.equal(ui.get("relationship-guidance").hidden, true);
+    assert.equal(ui.get("workspace-relationship").hidden, true);
+    ui.context.readback = {};
+    ui.peer.get("focus")();
+    await settled();
+    assert.equal(ui.get("relationship-guidance").hidden, true);
+    assert.equal(ui.get("workspace-relationship").hidden, true);
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
+  const independent = browser({selection: {planning_model: "keysight-33512b", readback: {
+    "1:advanced": available({advanced_mode: "CW", settings: {}}),
+    "2:advanced": available({advanced_mode: "CW", settings: {}}),
+    topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
+      channel_status: {"1": {tracking: "off", combine_source: "none"},
+        "2": {tracking: "off", combine_source: "none"}}}),
+  }}});
+  await settled();
+  assert.equal(independent.get("relationship-status").textContent, "Independent");
+  assert.equal(independent.get("relationship-guidance").hidden, true);
+  assert.equal(independent.get("workspace-relationship").hidden, true);
+  const partial = browser({selection: {mode: "live", resource: "fixture",
+    detected_model: "keysight-33512b", authorized: false, readback: {
+      "1:advanced": available({advanced_mode: "AM", settings: {source: "ch2"}}),
+    }}});
+  await settled();
+  assert.equal(partial.get("relationship-guidance").hidden, false);
+  assert.ok(partial.get("relationship-status").textContent.includes("Unavailable"));
+  assert.equal(partial.get("workspace-off").disabled, false);
+  assert.equal(partial.get("workspace-on").disabled, true);
+  assert.ok(partial.requests.every(r => r.method === "GET"));
+});
+
 test("explicit output actions and trigger obey mode, authorization and unknown-state rules", async () => {
   const live = browser({ selection: { mode: "live", resource: "fixture",
     detected_model: "keysight-33521b", authorized: false },
@@ -1161,10 +1249,14 @@ test("selected read marks the requested source reading and result labels reflect
     ["trigger", 6, "trigger", "simulate", true, "Executed"],
     ["read-errors", 0, "diagnostics", "simulate", undefined, "Drain result"],
     ["output", 5, "output", "simulate", true, "Applied"],
+    ["configure-sine", 1, "sine", "simulate", true, "Applied"],
+    ["status", 0, "status", "simulate", undefined, "Readback"],
+    ["readback-advanced", 0, "readback-advanced", "simulate", undefined, "Readback"],
   ];
   for (const [action, cat, key, mode, executed, label] of cases) {
-    const channel = action === "output" ? 1 : null;
-    const job = {...completed, action, mode, channel, result: {executed}};
+    const channel = ["output", "configure-sine", "status", "readback-advanced"].includes(action) ? 1 : null;
+    const job = {...completed, action, mode, channel, result: {executed,
+      ...(action === "configure-sine" ? {refresh: {ok: false}} : {})}};
     const latestKey = channel ? action + ":" + channel : action;
     const ui = browser({job, activeJob: null, complete: job, selection: {
       mode, planning_model: "keysight-33512b", latest_results: {[latestKey]: job.job_id},
@@ -1179,5 +1271,42 @@ test("selected read marks the requested source reading and result labels reflect
     ui.get("history").children[0].children[0].listeners.get("click")();
     await settled();
     assert.ok(ui.get("result-summary").textContent.includes(label));
+    const json = ui.get("result").textContent;
+    const before = ui.requests.length;
+    await ui.get("copy-result").listeners.get("click")();
+    assert.equal(ui.clipboardWrites.at(-1), json);
+    ui.get("language").value = "zh-TW";
+    ui.get("language").listeners.get("change")();
+    await settled();
+    const localized = {Readback: "讀回", Planned: "已規劃", Executed: "已執行",
+      "Drain result": "錯誤佇列讀取結果", Applied: "已套用"}[label];
+    assert.ok(ui.get("result-summary").textContent.includes(localized));
+    assert.ok(ui.get("latest-result").textContent.startsWith(localized + " ·"));
+    if (action === "configure-sine") assert.ok(ui.get("result-summary").textContent.includes("未能完整更新讀回狀態"));
+    assert.equal(ui.get("copy-status").textContent, "已複製");
+    assert.equal(ui.get("result").textContent, json);
+    assert.equal(ui.get("result-panel").open, true);
+    ui.get("language").value = "en";
+    ui.get("language").listeners.get("change")();
+    assert.ok(ui.get("result-summary").textContent.includes(label));
+    assert.equal(ui.get("copy-status").textContent, "Copied");
+    assert.equal(ui.get("result").textContent, json);
+    assert.equal(ui.requests.length, before);
   }
+});
+
+test("selected detail copy failure relocalizes without refetching or changing JSON", async () => {
+  const ui = browser({job: completed, activeJob: null, complete: completed, clipboardError: true});
+  await settled();
+  ui.get("history").children[0].children[0].listeners.get("click")();
+  await settled();
+  const json = ui.get("result").textContent;
+  const before = ui.requests.length;
+  await ui.get("copy-result").listeners.get("click")();
+  assert.equal(ui.get("copy-status").textContent, "Copy failed");
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  assert.equal(ui.get("copy-status").textContent, "複製失敗");
+  assert.equal(ui.get("result").textContent, json);
+  assert.equal(ui.requests.length, before);
 });
