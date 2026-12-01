@@ -77,23 +77,34 @@ const WavegenPreview = (() => {
   function periodicBounds(kind, x0, x1, a) {
     if (!finite(x0) || !finite(x1)) return null;
     if (x1 - x0 >= 1) return [-1, 1];
-    const extrema = kind === "sine" ? [.25, .75]
-      : kind === "square" ? [0, (a.duty_cycle_percent ?? 50) / 100]
-        : kind === "triangle" ? [0, .5] : kind === "ramp" ? [0, (a.symmetry_percent ?? 100) / 100]
-          : ["up-ramp", "down-ramp"].includes(kind) ? [0]
+    // Compare phase boundaries in a local cycle, not at large absolute
+    // cycle counts. Use exact one-sided limits at discontinuities instead
+    // of an epsilon which may round back to the boundary.
+    const symmetry = kind === "triangle" ? .5 : kind === "up-ramp" ? 1
+      : kind === "down-ramp" ? 0 : (a.symmetry_percent ?? 100) / 100;
+    // Entries: phase, value at the boundary, optional left-hand limit.
+    const extrema = kind === "sine" ? [[.25, 1], [.75, -1]]
+      : kind === "square" ? [[0, 1, -1], [(a.duty_cycle_percent ?? 50) / 100, -1, 1]]
+        : ["ramp", "triangle", "up-ramp", "down-ramp"].includes(kind)
+          ? symmetry === 1 ? [[0, -1, 1]] : symmetry === 0 ? [[0, 1, -1]]
+            : [[0, -1], [symmetry, 1]]
           : kind === "pulse" ? [
-            -(a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
-            (a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
-            a.pulse_width_s * a.frequency_hz - (a.trailing_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
-            a.pulse_width_s * a.frequency_hz + (a.trailing_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
+            [-(a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2, -1],
+            [(a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2, 1],
+            [a.pulse_width_s * a.frequency_hz - (a.trailing_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2, 1],
+            [a.pulse_width_s * a.frequency_hz + (a.trailing_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2, -1],
           ] : [];
     const values = [shape(kind, x0, a), shape(kind, x1, a)];
-    for (const position of extrema) {
-      const x = Math.ceil(x0 - position) + position;
-      if (x >= x0 && x <= x1) {
-        values.push(shape(kind, x, a));
-        if (x > x0) values.push(shape(kind, x - 1e-10, a));
-        if (x < x1) values.push(shape(kind, x + 1e-10, a));
+    const first = mod(x0), last = mod(x1);
+    const wraps = Math.floor(x1) > Math.floor(x0);
+    for (const [position, at, before = at] of extrema) {
+      const p = mod(position);
+      const inFirst = p >= first && (wraps || p <= last);
+      const inNext = wraps && p <= last;
+      if (inFirst || inNext) {
+        values.push(at);
+        // A window starting on a jump cannot contain the previous side.
+        if (inNext || p > first) values.push(before);
       }
     }
     return [Math.min(...values), Math.max(...values)];

@@ -2200,3 +2200,44 @@ test("modulated interval bounds retain local extrema without inventing opposite 
   assert.deepEqual(detail.bounds(.1, .2), [1000, 1000]);
   assert.deepEqual(detail.bounds(.49, .51), [1000, 2000]);
 });
+
+test("periodic preview preserves peaks at large absolute phase boundaries", () => {
+  // A sawtooth discontinuity must retain its one-sided limits even when
+  // the absolute phase's floating-point spacing exceeds a fixed epsilon.
+  for (const symmetry_percent of [100, 0]) {
+    const a = {frequency_hz: 100000, amplitude_vpp: 1, offset_v: 0, symmetry_percent};
+    for (const options of [{fm: {source: "internal", shape: "sine",
+      modulation_frequency_hz: 1, deviation_hz: 1}}, {fsk: {rate_hz: 1, hop_frequency_hz: 100001}}, {}]) {
+      const model = previewApi.build("configure-ramp", {...a, ...options});
+      for (const base of [20, 0, -20]) {
+        const lo = base + .000008, hi = base + .000011;
+        const [point] = previewApi.samples(model, lo, hi, 1);
+        assert.ok(point.low <= -.5 + 1e-8 && point.high >= .5 - 1e-8, JSON.stringify(point));
+        for (let i = 0; i <= 100; i++) {
+          const v = model.value(lo + (hi - lo) * i / 100);
+          assert.ok(v >= point.low - 1e-10 && v <= point.high + 1e-10);
+        }
+      }
+    }
+  }
+  // A boundary at the start excludes the preceding side, and an interval
+  // wholly inside one segment must not invent the opposite peak.
+  for (const cycle of [0, 2000000, -2000000]) {
+    for (const [kind, args, expected] of [
+      ["ramp", {symmetry_percent: 100}, [-1, -.5]],
+      ["ramp", {symmetry_percent: 0}, [.5, 1]],
+      ["square", {duty_cycle_percent: 50}, [1, 1]],
+    ]) {
+      assert.deepEqual(previewApi.periodicBounds(kind, cycle, cycle + .25, args), expected);
+      assert.deepEqual(previewApi.periodicBounds(kind, cycle - .1, cycle, args), [-1, 1]);
+    }
+    assert.deepEqual(previewApi.periodicBounds("square", cycle + .25, cycle + .5, {}), [-1, 1]);
+    assert.deepEqual(previewApi.periodicBounds("square", cycle + .5, cycle + .75, {}), [-1, -1]);
+    assert.deepEqual(previewApi.periodicBounds("triangle", cycle + .4, cycle + .6, {}), [
+      Math.min(previewApi.shape("triangle", cycle + .4), previewApi.shape("triangle", cycle + .6)), 1]);
+    assert.deepEqual(previewApi.periodicBounds("sine", cycle + .55, cycle + .81, {}).slice(0, 1), [-1]);
+    const pulse = {frequency_hz: 100000, pulse_width_s: 1e-6, leading_edge_s: 10e-9, trailing_edge_s: 20e-9};
+    assert.deepEqual(previewApi.periodicBounds("pulse", cycle + .2, cycle + .4, pulse), [-1, -1]);
+    assert.deepEqual(previewApi.periodicBounds("pulse", cycle - .01, cycle + .01, pulse), [-1, 1]);
+  }
+});
