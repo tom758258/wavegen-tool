@@ -421,6 +421,14 @@ def test_refresh_cleanup_failure_preserves_operation_result():
             assert not operation["result"]["refresh"]["ok"]
             assert not visa.simulator.state.output_enabled
             assert (await context(client))["latest_results"]["configure-sine:1"] == operation["job_id"]
+            # The selected output adapter shares the same post-operation refresh boundary.
+            output = await run(client, "output", channel=1, enabled=False)
+            assert output["status"] == "failed"
+            assert output["result"]["executed"] is True
+            assert output["result"]["output_state"] == "off"
+            assert output["error"]["stage"] == "readback"
+            assert output["error"]["cleanup_failed"] is True
+            assert (await context(client))["latest_results"]["output:1"] == output["job_id"]
             writes = list(visa.writes)
             read = await run(client, "read-status")
             assert read["status"] == "failed"
@@ -844,5 +852,54 @@ def test_dual_readback_and_planning_stay_in_their_modes():
             await select(client, mode="simulate", planning_model="keysight-33512b")
             current = await run(client, "status", channel=2)
             assert current["result"]["output_state"] == "on"
+
+    asyncio.run(scenario())
+
+
+def test_live_latest_results_require_current_identification_generation():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            first = await run(client, "identify")
+            status = await run(client, "status", channel=1)
+            advanced = await run(client, "readback-advanced", channel=1)
+            sine = await run(client, "configure-sine")
+            output = await run(client, "output", channel=1, enabled=False)
+            trigger = await run(client, "trigger")
+            errors = await run(client, "read-errors")
+            latest = {
+                "identify": first["job_id"], "status:1": status["job_id"],
+                "readback-advanced:1": advanced["job_id"], "configure-sine:1": sine["job_id"],
+                "output:1": output["job_id"], "trigger": trigger["job_id"],
+                "read-errors": errors["job_id"],
+            }
+            current = await context(client)
+            assert current["latest_results"] == latest
+            await client.post("/api/authorization", json={
+                "revision": current["revision"], "authorized": False,
+            })
+            assert (await context(client))["latest_results"] == latest
+
+            # A model match alone does not establish physical identity.
+            visa.idn = "Keysight Technologies,33521B,fixture-replacement,1"
+            identified = await run(client, "identify")
+            assert identified["status"] == "finished"
+            assert (await context(client))["latest_results"] == {"identify": identified["job_id"]}
+            assert (await client.get("/api/jobs/" + output["job_id"])).json() == output
+            assert "fixture-replacement" not in json.dumps((await context(client))["latest_results"])
+
+            simulated = await select(client, mode="simulate")
+            assert simulated["latest_results"] == {}
+            sim = await run(client, "configure-sine")
+            await select(client, mode="live")
+            assert (await context(client))["latest_results"] == {}
+            reconnected = await run(client, "identify")
+            assert (await context(client))["latest_results"] == {"identify": reconnected["job_id"]}
+            visa.idn = "Keysight Technologies,UNREGISTERED,fixture,1"
+            assert (await run(client, "status", channel=1))["status"] == "failed"
+            assert (await context(client))["latest_results"] == {}
+            await select(client, mode="simulate")
+            assert (await context(client))["latest_results"]["configure-sine:1"] == sim["job_id"]
 
     asyncio.run(scenario())

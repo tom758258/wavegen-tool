@@ -38,8 +38,11 @@ completion. Diagnostics drains error entries only on request and retains
 bounded error codes, not arbitrary raw instrument text.
 
 The workspace separates editable drafts, readback, and latest successful
-results. History and selected detail are session-local and bounded; choosing
-an old result does not change the current instrument state or draft.
+results. Read-only results are readback, not applied settings. Live latest
+results are scoped to the current successful identification; re-identifying
+or leaving that connection keeps old results only in history. History and
+selected detail are session-local and bounded; choosing an old result does
+not change the current instrument state or draft.
 
 The browser observes jobs through
 [Server-Sent Events](http-contract.md#server-sent-events).

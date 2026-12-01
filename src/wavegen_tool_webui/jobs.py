@@ -49,6 +49,7 @@ class Job:
     stop: Event = field(default_factory=Event)
     result: dict | None = None
     error: dict | None = None
+    live_generation: int | None = None
 
     @property
     def cancellable(self) -> bool:
@@ -101,6 +102,7 @@ class Jobs:
         self.task: asyncio.Task | None = None
         self.closing = False
         self.sequence = 0
+        self.live_generation = 0
         self.scan_job_id: str | None = None
         self.scan_resources: list[dict] | None = None
 
@@ -125,6 +127,7 @@ class Jobs:
         self.check_available(revision)
         chosen = self.context.select(selection)
         if chosen != self.context:
+            self.live_generation += 1
             self.context = chosen
             self.readback = {}
             self.clear_scan()
@@ -178,7 +181,10 @@ class Jobs:
                 raise Rejected("unsupported_channel", 400)
 
         self.sequence += 1
-        job = Job(action, context, arguments, sequence=self.sequence)
+        job = Job(
+            action, context, arguments, sequence=self.sequence,
+            live_generation=self.live_generation if selection.mode == "live" else None,
+        )
         if action == "scan":
             self.clear_scan()
             self.scan_job_id = job.job_id
@@ -237,10 +243,15 @@ class Jobs:
             errors = [outcome.error or {}, *(entry.get("error", {}) for entry in readback.values())]
             lost_identity = any(error.get("code") in IDENTITY_ERRORS for error in errors)
             if lost_identity:
+                self.live_generation += 1
                 self.context = self.context.identify(None)
                 self.readback = {}
                 return
             if job.action == "identify" and not outcome.cancelled:
+                # A model match does not prove the same physical instrument.
+                # Start a new private result generation even on same-model Identify.
+                self.live_generation += 1
+                job.live_generation = self.live_generation
                 self.context = self.context.identify(outcome.detected_model)
                 self.readback = {}
         if job.action in {"configure-sine", "output"} and outcome.error:
@@ -259,7 +270,7 @@ class Jobs:
             self.readback[source] = entry
 
     def latest_results(self) -> dict[str, str]:
-        """References to retained successful results for this exact selection."""
+        """Retained results for the selection and current Live identification generation."""
         def context_key(context: Context) -> tuple:
             selection = context.selection
             if selection.mode == "live":
@@ -274,6 +285,10 @@ class Jobs:
             if context_key(job.context) != context_key(self.context) or job.result is None:
                 continue
             if job.action == "scan":
+                continue
+            if self.context.selection.mode == "live" and (
+                self.context.detected_model is None or job.live_generation != self.live_generation
+            ):
                 continue
             model = (
                 job.result.get("model_id") if job.action == "identify"

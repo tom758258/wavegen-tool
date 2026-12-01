@@ -8,6 +8,9 @@
   --primary: #4f6f8f;
   --primary-strong: #3f5d78;
   --danger: #b42318;
+  --ok: #16794c;
+  --warning: #946200;
+  --accent: #0b66c3;
   --danger-surface: #fff0ee;
   --info-border: #b9d4ee;
   --info-surface: #edf5fd;
@@ -24,6 +27,9 @@
   --primary: #4f6f8f;
   --primary-strong: #3f5d78;
   --danger: #ff817a;
+  --ok: #68d391;
+  --warning: #f2c76b;
+  --accent: #69aaf5;
   --danger-surface: #4a2b30;
   --info-border: #42648b;
   --info-surface: #243a54;
@@ -41,6 +47,9 @@
     --primary: #4f6f8f;
     --primary-strong: #3f5d78;
     --danger: #ff817a;
+  --ok: #68d391;
+  --warning: #f2c76b;
+  --accent: #69aaf5;
     --danger-surface: #4a2b30;
   --info-border: #42648b;
   --info-surface: #243a54;
@@ -98,8 +107,8 @@ button, select, input:not([type="checkbox"]) {
 button { cursor: pointer; font-weight: 600; }
 button:enabled:hover { border-color: var(--primary); }
 button:disabled { cursor: default; opacity: .55; }
-button.primary:enabled { color: white; background: #4f6f8f; border-color: #4f6f8f; }
-button.primary:enabled:hover { background: #3f5d78; }
+button.primary { border-color: var(--primary); background: var(--primary); color: #fff; }
+button.primary:enabled:hover { border-color: var(--primary-strong); background: var(--primary-strong); }
 button.danger { color: var(--danger); border-color: var(--danger); background: var(--panel); }
 button.danger:not(:disabled):hover { background: var(--danger); color: white; }
 button.icon { min-width: 34px; font-size: 17px; }
@@ -129,6 +138,21 @@ button.icon { min-width: 34px; font-size: 17px; }
   border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0;
 }
 .state-grid span { color: var(--muted); font-size: 12px; }
+.state-grid output::before, .channel-card::before {
+  content: ""; display: inline-block; width: 9px; height: 9px;
+  border-radius: 50%; margin-right: 7px; background: #98a6b4;
+  box-shadow: 0 0 0 2px rgb(152 166 180 / 16%);
+}
+[data-state="on"]::before, [data-state="ready"]::before,
+[data-state="available"]::before, [data-state="finished"]::before {
+  background: var(--ok);
+}
+[data-state="partial"]::before, [data-state="stale"]::before,
+[data-state="cancel_requested"]::before, [data-state="cancelled"]::before {
+  background: var(--warning);
+}
+[data-state="failed"]::before { background: var(--danger); }
+[data-state="running"]::before, [data-state="reconnecting"]::before { background: var(--accent); }
 .channel-card { white-space: pre-line; overflow-wrap: anywhere; border-top: 3px solid var(--ch1); }
 .channel-card.ch2 { border-top-color: var(--ch2); }
 .channel-card .row { margin-top: 12px; white-space: normal; }

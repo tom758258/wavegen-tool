@@ -107,8 +107,13 @@ history does not change execution order or current context. A Scan has no
 selected model/channel; Identify reports its resolved model only if available.
 Context and observation also provide `latest_results`: retained job IDs keyed
 by action or action:channel for successful operations in the selected
-mode/model/resource/backend context. They refer to historical operation
-evidence, not current readback. A successful operation followed by failed
+mode/model/resource/backend context. Live results also belong to the current
+private identification generation: a new selection, loss of identity or a
+new identification invalidates previous Live latest references, even when the
+model is unchanged. Authorization changes alone do not invalidate them.
+Older results remain in session history. This conservative boundary does not
+detect an unannounced same-model instrument replacement between operations.
+They refer to historical operation evidence, not current readback. A successful operation followed by failed
 refresh remains eligible; a failed operation cannot replace it. Results age
 out with the existing bounded job history. Fetching detail does not execute
 instrument I/O.

@@ -49,6 +49,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       if (!elements.has(id)) {
         const next = element();
         if (id === "sine-form" && draftField) next.querySelectorAll = () => [field];
+        if (id === "max-reads") next.value = "20";
         elements.set(id, next);
       }
       return elements.get(id);
@@ -110,7 +111,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       }
       if (url === "/api/jobs") {
         const accepted = { job_id: peerJob ? "peer-job" : "lost-response", action: body.action, mode: context.mode,
-          context_revision: context.revision, status: fastTerminal ? "finished" : "running",
+          context_revision: context.revision, channel: body.arguments?.channel ?? null,
+          status: fastTerminal ? "finished" : "running",
           revision: fastTerminal ? 3 : 2, cancellable: body.action === "read-status" && !fastTerminal };
         context.active_job = fastTerminal ? null : accepted;
         currentJobs = [accepted];
@@ -929,7 +931,12 @@ test("adaptive channel and relationship summaries do not invent independent or O
   dual.context.readback = { ...dual.context.readback, "2:advanced": {state: "error"} };
   dual.peer.get("focus")();
   await settled();
-  assert.ok(dual.get("relationship-status").textContent !== "Independent");
+  assert.equal(dual.get("relationship-status").textContent, "Partial");
+  dual.context.readback = { "1:advanced": entry({advanced_mode: "CW", settings: {}}),
+    "2:advanced": entry({advanced_mode: "AM", settings: {source: "ch1"}}) };
+  dual.peer.get("focus")();
+  await settled();
+  assert.equal(dual.get("relationship-status").textContent, "CH1 → CH2 Other-channel modulation · Partial");
   const live = browser({ selection: { mode: "live", resource: "fixture", detected_model: null } });
   await settled();
   assert.equal(live.get("readback").children.length, 0);
@@ -988,4 +995,91 @@ test("latest successful result is separate from history selection and current dr
   assert.equal(ui.get("latest-result").textContent, initialLatest);
   assert.equal(ui.field.value, "3333");
   assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
+});
+
+test("channel shortcuts select the confirmed mode or a neutral choice and preserve a locked draft", async () => {
+  const available = data => ({state: "available", data});
+  const cases = [
+    ["SIN", "CW", {}, "Select advanced mode", "Sine"],
+    ["SIN", "AM", {}, "AM", "Sine"],
+    ["SQU", "BURST", {burst_mode: "counted"}, "Counted", "Square"],
+    ["SQU", "BURST", {burst_mode: "gated"}, "Gated", "Square"],
+    ["SIN", "SWEEP", {}, "Frequency Sweep", "Sine"],
+    ["SIN", "LIST", {}, "List Sweep", "Sine"],
+    ["ARB", "CW", {}, "Select advanced mode", "Arbitrary Waveform"],
+  ];
+  for (const [fn, mode, settings, advancedTitle, waveTitle] of cases) {
+    const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
+      "2:basic": available({function: fn, output_state: "off"}),
+      "2:advanced": available({advanced_mode: mode, settings}),
+    }}});
+    await settled();
+    const shortcuts = () => ui.get("readback").children[1].children[0].children;
+    shortcuts()[1].listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, advancedTitle);
+    assert.equal(ui.get("channel").value, "2");
+    shortcuts()[0].listeners.get("click")();
+    assert.equal(ui.get("workspace-title").textContent, waveTitle);
+    assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
+  }
+  const unknown = browser({selection: {readback: {
+    "1:advanced": {state: "stale", data: {advanced_mode: "AM", settings: {}}},
+  }}});
+  await settled();
+  unknown.get("readback").children[0].children[0].children[1].listeners.get("click")();
+  assert.equal(unknown.get("workspace-title").textContent, "Select advanced mode");
+  for (const state of ["running", "cancel_requested"]) {
+    const activeJob = {...running, status: state, channel: 1, cancellable: false};
+    const ui = browser({job: activeJob, draftField: true,
+      selection: {planning_model: "keysight-33512b"}});
+    await settled();
+    ui.field.value = "3333";
+    ui.get("sine-form").listeners.get("input")();
+    const shortcuts = ui.get("readback").children[1].children[0].children.slice(0, 3);
+    for (const button of shortcuts) {
+      assert.equal(button.disabled, true);
+      button.listeners.get("click")();
+    }
+    assert.equal(ui.get("channel").value, "1");
+    assert.equal(ui.field.value, "3333");
+    assert.equal(ui.get("apply").title, state === "running"
+      ? "Another job is active." : "Waiting for the active job to stop.");
+    assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
+  }
+});
+
+test("selected read marks the requested source reading and result labels reflect action semantics", async () => {
+  for (const [action, source] of [["status", "basic"], ["readback-advanced", "advanced"]]) {
+    const activeJob = {...running, action, channel: 2};
+    const ui = browser({job: activeJob, selection: {planning_model: "keysight-33512b"}});
+    await settled();
+    assert.ok(ui.get("readback").children[1].textContent.includes(
+      (source === "basic" ? "Waveform" : "Advanced Mode") + ": — · Reading"));
+    assert.ok(!ui.get("readback").children[0].textContent.includes("Reading"));
+  }
+  const cases = [
+    ["dual-channel-status", 8, "dual-channel-status", "simulate", true, "Readback"],
+    ["dual-channel-status", 8, "dual-channel-status", "dry-run", false, "Planned"],
+    ["trigger", 6, "trigger", "simulate", true, "Executed"],
+    ["read-errors", 0, "diagnostics", "simulate", undefined, "Drain result"],
+    ["output", 5, "output", "simulate", true, "Applied"],
+  ];
+  for (const [action, cat, key, mode, executed, label] of cases) {
+    const channel = action === "output" ? 1 : null;
+    const job = {...completed, action, mode, channel, result: {executed}};
+    const latestKey = channel ? action + ":" + channel : action;
+    const ui = browser({job, activeJob: null, complete: job, selection: {
+      mode, planning_model: "keysight-33512b", latest_results: {[latestKey]: job.job_id},
+    }});
+    await settled();
+    ui.get("categories").children[cat].listeners.get("click")();
+    const command = ui.get("command-list").children.flatMap(panel => panel.children)
+      .find(button => button.id === "command-" + key);
+    command.listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("latest-result").textContent.startsWith(label + " ·"));
+    ui.get("history").children[0].children[0].listeners.get("click")();
+    await settled();
+    assert.ok(ui.get("result-summary").textContent.includes(label));
+  }
 });

@@ -76,6 +76,11 @@ Object.assign(en, {
   notImplemented: "Not implemented", unsupportedModel: "Not supported by this model",
   unsupportedMode: "Unavailable in this mode", notAdmitted: "Product Live not admitted",
   noMatches: "No matching commands", selectCommand: "Select a command",
+  selectAdvancedMode: "Select advanced mode", selectWaveform: "Select waveform",
+  chooseAdvanced: "Choose Modulation, Burst or Sweep, then a command. No mode is enabled by navigation.",
+  chooseWaveform: "Choose Waveform or Arbitrary, then a command. No settings are changed by navigation.",
+  checkingContext: "Checking current context.", requestPending: "Request in progress.",
+  executed: "Executed", drainResult: "Drain result",
   waveform: "Waveform", advancedMode: "Advanced Mode", outputSetup: "Output Setup",
   voltage: "Voltage", bandwidth: "Bandwidth", bitRate: "Bit rate", sampleRate: "Sample rate",
   maxReads: "Maximum reads", drainWarning: "Reading drains the instrument error queue. Only error codes are retained.",
@@ -103,6 +108,11 @@ Object.assign(zh, {
   notImplemented: "尚未實作", unsupportedModel: "此型號不支援",
   unsupportedMode: "目前模式不支援", notAdmitted: "尚未開放實機",
   noMatches: "沒有符合的指令", selectCommand: "選擇指令",
+  selectAdvancedMode: "選擇進階模式", selectWaveform: "選擇波形",
+  chooseAdvanced: "請選擇調變、突發或掃頻，再選擇指令。導覽不會啟用模式。",
+  chooseWaveform: "請選擇波形或任意波形，再選擇指令。導覽不會改變設定。",
+  checkingContext: "正在核對目前狀態。", requestPending: "正在處理請求。",
+  executed: "已執行", drainResult: "錯誤佇列讀取結果",
   waveform: "波形", advancedMode: "進階模式", outputSetup: "輸出設定",
   voltage: "電壓", bandwidth: "頻寬", bitRate: "位元率", sampleRate: "取樣率",
   maxReads: "最大讀取次數", drainWarning: "讀取會移除儀器錯誤佇列中的項目。結果僅保留錯誤代碼。",
@@ -208,6 +218,7 @@ const draftLimit = 64;
 const history = new Map();
 let selectedCategory = "waveform";
 let selectedCommand = "sine";
+let choiceKind = null;
 const collapsedGroups = new Set();
 let channelButtons = [];
 let latestRequest = 0;
@@ -349,6 +360,7 @@ function renderHistory() {
 
 function renderStatus() {
   $("job-status").textContent = statusKey ? t(statusKey) : t("idle");
+  $("job-status").dataset.state = statusKey || "idle";
   const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
   $("error").textContent = errorKey ? message : "";
   $("error").hidden = !errorKey;
@@ -400,8 +412,19 @@ function entryReason(entry) {
   return entry.editor ? "" : "notImplemented";
 }
 
+function lockReason() {
+  if (hostInvalid) return "stale_host";
+  if (mutationUncertain) return "mutation_outcome_unknown";
+  if (active?.status === "cancel_requested") return "stopping";
+  if (syncing || contextUncertain || !context) return "checkingContext";
+  if (active) return "busy";
+  if (pending) return "requestPending";
+  return "";
+}
+
 function actionReason(action, channel = null, enabled = false) {
-  if (pending || syncing || contextUncertain || hostInvalid || active || !context) return "busy";
+  const lock = lockReason();
+  if (lock) return lock;
   const live = context.mode === "live";
   const model = currentModel();
   if (action === "identify") {
@@ -441,7 +464,7 @@ function setOutput(channel, enabled) {
 
 function updateButtons() {
   const current = context;
-  const locked = pending || syncing || contextUncertain || !!active || !current;
+  const locked = Boolean(lockReason());
   const live = current?.mode === "live";
   const resourceDirty = $("resource").value.trim() !== current?.resource;
   for (const id of ["mode", "channel"]) $(id).disabled = locked;
@@ -453,8 +476,7 @@ function updateButtons() {
   $("authorized").disabled = locked || !live || !current?.resource || resourceDirty;
   $("identify").disabled = locked || !live || !$("resource").value.trim();
   $("clear-resource").disabled = locked || !live || (!current?.resource && !$("resource").value.trim());
-  $("read-status").disabled = locked || current?.mode === "dry-run"
-    || (live && (resourceDirty || !current?.detected_model));
+  applyReason($("read-status"), actionReason("read-status"));
   applyReason($("apply"), actionReason("configure-sine", Number($("channel").value)));
   applyReason($("main-trigger"), actionReason("trigger"));
   for (const {button, channel, enabled} of channelButtons) {
@@ -473,15 +495,18 @@ function updateButtons() {
     : entry?.key === "information" ? actionReason("identify")
       : entryReason(entry) || actionReason(executeAction, executeChannel));
   $("max-reads").disabled = locked;
-  const reason = entryReason(entry);
+  const reason = entry ? entryReason(entry) : "";
   const writeReason = entry?.editor === "sine" ? actionReason("configure-sine", channel)
     : entry?.editor === "output" ? actionReason("output", channel, true)
       : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor)
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
     : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason) : "";
-  $("tool-state").textContent = t(contextUncertain || hostInvalid || !context ? "unknown"
-    : active?.status === "cancel_requested" ? "cancel_requested" : locked ? "running" : "ready");
+  const toolState = hostInvalid || mutationUncertain || !context ? "unknown"
+    : active?.status === "cancel_requested" ? "cancel_requested"
+      : contextUncertain || syncing ? "unknown" : locked ? "running" : "ready";
+  $("tool-state").textContent = t(toolState);
+  $("tool-state").dataset.state = toolState;
   for (const field of sine.querySelectorAll("input, select")) field.disabled = locked || !currentModel();
   $("cancel").hidden = !active?.cancellable;
   $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
@@ -492,12 +517,22 @@ function sourceCurrent(entry) {
     && !(active && active.mode !== "dry-run" && active.action !== "scan");
 }
 
-function sourceLabel(entry) {
+function sourceReading(key) {
+  if (!active || terminal.has(active.status) || active.status === "cancel_requested") return false;
+  if (active.action === "read-status") return true;
+  if (active.action === "dual-channel-status") return key === "topology";
+  if (active.action === "status") return key === active.channel + ":basic";
+  if (active.action === "readback-advanced") return key === active.channel + ":advanced";
+  return false;
+}
+
+function sourceLabel(entry, key) {
   if (context?.mode === "dry-run") return t("unavailable");
+  if (sourceReading(key)) return t("reading") + (entry?.data ? " · " + t("stale") : "");
   if (sourceCurrent(entry)) return t("available");
   if (entry?.data) return t("stale");
   if (entry?.state === "error") return t("failed");
-  return t(active?.action === "read-status" ? "reading" : "notRead");
+  return t("notRead");
 }
 
 const functionKeys = {
@@ -509,11 +544,13 @@ const functionSymbols = {sine: "∿", square: "▔▁", ramp: "╱│", triangle
 function waveformEntry(data) { return functionKeys[String(data?.function ?? "").toUpperCase()]; }
 function advancedEntry(data) {
   const mode = String(data?.advanced_mode ?? "").toUpperCase();
-  if (mode === "BURST") return data.settings?.burst_mode === "gated" ? "gated" : "counted";
+  if (mode === "BURST") return ["gated", "counted"].includes(data.settings?.burst_mode)
+    ? data.settings.burst_mode : null;
   if (mode === "SWEEP") return "frequency-sweep";
   if (mode === "LIST") return "list-sweep";
   if (mode === "AM-DSSC") return "am";
-  return commandByKey.has(mode.toLowerCase()) ? mode.toLowerCase() : null;
+  return ["am", "fm", "pm", "fsk", "bpsk", "pwm", "sum"].includes(mode.toLowerCase())
+    ? mode.toLowerCase() : null;
 }
 function displayValue(value, unit = "") {
   return value === undefined || value === null ? "—" : String(value) + (unit ? " " + unit : "");
@@ -554,14 +591,26 @@ function renderRelationship(count) {
     && typeof data?.voltage_coupling === "boolean"
     && [1, 2].every(ch => ["off", "on", "inv", "invert", "inverted"].includes(data?.channel_status?.[String(ch)]?.tracking)
       && ["none", "ch1", "ch2"].includes(data?.channel_status?.[String(ch)]?.combine_source));
-  const qualifier = complete ? "" : context?.mode === "live" || context?.mode === "dry-run"
-    ? t("unavailable") : topology?.data ? t("stale") : t("unknown");
+  const relationshipSources = [topology, ...advanced];
+  const hasCurrent = relationshipSources.some(sourceCurrent);
+  const hasStale = relationshipSources.some(entry => entry?.data && !sourceCurrent(entry));
+  const qualifiers = [];
+  if (!complete) {
+    if (context?.mode !== "dry-run") {
+      if (hasCurrent) qualifiers.push(t("partial"));
+      if (hasStale) qualifiers.push(t("stale"));
+      if (!hasCurrent && !hasStale && context?.mode !== "live") qualifiers.push(t("unknown"));
+    }
+    if (context?.mode === "live" || context?.mode === "dry-run") qualifiers.push(t("unavailable"));
+  }
+  const qualifier = qualifiers.join(" · ");
   $("relationship-status").textContent = relations.length
     ? [relations.join(" · "), qualifier].filter(Boolean).join(" · ")
     : complete ? t("independent") : qualifier;
 }
 
 function renderReadback() {
+  const focused = document.activeElement?.id;
   const count = currentModel()?.capabilities.channel_count ?? 0;
   const sources = context?.readback ?? {};
   channelButtons = [];
@@ -578,10 +627,11 @@ function renderReadback() {
     const actualOutput = data?.output_state;
     const outputKnown = sourceCurrent(basic) && ["on", "off"].includes(actualOutput);
     const state = outputKnown ? t(actualOutput) : t("unknown");
+    row.dataset.state = outputKnown ? actualOutput : "unknown";
     const summary = [
       "CH" + ch + "  " + (functionSymbols[waveform] ?? "") + "  " + t("output") + ": " + state,
-      t("waveform") + ": " + (data?.function ?? "—") + " · " + sourceLabel(basic),
-      t("advancedMode") + ": " + (mode ?? "—") + " · " + sourceLabel(advanced),
+      t("waveform") + ": " + (data?.function ?? "—") + " · " + sourceLabel(basic, ch + ":basic"),
+      t("advancedMode") + ": " + (mode ?? "—") + " · " + sourceLabel(advanced, ch + ":advanced"),
     ];
     if (!outputKnown && ["on", "off"].includes(actualOutput)) summary.push(t("stale") + ": " + t(actualOutput));
     if (data) {
@@ -599,11 +649,19 @@ function renderReadback() {
     row.textContent = summary.join("\n");
     const actions = document.createElement("div");
     actions.className = "row";
-    actions.append(makeButton(t("waveform"), () => openCommand(waveform ?? "sine", ch)),
-      makeButton(t("advancedMode"), () => openCommand(advancedEntry(advanced?.data) ?? "am", ch)),
-      makeButton(t("outputSetup"), () => openCommand("output-setup", ch)));
+    for (const [kind, key] of [
+      ["waveform", sourceCurrent(basic) ? waveform : null],
+      ["advancedMode", sourceCurrent(advanced) ? advancedEntry(advanced?.data) : null],
+      ["outputSetup", "output-setup"],
+    ]) {
+      const button = makeButton(t(kind), () => key ? openCommand(key, ch) : openChoice(kind, ch));
+      button.id = `channel-${ch}-${kind}`;
+      applyReason(button, lockReason());
+      actions.append(button);
+    }
     for (const enabled of [true, false]) {
       const button = makeButton(t(enabled ? "turnOn" : "turnOff"), () => setOutput(ch, enabled), enabled ? "primary" : "danger");
+      button.id = `channel-${ch}-output-${enabled ? "on" : "off"}`;
       applyReason(button, actionReason("output", ch, enabled));
       channelButtons.push({button, channel: ch, enabled});
       actions.append(button);
@@ -612,11 +670,17 @@ function renderReadback() {
     cards.push(row);
   }
   $("readback").replaceChildren(...cards);
+  if (focused && /^channel-\d+-/.test(focused)) {
+    const target = $(focused);
+    if (target && !target.disabled) target.focus?.({preventScroll: true});
+  }
   if (count === 2 && context?.mode === "simulate") expected.push(sources.topology);
   const available = expected.filter(sourceCurrent).length;
-  $("live-state").textContent = context?.mode === "dry-run" ? t("unavailable")
-    : available && available === expected.length ? t("available")
-      : available ? t("partial") : expected.some(entry => entry?.data) ? t("stale") : t("unknown");
+  const liveState = context?.mode === "dry-run" ? "unavailable"
+    : available && available === expected.length ? "available"
+      : available ? "partial" : expected.some(entry => entry?.data) ? "stale" : "unknown";
+  $("live-state").textContent = t(liveState);
+  $("live-state").dataset.state = liveState;
   const dates = Object.values(sources).map(entry => entry.last_success_at).filter(Boolean).sort();
   $("last-read").textContent = dates.at(-1) ?? "—";
   $("device-summary").textContent = context
@@ -633,20 +697,33 @@ function toggleSection(buttonId, contentId, open = null) {
   button.setAttribute("aria-expanded", String(expanded));
 }
 
-function openCommand(key, channel = null) {
-  const entry = commandByKey.get(key);
-  if (!entry) return;
-  const changedCategory = selectedCategory !== entry.category;
-  selectedCategory = entry.category;
-  selectedCommand = entry.key;
-  if (changedCategory) $("command-filter").value = "";
-  if (channel !== null && channel <= (currentModel()?.capabilities.channel_count ?? 0)) {
+function selectWorkspace(category, key, channel = null, choice = null) {
+  if (channel !== null && (lockReason() || !Number.isInteger(channel)
+      || channel < 1 || channel > (currentModel()?.capabilities.channel_count ?? 0))) return;
+  const changedCategory = selectedCategory !== category;
+  selectedCategory = category;
+  selectedCommand = key;
+  choiceKind = choice;
+  if (changedCategory || channel !== null || choice) $("command-filter").value = "";
+  if (channel !== null) {
     $("channel").value = String(channel);
     restoreDraft();
+    const group = commandByKey.get(key)?.group;
+    if (group) collapsedGroups.delete(category + ":" + group);
   }
   toggleSection("workbench-toggle", "workbench", true);
   renderWorkbench();
   updateButtons();
+}
+
+function openCommand(key, channel = null) {
+  const entry = commandByKey.get(key);
+  if (entry) selectWorkspace(entry.category, entry.key, channel);
+}
+
+function openChoice(kind, channel) {
+  const category = kind === "advancedMode" ? "modulation" : "waveform";
+  selectWorkspace(category, null, channel, kind);
 }
 
 function renderBrowser() {
@@ -715,9 +792,19 @@ function renderBrowser() {
 
 function latestJobId() {
   const entry = commandByKey.get(selectedCommand);
-  const action = entry?.actions[0];
-  const selected = ["sine", "read", "output"].includes(entry?.editor);
+  if (!entry?.editor) return undefined;
+  const action = entry.actions[0];
+  const selected = ["sine", "read", "output"].includes(entry.editor);
   return context?.latest_results?.[selected ? action + ":" + $("channel").value : action];
+}
+
+function resultKind(job) {
+  if (!job?.result) return null;
+  if (job.result.executed === false) return "planned";
+  if (["configure-sine", "output"].includes(job.action) && job.result.executed === true) return "applied";
+  if (job.action === "trigger") return "executed";
+  if (job.action === "read-errors") return "drainResult";
+  return "readback";
 }
 
 function renderLatest() {
@@ -731,8 +818,7 @@ function renderLatest() {
   }
   const present = history.get(id);
   if (present?.result) {
-    const prefix = present.result.executed === false ? t("planned")
-      : present.result.executed === true ? t("applied") : t("readback");
+    const prefix = t(resultKind(present));
     panel.textContent = prefix + " · " + [present.mode, present.model_id,
       present.channel ? "CH" + present.channel : null, present.completed_at].filter(Boolean).join(" · ")
       + "\n" + JSON.stringify({...present.result, ...(present.error ? {error: present.error} : {})}, null, 2);
@@ -755,14 +841,16 @@ function renderLatest() {
   });
 }
 
-function workspaceSource(entry) {
+function workspaceSourceKey(entry) {
   const channel = $("channel").value;
-  if (entry?.editor === "read") {
-    return context?.readback?.[channel + (entry.key === "status" ? ":basic" : ":advanced")];
-  }
-  if (entry?.editor === "dual") return context?.readback?.topology;
-  if (entry?.editor === "output") return context?.readback?.[channel + ":basic"];
+  if (entry?.editor === "read") return channel + (entry.key === "status" ? ":basic" : ":advanced");
+  if (entry?.editor === "dual") return "topology";
+  if (entry?.editor === "output") return channel + ":basic";
   return undefined;
+}
+
+function workspaceSource(entry) {
+  return context?.readback?.[workspaceSourceKey(entry)];
 }
 
 function renderWorkspaceReadbackState() {
@@ -770,11 +858,32 @@ function renderWorkspaceReadbackState() {
   const label = $("workspace-readback-state");
   label.hidden = !["read", "output", "dual"].includes(entry?.editor);
   label.textContent = t("readback") + " · " + (entry?.editor === "dual" && context?.mode === "live"
-    ? t("unavailable") : sourceLabel(workspaceSource(entry)));
+    ? t("unavailable") : sourceLabel(workspaceSource(entry), workspaceSourceKey(entry)));
 }
 
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  if (!entry) {
+    const advanced = choiceKind === "advancedMode";
+    $("workspace-title").textContent = t(advanced ? "selectAdvancedMode" : "selectWaveform");
+    $("workspace-channel").hidden = false;
+    sine.hidden = true;
+    $("workspace-output").hidden = true;
+    $("diagnostic-fields").hidden = true;
+    $("workspace-execute").hidden = true;
+    $("workspace-readback-state").hidden = true;
+    const note = document.createElement("p");
+    note.textContent = t(advanced ? "chooseAdvanced" : "chooseWaveform");
+    const choices = document.createElement("div");
+    choices.className = "row";
+    for (const id of advanced ? ["modulation", "burst", "sweep"] : ["waveform", "arbitrary"]) {
+      const category = categories.find(item => item.id === id);
+      choices.append(makeButton(localized(category), () => selectWorkspace(id, null, null, choiceKind)));
+    }
+    $("workspace-info").replaceChildren(note, choices);
+    renderLatest();
+    return;
+  }
   $("workspace-title").textContent = localized(entry);
   $("workspace-channel").hidden = !["sine", "read", "output"].includes(entry.editor);
   sine.hidden = entry.editor !== "sine";
@@ -1062,8 +1171,7 @@ async function showDetail(jobId, supplied = null) {
   if (job.error) result.error = job.error;
   $("result-summary").textContent = [
     t(job.action), t(job.mode), job.model_id, job.channel ? "CH" + job.channel : null,
-    t(job.status), job.completed_at, job.result?.executed === false ? t("planned") :
-      job.result?.executed === true ? t("applied") : null,
+    t(job.status), job.completed_at, resultKind(job) ? t(resultKind(job)) : null,
     job.result?.refresh?.ok === false ? t("refreshFailed") : null, job.error?.code,
   ].filter(Boolean).join(" · ");
   $("result").textContent = JSON.stringify(result, null, 2);
@@ -1279,9 +1387,8 @@ $("resources").addEventListener("change", () => {
     await startJob("identify");
   });
 });
-for (const action of ["scan", "read-status"]) {
-  $(action).addEventListener("click", () => perform(() => startJob(action)));
-}
+$("scan").addEventListener("click", () => perform(() => startJob("scan")));
+$("read-status").addEventListener("click", () => submitCommand("read-status"));
 sine.addEventListener("input", () => {
   if (!draftKey) return;
   drafts.delete(draftKey);
@@ -1307,6 +1414,7 @@ $("command-filter").addEventListener("input", renderBrowser);
 $("max-reads").addEventListener("input", updateButtons);
 $("workspace-execute").addEventListener("click", () => {
   const entry = commandByKey.get(selectedCommand);
+  if (!entry) return;
   if (entry.key === "information") return submitCommand("identify");
   if (entryReason(entry)) return;
   if (entry.editor === "read") return submitCommand(entry.actions[0], {channel: Number($("channel").value)});
