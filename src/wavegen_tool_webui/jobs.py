@@ -23,6 +23,10 @@ from wavegen_tool_webui.device import (
     selected_channel,
 )
 
+from wavegen_tool_webui.settings import (
+    WAVEFORM_ACTIONS, SettingsArguments, action_variant, other_channel_source,
+)
+
 TERMINAL = frozenset({"finished", "failed", "cancelled"})
 EVENT_NAMES = {"queued": "accepted", "running": "started"}
 IDENTITY_ERRORS = frozenset({"unsupported_instrument", "malformed_idn", "idn_query_error"})
@@ -55,7 +59,7 @@ class Job:
     @property
     def cancellable(self) -> bool:
         return self.status == "queued" or (
-            self.status == "running" and self.action == "read-status"
+            self.status == "running" and self.action in {"read-status", "read-settings"}
         )
 
     def snapshot(self) -> dict:
@@ -66,7 +70,15 @@ class Job:
             model_id = None
         elif self.action == "identify":
             model_id = (self.result or {}).get("model_id")
+        variant = (action_variant(self.action, self.arguments.values)
+                   if isinstance(self.arguments, SettingsArguments) else None)
+        affected_channels = (
+            [1, 2] if isinstance(self.arguments, SettingsArguments)
+            and other_channel_source(self.arguments.values) else None
+        )
         return {
+            **({"variant": variant} if variant is not None else {}),
+            **({"affected_channels": affected_channels} if affected_channels else {}),
             "job_id": self.job_id,
             "sequence": self.sequence,
             "created_at": self.created_at,
@@ -155,22 +167,30 @@ class Jobs:
         selection = context.selection
         if action in {"scan", "identify"} and selection.mode != "live":
             raise Rejected("live_mode_required", 400)
-        if selection.mode == "dry-run" and action not in {"configure-sine", "dual-channel-status"}:
+        if selection.mode == "dry-run" and action not in (
+            WAVEFORM_ACTIONS | {"configure-output", "configure-sync", "dual-channel-status"}
+        ):
             raise Rejected("readback_unavailable", 400)
         if selection.mode == "live" and action != "scan":
             if not selection.resource:
                 raise Rejected("live_resource_required", 400)
-            requires_write = action in {"configure-sine", "trigger"} or (
+            sync_on = action == "sync-output" and arguments.values["state"] == "on"
+            requires_write = action in WAVEFORM_ACTIONS | {"configure-output", "configure-sync", "trigger"} or (
                 action == "output" and arguments.enabled
-            )
+            ) or sync_on
             if requires_write and not context.authorized:
                 raise Rejected("live_write_not_authorized", 403)
             if action != "identify" and not context.detected_model:
                 raise Rejected("identify_required", 409)
-            if action == "dual-channel-status":
+            if action in {"dual-channel-status", "configure-sync", "readback-waveform",
+                          "readback-output", "readback-sync"} or sync_on:
                 raise Rejected("operation_not_admitted", 400)
         if action == "output" and isinstance(arguments, OutputSettings):
             if arguments.enabled and not arguments.confirm_output:
+                raise Rejected("output_confirmation_required", 400)
+
+        if action == "sync-output" and arguments.values["state"] == "on":
+            if arguments.values.get("confirm_output") is not True:
                 raise Rejected("output_confirmation_required", 400)
 
         # Preserve the existing Sine admission; Core validates its channel.
@@ -182,6 +202,11 @@ class Jobs:
             if caps is None or (
                 channel is not None and not 1 <= channel <= caps.channel_count
             ) or (action == "dual-channel-status" and caps.channel_count != 2):
+                raise Rejected("unsupported_channel", 400)
+
+        if action == "configure-sync":
+            caps = capabilities_for_model_id(model)
+            if caps is None or arguments.values["source_channel"] > caps.channel_count:
                 raise Rejected("unsupported_channel", 400)
 
         self.sequence += 1
@@ -301,22 +326,36 @@ class Jobs:
             )
 
         channel = selected_channel(job.arguments)
-        if channel is not None and job.context.selection.mode != "dry-run":
-            if job.action in {"configure-sine", "output"}:
+        if job.context.selection.mode != "dry-run":
+            if job.action in WAVEFORM_ACTIONS and channel is not None:
+                for kind in ("basic", "waveform", "advanced", "output"):
+                    if f"{channel}:{kind}" not in readback:
+                        stale(f"{channel}:{kind}")
+                stale("topology")
+                if ((outcome.result or {}).get("executed") is True
+                        and readback.get(f"{channel}:basic", {}).get("state") != "available"):
+                    # Applied carrier is a comparison anchor, not a synthesized readback.
+                    carrier = job.action.removeprefix("configure-").split("-")[0]
+                    self._observed_carriers[str(channel)] = {
+                        "sine": "SIN", "square": "SQU", "ramp": "RAMP", "triangle": "TRI",
+                        "pulse": "PULS", "dc": "DC", "noise": "NOIS", "prbs": "PRBS",
+                    }[carrier]
+                if isinstance(job.arguments, SettingsArguments) and other_channel_source(job.arguments.values):
+                    for kind in ("basic", "waveform", "advanced", "output"):
+                        stale(f"{3 - channel}:{kind}")
+            elif job.action == "configure-output":
+                for kind in ("basic", "output", "waveform"):
+                    if f"{channel}:{kind}" not in readback:
+                        stale(f"{channel}:{kind}")
+                stale("topology")
+            elif job.action == "output":
                 stale("topology")
                 if outcome.error:
                     stale(f"{channel}:basic")
-                    if job.action == "configure-sine":
-                        stale(f"{channel}:advanced")
-                if (
-                    job.action == "configure-sine"
-                    and (outcome.result or {}).get("executed") is True
-                    and readback.get(f"{channel}:basic", {}).get("state") != "available"
-                ):
-                    # A successful Sine write precedes its Advanced refresh.
-                    # Use applied carrier evidence only for comparisons when
-                    # Basic could not be read; never synthesize a Basic result.
-                    self._observed_carriers[str(channel)] = "SIN"
+                stale(f"{channel}:output")
+                stale(f"{channel}:waveform")
+            elif job.action in {"configure-sync", "sync-output"} and "sync" not in readback:
+                stale("sync")
 
         # Basic and Advanced precede topology in an aggregate read. Invalidate
         # old companion evidence before installing the batch's fresh entries.
@@ -330,6 +369,10 @@ class Jobs:
                 known, changed = observe_carrier(prefix, data)
                 if not known or changed:
                     stale(f"{prefix}:advanced")
+                    stale(f"{prefix}:waveform")
+                if previous.get("state") == "available" and previous["data"] != data:
+                    stale(f"{prefix}:output")
+                    stale(f"{prefix}:waveform")
                 topology = self.readback.get("topology", {}).get("data", {})
                 topology_channel = topology.get("channel_status", {}).get(prefix, {})
                 if contradicts(data, topology_channel) or (
@@ -338,6 +381,8 @@ class Jobs:
                     stale("topology")
             elif previous.get("data", {}).get("advanced_mode") != data.get("advanced_mode"):
                 stale(f"{prefix}:basic")
+                if previous.get("data"):
+                    stale(f"{prefix}:waveform")
                 stale("topology")
 
         for source, entry in readback.items():
@@ -348,6 +393,38 @@ class Jobs:
             if entry["state"] == "error" and "data" in previous:
                 entry = {**previous, **entry, "state": "stale"}
             self.readback[source] = entry
+
+        # Full settings are later independent observations. Contradictory
+        # companions cannot remain current, even inside the same batch.
+        for source, entry in readback.items():
+            prefix, _, kind = source.partition(":")
+            if kind not in {"waveform", "output"} or entry["state"] != "available":
+                continue
+            observed = entry["data"]
+            fields = dict(observed["settings"])
+            if kind == "waveform":
+                fields["function"] = observed["function"]
+                _, changed = observe_carrier(prefix, fields)
+                if changed:
+                    stale(f"{prefix}:advanced")
+            def differs(other: dict) -> bool:
+                return any(
+                    fields.get(key) is not None and other.get(key) is not None
+                    and fields[key] != other[key]
+                    for key in ("function", "output_state", "load", "amplitude_unit",
+                                "amplitude", "offset_v", "frequency_hz")
+                )
+            basic = self.readback.get(f"{prefix}:basic", {}).get("data", {})
+            if differs(basic):
+                stale(f"{prefix}:basic")
+                stale("topology")
+            companion = "output" if kind == "waveform" else "waveform"
+            earlier = self.readback.get(f"{prefix}:{companion}", {}).get("data", {}).get("settings", {})
+            if differs(earlier):
+                stale(f"{prefix}:{companion}")
+            topology_state = self.readback.get("topology", {}).get("data", {}).get("channel_status", {}).get(prefix, {})
+            if differs(topology_state) or contradicts(fields, topology_state):
+                stale("topology")
 
         # Topology is a later observation of the shared channel fields. It
         # can contradict even a Basic/Advanced source obtained in this batch.
@@ -361,8 +438,16 @@ class Jobs:
                 _, changed = observe_carrier(channel, data)
                 if contradicts(previous, data):
                     stale(basic)
+                for kind in ("waveform", "output"):
+                    previous_settings = self.readback.get(f"{channel}:{kind}", {}).get("data", {})
+                    fields = dict(previous_settings.get("settings", {}))
+                    if kind == "waveform":
+                        fields["function"] = previous_settings.get("function")
+                    if contradicts(fields, data):
+                        stale(f"{channel}:{kind}")
                 if changed:
                     stale(f"{channel}:advanced")
+                    stale(f"{channel}:waveform")
 
     def latest_results(self) -> dict[str, str]:
         """Retained results for the selection and current Live identification generation."""
@@ -396,10 +481,13 @@ class Jobs:
                 job.result.get("executed") is True or job.action == "identify"
             ):
                 continue
-            if job.action == "read-status" and job.result.get("ok") is not True:
+            if job.action in {"read-status", "read-settings"} and job.result.get("ok") is not True:
                 continue
             channel = selected_channel(job.arguments)
             key = f"{job.action}:{channel}" if channel is not None else job.action
+            variant = action_variant(job.action, job.arguments.values) if isinstance(job.arguments, SettingsArguments) else None
+            if variant:
+                key += ":" + variant
             latest.setdefault(key, job.job_id)
         return latest
 

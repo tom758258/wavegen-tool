@@ -1,0 +1,365 @@
+/* Theoretical, bounded previews. No device access or asynchronous work. */
+const WavegenPreview = (() => {
+  const TAU = 2 * Math.PI;
+  const mod = x => x - Math.floor(x);
+  const finite = x => typeof x === "number" && Number.isFinite(x);
+  const positive = x => finite(x) && x > 0;
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+
+  function shape(kind, cycles, a = {}) {
+    const p = mod(cycles);
+    if (kind === "sine") return Math.sin(TAU * p);
+    if (kind === "square") return p < (a.duty_cycle_percent ?? 50) / 100 ? 1 : -1;
+    if (kind === "ramp" || kind === "triangle" || kind === "up-ramp" || kind === "down-ramp") {
+      const s = kind === "triangle" ? .5 : kind === "up-ramp" ? 1
+        : kind === "down-ramp" ? 0 : (a.symmetry_percent ?? 100) / 100;
+      return p < s ? -1 + 2 * p / s : 1 - 2 * (p - s) / (1 - s);
+    }
+    if (kind === "pulse") {
+      const width = (a.pulse_width_s ?? 0) * a.frequency_hz;
+      const lead = (a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz;
+      const trail = (a.trailing_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz;
+      // Ideal linear transitions centered at half-height crossings.
+      const q = mod(p + lead / 2);
+      if (lead > 0 && q < lead) return -1 + 2 * q / lead;
+      const fall = width + lead / 2 - trail / 2;
+      if (q < fall) return 1;
+      if (trail > 0 && q < fall + trail) return 1 - 2 * (q - fall) / trail;
+      return -1;
+    }
+    return NaN;
+  }
+
+  function primitive(kind, cycles) {
+    // Integral of each zero-mean internal modulation shape, in cycles.
+    const p = mod(cycles);
+    if (kind === "sine") return (1 - Math.cos(TAU * p)) / TAU;
+    if (kind === "square") return p < .5 ? p : 1 - p;
+    if (kind === "up-ramp") return p * p - p;
+    if (kind === "down-ramp") return p - p * p;
+    if (kind === "triangle") return p < .5 ? 2 * p * p - p : 3 * p - 2 * p * p - 1;
+    return NaN;
+  }
+
+  function voltage(a) {
+    if (finite(a.voltage_v)) return {amp: 0, offset: a.voltage_v};
+    if (finite(a.high_level_v) && finite(a.low_level_v) && a.high_level_v > a.low_level_v) {
+      return {amp: (a.high_level_v - a.low_level_v) / 2, offset: (a.high_level_v + a.low_level_v) / 2};
+    }
+    if (positive(a.amplitude_vpp) && finite(a.offset_v)) return {amp: a.amplitude_vpp / 2, offset: a.offset_v};
+    return null;
+  }
+
+  function periodicBounds(kind, x0, x1, a) {
+    if (!finite(x0) || !finite(x1)) return null;
+    if (x1 - x0 >= 1) return [-1, 1];
+    const extrema = kind === "sine" ? [.25, .75]
+      : kind === "square" ? [0, (a.duty_cycle_percent ?? 50) / 100]
+        : kind === "triangle" ? [0, .5] : kind === "ramp" ? [0, (a.symmetry_percent ?? 100) / 100]
+          : kind === "pulse" ? [
+            -(a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
+            (a.leading_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
+            a.pulse_width_s * a.frequency_hz - (a.trailing_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
+            a.pulse_width_s * a.frequency_hz + (a.trailing_edge_s ?? a.edge_time_s ?? 0) * a.frequency_hz / 2,
+          ] : [];
+    const values = [shape(kind, x0, a), shape(kind, x1, a)];
+    for (const position of extrema) {
+      const x = Math.ceil(x0 - position) + position;
+      if (x >= x0 && x <= x1) {
+        values.push(shape(kind, x, a));
+        if (x > x0) values.push(shape(kind, x - 1e-10, a));
+        if (x < x1) values.push(shape(kind, x + 1e-10, a));
+      }
+    }
+    return [Math.min(...values), Math.max(...values)];
+  }
+
+  function sweep(a, list) {
+    if (list) {
+      if (!Array.isArray(a.frequencies_hz) || !a.frequencies_hz.length
+          || a.frequencies_hz.length > 128 || !a.frequencies_hz.every(positive)) return null;
+      const timed = a.trigger_source === "immediate" && positive(a.dwell_s);
+      if (!timed && a.trigger_source !== "bus") return null;
+      const step = timed ? a.dwell_s : 1;
+      const values = a.frequencies_hz;
+      return {
+        duration: values.length * step, xUnit: timed ? "s" : "step", yUnit: "Hz",
+        quality: timed ? "analytic" : "schematic",
+        low: Math.min(...values), high: Math.max(...values),
+        value: t => values[clamp(Math.floor(t / step), 0, values.length - 1)],
+        bounds: (lo, hi) => {
+          const start = clamp(Math.floor(lo / step), 0, values.length - 1);
+          const end = clamp(Math.floor(hi / step), 0, values.length - 1);
+          const window = values.slice(start, end + 1);
+          return [Math.min(...window), Math.max(...window)];
+        },
+      };
+    }
+    const {start_frequency_hz: start, stop_frequency_hz: stop, sweep_time_s: time} = a;
+    const hold = a.hold_time_s ?? 0, back = a.return_time_s ?? 0;
+    if (![start, stop, time].every(positive) || !finite(hold) || hold < 0 || !finite(back) || back < 0) return null;
+    if (!["linear", "logarithmic"].includes(a.spacing)) return null;
+    const duration = time + hold + back;
+    const interp = fraction => a.spacing === "logarithmic"
+      ? Math.exp(Math.log(start) + (Math.log(stop) - Math.log(start)) * fraction)
+      : start + (stop - start) * fraction;
+    const value = t => t <= time ? interp(clamp(t / time, 0, 1))
+      : t <= time + hold || !back ? stop : stop + (start - stop) * clamp((t - time - hold) / back, 0, 1);
+    return {duration, xUnit: "s", yUnit: "Hz",
+      quality: a.trigger_source === "immediate" ? "analytic" : "schematic",
+      low: Math.min(start, stop), high: Math.max(start, stop), value,
+      bounds: (lo, hi) => {
+        const values = [value(lo), value(hi)];
+        if (lo <= time && hi >= time) values.push(stop);
+        if (lo <= time + hold && hi >= time + hold) values.push(stop);
+        return [Math.min(...values), Math.max(...values)];
+      }};
+  }
+
+  function build(action, a, view = "signal", other = null) {
+    if (!a || typeof action !== "string") return null;
+    if (action.endsWith("-sweep")) return sweep(a, action.endsWith("-list-sweep"));
+    const kind = action.replace("configure-", "");
+    if (!["sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"].includes(kind)) return null;
+    const v = voltage(a);
+    if (!v) return null;
+    const {amp, offset} = v;
+    const f = kind === "prbs" ? a.bit_rate_bps : kind === "noise" ? a.bandwidth_hz : a.frequency_hz;
+    if (kind !== "dc" && !positive(f)) return null;
+    const phase = (a.phase_deg ?? 0) / 360;
+    if (!finite(phase)) return null;
+    if (kind === "square" && (!finite(a.duty_cycle_percent) || a.duty_cycle_percent <= 0 || a.duty_cycle_percent >= 100)) return null;
+    if (kind === "ramp" && (!finite(a.symmetry_percent) || a.symmetry_percent < 0 || a.symmetry_percent > 100)) return null;
+    if (kind === "pulse" && (!positive(a.pulse_width_s) || a.pulse_width_s * f >= 1
+      || ![a.leading_edge_s ?? a.edge_time_s, a.trailing_edge_s ?? a.edge_time_s].every(positive))) return null;
+    const carrier = t => shape(kind, t * f + phase, a);
+    if (kind === "dc") return {duration: .002, xUnit: "s", yUnit: "V",
+      quality: "analytic", low: offset, high: offset, value: () => offset};
+    if (kind === "noise" || kind === "prbs") {
+      // Illustrative, repeatable samples, not the instrument's PRBS or noise stream.
+      const value = t => {
+        const p = Math.sin((Math.floor(t * f * (kind === "noise" ? 4 : 1)) + 1) * 78.233) * 43758.5453;
+        return offset + amp * (kind === "prbs" ? (mod(p) < .5 ? -1 : 1) : 2 * mod(p) - 1);
+      };
+      if (a.burst && kind === "prbs") {
+        const b = a.burst;
+        if (b.mode === "gated") return view === "timing" ? null : {
+          duration: 16 / f, xUnit: "s", yUnit: "V", quality: "schematic",
+          low: offset - amp, high: offset + amp, value,
+        };
+        if (b.mode !== "counted" || !positive(b.count)) return null;
+        const duration = b.count / f;
+        if (view === "timing") return {duration: duration * 1.25, xUnit: "s", yUnit: "",
+          quality: "schematic", low: 0, high: 1, value: t => t < duration ? 1 : 0};
+        return {duration, xUnit: "s", yUnit: "V", quality: "schematic", low: offset - amp, high: offset + amp, value};
+      }
+      return {duration: 16 / f, xUnit: "s", yUnit: "V",
+        quality: "approximate", low: offset - amp, high: offset + amp, value,
+        bounds: (lo, hi) => (hi - lo) * f > 1 ? [offset - amp, offset + amp] : null};
+    }
+
+    let duration = 2 / f, low = offset - amp, high = offset + amp;
+    let quality = kind === "pulse" ? "approximate" : "analytic";
+    let value = t => offset + amp * carrier(t);
+    let bounds = (lo, hi) => periodicBounds(kind, lo * f + phase, hi * f + phase, a)
+      ?.map(x => offset + amp * x);
+    if (a.burst) {
+      const b = a.burst;
+      if (!finite(b.start_phase_deg)) return null;
+      const burstPhase = b.start_phase_deg / 360;
+      if (b.mode === "gated") {
+        // Unknown external gate: show the carrier during an illustrative active gate.
+        if (view === "timing") return null;
+        return {duration, xUnit: "s", yUnit: "V", quality: "schematic", low, high,
+          value: t => offset + amp * shape(kind, t * f + burstPhase, a)};
+      }
+      if (!positive(b.count)) return null;
+      const length = b.count / f;
+      const period = b.trigger_source === "immediate" ? b.period_s
+        : b.trigger_source === "timer" ? b.trigger_timer_s : null;
+      if (period != null && (!positive(period) || period < length)) return null;
+      const delay = b.trigger_delay_s;
+      const knownDelay = finite(delay) && delay >= 0;
+      duration = period ?? length * 1.25;
+      const start = knownDelay ? delay : 0;
+      duration = Math.max(duration, start + length * 1.1);
+      const active = t => t >= start && t < start + length;
+      if (view === "timing") return {duration, xUnit: "s", yUnit: "", quality: "schematic",
+        low: 0, high: 1, value: t => active(t) ? 1 : 0,
+        bounds: (lo, hi) => [active(lo) && active(hi) ? 1 : 0,
+          hi >= start && lo < start + length ? 1 : 0]};
+      value = t => offset + amp * shape(kind, active(t) ? (t - start) * f + burstPhase : burstPhase, a);
+      bounds = (lo, hi) => {
+        if (hi < start || lo >= start + length) return [value(lo), value(lo)];
+        const range = periodicBounds(kind, Math.max(0, lo - start) * f + burstPhase,
+          Math.min(length, hi - start) * f + burstPhase, a);
+        if (!range) return null;
+        return [Math.min(offset + amp * range[0], value(lo), value(hi)),
+          Math.max(offset + amp * range[1], value(lo), value(hi))];
+      };
+      quality = "schematic";
+    }
+
+    const mode = ["am", "fm", "pm", "fsk", "bpsk", "pwm", "sum"].find(key => a[key]);
+    if (mode) {
+      const m = a[mode];
+      const external = m.source && m.source !== "internal";
+      if (external && view === "carrier") {
+        const standalone = {...a}; delete standalone[mode];
+        return build(action, standalone);
+      }
+      if (external && (!other || !positive(other.frequency_hz) || !other.kind)) return null;
+      if (external && view === "source") return build("configure-" + other.kind, other);
+      // Other-channel modulation is a normalized schematic, not a claim
+      // about analog scaling, source output state or relative phase.
+      const rate = external ? other.frequency_hz : m.modulation_frequency_hz ?? m.rate_hz;
+      const internalShape = external ? other.kind : m.shape ?? "sine";
+      if (!positive(rate)) return null;
+      const modulating = t => shape(internalShape, t * rate, external ? other : {});
+      if (!finite(modulating(0))) return null;
+      duration = 2 / rate;
+      const switchHigh = t => mod(t * rate) >= .5;
+      let detail, detailLow, detailHigh, detailUnit;
+      let fastest = Math.max(f, rate);
+      if (mode === "am") {
+        const depth = m.depth_percent / 100;
+        if (!finite(depth) || depth < 0 || depth > 1.2) return null;
+        const dssc = m.am_type === "dssc";
+        // Trueform normal AM: 0% is half the programmed carrier amplitude.
+        const factor = t => dssc ? depth * modulating(t) : (1 + depth * modulating(t)) / 2;
+        value = t => offset + amp * factor(t) * carrier(t);
+        const maximum = amp * (dssc ? depth : (1 + depth) / 2);
+        low = offset - maximum; high = offset + maximum;
+        detail = t => factor(t) * amp; detailLow = dssc ? -maximum : 0; detailHigh = maximum; detailUnit = "V";
+      } else if (mode === "fm") {
+        const d = m.deviation_hz;
+        if (!positive(d) || f - d < 0) return null;
+        if (external && !["sine", "triangle"].includes(internalShape)) return null;
+        value = t => offset + amp * shape(kind, t * f + phase + d / rate * primitive(internalShape, t * rate), a);
+        detail = t => f + d * modulating(t); detailLow = f - d; detailHigh = f + d; detailUnit = "Hz";
+        fastest = Math.max(f + d, rate);
+      } else if (mode === "pm") {
+        const d = m.deviation_deg;
+        if (!finite(d) || d < 0) return null;
+        value = t => offset + amp * shape(kind, t * f + phase + d / 360 * modulating(t), a);
+        detail = t => d * modulating(t); detailLow = -d; detailHigh = d; detailUnit = "°";
+        fastest += rate * Math.abs(d) / 90;
+      } else if (mode === "fsk") {
+        const hop = m.hop_frequency_hz;
+        if (!positive(hop)) return null;
+        value = t => {
+          const cycles = t * rate, highTime = (Math.floor(cycles) / 2 + Math.max(0, mod(cycles) - .5)) / rate;
+          return offset + amp * shape(kind, phase + f * (t - highTime) + hop * highTime, a);
+        };
+        detail = t => switchHigh(t) ? hop : f; detailLow = Math.min(f, hop); detailHigh = Math.max(f, hop); detailUnit = "Hz";
+        fastest = Math.max(f, hop, rate);
+      } else if (mode === "bpsk") {
+        const d = m.phase_shift_deg;
+        if (!finite(d) || d < 0) return null;
+        value = t => offset + amp * shape(kind, t * f + phase + (switchHigh(t) ? d / 360 : 0), a);
+        detail = t => switchHigh(t) ? d : 0; detailLow = 0; detailHigh = d; detailUnit = "°";
+      } else if (mode === "pwm") {
+        const d = m.deviation_s;
+        if (!finite(d) || d < 0 || a.pulse_width_s - d <= 0 || (a.pulse_width_s + d) * f >= 1) return null;
+        detail = t => a.pulse_width_s + d * modulating(t);
+        value = t => offset + amp * shape(kind, t * f + phase, {...a, pulse_width_s: detail(t)});
+        detailLow = a.pulse_width_s - d; detailHigh = a.pulse_width_s + d; detailUnit = "s";
+      } else if (mode === "sum") {
+        const percent = m.amplitude_percent / 100;
+        if (!finite(percent) || percent < 0) return null;
+        value = t => offset + amp * (carrier(t) + percent * modulating(t));
+        low = offset - amp * (1 + percent); high = offset + amp * (1 + percent);
+        detail = t => amp * percent * modulating(t); detailLow = -amp * percent; detailHigh = amp * percent; detailUnit = "V";
+      }
+      quality = external ? "schematic" : "approximate";
+      if (view === "detail") return {duration, xUnit: "s", yUnit: detailUnit, quality,
+        low: detailLow, high: detailHigh, value: detail,
+        bounds: (lo, hi) => (hi - lo) * rate >= .5 ? [detailLow, detailHigh] : null};
+      // Use a conservative envelope when the carrier is too fast for pixel
+      // sampling. Never draw a misleading aliased low-frequency waveform.
+      bounds = (lo, hi) => (hi - lo) * fastest > .25 ? [low, high] : null;
+    }
+    return {duration, xUnit: "s", yUnit: "V", quality, low, high, value, bounds};
+  }
+
+  function samples(model, start, end, width) {
+    if (!model || !finite(start) || !finite(end) || end <= start) return [];
+    const count = clamp(Math.floor(width) || 1, 1, 2048);
+    const points = [];
+    for (let i = 0; i < count; i++) {
+      const lo = start + (end - start) * i / count;
+      const hi = start + (end - start) * (i + 1) / count;
+      let range = model.bounds?.(lo, hi);
+      if (!range) {
+        const values = Array.from({length: 5}, (_, j) => model.value(lo + (hi - lo) * j / 4));
+        range = [Math.min(...values), Math.max(...values)];
+      }
+      const mid = model.value((lo + hi) / 2);
+      if (![...range, mid].every(finite)) return [];
+      points.push({x: (lo + hi) / 2, low: range[0], high: range[1], value: mid});
+    }
+    return points;
+  }
+
+  function fit(model) {
+    if (!model || !positive(model.duration) || !finite(model.low) || !finite(model.high)) return null;
+    const pad = Math.max((model.high - model.low) * .08, Math.abs(model.high) * .02, 1e-12);
+    return {start: 0, end: model.duration, low: model.low - pad, high: model.high + pad};
+  }
+
+  function units(unit, span) {
+    const size = Math.abs(span);
+    if (unit === "s") return size < 1e-6 ? [1e9, "ns"] : size < 1e-3 ? [1e6, "µs"] : size < 1 ? [1e3, "ms"] : [1, "s"];
+    if (unit === "V") return size < 1 ? [1e3, "mV"] : [1, "V"];
+    if (unit === "Hz") return size >= 1e6 ? [1e-6, "MHz"] : size >= 1e3 ? [1e-3, "kHz"] : [1, "Hz"];
+    return [1, unit];
+  }
+
+  function draw(canvas, model, range, colors) {
+    const ctx = canvas.getContext?.("2d");
+    if (!ctx) return null;
+    const width = Math.max(240, Math.min(1600, canvas.clientWidth || 500));
+    const height = 240;
+    canvas.width = width; canvas.height = height;
+    ctx.clearRect(0, 0, width, height);
+    if (!model || !range || !finite(range.start) || !finite(range.end) || range.end <= range.start
+        || !finite(range.low) || !finite(range.high) || range.high <= range.low) return null;
+    const left = 70, right = width - 15, top = 16, bottom = height - 35;
+    const x = n => left + (n - range.start) / (range.end - range.start) * (right - left);
+    const y = n => bottom - (n - range.low) / (range.high - range.low) * (bottom - top);
+    const xu = units(model.xUnit, range.end - range.start);
+    const yu = units(model.yUnit, Math.max(Math.abs(range.low), Math.abs(range.high)));
+    const format = n => Number(n.toPrecision(4)).toString();
+    ctx.font = "11px system-ui";
+    ctx.strokeStyle = colors.grid; ctx.fillStyle = colors.text;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 5; i++) {
+      const at = left + (right - left) * i / 5;
+      ctx.beginPath(); ctx.moveTo(at, top); ctx.lineTo(at, bottom); ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.fillText(format((range.start + (range.end - range.start) * i / 5) * xu[0]), at, bottom + 14);
+    }
+    for (let i = 0; i <= 4; i++) {
+      const at = top + (bottom - top) * i / 4;
+      ctx.beginPath(); ctx.moveTo(left, at); ctx.lineTo(right, at); ctx.stroke();
+      ctx.textAlign = "right";
+      ctx.fillText(format((range.high - (range.high - range.low) * i / 4) * yu[0]), left - 4, at + 4);
+    }
+    ctx.textAlign = "center"; ctx.fillText(xu[1], (left + right) / 2, height - 4);
+    ctx.textAlign = "left"; ctx.fillText(yu[1], 4, 12);
+    const points = samples(model, range.start, range.end, right - left);
+    if (!points.length) return null;
+    ctx.save(); ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip();
+    ctx.strokeStyle = colors.signal; ctx.beginPath();
+    for (const p of points) { ctx.moveTo(x(p.x), y(p.low)); ctx.lineTo(x(p.x), y(p.high)); }
+    ctx.stroke();
+    ctx.beginPath();
+    points.forEach((p, i) => i ? ctx.lineTo(x(p.x), y(p.value)) : ctx.moveTo(x(p.x), y(p.value)));
+    ctx.stroke(); ctx.restore();
+    return {left, right, top, bottom, range, model};
+  }
+
+  return {build, samples, fit, draw, shape, periodicBounds};
+})();
+
+export {WavegenPreview};

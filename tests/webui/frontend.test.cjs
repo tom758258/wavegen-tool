@@ -3,9 +3,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
-const appSource = fs.readFileSync(
-  path.join(__dirname, "../../src/wavegen_tool_webui/static/app.js"), "utf8"
+const staticSource = name => fs.readFileSync(
+  path.join(__dirname, "../../src/wavegen_tool_webui/static/", name), "utf8"
 );
+const editorSource = staticSource("editor.js").replace("export {SettingsEditor};", "");
+const previewSource = staticSource("preview.js").replace("export {WavegenPreview};", "");
+const appSource = editorSource + "\n" + previewSource + "\n"
+  + staticSource("app.js").replace(/^import .*;\n/gm, "");
+const editorApi = new Function(editorSource + "\nreturn SettingsEditor;")();
+const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
 
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
@@ -36,9 +42,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
-  const field = { name: "frequency_hz", value: "1000", defaultValue: "1000" };
   function element() {
-    return {
+    const node = {
       value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
       replaceChildren(...children) {
         this.children = children;
@@ -51,12 +56,17 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       scrollIntoView() { this.scrolledIntoView = true; },
       querySelectorAll() { return []; },
     };
+    let id;
+    Object.defineProperty(node, "id", {
+      get() { return id; },
+      set(value) { id = value; elements.set(value, node); },
+    });
+    return node;
   }
   const document = {
     getElementById(id) {
       if (!elements.has(id)) {
         const next = element();
-        if (id === "sine-form" && draftField) next.querySelectorAll = () => [field];
         if (id === "max-reads") next.value = "20";
         elements.set(id, next);
       }
@@ -198,12 +208,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size });")(
+    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input });")(
     document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator
   );
   return {
     get: id => document.getElementById(id),
-    document, context, requests, sources, peer, posted, field, inspect, clipboardWrites,
+    document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     beforeObservation: callback => { beforeObservation = callback; },
@@ -971,7 +981,7 @@ test("command workbench retains all 45 entries, filters within category and pres
   assert.equal(entries().length, 1);
   assert.equal(entries()[0].textContent, "Ramp");
   entries()[0].listeners.get("click")();
-  assert.equal(ui.get("sine-form").hidden, true);
+  assert.equal(ui.get("sine-form").hidden, false);
   assert.equal(ui.get("workspace-execute").hidden, true);
   assert.equal(ui.requests.length, initialRequests);
 });
@@ -1426,4 +1436,143 @@ test("selected detail copy failure relocalizes without refetching or changing JS
   assert.equal(ui.get("copy-status").textContent, "複製失敗");
   assert.equal(ui.get("result").textContent, json);
   assert.equal(ui.requests.length, before);
+});
+
+
+test("shared editor covers admitted carrier shapes and omits inapplicable fields", () => {
+  const basic = ["sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"];
+  const actions = basic.map(name => "configure-" + name);
+  const meta = {settings_metadata: {
+    advanced_modes_by_waveform: {
+      sine: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      square: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      ramp: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      triangle: ["am", "fm", "pm", "fsk", "bpsk", "sum", "burst", "sweep", "list-sweep"],
+      pulse: ["am", "pwm", "sum", "burst"], prbs: ["burst"], dc: [], noise: [],
+    },
+    modulation_sources: {configurable_by_channel: {"1": ["internal", "ch2"], "2": ["internal", "ch1"]}},
+  }};
+  for (const name of basic) {
+    const entry = {key: name, category: "waveform", actions: ["configure-" + name]};
+    const result = editorApi.payload(entry, name, editorApi.defaults(entry, name), meta, "simulate", 1);
+    assert.equal(result.action, "configure-" + name);
+    assert.equal(result.args.channel, 1);
+    if (name === "dc") assert.deepEqual(result.args, {channel: 1, load: 50, voltage_v: .1});
+    if (name === "pulse") assert.ok(!("duty_cycle_percent" in result.args));
+    if (["noise", "dc", "prbs"].includes(name)) assert.ok(!("phase_deg" in result.args));
+  }
+  for (const key of ["am", "fm", "pm", "fsk", "bpsk", "pwm", "sum"]) {
+    const entry = {key, advanced: key, category: "modulation", actions};
+    const carriers = editorApi.carriers(entry, meta);
+    assert.ok(carriers.length);
+    for (const carrier of carriers) {
+      const draft = editorApi.defaults(entry, carrier);
+      const request = editorApi.payload(entry, carrier, draft, meta, "simulate", 1);
+      assert.ok(request.args[key]);
+      if (["am", "fm", "pm", "pwm", "sum"].includes(key)) {
+        draft.source = "ch2";
+        const other = editorApi.payload(entry, carrier, draft, meta, "simulate", 1);
+        assert.equal(other.args[key].source, "ch2");
+        assert.ok(!("shape" in other.args[key]));
+        assert.ok(!("modulation_frequency_hz" in other.args[key]));
+        assert.equal(editorApi.payload(entry, carrier, draft, meta, "live", 1), null);
+      }
+    }
+  }
+  const counted = {key: "counted", advanced: "burst", category: "burst", actions};
+  const draft = editorApi.defaults(counted, "sine");
+  const omitted = editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst;
+  assert.ok(!("trigger_delay_s" in omitted));
+  draft.delay_enabled = true;
+  assert.equal(editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst.trigger_delay_s, 0);
+  assert.ok(!("trigger_delay_s" in editorApi.payload(counted, "sine", draft, meta, "live", 1).args.burst));
+  draft.trigger_source = "bus";
+  const bus = editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst;
+  assert.ok(!("period_s" in bus) && !("trigger_timer_s" in bus));
+  const gated = {...counted, key: "gated"};
+  assert.deepEqual(editorApi.payload(gated, "sine", draft, meta, "simulate", 1).args.burst,
+    {start_phase_deg: 0, polarity: "normal", mode: "gated"});
+  for (const key of ["frequency-sweep", "list-sweep"]) {
+    const entry = {key, category: "sweep", actions: ["configure-sine-sweep"]};
+    const d = editorApi.defaults(entry, "sine");
+    d.trigger_source = "bus"; d.frequencies_hz = [1000, 2000, 1000];
+    const req = editorApi.payload(entry, "sine", d, meta, "simulate", 1);
+    assert.ok(!("frequency_hz" in req.args));
+    if (key === "list-sweep") {
+      assert.deepEqual(req.args.frequencies_hz, [1000, 2000, 1000]);
+      assert.ok(!("dwell_s" in req.args));
+    }
+  }
+});
+
+test("voltage forms, output updates and readback copy preserve explicit draft semantics", () => {
+  const sine = {key: "sine", category: "waveform", actions: ["configure-sine"]};
+  const d = editorApi.defaults(sine, "sine");
+  d.amplitude_vpp = 2; d.offset_v = .25;
+  d.voltage_form = "levels";
+  editorApi.convertForm(d, "voltage_form", "amplitude");
+  assert.equal(d.high_level_v, 1.25); assert.equal(d.low_level_v, -.75);
+  d.voltage_form = "amplitude";
+  editorApi.convertForm(d, "voltage_form", "levels");
+  assert.equal(d.amplitude_vpp, 2); assert.equal(d.offset_v, .25);
+  const raw = {function: "SIN", settings: {amplitude: -30, amplitude_unit: "DBM",
+    high_level_v: .4, low_level_v: -.2, load: 50}};
+  const values = editorApi.readbackValues(sine, "sine", raw);
+  const copied = editorApi.mergeReadback(sine, "sine", d, values, null, "simulate", 1);
+  assert.equal(copied.voltage_form, "levels"); assert.equal(copied.high_level_v, .4);
+  assert.equal(copied.amplitude_vpp, 2);
+  const output = {key: "output-setup", category: "output"};
+  const od = editorApi.defaults(output, null);
+  assert.equal(editorApi.payload(output, null, od, null, "simulate", 1), null);
+  const read = editorApi.mergeReadback(output, null, od,
+    {voltage_limit_low: -.5, voltage_limit_high: .5, polarity: "inverted"}, null, "simulate", 1);
+  assert.equal(read.voltage_limit_low, -.5);
+  assert.equal(read.update_voltage_limit_low, false);
+  read.update_polarity = true;
+  assert.deepEqual(editorApi.payload(output, null, read, null, "simulate", 1).args,
+    {channel: 1, polarity: "inverted"});
+});
+
+test("theoretical preview is bounded and distinguishes frequency, timing and unknown data", () => {
+  const sine = {frequency_hz: 1000, amplitude_vpp: .1, offset_v: 0, phase_deg: 0};
+  const model = previewApi.build("configure-sine", sine);
+  assert.ok(Math.abs(model.value(.00025) - .05) < 1e-12);
+  const high = previewApi.build("configure-sine", {...sine, frequency_hz: 30e6});
+  const samples = previewApi.samples(high, 0, 1, 10000000);
+  assert.equal(samples.length, 2048);
+  assert.ok(samples.every(p => p.low === -.05 && p.high === .05));
+  assert.equal(previewApi.build("configure-sine", {...sine, frequency_hz: ""}), null);
+  assert.equal(previewApi.build("configure-sine", {...sine, burst: {mode: "gated", start_phase_deg: 0}}, "timing"), null);
+  const am = previewApi.build("configure-sine", {...sine, am: {modulation_frequency_hz: 10, depth_percent: 0}});
+  assert.ok(Math.abs(am.value(.00025) - .025) < 1e-12);
+  const list = previewApi.build("configure-sine-list-sweep", {frequencies_hz: [1000, 2000, 1000], trigger_source: "bus"});
+  assert.equal(list.xUnit, "step"); assert.equal(list.value(2.5), 1000);
+  const log = previewApi.build("configure-sine-sweep", {start_frequency_hz: 100, stop_frequency_hz: 10000,
+    sweep_time_s: 2, hold_time_s: 1, return_time_s: 1, spacing: "logarithmic", trigger_source: "immediate"});
+  assert.ok(Math.abs(log.value(1) - 1000) < 1e-9);
+  assert.ok(Math.abs(log.value(3.5) - 5050) < 1e-9);
+});
+
+test("waveform navigation, readback copy and preview do not submit jobs or overwrite other drafts", async () => {
+  const ui = browser({selection: {readback: {
+    "1:waveform": {state: "available", data: {function: "SIN", settings: {
+      frequency_hz: 3333, amplitude: .2, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}},
+    "1:advanced": {state: "available", data: {advanced_mode: "CW", settings: {}}},
+  }}});
+  await settled();
+  const requests = ui.requests.length;
+  ui.field.value = "2222"; ui.get("sine-form").listeners.get("input")();
+  ui.get("editor-use").listeners.get("click")();
+  assert.equal(ui.field.value, "3333");
+  ui.get("command-square").listeners.get("click")();
+  assert.equal(ui.field.value, "1000");
+  ui.field.value = "4321"; ui.get("sine-form").listeners.get("input")();
+  ui.get("command-sine").listeners.get("click")();
+  assert.equal(ui.field.value, "3333");
+  ui.get("preview-source").value = "readback";
+  ui.get("preview-source").listeners.get("change")();
+  assert.ok(ui.get("preview-note").textContent.includes("Theoretical"));
+  ui.get("editor-reset").listeners.get("click")();
+  assert.equal(ui.field.value, "1000");
+  assert.equal(ui.requests.length, requests);
 });

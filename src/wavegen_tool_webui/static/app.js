@@ -1,3 +1,6 @@
+import {SettingsEditor} from "./editor.js";
+import {WavegenPreview} from "./preview.js";
+
 const en = {
   theme: "Theme", systemTheme: "System", light: "Light", dark: "Dark", language: "Language",
   help: "Help", device: "Device / Resource", supported: "Supported devices",
@@ -132,6 +135,54 @@ Object.assign(zh, {
   helpText: "明確選取實機資源或規劃型號。讀取狀態會更新通道摘要。使用指令工作區選取功能；僅能執行已實作且支援的操作。開啟輸出須明確操作；設定正弦波後所選通道輸出維持關閉。",
 });
 
+
+Object.assign(en, {
+  carrier: "Carrier", readSettings: "Read settings", useReadback: "Use readback values",
+  resetDraft: "Reset draft", updateField: "Change", compatibleCopy: "Only compatible, available values copied. Review the draft before applying.",
+  noCompatible: "No compatible current readback values.", fullReadUnavailable: "Complete settings readback is unavailable in Product Live.",
+  waveformOffWarning: "Applying changes may replace the active advanced mode and leaves the selected main output OFF.",
+  outputOffWarning: "Only selected fields are written. Applying leaves the selected main output OFF.",
+  syncOffWarning: "Sync configuration leaves Sync OFF and does not change the main outputs.",
+  otherSourceWarning: "Configure the source channel first. Both main outputs must be OFF as required by Core.",
+  delayNote: "An omitted delay preserves the stored delay. Explicit zero writes zero.",
+  preview: "Waveform preview", previewSource: "Source", previewView: "View", signal: "Signal",
+  modeDetail: "Mode detail", triggerTiming: "Trigger timing", frequencyTime: "Frequency vs time / step",
+  analytic: "Theoretical", approximate: "Approximate", schematic: "Schematic", previewUnavailable: "Preview unavailable: insufficient or invalid settings.",
+  autoFit: "Auto fit", zoomIn: "Zoom in", zoomOut: "Zoom out", panLeft: "Pan left", panRight: "Pan right",
+  setRange: "Set range", startAxis: "Start", endAxis: "End", lowAxis: "Low", highAxis: "High",
+  previewDisclaimer: "Programmed/theoretical values, not an instrument measurement.",
+  addPoint: "Add point", removePoint: "Remove", moveUp: "Move up", moveDown: "Move down",
+  dutyDerived: "Derived duty cycle (%)", partialReadback: "Readback may be partial or read-only.",
+  invalid_arguments: "Invalid operation arguments. Check the selected settings.",
+  waveform_parameter_error: "The instrument parameter combination is invalid.",
+  draftInvalid: "Check the draft values and selected fields.", noAutomaticDelay: "Stored delay is not copied into the draft.",
+  syncTurnOn: "Turn Sync on", syncTurnOff: "Turn Sync off",
+  helpText: "Select an explicit Live resource or a planning model. Read Status refreshes the channel summary. Use Command Workbench to edit waveform, modulation, burst, sweep, output and Sync settings. Read settings does not overwrite drafts. Apply leaves the applicable output OFF; output ON is explicit. Preview is theoretical."
+});
+Object.assign(zh, {
+  carrier: "載波", readSettings: "讀取設定", useReadback: "使用讀回值",
+  resetDraft: "重設草稿", updateField: "修改", compatibleCopy: "僅帶入相容且有效的讀回值。套用前請檢查草稿。",
+  noCompatible: "沒有相容的目前讀回值。", fullReadUnavailable: "Product Live 尚不支援完整設定讀回。",
+  waveformOffWarning: "套用可能取代目前進階模式，並保持所選主輸出關閉。",
+  outputOffWarning: "僅寫入選取的欄位。套用後所選主輸出保持關閉。",
+  syncOffWarning: "設定 Sync 後 Sync 保持關閉，不變更主輸出。",
+  otherSourceWarning: "請先設定來源通道，並依 Core 要求確認兩個主輸出皆關閉。",
+  delayNote: "省略延遲會保留既有設定；明確輸入零會寫入零。",
+  preview: "波形預覽", previewSource: "來源", previewView: "檢視", signal: "訊號",
+  modeDetail: "模式細節", triggerTiming: "觸發時序", frequencyTime: "頻率對時間／步驟",
+  analytic: "理論", approximate: "近似", schematic: "示意", previewUnavailable: "無法預覽：設定不足或無效。",
+  autoFit: "自動調整", zoomIn: "放大", zoomOut: "縮小", panLeft: "向左平移", panRight: "向右平移",
+  setRange: "設定範圍", startAxis: "起點", endAxis: "終點", lowAxis: "下限", highAxis: "上限",
+  previewDisclaimer: "顯示程式設定／理論值，並非儀器量測。",
+  addPoint: "新增頻率點", removePoint: "刪除", moveUp: "上移", moveDown: "下移",
+  dutyDerived: "衍生占空比 (%)", partialReadback: "讀回可能不完整，或包含僅可讀狀態。",
+  invalid_arguments: "操作參數無效，請檢查所選設定。",
+  waveform_parameter_error: "儀器參數組合無效。",
+  draftInvalid: "請檢查草稿數值與已選欄位。", noAutomaticDelay: "已儲存的延遲不會自動帶入草稿。",
+  syncTurnOn: "開啟 Sync", syncTurnOff: "關閉 Sync",
+  helpText: "明確選取實機資源或規劃型號。讀取狀態會更新通道摘要。使用指令工作區編輯波形、調變、突發、掃頻、輸出與同步設定。讀取設定不會覆蓋草稿。套用後相關輸出保持關閉；開啟輸出須明確操作。預覽為理論值。"
+});
+
 // These are UI entry mappings, not a second model or policy registry.
 const carrierActions = ["sine", "square", "ramp", "triangle"].map(x => "configure-" + x);
 const waveActions = [...carrierActions, "configure-pulse", "configure-dc", "configure-noise", "configure-prbs"];
@@ -204,11 +255,15 @@ const categories = [
 ].map(([id, label, translated, items]) => ({
   id, label, translated,
   entries: items.map(([key, title, titleZh, actions, editor, group, advanced]) => ({
-    key, title, titleZh, actions, editor, group, advanced, category: id,
+    key, title, titleZh, actions,
+    editor: editor ?? (SettingsEditor.isEditor({key, category: id}) ? "settings" : undefined),
+    group, advanced, category: id,
   })),
 }));
 const commandEntries = categories.flatMap(category => category.entries);
 const commandByKey = new Map(commandEntries.map(entry => [entry.key, entry]));
+const editorConfigureActions = new Set(commandEntries.filter(SettingsEditor.isEditor)
+  .flatMap(entry => entry.actions.filter(action => action.startsWith("configure-"))));
 const groupLabels = {
   instrument: ["Instrument", "儀器資訊"], readback: ["Readback", "讀回"],
   modulation: ["Modulation", "調變"], signalAddition: ["Signal Addition", "訊號相加"],
@@ -240,6 +295,13 @@ let discovered = [];
 let scanJobId = null;
 let scanResourcesLoaded = false;
 let draftKey;
+let editorDraft;
+let editorCarrier;
+const editorCarriers = new Map();
+let editorControls = [];
+let editorListButtons = [];
+let previewGeometry = null;
+let previewDrag = null;
 let active;
 let pending = false;
 let statusKey = "";
@@ -277,6 +339,8 @@ function invalidateHost() {
   history.clear();
   drafts.clear();
   draftKey = null;
+  editorDraft = null;
+  editorCarriers.clear();
   shownJob = null;
   shownDetailSummary = null;
   copyStatusKey = "";
@@ -451,12 +515,13 @@ function actionReason(action, channel = null, enabled = false) {
     if (!context.resource || $("resource").value.trim() !== context.resource) return "live_resource_required";
     if (!context.detected_model || model.product_live === false) return "notAdmitted";
     const scope = model.settings_metadata?.operations?.[action]?.product_live;
-    if (scope === "not_admitted" || action === "dual-channel-status") return "notAdmitted";
-    if (["configure-sine", "trigger"].includes(action) || (action === "output" && enabled)) {
+    if (scope === "not_admitted" || ["dual-channel-status", "configure-sync", "readback-waveform",
+      "readback-output", "readback-sync"].includes(action) || (action === "sync-output" && enabled)) return "notAdmitted";
+    if (editorConfigureActions.has(action) || action === "trigger" || (["output", "sync-output"].includes(action) && enabled)) {
       if (!context.authorized) return "live_write_not_authorized";
     }
   }
-  if (context.mode === "dry-run" && !["configure-sine", "dual-channel-status"].includes(action)) return "unsupportedMode";
+  if (context.mode === "dry-run" && !editorConfigureActions.has(action) && action !== "dual-channel-status") return "unsupportedMode";
   if (action === "dual-channel-status" && model.capabilities.channel_count !== 2) return "unsupportedModel";
   return "";
 }
@@ -467,7 +532,7 @@ function applyReason(button, reason) {
 }
 
 function submitCommand(action, args) {
-  if (actionReason(action, args?.channel ?? null, args?.enabled ?? false)) return;
+  if (actionReason(action, args?.channel ?? null, args?.enabled ?? (args?.state === "on"))) return;
   return perform(() => startJob(action, args));
 }
 
@@ -490,7 +555,7 @@ function updateButtons() {
   $("identify").disabled = locked || !live || !$("resource").value.trim();
   $("clear-resource").disabled = locked || !live || (!current?.resource && !$("resource").value.trim());
   applyReason($("read-status"), actionReason("read-status"));
-  applyReason($("apply"), actionReason("configure-sine", Number($("channel").value)));
+  updateSettingsButtons();
   applyReason($("main-trigger"), actionReason("trigger"));
   for (const {button, channel, enabled} of channelButtons) {
     applyReason(button, actionReason("output", channel, enabled));
@@ -509,7 +574,8 @@ function updateButtons() {
       : entryReason(entry) || actionReason(executeAction, executeChannel));
   $("max-reads").disabled = locked;
   const reason = entry ? entryReason(entry) : "";
-  const writeReason = entry?.editor === "sine" ? actionReason("configure-sine", channel)
+  const writeReason = SettingsEditor.isEditor(entry) ? actionReason(SettingsEditor.action(entry, editorCarrier),
+    entry.key === "sync-output" ? null : channel)
     : entry?.editor === "output" ? actionReason("output", channel, true)
       : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor)
         ? actionReason(executeAction, executeChannel) : "";
@@ -520,21 +586,29 @@ function updateButtons() {
       : contextUncertain || syncing ? "unknown" : locked ? "running" : "ready";
   $("tool-state").textContent = t(toolState);
   $("tool-state").dataset.state = toolState;
-  for (const field of sine.querySelectorAll("input, select")) field.disabled = locked || !currentModel();
+  // Editor controls use the same foreground lock; preview remains local.
   $("cancel").hidden = !active?.cancellable;
   $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
 }
 
 function sourceAffected(key) {
   if (!active || active.mode === "dry-run") return false;
-  if (["read-status", "identify"].includes(active.action)) return true;
+  if (active.action === "identify") return true;
+  if (active.action === "read-status") return key === "topology" || /:(basic|advanced)$/.test(key);
   if (active.action === "dual-channel-status") return key === "topology";
   const channel = active.channel;
   if (active.action === "status") return key === channel + ":basic";
   if (active.action === "readback-advanced") return key === channel + ":advanced";
-  if (active.action === "output") return key === channel + ":basic" || key === "topology";
-  if (active.action === "configure-sine") return key === channel + ":basic"
-    || key === channel + ":advanced" || key === "topology";
+  if (active.action === "read-settings") return ["basic", "advanced", "waveform"].some(kind => key === channel + ":" + kind);
+  if (active.action === "readback-waveform") return key === channel + ":waveform";
+  if (active.action === "readback-output") return key === channel + ":output";
+  if (["readback-sync", "configure-sync", "sync-output"].includes(active.action)) return key === "sync";
+  if (active.action === "output") return ["basic", "output", "waveform"].some(kind => key === channel + ":" + kind) || key === "topology";
+  if (active.action === "configure-output") return key === "topology"
+    || ["basic", "waveform", "output"].some(kind => key === channel + ":" + kind);
+  if (editorConfigureActions.has(active.action)) return key === "topology"
+    || (active.affected_channels ?? [channel]).some(ch => ["basic", "advanced", "waveform", "output"]
+      .some(kind => key === ch + ":" + kind));
   return false;
 }
 
@@ -545,10 +619,14 @@ function sourceCurrent(entry, key) {
 
 function sourceReading(key) {
   if (!active || terminal.has(active.status) || active.status === "cancel_requested") return false;
-  if (active.action === "read-status") return true;
+  if (active.action === "read-status") return key === "topology" || /:(basic|advanced)$/.test(key);
   if (active.action === "dual-channel-status") return key === "topology";
   if (active.action === "status") return key === active.channel + ":basic";
   if (active.action === "readback-advanced") return key === active.channel + ":advanced";
+  if (active.action === "read-settings") return ["basic", "advanced", "waveform"].some(kind => key === active.channel + ":" + kind);
+  if (active.action === "readback-waveform") return key === active.channel + ":waveform";
+  if (active.action === "readback-output") return key === active.channel + ":output";
+  if (active.action === "readback-sync") return key === "sync";
   return false;
 }
 
@@ -742,6 +820,7 @@ function renderReadback() {
   renderRelationship(count);
   renderWorkspaceRelationship();
   renderWorkspaceReadbackState();
+  if (SettingsEditor.isEditor(commandByKey.get(selectedCommand)) && editorDraft) renderEditorEvidence();
   renderLatest();
 }
 
@@ -856,15 +935,23 @@ function renderBrowser() {
 function latestJobId() {
   const entry = commandByKey.get(selectedCommand);
   if (!entry?.editor) return undefined;
+  if (SettingsEditor.isEditor(entry)) {
+    const action = SettingsEditor.action(entry, editorCarrier);
+    if (!action) return undefined;
+    const variant = ["modulation", "burst"].includes(entry.category) ? ":" + entry.key : "";
+    const key = entry.key === "sync-output" ? action : action + ":" + $("channel").value + variant;
+    return context?.latest_results?.[key];
+  }
   const action = entry.actions[0];
-  const selected = ["sine", "read", "output"].includes(entry.editor);
+  const selected = ["read", "output"].includes(entry.editor);
   return context?.latest_results?.[selected ? action + ":" + $("channel").value : action];
 }
 
 function resultKind(job) {
   if (!job?.result) return null;
   if (job.result.executed === false) return "planned";
-  if (["configure-sine", "output"].includes(job.action) && job.result.executed === true) return "applied";
+  if ((editorConfigureActions.has(job.action) || ["output", "sync-output"].includes(job.action))
+      && job.result.executed === true) return "applied";
   if (job.action === "trigger") return "executed";
   if (job.action === "read-errors") return "drainResult";
   return "readback";
@@ -950,6 +1037,8 @@ function renderWorkspace() {
     $("workspace-title").textContent = t(advanced ? "selectAdvancedMode" : "selectWaveform");
     $("workspace-channel").hidden = false;
     sine.hidden = true;
+    $("editor-readback").hidden = true;
+    $("editor-preview").hidden = true;
     $("workspace-output").hidden = true;
     $("diagnostic-fields").hidden = true;
     $("workspace-execute").hidden = true;
@@ -971,7 +1060,9 @@ function renderWorkspace() {
     || ["waveform", "modulation", "burst", "sweep"].includes(entry.category)
     || ["output-setup", "arbitrary-waveform"].includes(entry.key);
   $("workspace-channel").hidden = !selectedChannel;
-  sine.hidden = entry.editor !== "sine";
+  sine.hidden = !SettingsEditor.isEditor(entry);
+  $("editor-readback").hidden = sine.hidden;
+  if (sine.hidden) $("editor-preview").hidden = true;
   $("workspace-output").hidden = entry.editor !== "output";
   $("diagnostic-fields").hidden = entry.editor !== "diagnostics";
   const executable = ["read", "trigger", "diagnostics", "dual"].includes(entry.editor) || entry.key === "information";
@@ -990,6 +1081,7 @@ function renderWorkspace() {
   else if (entry.key === "capabilities") data = model ?? models;
   else data = workspaceSource(entry);
   renderWorkspaceReadbackState();
+  if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
   if (data) {
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(data, null, 2);
@@ -1084,22 +1176,369 @@ function renderContext(next) {
   updateButtons();
 }
 
-function restoreDraft() {
-  if (!context) return;
-  const { mode, backend, resource, expected_model, planning_model, detected_model } = context;
+function draftScope(entry) {
+  const {mode, backend, resource, expected_model, planning_model, detected_model} = context ?? {};
   const selection = mode === "live" ? [backend, resource, expected_model, detected_model] : [planning_model];
-  const key = JSON.stringify([mode, ...selection, currentModel() ? $("channel").value : null]);
-  if (key === draftKey) return;
-  draftKey = key;
-  const saved = drafts.get(key);
-  if (saved) {
-    drafts.delete(key);
-    drafts.set(key, saved);
+  return [mode, ...selection, entry.key === "sync-output" ? null : $("channel").value || "1", entry.key];
+}
+
+function freshDraft(entry, carrier) {
+  return {values: SettingsEditor.defaults(entry, carrier), units: {},
+    preview: {source: "draft", view: "signal", range: null, auto: true}};
+}
+
+function restoreDraft() {
+  const entry = commandByKey.get(selectedCommand);
+  if (!SettingsEditor.isEditor(entry)) return;
+  const scope = draftScope(entry);
+  const scopeKey = JSON.stringify(scope);
+  const available = SettingsEditor.carriers(entry, currentModel());
+  const ch = $("channel").value || "1";
+  const basic = context?.readback?.[ch + ":basic"];
+  const observed = sourceCurrent(basic, ch + ":basic") ? waveformEntry(basic.data) : null;
+  const last = editorCarriers.get(scopeKey);
+  editorCarrier = available.includes(last) ? last : available.includes(observed) ? observed : available[0] ?? null;
+  if (context && available.length) {
+    editorCarriers.delete(scopeKey); editorCarriers.set(scopeKey, editorCarrier);
+    if (editorCarriers.size > draftLimit) editorCarriers.delete(editorCarriers.keys().next().value);
   }
-  for (const input of sine.querySelectorAll("input[name], select[name=load]")) {
-    input.value = saved?.[input.name] ?? (input.name === "load" ? "50" : input.defaultValue);
+  const key = JSON.stringify([...scope, editorCarrier]);
+  if (key === draftKey && editorDraft) return;
+  draftKey = key;
+  editorDraft = drafts.get(key) ?? freshDraft(entry, editorCarrier);
+  if (context) {
+    drafts.delete(key); drafts.set(key, editorDraft);
+    if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
   }
 }
+
+function editorPayload(preview = false, values = editorDraft?.values) {
+  const entry = commandByKey.get(selectedCommand);
+  if (!SettingsEditor.isEditor(entry) || !values) return null;
+  return SettingsEditor.payload(entry, editorCarrier, values, currentModel(), context?.mode,
+    Number($("channel").value || 1), {preview});
+}
+
+function editorReadAction(entry) {
+  if (!context || context.mode === "dry-run") return null;
+  if (entry.key === "sync-output") return context.mode === "simulate" ? "readback-sync" : null;
+  if (SettingsEditor.isAdvanced(entry)) return "read-settings";
+  if (entry.key === "output-setup") return context.mode === "simulate" ? "readback-output" : "status";
+  return context.mode === "simulate" ? "readback-waveform" : "status";
+}
+
+function editorSourceKeys(entry) {
+  const prefix = ($("channel").value || "1") + ":";
+  if (entry.key === "sync-output") return ["sync"];
+  if (entry.key === "output-setup") return [prefix + (context?.mode === "simulate" ? "output" : "basic")];
+  return [prefix + (context?.mode === "simulate" ? "waveform" : "basic"),
+    ...(SettingsEditor.isAdvanced(entry) ? [prefix + "advanced"] : [])];
+}
+
+function editorIncoming(entry) {
+  const keys = editorSourceKeys(entry);
+  const records = context?.readback ?? {};
+  const record = records[keys[0]];
+  if (!sourceCurrent(record, keys[0])) return {};
+  const data = record.data;
+  if (["output-setup", "sync-output"].includes(entry.key)) return SettingsEditor.readbackValues(entry, editorCarrier, data);
+  if (waveformEntry(data) !== editorCarrier) return {};
+  const advanced = records[keys[1]];
+  return SettingsEditor.readbackValues(entry, editorCarrier, data,
+    keys[1] && sourceCurrent(advanced, keys[1]) && advancedEntry(advanced.data) === entry.key ? advanced.data : undefined);
+}
+
+function readbackPreviewPayload(entry) {
+  const keys = editorSourceKeys(entry);
+  const records = context?.readback ?? {};
+  const main = records[keys[0]];
+  if (!sourceCurrent(main, keys[0]) || waveformEntry(main.data) !== editorCarrier) return null;
+  const ch = $("channel").value || "1";
+  const advanced = records[ch + ":advanced"];
+  if (!sourceCurrent(advanced, ch + ":advanced")) return null;
+  if (SettingsEditor.isAdvanced(entry) ? advancedEntry(advanced.data) !== entry.key
+    : advanced.data.advanced_mode !== "CW") return null;
+  const values = SettingsEditor.readbackValues(entry, editorCarrier, main.data, advanced.data);
+  values.delay_enabled = false;
+  const delay = advanced.data.settings?.trigger_delay_s;
+  if (Number.isFinite(delay) && delay >= 0) {
+    values.delay_enabled = true;
+    values.trigger_delay_s = delay;
+  }
+  return SettingsEditor.payload(entry, editorCarrier, values, currentModel(), "simulate", Number(ch), {preview: true});
+}
+
+function renderEditorEvidence() {
+  const entry = commandByKey.get(selectedCommand);
+  if (!SettingsEditor.isEditor(entry) || !editorDraft) return;
+  const panel = $("editor-readback");
+  panel.replaceChildren();
+  const title = document.createElement("h3");
+  title.textContent = t("readback");
+  panel.append(title);
+  if (context?.mode === "live") {
+    const note = document.createElement("p"); note.className = "muted";
+    note.textContent = t("fullReadUnavailable"); panel.append(note);
+  }
+  for (const key of editorSourceKeys(entry)) {
+    const record = context?.readback?.[key];
+    const line = document.createElement("p");
+    line.className = "muted";
+    const name = key.endsWith(":advanced") ? t("advancedMode") : key.endsWith(":basic") ? t("status")
+      : key.endsWith(":waveform") ? t("waveform") : key.endsWith(":output") ? t("outputSetup") : localized(entry);
+    line.textContent = name + " · " + (key === "sync" && context?.mode === "live" ? t("unavailable") : sourceLabel(record, key))
+      + (record?.last_success_at ? " · " + t("lastRead") + ": " + record.last_success_at : "");
+    panel.append(line);
+    if (record?.data) {
+      const pre = document.createElement("pre"); pre.className = "result-json";
+      pre.textContent = JSON.stringify(record.data, null, 2); panel.append(pre);
+    }
+  }
+  drawEditorPreview();
+}
+
+function editorOption(value) {
+  return SettingsEditor.option(value, language === "zh-TW");
+}
+function editorLabel(key) {
+  return SettingsEditor.label(key, language === "zh-TW");
+}
+function editorUnitKey(spec, index) { return spec.key + (index === undefined ? "" : ":" + index); }
+function editorNumber(spec, value, index) {
+  const wrap = document.createElement("div"); wrap.className = "editor-number";
+  const input = document.createElement("input");
+  input.type = "number"; input.step = spec.integer ? "1" : "any"; input.required = true;
+  input.name = editorUnitKey(spec, index);
+  input.id = "editor-" + input.name;
+  input.setAttribute("aria-label", editorLabel(spec.key) + (index === undefined ? "" : " " + (index + 1)));
+  let unit = null;
+  const unitKey = editorUnitKey(spec, index);
+  let factor = 1;
+  if (spec.units) {
+    unit = document.createElement("select");
+    unit.setAttribute("aria-label", editorLabel(spec.key) + " unit");
+    const available = spec.units.map(([name, scale]) => [name, String(scale)]);
+    const chosen = editorDraft.units[unitKey] ?? String(spec.units.find(([, scale]) => scale === 1)?.[1] ?? spec.units[0][1]);
+    replaceOptions(unit, available.map(([name, scale]) => [scale, name]), chosen);
+    factor = Number(unit.value || chosen);
+    editorDraft.units[unitKey] = String(factor);
+  }
+  input.value = typeof value === "number" ? String(value / factor) : value ?? "";
+  if (spec.range) input.title = spec.range.map(x => Number.isFinite(x) ? String(x / factor) : "∞").join(" – ");
+  wrap.append(input);
+  if (unit) wrap.append(unit);
+  editorControls.push({spec, input, unit, index});
+  return wrap;
+}
+
+function moveListPoint(from, to) {
+  const points = editorDraft.values.frequencies_hz;
+  if (lockReason() || to < 0 || to >= points.length) return;
+  const [value] = points.splice(from, 1); points.splice(to, 0, value);
+  // Preserve physical values; display units are per row.
+  renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
+}
+
+function renderEditorList(spec) {
+  const wrap = document.createElement("div"); wrap.className = "editor-full editor-list";
+  const title = document.createElement("h4"); title.textContent = editorLabel(spec.key); wrap.append(title);
+  const values = editorDraft.values[spec.key];
+  for (let i = 0; i < values.length; i++) {
+    const row = document.createElement("div"); row.className = "row editor-point";
+    const index = document.createElement("span"); index.textContent = String(i + 1);
+    const up = makeButton(t("moveUp"), () => moveListPoint(i, i - 1), "secondary");
+    const down = makeButton(t("moveDown"), () => moveListPoint(i, i + 1), "secondary");
+    const remove = makeButton(t("removePoint"), () => {
+      if (lockReason() || values.length <= spec.length[0]) return;
+      values.splice(i, 1);
+      renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
+    }, "secondary");
+    row.append(index, editorNumber(spec, values[i], i), up, down, remove);
+    editorListButtons.push([up, i === 0], [down, i === values.length - 1], [remove, values.length <= spec.length[0]]);
+    wrap.append(row);
+  }
+  const add = makeButton(t("addPoint"), () => {
+    if (lockReason() || values.length >= spec.length[1]) return;
+    values.push(values.at(-1) || 1000);
+    renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
+  }, "secondary");
+  editorListButtons.push([add, values.length >= spec.length[1]]);
+  wrap.append(add);
+  return wrap;
+}
+
+function renderSettingsEditor(entry) {
+  restoreDraft();
+  if (!editorDraft) return;
+  const focused = document.activeElement?.id;
+  const available = SettingsEditor.carriers(entry, currentModel());
+  $("editor-carrier-field").hidden = !SettingsEditor.isAdvanced(entry);
+  replaceOptions($("editor-carrier"), available.map(carrier => [carrier, localized(commandByKey.get(carrier))]), editorCarrier);
+  $("editor-warning").textContent = t(entry.key === "sync-output" ? "syncOffWarning"
+    : entry.key === "output-setup" ? "outputOffWarning" : "waveformOffWarning");
+  $("editor-sync-controls").hidden = entry.key !== "sync-output";
+  $("editor-preview").hidden = !editorCarrier;
+  $("editor-copy-note").textContent = "";
+  const list = [];
+  editorControls = []; editorListButtons = [];
+  const values = editorDraft.values;
+  for (const spec of SettingsEditor.fields(entry, editorCarrier, values, currentModel(), context?.mode, Number($("channel").value || 1))) {
+    if (spec.type === "list") { list.push(renderEditorList(spec)); continue; }
+    const label = document.createElement("label");
+    const caption = document.createElement("span");
+    caption.textContent = spec.key.startsWith("update_") ? t("updateField") + ": " + editorLabel(spec.key.slice(7))
+      : spec.bits ? (language === "zh-TW" ? "計數（位元）" : "Count (bits)") : editorLabel(spec.key);
+    if (spec.type === "number") label.append(caption, editorNumber(spec, values[spec.key]));
+    else {
+      const input = document.createElement(spec.type === "select" ? "select" : "input");
+      input.id = "editor-" + spec.key; input.name = spec.key;
+      if (spec.type === "check") {
+        input.type = "checkbox"; input.checked = Boolean(values[spec.key]);
+        label.className = "editor-check"; label.append(input, caption);
+      } else {
+        replaceOptions(input, spec.options.map(value => [String(value), editorOption(value)]), String(values[spec.key]));
+        label.append(caption, input);
+      }
+      editorControls.push({spec, input});
+    }
+    list.push(label);
+  }
+  if (editorCarrier === "pulse") {
+    const duty = document.createElement("p"); duty.id = "editor-duty"; duty.className = "muted editor-full";
+    list.push(duty);
+  }
+  $("editor-fields").replaceChildren(...list);
+  $("editor-other-note").hidden = !SettingsEditor.modulation.includes(entry.key) || !/^ch[12]$/.test(values.source);
+  $("editor-delay-note").hidden = !["counted", "frequency-sweep"].includes(entry.key);
+  replaceOptions($("preview-source"), [["draft", t("draft")], ["readback", t("readback")]], editorDraft.preview.source);
+  renderEditorEvidence();
+  renderDerivedDuty();
+  if (focused?.startsWith("editor-")) $(focused)?.focus?.({preventScroll: true});
+}
+
+function renderDerivedDuty() {
+  if (editorCarrier !== "pulse" || !editorDraft) return;
+  const {frequency_hz, pulse_width_s} = editorDraft.values;
+  const duty = typeof frequency_hz === "number" && typeof pulse_width_s === "number"
+    ? frequency_hz * pulse_width_s * 100 : NaN;
+  const element = $("editor-duty");
+  if (element) element.textContent = t("dutyDerived") + ": " + (Number.isFinite(duty) ? String(duty) : "—");
+}
+
+function storeEditorFields(event) {
+  if (!editorDraft || !SettingsEditor.isEditor(commandByKey.get(selectedCommand))) return;
+  const values = editorDraft.values;
+  let rebuild = false;
+  for (const control of editorControls) {
+    const {spec, input, unit, index} = control;
+    if (event?.target && event.target !== input && event.target !== unit) continue;
+    if (event?.target === unit && unit) {
+      const value = index === undefined ? values[spec.key] : values[spec.key][index];
+      editorDraft.units[editorUnitKey(spec, index)] = unit.value;
+      input.value = typeof value === "number" ? String(value / Number(unit.value)) : value ?? "";
+      if (spec.range) input.title = spec.range.map(x => Number.isFinite(x) ? String(x / Number(unit.value)) : "∞").join(" – ");
+      continue;
+    }
+    const old = values[spec.key];
+    const value = spec.type === "check" ? Boolean(input.checked)
+      : spec.type === "select" ? spec.options.find(x => String(x) === input.value)
+        : input.value === "" ? "" : Number(input.value) * Number(unit?.value || 1);
+    if (index !== undefined) values[spec.key][index] = value;
+    else {
+      values[spec.key] = value;
+      if (spec.conditional && old !== value) {
+        SettingsEditor.convertForm(values, spec.key, old);
+        rebuild = true;
+      }
+    }
+  }
+  $("editor-copy-note").textContent = "";
+  if (rebuild) renderSettingsEditor(commandByKey.get(selectedCommand));
+  else { renderDerivedDuty(); drawEditorPreview(); }
+  updateButtons();
+}
+
+function updateSettingsButtons() {
+  const entry = commandByKey.get(selectedCommand);
+  if (!SettingsEditor.isEditor(entry)) return;
+  const channel = entry.key === "sync-output" ? null : Number($("channel").value || 1);
+  const action = SettingsEditor.action(entry, editorCarrier);
+  const reason = actionReason(action, channel);
+  applyReason($("apply"), reason || (!editorPayload() ? "draftInvalid" : ""));
+  const read = editorReadAction(entry);
+  applyReason($("editor-read"), read ? actionReason(read, channel) : lockReason() || "unsupportedMode");
+  applyReason($("editor-use"), lockReason() || (!Object.keys(editorIncoming(entry)).length ? "noCompatible" : ""));
+  applyReason($("editor-reset"), lockReason());
+  const locked = Boolean(lockReason()) || !currentModel();
+  $("editor-carrier").disabled = locked;
+  for (const {input, unit} of editorControls) { input.disabled = locked; if (unit) unit.disabled = locked; }
+  for (const [button, unavailable] of editorListButtons) button.disabled = locked || unavailable;
+  applyReason($("sync-on"), actionReason("sync-output", null, true));
+  applyReason($("sync-off"), actionReason("sync-output", null, false));
+}
+
+function previewColors() {
+  const style = typeof getComputedStyle === "function" ? getComputedStyle(document.documentElement) : null;
+  const value = (key, fallback) => style?.getPropertyValue(key).trim() || fallback;
+  return {grid: value("--line", "#ccd5df"), text: value("--ink", "#1f2937"),
+    signal: $("channel").value === "2" ? value("--channel-two", "#7954ad") : value("--accent", "#0b66c3")};
+}
+
+function drawEditorPreview() {
+  const entry = commandByKey.get(selectedCommand);
+  if (!editorDraft || !editorCarrier || !SettingsEditor.isEditor(entry) || $("editor-preview").hidden) return;
+  const state = editorDraft.preview;
+  const request = state.source === "readback" ? readbackPreviewPayload(entry) : editorPayload(true);
+  let other = null;
+  const m = request?.args?.[entry.key];
+  const externalSource = /^ch[12]$/.test(m?.source ?? "");
+  const views = entry.category === "modulation" ? (externalSource
+    ? [["signal", t("signal")], ["source", t("previewSource")], ["carrier", t("carrier")], ["detail", t("modeDetail")]]
+    : [["signal", t("signal")], ["detail", t("modeDetail")]])
+    : entry.category === "burst" ? [["signal", t("signal")], ["timing", t("triggerTiming")]]
+      : [["signal", entry.category === "sweep" ? t("frequencyTime") : t("signal")]];
+  if (!views.some(([key]) => key === state.view)) state.view = views[0][0];
+  replaceOptions($("preview-view"), views, state.view);
+  if (externalSource) {
+    const ch = m.source.slice(2), keys = context?.readback ?? {};
+    const w = keys[ch + ":waveform"], a = keys[ch + ":advanced"];
+    if (sourceCurrent(w, ch + ":waveform") && sourceCurrent(a, ch + ":advanced") && a.data.advanced_mode === "CW") {
+      const kind = waveformEntry(w.data);
+      const v = SettingsEditor.readbackValues({category: "waveform", key: kind}, kind, w.data);
+      other = {...v, kind};
+    }
+  }
+  const model = request ? WavegenPreview.build(request.action, request.args, state.view, other) : null;
+  const automatic = WavegenPreview.fit(model);
+  if (state.auto || !state.range) state.range = automatic;
+  const range = state.range;
+  previewGeometry = WavegenPreview.draw($("preview-canvas"), model, range, previewColors());
+  $("preview-note").textContent = model && automatic && (previewGeometry || !$("preview-canvas").getContext)
+    ? "CH" + ($("channel").value || "1") + " · " + t(model.quality) + " · " + t("previewDisclaimer")
+    : t("previewUnavailable");
+  if (!model) previewGeometry = null;
+  for (const [key, label, axis] of [["start", "startAxis", "xUnit"], ["end", "endAxis", "xUnit"],
+    ["low", "lowAxis", "yUnit"], ["high", "highAxis", "yUnit"]]) {
+    $("preview-" + key + "-label").textContent = t(label) + (model?.[axis] ? " (" + model[axis] + ")" : "");
+    $("preview-" + key).value = range?.[key] !== undefined ? String(range[key]) : "";
+  }
+  for (const id of ["preview-fit", "preview-in", "preview-out", "preview-left", "preview-right", "preview-set"]) {
+    $(id).disabled = !automatic;
+  }
+  $("preview-tooltip").textContent = "";
+}
+
+function changePreviewRange(zoom = 1, shift = 0) {
+  const state = editorDraft?.preview;
+  if (!state?.range) return;
+  const r = state.range;
+  const width = r.end - r.start;
+  const center = (r.start + r.end) / 2 + width * shift;
+  const start = center - width * zoom / 2, end = center + width * zoom / 2;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+  state.range = {...r, start, end}; state.auto = false; drawEditorPreview();
+}
+
 
 function rememberJob(job) {
   const previous = history.get(job.job_id);
@@ -1497,14 +1936,94 @@ $("resources").addEventListener("change", () => {
 });
 $("scan").addEventListener("click", () => perform(() => startJob("scan")));
 $("read-status").addEventListener("click", () => submitCommand("read-status"));
-sine.addEventListener("input", () => {
-  if (!draftKey) return;
-  drafts.delete(draftKey);
-  drafts.set(draftKey, Object.fromEntries(
-    Array.from(sine.querySelectorAll("input[name], select[name=load]"), (field) => [field.name, field.value])
-  ));
-  if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
+sine.addEventListener("input", storeEditorFields);
+$("editor-carrier").addEventListener("change", () => {
+  if (lockReason()) return;
+  const entry = commandByKey.get(selectedCommand);
+  const key = JSON.stringify(draftScope(entry));
+  editorCarriers.delete(key); editorCarriers.set(key, $("editor-carrier").value);
+  if (editorCarriers.size > draftLimit) editorCarriers.delete(editorCarriers.keys().next().value);
+  draftKey = null;
+  renderSettingsEditor(entry); renderLatest(); updateButtons();
 });
+$("editor-read").addEventListener("click", () => {
+  const entry = commandByKey.get(selectedCommand);
+  const action = editorReadAction(entry);
+  if (!action) return;
+  return submitCommand(action, entry.key === "sync-output" ? {} : {channel: Number($("channel").value)});
+});
+$("editor-use").addEventListener("click", () => {
+  if (lockReason() || !editorDraft) return;
+  const entry = commandByKey.get(selectedCommand), incoming = editorIncoming(entry);
+  if (!Object.keys(incoming).length) return;
+  editorDraft.values = SettingsEditor.mergeReadback(entry, editorCarrier, editorDraft.values, incoming,
+    currentModel(), context?.mode, Number($("channel").value));
+  renderSettingsEditor(entry);
+  $("editor-copy-note").textContent = t("compatibleCopy") + " " + t("noAutomaticDelay");
+  updateButtons();
+});
+$("editor-reset").addEventListener("click", () => {
+  if (lockReason() || !editorDraft) return;
+  const entry = commandByKey.get(selectedCommand);
+  editorDraft.values = SettingsEditor.defaults(entry, editorCarrier);
+  editorDraft.units = {};
+  editorDraft.preview.auto = true; editorDraft.preview.range = null;
+  renderSettingsEditor(entry); updateButtons();
+});
+$("sync-on").addEventListener("click", () => submitCommand("sync-output", {state: "on", confirm_output: true}));
+$("sync-off").addEventListener("click", () => submitCommand("sync-output", {state: "off"}));
+for (const key of ["source", "view"]) $("preview-" + key).addEventListener("change", () => {
+  if (!editorDraft) return;
+  editorDraft.preview[key] = $("preview-" + key).value;
+  editorDraft.preview.auto = true;
+  drawEditorPreview();
+});
+$("preview-fit").addEventListener("click", () => {
+  if (editorDraft) { editorDraft.preview.auto = true; drawEditorPreview(); }
+});
+$("preview-in").addEventListener("click", () => changePreviewRange(.5));
+$("preview-out").addEventListener("click", () => changePreviewRange(2));
+$("preview-left").addEventListener("click", () => changePreviewRange(1, -.25));
+$("preview-right").addEventListener("click", () => changePreviewRange(1, .25));
+$("preview-set").addEventListener("click", () => {
+  if (!editorDraft) return;
+  const range = {};
+  for (const key of ["start", "end", "low", "high"]) {
+    const value = $("preview-" + key).value;
+    if (!value || !Number.isFinite(Number(value))) { $("preview-note").textContent = t("draftInvalid"); return; }
+    range[key] = Number(value);
+  }
+  if (range.end <= range.start || range.high <= range.low) { $("preview-note").textContent = t("draftInvalid"); return; }
+  editorDraft.preview.range = range; editorDraft.preview.auto = false; drawEditorPreview();
+});
+$("editor-preview").addEventListener("toggle", () => { if ($("editor-preview").open) drawEditorPreview(); });
+const previewCanvas = $("preview-canvas");
+previewCanvas.addEventListener("wheel", event => {
+  if (!previewGeometry) return;
+  event.preventDefault(); changePreviewRange(event.deltaY < 0 ? .8 : 1.25);
+}, {passive: false});
+previewCanvas.addEventListener("pointerdown", event => {
+  if (!previewGeometry) return;
+  previewDrag = event.clientX; previewCanvas.setPointerCapture?.(event.pointerId);
+});
+for (const name of ["pointerup", "pointercancel"]) previewCanvas.addEventListener(name, () => { previewDrag = null; });
+previewCanvas.addEventListener("pointermove", event => {
+  if (!previewGeometry) return;
+  if (previewDrag !== null) {
+    const shift = (previewDrag - event.clientX) / (previewGeometry.right - previewGeometry.left);
+    previewDrag = event.clientX; changePreviewRange(1, shift); return;
+  }
+  const rect = previewCanvas.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * previewCanvas.width / rect.width;
+  const g = previewGeometry;
+  if (x < g.left || x > g.right) { $("preview-tooltip").textContent = ""; return; }
+  const at = g.range.start + (g.range.end - g.range.start) * (x - g.left) / (g.right - g.left);
+  const v = g.model.value(at);
+  if (Number.isFinite(v)) $("preview-tooltip").textContent = Number(at.toPrecision(6)) + " " + g.model.xUnit
+    + " · " + Number(v.toPrecision(6)) + " " + g.model.yUnit;
+});
+previewCanvas.addEventListener("pointerleave", () => { $("preview-tooltip").textContent = ""; });
+window.addEventListener("resize", drawEditorPreview);
 $("channel").addEventListener("change", () => {
   restoreDraft();
   renderWorkspace();
@@ -1569,10 +2088,9 @@ $("copy-result").addEventListener("click", async () => {
 });
 sine.addEventListener("submit", (event) => {
   event.preventDefault();
-  const args = Object.fromEntries(Array.from(new FormData(sine), ([key, value]) => [
-    key, value === "high-z" ? value : Number(value),
-  ]));
-  submitCommand("configure-sine", args);
+  const request = editorPayload();
+  if (!request) { $("workspace-reason").textContent = t("draftInvalid"); return; }
+  submitCommand(request.action, request.args);
 });
 $("cancel").addEventListener("click", () => perform(async () => {
   const subscription = activeStream;
