@@ -63,6 +63,142 @@ const zh = {
   stale_host: "本機主程式或工作階段已變更。請重新載入頁面後再操作。",
 };
 
+Object.assign(en, {
+  channelControls: "Channel Controls", toolState: "Tool State", commandState: "Command State",
+  liveState: "Live State", unknownChannels: "No identified model.", relationship: "Channel Relationship",
+  manage: "Manage", lastRead: "Last Read", showCommands: "Show more commands",
+  workbench: "Command Workbench", categories: "Categories", filter: "Filter commands",
+  results: "Result History", resultDetail: "Result Detail", latestResult: "Latest Successful Result",
+  copyJson: "Copy JSON", copied: "Copied", copyFailed: "Copy failed", turnOn: "Turn on",
+  turnOff: "Turn off", busTrigger: "Bus Trigger", ready: "Ready", idle: "Idle",
+  available: "Available", partial: "Partial", unavailable: "Unavailable",
+  notRead: "Not read", reading: "Reading", independent: "Independent",
+  notImplemented: "Not implemented", unsupportedModel: "Not supported by this model",
+  unsupportedMode: "Unavailable in this mode", notAdmitted: "Product Live not admitted",
+  noMatches: "No matching commands", selectCommand: "Select a command",
+  waveform: "Waveform", advancedMode: "Advanced Mode", outputSetup: "Output Setup",
+  voltage: "Voltage", bandwidth: "Bandwidth", bitRate: "Bit rate", sampleRate: "Sample rate",
+  maxReads: "Maximum reads", drainWarning: "Reading drains the instrument error queue. Only error codes are retained.",
+  drainErrors: "Read errors (drain)", read: "Read", run: "Run", planned: "Planned",
+  applied: "Applied", readback: "Readback", draft: "Draft",
+  sineOffWarning: "Applying Sine leaves the selected output OFF.", noResult: "No successful result for this selection.",
+  frequencyCoupling: "Frequency coupling", voltageCoupling: "Voltage coupling",
+  tracking: "Tracking", combine: "Combine", otherChannel: "Other-channel modulation",
+  latestUnavailable: "Result detail unavailable", output_confirmation_required: "Explicit output ON confirmation required.",
+  unsupported_channel: "Channel is not supported.", operation_not_admitted: "Operation is not admitted.",
+  "status": "Channel Status", "readback-advanced": "Advanced Mode Readback", "read-errors": "Read Errors",
+  "trigger": "Bus Trigger", "dual-channel-status": "Dual Channel Status",
+  helpText: "Select an explicit Live resource or a planning model. Read Status refreshes the channel summary. Use Command Workbench for commands; only implemented and supported operations can execute. Output ON is explicit. Sine configuration leaves the selected output OFF.",
+});
+Object.assign(zh, {
+  channelControls: "通道控制", toolState: "工具狀態", commandState: "指令狀態",
+  liveState: "裝置狀態", unknownChannels: "尚未辨識型號。", relationship: "通道關係",
+  manage: "管理", lastRead: "最後讀取", showCommands: "顯示更多指令",
+  workbench: "指令工作區", categories: "分類", filter: "篩選指令",
+  results: "結果歷史", resultDetail: "結果明細", latestResult: "最近成功結果",
+  copyJson: "複製 JSON", copied: "已複製", copyFailed: "複製失敗", turnOn: "開啟輸出",
+  turnOff: "關閉輸出", busTrigger: "匯流排觸發", ready: "就緒", idle: "閒置",
+  available: "可用", partial: "部分可用", unavailable: "不可用",
+  notRead: "尚未讀取", reading: "讀取中", independent: "獨立",
+  notImplemented: "尚未實作", unsupportedModel: "此型號不支援",
+  unsupportedMode: "目前模式不支援", notAdmitted: "尚未開放實機",
+  noMatches: "沒有符合的指令", selectCommand: "選擇指令",
+  waveform: "波形", advancedMode: "進階模式", outputSetup: "輸出設定",
+  voltage: "電壓", bandwidth: "頻寬", bitRate: "位元率", sampleRate: "取樣率",
+  maxReads: "最大讀取次數", drainWarning: "讀取會移除儀器錯誤佇列中的項目。結果僅保留錯誤代碼。",
+  drainErrors: "讀取錯誤（移除）", read: "讀取", run: "執行", planned: "已規劃",
+  applied: "已套用", readback: "讀回", draft: "草稿",
+  sineOffWarning: "套用正弦波後，所選通道的輸出保持關閉。", noResult: "此選擇尚無成功結果。",
+  frequencyCoupling: "頻率耦合", voltageCoupling: "電壓耦合",
+  tracking: "追蹤", combine: "合併", otherChannel: "另一通道調變",
+  latestUnavailable: "無法取得結果明細", output_confirmation_required: "需明確確認開啟輸出。",
+  unsupported_channel: "不支援此通道。", operation_not_admitted: "尚未允許此操作。",
+  "status": "通道狀態", "readback-advanced": "進階模式讀回", "read-errors": "讀取錯誤",
+  "trigger": "匯流排觸發", "dual-channel-status": "雙通道狀態",
+  helpText: "明確選取實機資源或規劃型號。讀取狀態會更新通道摘要。使用指令工作區選取功能；僅能執行已實作且支援的操作。開啟輸出須明確操作；設定正弦波後所選通道輸出維持關閉。",
+});
+
+// These are UI entry mappings, not a second model or policy registry.
+const carrierActions = ["sine", "square", "ramp", "triangle"].map(x => "configure-" + x);
+const waveActions = [...carrierActions, "configure-pulse", "configure-dc", "configure-noise", "configure-prbs"];
+const categories = [
+  ["system", "System", "系統", [
+    ["information", "System Information", "系統資訊", ["identify"], "offline", "instrument"],
+    ["capabilities", "Capabilities", "能力規格", [], "offline", "instrument"],
+    ["status", "Channel Status", "通道狀態", ["status"], "read", "readback"],
+    ["readback-advanced", "Advanced Mode Readback", "進階模式讀回", ["readback-advanced"], "read", "readback"],
+    ["diagnostics", "Diagnostics", "診斷", ["read-errors"], "diagnostics"],
+  ]],
+  ["waveform", "Waveform", "波形", [
+    ["sine", "Sine", "正弦波", ["configure-sine"], "sine"],
+    ["square", "Square", "方波", ["configure-square"]],
+    ["ramp", "Ramp", "斜坡波", ["configure-ramp"]],
+    ["triangle", "Triangle", "三角波", ["configure-triangle"]],
+    ["pulse", "Pulse", "脈衝波", ["configure-pulse"]],
+    ["dc", "DC", "直流", ["configure-dc"]],
+    ["noise", "Noise", "雜訊", ["configure-noise"]],
+    ["prbs", "PRBS", "PRBS", ["configure-prbs"]],
+  ]],
+  ["modulation", "Modulation", "調變", [
+    ["am", "AM", "AM", waveActions, null, "modulation", "am"],
+    ["fm", "FM", "FM", waveActions, null, "modulation", "fm"],
+    ["pm", "PM", "PM", waveActions, null, "modulation", "pm"],
+    ["fsk", "FSK", "FSK", waveActions, null, "modulation", "fsk"],
+    ["bpsk", "BPSK", "BPSK", waveActions, null, "modulation", "bpsk"],
+    ["pwm", "PWM", "PWM", waveActions, null, "modulation", "pwm"],
+    ["sum", "Sum", "訊號相加", waveActions, null, "signalAddition", "sum"],
+  ]],
+  ["burst", "Burst", "突發", [
+    ["counted", "Counted", "計數突發", waveActions, null, null, "burst"],
+    ["gated", "Gated", "閘控突發", waveActions, null, null, "burst"],
+  ]],
+  ["sweep", "Sweep", "掃頻", [
+    ["frequency-sweep", "Frequency Sweep", "頻率掃頻", carrierActions.map(x => x + "-sweep")],
+    ["list-sweep", "List Sweep", "清單掃頻", carrierActions.map(x => x + "-list-sweep")],
+  ]],
+  ["output", "Output", "輸出", [
+    ["output", "Output Control", "輸出控制", ["output"], "output"],
+    ["output-setup", "Output Setup", "輸出設定", ["configure-output"]],
+  ]],
+  ["trigger-sync", "Trigger & Sync", "觸發與同步", [
+    ["trigger", "Bus Trigger", "匯流排觸發", ["trigger"], "trigger"],
+    ["sync-output", "Sync Output", "同步輸出", ["configure-sync", "sync-output", "readback-sync"]],
+    ["phase-sync", "Phase Sync", "相位同步", ["phase-sync"]],
+  ]],
+  ["arbitrary", "Arbitrary", "任意波形", [
+    ["arbitrary-waveform", "Arbitrary Waveform", "任意波形", ["upload-arbitrary", "configure-arbitrary"]],
+    ["arbitrary-memory", "Arbitrary Memory", "任意波形記憶體", ["list-arbitrary-memory", "clear-arbitrary-memory"]],
+    ["native-sequence", "Native Arbitrary Sequence", "原生任意波形序列", ["configure-arbitrary-sequence"]],
+  ]],
+  ["dual-channel", "Dual Channel", "雙通道", [
+    ["frequency-coupling", "Frequency Coupling", "頻率耦合", ["configure-frequency-coupling", "update-coupled-frequency"]],
+    ["voltage-coupling", "Voltage Coupling", "電壓耦合", ["configure-voltage-coupling", "update-coupled-voltage"]],
+    ["tracking", "Tracking", "追蹤", ["configure-tracking", "configure-tracked-waveform"]],
+    ["combine", "Combine", "合併", ["configure-combine"]],
+    ["group-output", "Group Output", "群組輸出", ["output"]],
+    ["dual-channel-status", "Dual Channel Status", "雙通道狀態", ["dual-channel-status"], "dual"],
+  ]],
+  ["workflows", "Workflows", "工作流程", [
+    ["quick-output-preset", "Quick Output Preset", "快速輸出預設", ["apply-quick-output-preset"]],
+    ["timed-output", "Timed Output", "定時輸出", ["run-timed-output"]],
+    ["output-cycle", "Output Cycle", "輸出循環", ["run-output-cycle"]],
+    ["amplitude-ramp", "Amplitude Ramp", "振幅漸變", ["run-amplitude-ramp"]],
+    ["frequency-step", "Frequency Step", "頻率階梯", ["run-frequency-step"]],
+    ["waveform-sequence", "Waveform Sequence", "波形序列", ["run-waveform-sequence"]],
+    ["software-sequence", "Software Sequence", "自訂軟體序列", ["run-software-sequence"]],
+  ]],
+].map(([id, label, translated, items]) => ({
+  id, label, translated,
+  entries: items.map(([key, title, titleZh, actions, editor, group, advanced]) => ({
+    key, title, titleZh, actions, editor, group, advanced, category: id,
+  })),
+}));
+const commandEntries = categories.flatMap(category => category.entries);
+const commandByKey = new Map(commandEntries.map(entry => [entry.key, entry]));
+const groupLabels = {
+  instrument: ["Instrument", "儀器資訊"], readback: ["Readback", "讀回"],
+  modulation: ["Modulation", "調變"], signalAddition: ["Signal Addition", "訊號相加"],
+};
 const $ = (id) => document.getElementById(id);
 const sine = $("sine-form");
 const terminal = new Set(["finished", "failed", "cancelled"]);
@@ -70,6 +206,12 @@ const eventNames = ["accepted", "started", "cancel_requested", ...terminal];
 const drafts = new Map();
 const draftLimit = 64;
 const history = new Map();
+let selectedCategory = "waveform";
+let selectedCommand = "sine";
+const collapsedGroups = new Set();
+let channelButtons = [];
+let latestRequest = 0;
+let latestPending = null;
 
 let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
 let context;
@@ -101,6 +243,9 @@ function t(key) {
 }
 
 function invalidateHost() {
+  ++latestRequest;
+  latestPending = null;
+  $("latest-result").textContent = "—";
   hostInvalid = true;
   mutationUncertain = false;
   uncertainEpoch = null;
@@ -122,12 +267,14 @@ function invalidateHost() {
   $("authorized").checked = false;
   $("detected-model").textContent = "—";
   $("result").textContent = "";
+  $("result-summary").textContent = "";
   $("result-panel").hidden = true;
   statusKey = "unknown";
   errorKey = "stale_host";
   renderReadback();
   renderHistory();
   renderStatus();
+  renderWorkbench();
   updateButtons();
 }
 
@@ -201,7 +348,7 @@ function renderHistory() {
 }
 
 function renderStatus() {
-  $("job-status").textContent = statusKey ? t(statusKey) : "";
+  $("job-status").textContent = statusKey ? t(statusKey) : t("idle");
   const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
   $("error").textContent = errorKey ? message : "";
   $("error").hidden = !errorKey;
@@ -210,6 +357,86 @@ function renderStatus() {
 function showError(error) {
   errorKey = hostInvalid ? "stale_host" : error.message || "requestFailed";
   renderStatus();
+}
+
+function currentModel() {
+  const modelId = context?.mode === "live" ? context.detected_model : context?.planning_model;
+  return models.find(item => item.model_id === modelId);
+}
+
+function localized(entry) {
+  return language === "zh-TW" ? (entry.titleZh ?? entry.translated) : (entry.title ?? entry.label);
+}
+
+function entryReason(entry) {
+  if (!entry) return "notImplemented";
+  if (entry.editor === "offline") return "";
+  // Workflow admission depends on the complete workflow, not static action metadata.
+  if (entry.category === "workflows") return "notImplemented";
+  const model = currentModel();
+  if (entry.category === "dual-channel" && model && model.capabilities.channel_count !== 2) return "unsupportedModel";
+  if (entry.category === "arbitrary" && model?.capabilities.max_arbitrary_sample_rate_hz === null) return "unsupportedModel";
+  if (!model) return entry.editor ? "identify_required" : "notImplemented";
+  const metadata = model.settings_metadata;
+  let actions = entry.actions;
+  if (entry.advanced && metadata?.advanced_modes_by_waveform) {
+    actions = actions.filter(action =>
+      metadata.advanced_modes_by_waveform[action.replace("configure-", "")]?.includes(entry.advanced));
+    if (!actions.length) return "unsupportedModel";
+  }
+  if (metadata?.operations && !actions.some(action => metadata.operations[action])) {
+    return "unsupportedModel";
+  }
+  if (context.mode === "live") {
+    if (model.product_live === false || entry.category === "dual-channel"
+        || (metadata?.operations && !actions.some(action =>
+          ["admitted", "parameter_restricted"].includes(metadata.operations[action]?.product_live)))) {
+      return "notAdmitted";
+    }
+  }
+  if (context.mode === "dry-run" && ["read", "output", "trigger", "diagnostics"].includes(entry.editor)) {
+    return "unsupportedMode";
+  }
+  return entry.editor ? "" : "notImplemented";
+}
+
+function actionReason(action, channel = null, enabled = false) {
+  if (pending || syncing || contextUncertain || hostInvalid || active || !context) return "busy";
+  const live = context.mode === "live";
+  const model = currentModel();
+  if (action === "identify") {
+    return !live || !context.resource || $("resource").value.trim() !== context.resource
+      ? "live_resource_required" : "";
+  }
+  if (!model) return "identify_required";
+  if (channel !== null && (!Number.isInteger(channel) || channel < 1
+      || channel > model.capabilities.channel_count)) return "unsupported_channel";
+  if (live) {
+    if (!context.resource || $("resource").value.trim() !== context.resource) return "live_resource_required";
+    if (!context.detected_model || model.product_live === false) return "notAdmitted";
+    const scope = model.settings_metadata?.operations?.[action]?.product_live;
+    if (scope === "not_admitted" || action === "dual-channel-status") return "notAdmitted";
+    if (["configure-sine", "trigger"].includes(action) || (action === "output" && enabled)) {
+      if (!context.authorized) return "live_write_not_authorized";
+    }
+  }
+  if (context.mode === "dry-run" && !["configure-sine", "dual-channel-status"].includes(action)) return "unsupportedMode";
+  if (action === "dual-channel-status" && model.capabilities.channel_count !== 2) return "unsupportedModel";
+  return "";
+}
+
+function applyReason(button, reason) {
+  button.disabled = Boolean(reason);
+  button.title = reason ? t(reason) : "";
+}
+
+function submitCommand(action, args) {
+  if (actionReason(action, args?.channel ?? null, args?.enabled ?? false)) return;
+  return perform(() => startJob(action, args));
+}
+
+function setOutput(channel, enabled) {
+  return submitCommand("output", {channel, enabled, confirm_output: enabled});
 }
 
 function updateButtons() {
@@ -228,26 +455,358 @@ function updateButtons() {
   $("clear-resource").disabled = locked || !live || (!current?.resource && !$("resource").value.trim());
   $("read-status").disabled = locked || current?.mode === "dry-run"
     || (live && (resourceDirty || !current?.detected_model));
-  $("apply").disabled = locked || (live && (resourceDirty || !current?.detected_model || !current?.authorized));
-  for (const field of sine.querySelectorAll("input, select")) field.disabled = locked;
+  applyReason($("apply"), actionReason("configure-sine", Number($("channel").value)));
+  applyReason($("main-trigger"), actionReason("trigger"));
+  for (const {button, channel, enabled} of channelButtons) {
+    applyReason(button, actionReason("output", channel, enabled));
+  }
+  const entry = commandByKey.get(selectedCommand);
+  const channel = Number($("channel").value);
+  applyReason($("workspace-on"), actionReason("output", channel, true));
+  applyReason($("workspace-off"), actionReason("output", channel, false));
+  const executeAction = entry?.actions[0];
+  const executeChannel = entry?.editor === "read" ? channel : null;
+  const diagnosticLimit = Number($("max-reads").value);
+  const invalidLimit = entry?.editor === "diagnostics"
+    && (!Number.isInteger(diagnosticLimit) || diagnosticLimit < 1 || diagnosticLimit > 100);
+  applyReason($("workspace-execute"), invalidLimit ? "invalid_request"
+    : entry?.key === "information" ? actionReason("identify")
+      : entryReason(entry) || actionReason(executeAction, executeChannel));
+  $("max-reads").disabled = locked;
+  const reason = entryReason(entry);
+  const writeReason = entry?.editor === "sine" ? actionReason("configure-sine", channel)
+    : entry?.editor === "output" ? actionReason("output", channel, true)
+      : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor)
+        ? actionReason(executeAction, executeChannel) : "";
+  $("workspace-reason").textContent = reason ? t(reason)
+    : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason) : "";
+  $("tool-state").textContent = t(contextUncertain || hostInvalid || !context ? "unknown"
+    : active?.status === "cancel_requested" ? "cancel_requested" : locked ? "running" : "ready");
+  for (const field of sine.querySelectorAll("input, select")) field.disabled = locked || !currentModel();
   $("cancel").hidden = !active?.cancellable;
   $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
 }
 
+function sourceCurrent(entry) {
+  return entry?.state === "available" && Boolean(entry.data) && !contextUncertain && !syncing && !pending
+    && !(active && active.mode !== "dry-run" && active.action !== "scan");
+}
+
+function sourceLabel(entry) {
+  if (context?.mode === "dry-run") return t("unavailable");
+  if (sourceCurrent(entry)) return t("available");
+  if (entry?.data) return t("stale");
+  if (entry?.state === "error") return t("failed");
+  return t(active?.action === "read-status" ? "reading" : "notRead");
+}
+
+const functionKeys = {
+  SIN: "sine", SINE: "sine", SINUSOID: "sine", SQU: "square", SQUARE: "square",
+  RAMP: "ramp", TRI: "triangle", TRIANGLE: "triangle", PULS: "pulse", PULSE: "pulse",
+  DC: "dc", NOIS: "noise", NOISE: "noise", PRBS: "prbs", ARB: "arbitrary-waveform",
+};
+const functionSymbols = {sine: "∿", square: "▔▁", ramp: "╱│", triangle: "△", pulse: "▁▔▁", dc: "—", noise: "≈", prbs: "▔▁▔", "arbitrary-waveform": "∿"};
+function waveformEntry(data) { return functionKeys[String(data?.function ?? "").toUpperCase()]; }
+function advancedEntry(data) {
+  const mode = String(data?.advanced_mode ?? "").toUpperCase();
+  if (mode === "BURST") return data.settings?.burst_mode === "gated" ? "gated" : "counted";
+  if (mode === "SWEEP") return "frequency-sweep";
+  if (mode === "LIST") return "list-sweep";
+  if (mode === "AM-DSSC") return "am";
+  return commandByKey.has(mode.toLowerCase()) ? mode.toLowerCase() : null;
+}
+function displayValue(value, unit = "") {
+  return value === undefined || value === null ? "—" : String(value) + (unit ? " " + unit : "");
+}
+function makeButton(label, handler, cls = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = cls;
+  button.textContent = label;
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function renderRelationship(count) {
+  $("relationship").hidden = count !== 2;
+  if (count !== 2) return;
+  const topology = context?.readback?.topology;
+  const relations = [];
+  const data = topology?.data;
+  const advanced = [1, 2].map(ch => context?.readback?.[ch + ":advanced"]);
+  if (data?.frequency_coupling?.enabled === true) {
+    const f = data.frequency_coupling;
+    relations.push(t("frequencyCoupling") + ": " + f.mode + " " +
+      displayValue(f.mode === "ratio" ? f.ratio : f.offset_hz, f.mode === "ratio" ? "" : "Hz"));
+  }
+  if (data?.voltage_coupling === true) relations.push(t("voltageCoupling"));
+  for (const ch of [1, 2]) {
+    const state = data?.channel_status?.[String(ch)];
+    if (state?.tracking && state.tracking !== "off") relations.push("CH" + ch + " " + t("tracking") + ": " + state.tracking);
+    if (state?.combine_source && state.combine_source !== "none") relations.push("CH" + ch + " " + t("combine") + ": " + state.combine_source);
+    const source = advanced[ch - 1]?.data?.settings?.source;
+    if (typeof source === "string" && /^ch[12]$/i.test(source)) {
+      relations.push(source.toUpperCase() + " → CH" + ch + " " + t("otherChannel"));
+    }
+  }
+  const complete = sourceCurrent(topology) && advanced.every(sourceCurrent)
+    && typeof data?.frequency_coupling?.enabled === "boolean"
+    && typeof data?.voltage_coupling === "boolean"
+    && [1, 2].every(ch => ["off", "on", "inv", "invert", "inverted"].includes(data?.channel_status?.[String(ch)]?.tracking)
+      && ["none", "ch1", "ch2"].includes(data?.channel_status?.[String(ch)]?.combine_source));
+  const qualifier = complete ? "" : context?.mode === "live" || context?.mode === "dry-run"
+    ? t("unavailable") : topology?.data ? t("stale") : t("unknown");
+  $("relationship-status").textContent = relations.length
+    ? [relations.join(" · "), qualifier].filter(Boolean).join(" · ")
+    : complete ? t("independent") : qualifier;
+}
+
 function renderReadback() {
-  const rows = Object.entries(context?.readback ?? {}).filter(([key]) => key.endsWith(":basic"));
-  const changing = active && active.mode !== "dry-run" && active.action !== "scan";
-  $("readback").replaceChildren(...rows.map(([key, entry]) => {
-    const row = document.createElement("li");
-    const data = entry.data;
-    const channel = "CH" + key.split(":")[0];
-    const state = data
-      ? [data.function, data.frequency_hz === null ? null : data.frequency_hz + " Hz",
-        t("output") + " " + t(data.output_state)].filter(Boolean).join(" · ")
-      : t("unknown");
-    row.textContent = channel + " · " + state + ((entry.state === "stale" || contextUncertain || syncing || pending || changing) && data ? " · " + t("stale") : "");
-    return row;
+  const count = currentModel()?.capabilities.channel_count ?? 0;
+  const sources = context?.readback ?? {};
+  channelButtons = [];
+  $("unknown-channels").hidden = count > 0;
+  const cards = [];
+  const expected = [];
+  for (let ch = 1; ch <= count; ch++) {
+    const basic = sources[ch + ":basic"], advanced = sources[ch + ":advanced"];
+    expected.push(basic, advanced);
+    const data = basic?.data, mode = advanced?.data?.advanced_mode;
+    const row = document.createElement("div");
+    row.className = "channel-card ch" + ch;
+    const waveform = waveformEntry(data);
+    const actualOutput = data?.output_state;
+    const outputKnown = sourceCurrent(basic) && ["on", "off"].includes(actualOutput);
+    const state = outputKnown ? t(actualOutput) : t("unknown");
+    const summary = [
+      "CH" + ch + "  " + (functionSymbols[waveform] ?? "") + "  " + t("output") + ": " + state,
+      t("waveform") + ": " + (data?.function ?? "—") + " · " + sourceLabel(basic),
+      t("advancedMode") + ": " + (mode ?? "—") + " · " + sourceLabel(advanced),
+    ];
+    if (!outputKnown && ["on", "off"].includes(actualOutput)) summary.push(t("stale") + ": " + t(actualOutput));
+    if (data) {
+      if (waveform === "dc") summary.push("DC: " + displayValue(data.offset_v, "V"));
+      else {
+        if (waveform === "noise") summary.push(t("bandwidth") + ": " + displayValue(data.bandwidth_hz, "Hz"));
+        else if (waveform === "prbs") summary.push(t("bitRate") + ": " + displayValue(data.bit_rate_bps, "bps"));
+        else if (waveform === "arbitrary-waveform") summary.push(t("sampleRate") + ": " + displayValue(data.sample_rate_hz, "Sa/s"));
+        else summary.push(t("frequency").replace(" (Hz)", "") + ": " + displayValue(data.frequency_hz, "Hz"));
+        summary.push(t("amplitude").replace(" (Vpp)", "") + ": " + displayValue(data.amplitude, data.amplitude_unit ?? "")
+          + " · " + t("offset") + ": " + displayValue(data.offset_v, "V"));
+      }
+      summary.push(t("load") + ": " + displayValue(data.load));
+    }
+    row.textContent = summary.join("\n");
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.append(makeButton(t("waveform"), () => openCommand(waveform ?? "sine", ch)),
+      makeButton(t("advancedMode"), () => openCommand(advancedEntry(advanced?.data) ?? "am", ch)),
+      makeButton(t("outputSetup"), () => openCommand("output-setup", ch)));
+    for (const enabled of [true, false]) {
+      const button = makeButton(t(enabled ? "turnOn" : "turnOff"), () => setOutput(ch, enabled), enabled ? "primary" : "danger");
+      applyReason(button, actionReason("output", ch, enabled));
+      channelButtons.push({button, channel: ch, enabled});
+      actions.append(button);
+    }
+    row.append(actions);
+    cards.push(row);
+  }
+  $("readback").replaceChildren(...cards);
+  if (count === 2 && context?.mode === "simulate") expected.push(sources.topology);
+  const available = expected.filter(sourceCurrent).length;
+  $("live-state").textContent = context?.mode === "dry-run" ? t("unavailable")
+    : available && available === expected.length ? t("available")
+      : available ? t("partial") : expected.some(entry => entry?.data) ? t("stale") : t("unknown");
+  const dates = Object.values(sources).map(entry => entry.last_success_at).filter(Boolean).sort();
+  $("last-read").textContent = dates.at(-1) ?? "—";
+  $("device-summary").textContent = context
+    ? [t(context.mode), currentModel()?.display_name ?? t("unknown")].join(" · ") : "—";
+  renderRelationship(count);
+  renderWorkspaceReadbackState();
+}
+
+function toggleSection(buttonId, contentId, open = null) {
+  const button = $(buttonId), content = $(contentId);
+  const expanded = open ?? Boolean(content.hidden);
+  content.hidden = !expanded;
+  button.textContent = expanded ? "−" : "+";
+  button.setAttribute("aria-expanded", String(expanded));
+}
+
+function openCommand(key, channel = null) {
+  const entry = commandByKey.get(key);
+  if (!entry) return;
+  const changedCategory = selectedCategory !== entry.category;
+  selectedCategory = entry.category;
+  selectedCommand = entry.key;
+  if (changedCategory) $("command-filter").value = "";
+  if (channel !== null && channel <= (currentModel()?.capabilities.channel_count ?? 0)) {
+    $("channel").value = String(channel);
+    restoreDraft();
+  }
+  toggleSection("workbench-toggle", "workbench", true);
+  renderWorkbench();
+  updateButtons();
+}
+
+function renderBrowser() {
+  const focused = document.activeElement?.id;
+  const category = categories.find(item => item.id === selectedCategory);
+  $("categories").replaceChildren(...categories.map(item => {
+    const button = makeButton(localized(item) + " (" + item.entries.length + ")", () => openCommand(item.entries[0].key));
+    button.id = "category-" + item.id;
+    button.setAttribute("aria-pressed", String(item.id === selectedCategory));
+    return button;
   }));
+  const filter = $("command-filter").value.trim().toLowerCase();
+  const matching = category.entries.filter(entry =>
+    [entry.title, entry.titleZh, entry.key].some(x => x.toLowerCase().includes(filter)));
+  const groups = new Map();
+  for (const entry of matching) {
+    const key = entry.group ?? "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(entry);
+  }
+  const items = [];
+  for (const [group, entries] of groups) {
+    const panel = document.createElement("div");
+    if (group) {
+      panel.className = "command-group";
+      const groupKey = category.id + ":" + group;
+      const expanded = Boolean(filter) || !collapsedGroups.has(groupKey);
+      const label = groupLabels[group][language === "zh-TW" ? 1 : 0];
+      const button = makeButton((expanded ? "− " : "+ ") + label, () => {
+        if (filter) return;
+        if (collapsedGroups.has(groupKey)) collapsedGroups.delete(groupKey);
+        else collapsedGroups.add(groupKey);
+        renderBrowser();
+      });
+      button.id = "group-" + groupKey;
+      button.setAttribute("aria-expanded", String(expanded));
+      button.disabled = Boolean(filter);
+      panel.append(button);
+      if (!expanded) { items.push(panel); continue; }
+    }
+    for (const entry of entries) {
+      const button = makeButton(localized(entry), () => openCommand(entry.key));
+      button.id = "command-" + entry.key;
+      button.setAttribute("aria-pressed", String(entry.key === selectedCommand));
+      const reason = entryReason(entry);
+      if (reason) {
+        const hint = document.createElement("span");
+        hint.className = "command-reason";
+        hint.textContent = t(reason);
+        button.append(hint);
+      }
+      panel.append(button);
+    }
+    items.push(panel);
+  }
+  if (!items.length) {
+    const note = document.createElement("p");
+    note.textContent = t("noMatches");
+    items.push(note);
+  }
+  $("command-list").replaceChildren(...items);
+  if (focused && /^(category|command|group)-/.test(focused)) {
+    $(focused)?.focus?.();
+  }
+}
+
+function latestJobId() {
+  const entry = commandByKey.get(selectedCommand);
+  const action = entry?.actions[0];
+  const selected = ["sine", "read", "output"].includes(entry?.editor);
+  return context?.latest_results?.[selected ? action + ":" + $("channel").value : action];
+}
+
+function renderLatest() {
+  const id = latestJobId();
+  const panel = $("latest-result");
+  if (!id) {
+    ++latestRequest;
+    latestPending = null;
+    panel.textContent = t("noResult");
+    return;
+  }
+  const present = history.get(id);
+  if (present?.result) {
+    const prefix = present.result.executed === false ? t("planned")
+      : present.result.executed === true ? t("applied") : t("readback");
+    panel.textContent = prefix + " · " + [present.mode, present.model_id,
+      present.channel ? "CH" + present.channel : null, present.completed_at].filter(Boolean).join(" · ")
+      + "\n" + JSON.stringify({...present.result, ...(present.error ? {error: present.error} : {})}, null, 2);
+    return;
+  }
+  if (latestPending === id) return;
+  latestPending = id;
+  const ticket = ++latestRequest;
+  panel.textContent = "—";
+  api("/api/jobs/" + id).then(detail => {
+    if (ticket !== latestRequest || id !== latestJobId() || hostInvalid) return;
+    if (detail.job_id === id && terminal.has(detail.status) && detail.result) {
+      rememberJob(detail);
+      renderLatest();
+    } else panel.textContent = t("latestUnavailable");
+  }).catch(() => {
+    if (ticket === latestRequest && id === latestJobId()) panel.textContent = t("latestUnavailable");
+  }).finally(() => {
+    if (ticket === latestRequest) latestPending = null;
+  });
+}
+
+function workspaceSource(entry) {
+  const channel = $("channel").value;
+  if (entry?.editor === "read") {
+    return context?.readback?.[channel + (entry.key === "status" ? ":basic" : ":advanced")];
+  }
+  if (entry?.editor === "dual") return context?.readback?.topology;
+  if (entry?.editor === "output") return context?.readback?.[channel + ":basic"];
+  return undefined;
+}
+
+function renderWorkspaceReadbackState() {
+  const entry = commandByKey.get(selectedCommand);
+  const label = $("workspace-readback-state");
+  label.hidden = !["read", "output", "dual"].includes(entry?.editor);
+  label.textContent = t("readback") + " · " + (entry?.editor === "dual" && context?.mode === "live"
+    ? t("unavailable") : sourceLabel(workspaceSource(entry)));
+}
+
+function renderWorkspace() {
+  const entry = commandByKey.get(selectedCommand);
+  $("workspace-title").textContent = localized(entry);
+  $("workspace-channel").hidden = !["sine", "read", "output"].includes(entry.editor);
+  sine.hidden = entry.editor !== "sine";
+  $("workspace-output").hidden = entry.editor !== "output";
+  $("diagnostic-fields").hidden = entry.editor !== "diagnostics";
+  const executable = ["read", "trigger", "diagnostics", "dual"].includes(entry.editor) || entry.key === "information";
+  $("workspace-execute").hidden = !executable;
+  $("workspace-execute").textContent = t(entry.key === "information" ? "identify"
+    : entry.editor === "trigger" ? "busTrigger" : entry.editor === "diagnostics" ? "drainErrors"
+      : entry.editor === "dual" && context?.mode === "dry-run" ? "run" : "read");
+  $("workspace-info").replaceChildren();
+  const model = currentModel();
+  let data;
+  if (entry.key === "information") data = {
+    application: "wavegen-tool-webui", version: $("version").textContent,
+    mode: context?.mode, model: model?.display_name ?? null,
+    detected_model: context?.detected_model ?? null,
+  };
+  else if (entry.key === "capabilities") data = model ?? models;
+  else data = workspaceSource(entry);
+  renderWorkspaceReadbackState();
+  if (data) {
+    const pre = document.createElement("pre");
+    pre.textContent = JSON.stringify(data, null, 2);
+    $("workspace-info").append(pre);
+  }
+  renderLatest();
+}
+
+function renderWorkbench() {
+  renderBrowser();
+  renderWorkspace();
 }
 
 function renderModelOptions() {
@@ -305,6 +864,8 @@ function renderPreferences() {
   renderReadback();
   renderHistory();
   renderStatus();
+  renderWorkbench();
+  updateButtons();
 }
 
 function renderContext(next) {
@@ -320,10 +881,11 @@ function renderContext(next) {
   $("authorized").checked = next.authorized;
   renderModelOptions();
   const modelId = next.mode === "live" ? next.detected_model : next.planning_model;
-  const channels = models.find((item) => item.model_id === modelId)?.capabilities.channel_count ?? 1;
+  const channels = models.find((item) => item.model_id === modelId)?.capabilities.channel_count ?? 0;
   replaceOptions($("channel"), Array.from({ length: channels }, (_, i) => [String(i + 1), "CH" + (i + 1)]), $("channel").value);
   restoreDraft();
   renderReadback();
+  renderWorkbench();
   updateButtons();
 }
 
@@ -331,7 +893,7 @@ function restoreDraft() {
   if (!context) return;
   const { mode, backend, resource, expected_model, planning_model, detected_model } = context;
   const selection = mode === "live" ? [backend, resource, expected_model, detected_model] : [planning_model];
-  const key = JSON.stringify([mode, ...selection, $("channel").value]);
+  const key = JSON.stringify([mode, ...selection, currentModel() ? $("channel").value : null]);
   if (key === draftKey) return;
   draftKey = key;
   const saved = drafts.get(key);
@@ -466,6 +1028,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
     if (ticket === syncRevision) {
       syncing = false;
       renderReadback();
+      renderWorkbench();
       updateButtons();
       if (syncRequested && !pending) requestSync();
     }
@@ -497,7 +1060,14 @@ async function showDetail(jobId, supplied = null) {
       created_at: job.created_at, completed_at: job.completed_at };
   }
   if (job.error) result.error = job.error;
+  $("result-summary").textContent = [
+    t(job.action), t(job.mode), job.model_id, job.channel ? "CH" + job.channel : null,
+    t(job.status), job.completed_at, job.result?.executed === false ? t("planned") :
+      job.result?.executed === true ? t("applied") : null,
+    job.result?.refresh?.ok === false ? t("refreshFailed") : null, job.error?.code,
+  ].filter(Boolean).join(" · ");
   $("result").textContent = JSON.stringify(result, null, 2);
+  $("copy-status").textContent = "";
   $("result-panel").hidden = false;
   $("result-panel").open = true;
 }
@@ -720,13 +1290,48 @@ sine.addEventListener("input", () => {
   ));
   if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
 });
-$("channel").addEventListener("change", restoreDraft);
+$("channel").addEventListener("change", () => {
+  restoreDraft();
+  renderWorkspace();
+  updateButtons();
+});
+$("device-collapse").addEventListener("click", () => toggleSection("device-collapse", "device-content"));
+$("workbench-toggle").addEventListener("click", () => toggleSection("workbench-toggle", "workbench"));
+$("show-commands").addEventListener("click", () => toggleSection("workbench-toggle", "workbench", true));
+$("history-toggle").addEventListener("click", () => toggleSection("history-toggle", "history"));
+$("manage-relationship").addEventListener("click", () => openCommand("dual-channel-status"));
+$("main-trigger").addEventListener("click", () => submitCommand("trigger"));
+$("workspace-on").addEventListener("click", () => setOutput(Number($("channel").value), true));
+$("workspace-off").addEventListener("click", () => setOutput(Number($("channel").value), false));
+$("command-filter").addEventListener("input", renderBrowser);
+$("max-reads").addEventListener("input", updateButtons);
+$("workspace-execute").addEventListener("click", () => {
+  const entry = commandByKey.get(selectedCommand);
+  if (entry.key === "information") return submitCommand("identify");
+  if (entryReason(entry)) return;
+  if (entry.editor === "read") return submitCommand(entry.actions[0], {channel: Number($("channel").value)});
+  if (entry.editor === "diagnostics") {
+    const max_reads = Number($("max-reads").value);
+    if (Number.isInteger(max_reads) && max_reads >= 1 && max_reads <= 100) {
+      return submitCommand("read-errors", {max_reads});
+    }
+  }
+  if (["trigger", "dual"].includes(entry.editor)) return submitCommand(entry.actions[0]);
+});
+$("copy-result").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("result").textContent);
+    $("copy-status").textContent = t("copied");
+  } catch (_) {
+    $("copy-status").textContent = t("copyFailed");
+  }
+});
 sine.addEventListener("submit", (event) => {
   event.preventDefault();
   const args = Object.fromEntries(Array.from(new FormData(sine), ([key, value]) => [
     key, value === "high-z" ? value : Number(value),
   ]));
-  perform(() => startJob("configure-sine", args));
+  submitCommand("configure-sine", args);
 });
 $("cancel").addEventListener("click", () => perform(async () => {
   const subscription = activeStream;
@@ -742,8 +1347,16 @@ function openInfo(kind) {
     const list = document.createElement("ul");
     for (const model of models) {
       const item = document.createElement("li");
+      const scopes = model.settings_metadata?.operations ?? {};
+      const supported = Object.entries(scopes).filter(([, value]) =>
+        ["admitted", "parameter_restricted"].includes(value.product_live)).map(([action]) => action);
       item.textContent = model.display_name + " · " + model.capabilities.channel_count
         + " CH · " + t(model.product_live ? "liveSupported" : "planningOnly");
+      if (supported.length) {
+        const details = document.createElement("p");
+        details.textContent = supported.join(", ");
+        item.append(details);
+      }
       list.append(item);
     }
     $("info-content").append(list);

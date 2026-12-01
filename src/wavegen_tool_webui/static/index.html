@@ -32,8 +32,11 @@
           <button id="supported" type="button" data-text="supported">Supported devices</button>
           <button id="device-options" class="icon" type="button" aria-controls="options" aria-expanded="false"
             aria-label="Device options" data-label="options">⚙</button>
+          <button id="device-collapse" class="icon" type="button" aria-controls="device-content"
+            aria-expanded="true" aria-label="Device / Resource" data-label="device">−</button>
         </div>
       </div>
+      <div id="device-content">
       <div class="options" id="options" hidden>
         <label><span data-text="mode">Execution mode</span>
           <select id="mode">
@@ -61,16 +64,68 @@
           <button type="submit" id="identify" data-text="identify">Identify</button>
           <button type="button" id="clear-resource" data-text="clearResource">Clear resource</button>
           <button type="button" id="scan" data-text="scan">Scan device</button>
-          <button type="button" id="read-status" data-text="read-status">Read status</button>
         </div>
       </form>
-      <ul id="readback" class="readback" aria-live="polite"></ul>
+      <p id="device-summary" class="muted"></p>
+      </div>
     </section>
-    <section aria-labelledby="sine-heading">
-      <h2 id="sine-heading" data-text="sine">Sine</h2>
-      <form id="sine-form">
+    <section aria-labelledby="channel-heading">
+      <div class="section-head">
+        <h2 id="channel-heading" data-text="channelControls">Channel Controls</h2>
+        <button type="button" class="primary" id="read-status" data-text="read-status">Read status</button>
+      </div>
+      <div class="state-grid" aria-live="polite">
+        <div><span data-text="toolState">Tool State</span><output id="tool-state">—</output></div>
+        <div><span data-text="commandState">Command State</span><output id="job-status" role="status">—</output></div>
+        <div><span data-text="liveState">Live State</span><output id="live-state">—</output></div>
+      </div>
+      <p id="unknown-channels" class="muted" data-text="unknownChannels">No identified model.</p>
+      <div id="readback" class="channel-grid" aria-live="polite"></div>
+      <div id="relationship" class="relationship" hidden>
+        <div class="section-head">
+          <h3 data-text="relationship">Channel Relationship</h3>
+          <button id="manage-relationship" type="button" data-text="manage">Manage</button>
+        </div>
+        <p id="relationship-status"></p>
+      </div>
+      <div class="row channel-footer">
+        <button id="main-trigger" type="button" data-text="busTrigger">Bus Trigger</button>
+        <span><span data-text="lastRead">Last Read</span>: <span id="last-read">—</span></span>
+        <button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button>
+        <button type="button" id="show-commands" data-text="showCommands">Show more commands</button>
+      </div>
+      <p id="error" role="alert" hidden></p>
+    </section>
+    <section aria-labelledby="workbench-heading">
+      <div class="section-head">
+        <h2 id="workbench-heading" data-text="workbench">Command Workbench</h2>
+        <button id="workbench-toggle" class="icon" type="button" aria-expanded="false"
+          aria-controls="workbench" data-label="workbench" aria-label="Command Workbench">+</button>
+      </div>
+      <div id="workbench" class="command-workbench" hidden>
+        <div class="command-browser">
+          <nav id="categories" class="category-rail" aria-label="Categories" data-label="categories"></nav>
+          <div class="command-list-panel">
+            <label><span data-text="filter">Filter commands</span>
+              <input id="command-filter" type="search" autocomplete="off">
+            </label>
+            <div id="command-list"></div>
+          </div>
+        </div>
+        <div class="workspace-panel">
+          <div class="section-head">
+            <h3 id="workspace-title">Sine</h3>
+            <label id="workspace-channel"><span data-text="channel">Channel</span>
+              <select id="channel" name="channel" form="sine-form"><option value="1">CH1</option></select>
+            </label>
+          </div>
+          <p id="workspace-reason" class="muted" role="status"></p>
+          <p id="workspace-readback-state" class="muted" hidden></p>
+          <div id="workspace-info"></div>
+          <form id="sine-form">
+        <h3 data-text="draft">Draft</h3>
+        <p class="muted" data-text="sineOffWarning">Applying Sine leaves the selected output OFF.</p>
         <div class="fields">
-          <label><span data-text="channel">Channel</span><select id="channel" name="channel"><option value="1">CH1</option></select></label>
           <label><span data-text="frequency">Frequency (Hz)</span><input name="frequency_hz" type="number" step="any" value="1000" required></label>
           <label><span data-text="amplitude">Amplitude (Vpp)</span><input name="amplitude_vpp" type="number" step="any" value="0.1" required></label>
           <label><span data-text="offset">Offset (V)</span><input name="offset_v" type="number" step="any" value="0" required></label>
@@ -79,18 +134,42 @@
         </div>
         <div class="row actions">
           <button type="submit" class="primary" id="apply" data-text="apply">Apply</button>
-          <button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button>
-          <p id="job-status" role="status"></p>
         </div>
       </form>
-      <p id="error" role="alert" hidden></p>
+          <div id="workspace-output" class="row" hidden>
+            <button id="workspace-on" type="button" class="primary" data-text="turnOn">Turn on</button>
+            <button id="workspace-off" type="button" class="danger" data-text="turnOff">Turn off</button>
+          </div>
+          <div id="diagnostic-fields" hidden>
+            <label><span data-text="maxReads">Maximum reads</span>
+              <input id="max-reads" type="number" min="1" max="100" step="1" value="20">
+            </label>
+            <p data-text="drainWarning">Reading drains the instrument error queue.</p>
+          </div>
+          <div class="row actions">
+            <button id="workspace-execute" type="button" class="primary" hidden>Read</button>
+          </div>
+          <h3 data-text="latestResult">Latest Successful Result</h3>
+          <pre id="latest-result" class="result-json" tabindex="0">—</pre>
+        </div>
+      </div>
     </section>
     <section aria-labelledby="results-heading">
-      <h2 id="results-heading" data-text="results">Job results</h2>
+      <div class="section-head">
+        <h2 id="results-heading" data-text="results">Result History</h2>
+        <button id="history-toggle" class="icon" type="button" aria-expanded="true"
+          aria-controls="history" data-label="results" aria-label="Result History">−</button>
+      </div>
       <ul id="history"></ul>
-      <details id="result-panel" hidden>
-        <summary data-text="resultDetail">Result detail</summary>
-        <pre id="result" tabindex="0"></pre>
+    </section>
+    <section aria-labelledby="result-detail-heading">
+      <h2 id="result-detail-heading" class="sr-only" data-text="resultDetail">Result Detail</h2>
+      <details id="result-panel">
+        <summary data-text="resultDetail">Result Detail</summary>
+        <p id="result-summary" class="muted"></p>
+        <button id="copy-result" type="button" data-text="copyJson">Copy JSON</button>
+        <span id="copy-status" role="status"></span>
+        <pre id="result" class="result-json" tabindex="0"></pre>
       </details>
     </section>
   </main>

@@ -58,6 +58,8 @@ async def submit(client, action, **args):
     payload = {"revision": (await context(client))["revision"], "action": action}
     if action == "configure-sine":
         payload["arguments"] = {"frequency_hz": 1000, "amplitude_vpp": 0.1, **args}
+    elif args:
+        payload["arguments"] = args
     return await client.post("/api/jobs", json=payload)
 
 
@@ -372,6 +374,12 @@ def test_two_tabs_share_slot_through_cooperative_stop():
                     rejected = await submit(first, "read-status")
                     assert rejected.status_code == 409
                     assert rejected.json()["error"]["code"] == "stopping"
+                    for action, args in (
+                        ("output", {"channel": 1, "enabled": False}), ("trigger", {}),
+                    ):
+                        blocked = await submit(second, action, **args)
+                        assert blocked.status_code == 409
+                        assert blocked.json()["error"]["code"] == "stopping"
                     assert (await second.get("/api/health")).json()["status"] == "stopping"
                     assert (await context(second))["active_job"]["job_id"] == job_id
                     observation = (await second.get("/api/observation")).json()
@@ -412,6 +420,7 @@ def test_refresh_cleanup_failure_preserves_operation_result():
             assert operation["error"]["channel"] == 1
             assert not operation["result"]["refresh"]["ok"]
             assert not visa.simulator.state.output_enabled
+            assert (await context(client))["latest_results"]["configure-sine:1"] == operation["job_id"]
             writes = list(visa.writes)
             read = await run(client, "read-status")
             assert read["status"] == "failed"
@@ -720,3 +729,120 @@ def test_read_status_stopped_before_first_source_is_not_complete():
     assert outcome.cancelled
     assert outcome.error is None
     assert outcome.result == {"complete": False, "ok": False, "sources": {}}
+
+
+
+def test_selected_controls_and_diagnostics_keep_live_authorization_and_core_guards():
+    async def scenario():
+        visa = FakeVisa()
+        visa.simulator.state.error_queue.extend([
+            '-100,"private fixture error text"', '-200,"second fixture error"',
+        ])
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            current = await context(client)
+            await client.post("/api/authorization", json={
+                "revision": current["revision"], "authorized": False,
+            })
+            assert (await run(client, "status", channel=1))["status"] == "finished"
+            assert (await run(client, "readback-advanced", channel=1))["status"] == "finished"
+            assert len(visa.simulator.state.error_queue) == 2
+            assert not visa.writes
+
+            drained = await run(client, "read-errors", max_reads=1)
+            assert drained["status"] == "finished"
+            assert drained["result"]["errors"] == [{"code": -100}]
+            assert drained["result"]["has_errors"] is True
+            assert drained["result"]["limit_reached"] is True
+            assert drained["result"]["empty_confirmed"] is False
+            assert "private fixture" not in json.dumps(drained)
+            remaining = await run(client, "read-errors", max_reads=2)
+            assert remaining["result"]["errors"] == [{"code": -200}]
+            assert remaining["result"]["empty_confirmed"] is True
+            assert not visa.writes
+
+            denied = await submit(client, "output", channel=1, enabled=True, confirm_output=True)
+            assert denied.status_code == 403
+            assert (await submit(client, "trigger")).status_code == 403
+            assert (await submit(client, "dual-channel-status")).status_code == 400
+            assert (await submit(client, "status", channel=2)).status_code == 400
+            assert (await submit(client, "read-errors", max_reads=101)).status_code == 422
+            assert not visa.writes
+
+            # An authorized explicit ON is allowed without fresh OFF evidence.
+            visa.fail_read = True
+            assert (await run(client, "status", channel=1))["status"] == "failed"
+            assert (await context(client))["readback"]["1:basic"]["state"] == "stale"
+            visa.fail_read = False
+            current = await context(client)
+            await client.post("/api/authorization", json={
+                "revision": current["revision"], "authorized": True,
+            })
+            denied = await submit(client, "output", channel=1, enabled=True)
+            assert denied.status_code == 400
+            assert denied.json()["error"]["code"] == "output_confirmation_required"
+            assert not visa.writes
+            enabled = await run(client, "output", channel=1, enabled=True, confirm_output=True)
+            assert enabled["status"] == "finished"
+            assert enabled["result"]["output_state"] == "on"
+            assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "on"
+            assert (await run(client, "trigger"))["status"] == "finished"
+            assert "*TRG" in visa.writes
+
+            current = await context(client)
+            await client.post("/api/authorization", json={
+                "revision": current["revision"], "authorized": False,
+            })
+            disabled = await run(client, "output", channel=1, enabled=False)
+            assert disabled["status"] == "finished"
+            assert disabled["result"]["output_state"] == "off"
+            assert not visa.simulator.state.output_enabled
+            assert (await context(client))["latest_results"]["output:1"] == disabled["job_id"]
+            assert not any(command in {"*RST", "*RCL", "*CLS"} for command in visa.writes)
+            assert FAKE_RESOURCE not in json.dumps(disabled)
+
+    asyncio.run(scenario())
+
+
+def test_dual_readback_and_planning_stay_in_their_modes():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            result = await run(client, "read-status")
+            assert result["result"]["ok"] is True
+            sources = result["result"]["sources"]
+            assert set(sources) == {"1:basic", "1:advanced", "2:basic", "2:advanced", "topology"}
+            topology = sources["topology"]["data"]
+            assert topology["frequency_coupling"]["enabled"] is False
+            assert topology["voltage_coupling"] is False
+            assert set(topology["channel_status"]) == {"1", "2"}
+            dual = await run(client, "dual-channel-status")
+            assert dual["status"] == "finished"
+            assert "resource" not in dual["result"]
+            assert "identity" not in dual["result"]
+            on = await run(client, "output", channel=2, enabled=True, confirm_output=True)
+            assert on["status"] == "finished"
+            assert (await context(client))["readback"]["2:basic"]["data"]["output_state"] == "on"
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            before = set(app.state.jobs.device.simulators)
+            await select(client, mode="dry-run", planning_model="keysight-33510b")
+            for action, args in (
+                ("output", {"channel": 1, "enabled": False}), ("trigger", {}),
+                ("status", {"channel": 1}), ("readback-advanced", {"channel": 1}),
+                ("read-errors", {"max_reads": 2}), ("read-status", {}),
+            ):
+                assert (await submit(client, action, **args)).status_code == 400
+            planned = await run(client, "dual-channel-status")
+            assert planned["status"] == "finished"
+            assert planned["result"]["executed"] is False
+            assert (await context(client))["readback"] == {}
+            assert set(app.state.jobs.device.simulators) == before
+            assert app.state.jobs.device.simulators["keysight-33512b"] is simulator
+            await select(client, planning_model="keysight-33521b")
+            assert (await submit(client, "dual-channel-status")).status_code == 400
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            current = await run(client, "status", channel=2)
+            assert current["result"]["output_state"] == "on"
+
+    asyncio.run(scenario())

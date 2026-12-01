@@ -31,10 +31,31 @@ unadmitted requests from that epoch; affected tabs reconcile rather than replay.
 - `GET /api/context` returns the current selection and latest readback.
   `POST /api/context` changes the selection. `POST /api/authorization` sets
   Live write authorization. Mutating requests include the current revision.
-- `POST /api/jobs` submits one of `scan`, `identify`, `read-status`, or
-  `configure-sine`. It returns HTTP 202 and a job snapshot. Context changes
-  and new jobs get HTTP 409 while a job is active. A busy or stopping job owns
-  the slot through Core cleanup and any requested readback.
+- `POST /api/jobs` submits a supported foreground action and returns HTTP 202
+  and a job snapshot. Context changes and new jobs get HTTP 409 while a job is
+  active. A busy or stopping job owns the slot through Core cleanup and any
+  requested readback, including explicit Output OFF.
+- The request includes `revision` and `action`. Arguments are strict objects
+  where applicable; unknown fields are rejected.
+
+| Action | Arguments | Modes |
+| --- | --- | --- |
+| `scan`, `identify` | None | Live |
+| `read-status` | None | Live, Simulate |
+| `configure-sine` | `frequency_hz`, `amplitude_vpp`; optional `offset_v`, `phase_deg`, `load`, `channel` | Live, Simulate, Dry-run |
+| `status`, `readback-advanced` | `channel` (integer) | Live, Simulate |
+| `output` | `channel` (integer), `enabled` (boolean), optional `confirm_output` (boolean; required true for ON) | Live, Simulate |
+| `trigger` | None | Live, Simulate |
+| `read-errors` | Optional `max_reads` (integer 1–100, default 20) | Live, Simulate |
+| `dual-channel-status` | None | Simulate, Dry-run (two-channel profiles only) |
+
+All Live operations remain subject to Core Product Live policy. Selected
+Output OFF does not accept a group channel. Invalid new selected-channel or
+dual-status requests are rejected before execution. Dry-run dual status returns
+a plan, not observed topology. Error-queue reading is an explicit bounded
+drain: result codes, `has_errors`, `read_count`, `max_reads`,
+`empty_confirmed`, and `limit_reached` distinguish reading from queue state.
+Raw instrument error text is excluded from generic browser results.
 - `GET /api/observation` captures `context`, bounded recent `jobs` (newest
   first), and the current retained `scan_job_id` (or null) together on the
   owning event loop without yielding. The active job, history, readback and
@@ -50,8 +71,14 @@ unadmitted requests from that epoch; affected tabs reconcile rather than replay.
 
 Live authorization belongs to the current context. Live with a nonempty
 resource defaults to authorized on selection. Changing the backend requires
-explicit reauthorization. Live configuration also requires successful
-identification. Expected model is a Core mismatch guard. Explicit discovery
+explicit reauthorization. Live configuration, Output ON and Bus Trigger require write authorization.
+Output ON additionally requires explicit confirmation. Independent Output OFF
+does not require write authorization; it still requires the same foreground
+reservation, identity and Core safety checks. Unknown or stale output state
+does not imply OFF and does not block an explicit authorized ON request.
+Read-only operations and explicit error-queue drains do not require write
+authorization. Instrument actions other than discovery and identification require
+successful identification. Expected model is a Core mismatch guard. Explicit discovery
 returns a selectable resource list through a separate `scan_resources` field
 on the latest current-context Scan detail. It is transient local selection data,
 not a generic historical result; historical Scan results retain only the count.
@@ -61,9 +88,13 @@ changes, including the planning model in Live and Live connection fields in
 planning modes; they cannot silently restore revoked authorization. Simulation keeps one model-specific state per host. Dry-run generates
 a plan only.
 
-Successful Live identification and successful Simulate or Live Sine
-configuration request status readback in the same job. Operation and refresh
-outcomes are distinct. A refresh cleanup failure fails the job without erasing
+Successful Live identification, Sine configuration and selected Output
+changes request status readback in the same job. Aggregate status reads Basic
+and Advanced for each supported channel; dual-channel Simulate also reads
+topology. Individual status and advanced requests update only their own source.
+Dual status has no Product Live admission. Bus Trigger is one instrument-wide
+operation and does not assert playback completion. Diagnostics is never part of
+automatic status refresh. Operation and refresh outcomes are distinct. A refresh cleanup failure fails the job without erasing
 successful operation evidence. Readback sources retain last attempt and last
 success timestamps separately, with context revisions; failed refreshes retain
 previous data only as stale. Aggregate readback `complete` means the batch
@@ -74,6 +105,13 @@ the lifetime of the host. Job snapshots retain safe model/channel provenance,
 monotonic creation sequence and UTC creation/completion timestamps; browsing
 history does not change execution order or current context. A Scan has no
 selected model/channel; Identify reports its resolved model only if available.
+Context and observation also provide `latest_results`: retained job IDs keyed
+by action or action:channel for successful operations in the selected
+mode/model/resource/backend context. They refer to historical operation
+evidence, not current readback. A successful operation followed by failed
+refresh remains eligible; a failed operation cannot replace it. Results age
+out with the existing bounded job history. Fetching detail does not execute
+instrument I/O.
 
 ## Server-Sent Events
 

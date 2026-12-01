@@ -33,14 +33,14 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   const field = { name: "frequency_hz", value: "1000", defaultValue: "1000" };
   function element() {
     return {
-      value: "", textContent: "", children: [], listeners: new Map(), dataset: {},
+      value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
       replaceChildren(...children) {
         this.children = children;
         if (children[0]?.value !== undefined) this.value = children[0].value;
       },
       append(...children) { this.children.push(...children); },
       addEventListener(name, callback) { this.listeners.set(name, callback); },
-      setAttribute() {},
+      setAttribute(name, value) { this.attributes[name] = value; },
       querySelectorAll() { return []; },
     };
   }
@@ -867,4 +867,125 @@ test("a Scan detail invalidated after observation cannot retain or restore old c
   assert.equal(reload.get("history").children.length, 2);
   assert.deepEqual(choices(reload), [""]);
   assert.ok(reload.requests.every(r => r.method === "GET"));
+});
+
+
+
+test("command workbench retains all 45 entries, filters within category and preserves group collapse", async () => {
+  const ui = browser();
+  await settled();
+  const initialRequests = ui.requests.length;
+  const allCategories = () => ui.get("categories").children;
+  const entries = () => ui.get("command-list").children.flatMap(panel =>
+    panel.children.filter(button => button.attributes["aria-pressed"] !== undefined));
+  assert.equal(allCategories().length, 10);
+  const counts = [];
+  for (let i = 0; i < 10; i++) {
+    allCategories()[i].listeners.get("click")();
+    counts.push(entries().length);
+  }
+  assert.deepEqual(counts, [5, 8, 7, 2, 2, 2, 3, 3, 6, 7]);
+  assert.equal(counts.reduce((a, b) => a + b, 0), 45);
+  allCategories()[2].listeners.get("click")();
+  const firstGroup = () => ui.get("command-list").children[0].children[0];
+  firstGroup().listeners.get("click")();
+  assert.equal(entries().length, 1);
+  ui.get("command-filter").value = "AM";
+  ui.get("command-filter").listeners.get("input")();
+  assert.equal(entries().length, 1);
+  assert.equal(entries()[0].textContent, "AM");
+  ui.get("command-filter").value = "";
+  ui.get("command-filter").listeners.get("input")();
+  assert.equal(entries().length, 1);
+  allCategories()[1].listeners.get("click")();
+  ui.get("command-filter").value = "AM";
+  ui.get("command-filter").listeners.get("input")();
+  assert.equal(entries().length, 1);
+  assert.equal(entries()[0].textContent, "Ramp");
+  entries()[0].listeners.get("click")();
+  assert.equal(ui.get("sine-form").hidden, true);
+  assert.equal(ui.get("workspace-execute").hidden, true);
+  assert.equal(ui.requests.length, initialRequests);
+});
+
+test("adaptive channel and relationship summaries do not invent independent or OFF state", async () => {
+  const single = browser();
+  await settled();
+  assert.equal(single.get("readback").children.length, 1);
+  assert.equal(single.get("relationship").hidden, true);
+  assert.ok(single.get("readback").children[0].textContent.includes("Output: Unknown"));
+  const entry = data => ({ state: "available", data });
+  const dual = browser({ selection: { planning_model: "keysight-33512b", readback: {
+    "1:advanced": entry({advanced_mode: "CW", settings: {}}),
+    "2:advanced": entry({advanced_mode: "CW", settings: {}}),
+    topology: entry({frequency_coupling: {enabled: false}, voltage_coupling: false,
+      channel_status: {"1": {tracking: "off", combine_source: "none"},
+        "2": {tracking: "off", combine_source: "none"}}}),
+  } } });
+  await settled();
+  assert.equal(dual.get("readback").children.length, 2);
+  assert.equal(dual.get("relationship").hidden, false);
+  assert.equal(dual.get("relationship-status").textContent, "Independent");
+  dual.context.readback = { ...dual.context.readback, "2:advanced": {state: "error"} };
+  dual.peer.get("focus")();
+  await settled();
+  assert.ok(dual.get("relationship-status").textContent !== "Independent");
+  const live = browser({ selection: { mode: "live", resource: "fixture", detected_model: null } });
+  await settled();
+  assert.equal(live.get("readback").children.length, 0);
+});
+
+test("explicit output actions and trigger obey mode, authorization and unknown-state rules", async () => {
+  const live = browser({ selection: { mode: "live", resource: "fixture",
+    detected_model: "keysight-33521b", authorized: false },
+    lostPath: "/api/jobs", rejectMutation: true });
+  await settled();
+  assert.equal(live.get("workspace-on").disabled, true);
+  assert.equal(live.get("workspace-off").disabled, false);
+  assert.equal(live.get("main-trigger").disabled, true);
+  await live.get("workspace-on").listeners.get("click")();
+  await live.get("main-trigger").listeners.get("click")();
+  assert.equal(live.requests.filter(r => r.method === "POST").length, 0);
+  await live.get("workspace-off").listeners.get("click")();
+  await settled();
+  const off = JSON.parse(live.requests.find(r => r.method === "POST").body);
+  assert.deepEqual(off.arguments, {channel: 1, enabled: false, confirm_output: false});
+
+  const sim = browser({ lostPath: "/api/jobs", rejectMutation: true });
+  await settled();
+  assert.equal(sim.get("workspace-on").disabled, false);
+  await sim.get("workspace-on").listeners.get("click")();
+  await settled();
+  const on = JSON.parse(sim.requests.find(r => r.method === "POST").body);
+  assert.deepEqual(on.arguments, {channel: 1, enabled: true, confirm_output: true});
+  await sim.get("main-trigger").listeners.get("click")();
+  await settled();
+  assert.equal(JSON.parse(sim.requests.filter(r => r.method === "POST").at(-1).body).action, "trigger");
+
+  const dry = browser({ selection: { mode: "dry-run" } });
+  await settled();
+  assert.equal(dry.get("workspace-on").disabled, true);
+  assert.equal(dry.get("workspace-off").disabled, true);
+  assert.equal(dry.get("main-trigger").disabled, true);
+});
+
+test("latest successful result is separate from history selection and current draft", async () => {
+  const good = { ...completed, model_id: "keysight-33521b", channel: 1, sequence: 1 };
+  const failed = { ...good, job_id: "failed-job", sequence: 2, status: "failed",
+    result: null, error: {code: "fixture_error"} };
+  const ui = browser({ job: good, activeJob: null, complete: good, draftField: true,
+    selection: { latest_results: {"configure-sine:1": good.job_id} } });
+  ui.setJobs([failed, good]);
+  ui.setDetail(failed.job_id, failed);
+  await settled();
+  assert.ok(ui.get("latest-result").textContent.includes("Applied"));
+  ui.field.value = "3333";
+  ui.get("sine-form").listeners.get("input")();
+  const initialLatest = ui.get("latest-result").textContent;
+  ui.get("history").children[0].children[0].listeners.get("click")();
+  await settled();
+  assert.ok(ui.get("result").textContent.includes("fixture_error"));
+  assert.equal(ui.get("latest-result").textContent, initialLatest);
+  assert.equal(ui.field.value, "3333");
+  assert.equal(ui.requests.filter(r => r.method === "POST").length, 0);
 });
