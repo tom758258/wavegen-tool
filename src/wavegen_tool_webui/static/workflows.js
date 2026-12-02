@@ -1,0 +1,723 @@
+/* Ordered workflow drafts and local presentation. The Core plan is authoritative. */
+import {SettingsEditor} from "./editor.js";
+
+const WorkflowEditor = (() => {
+  const software = "run-software-sequence";
+  const timed = "run-timed-output";
+  const waveSequence = "run-waveform-sequence";
+  const quick = "apply-quick-output-preset";
+  const staticWave = new Set(["sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"].map(x => "configure-" + x));
+  const actions = new Set([quick, timed, "run-output-cycle", "run-amplitude-ramp", "run-frequency-step", waveSequence, software]);
+  const finite = n => typeof n === "number" && Number.isFinite(n);
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const hz = [["Hz", 1], ["kHz", 1e3], ["MHz", 1e6], ["µHz", 1e-6]];
+  const seconds = [["s", 1], ["ms", 1e-3], ["µs", 1e-6], ["ns", 1e-9]];
+  const volts = [["V", 1], ["mV", .001]];
+  const vpp = [["Vpp", 1], ["mVpp", .001]];
+  function defaults(action) {
+    return {preset: "sine", duration_s: 1, on_s: 1, off_s: 1, cycles: 2,
+      start_vpp: .1, stop_vpp: .5, step_vpp: .1, frequency_hz: 1000,
+      start_frequency_hz: 1000, stop_frequency_hz: 5000, frequency_step_hz: 1000,
+      dwell_s: .1, amplitude_vpp: .1, offset_v: 0, load: "50",
+      loop: false, loopCount: 2, steps: [], nextId: 1, review: null,
+      units: {}, view: "structure", filter: "", category: "waveform", action};
+  }
+
+  function create(h) {
+    let draft = null, panel = null, controls = [], buttons = [], reviewPanel = null, previewPanel = null;
+    let action = null, revision = null;
+    const tr = (en, zh) => h.language() === "zh-TW" ? zh : en;
+    const label = key => SettingsEditor.label(key, h.language() === "zh-TW");
+    const option = val => SettingsEditor.option(val, h.language() === "zh-TW");
+    const ch = () => h.channel();
+    const model = () => h.model();
+    const ctx = () => h.context();
+    const availableChannels = () => Array.from({length:model()?.capabilities?.channel_count ?? 0}, (_, i) => i + 1);
+    const mode = () => ctx()?.mode ?? "dry-run";
+    const node = (tag, text, cls) => {
+      const n = document.createElement(tag);
+      if (text != null) n.textContent = text;
+      if (cls) n.className = cls;
+      return n;
+    };
+    function section(parent, text) {
+      const div = node("div", null, "stage4-section");
+      div.append(node("h3", text));
+      parent.append(div); return div;
+    }
+    function note(parent, text) { parent.append(node("p", text, "muted")); }
+    function button(parent, id, text, handler, unavailable = () => false, cls = "secondary") {
+      const el = node("button", text, cls);
+      el.id = id; el.type = "button";
+      el.addEventListener("click", () => {
+        if (!el.disabled && !h.lock()) return handler();
+      });
+      buttons.push({el, unavailable}); parent.append(el); return el;
+    }
+    function change(focus) {
+      draft.review = null;
+      draft.reviewError = null;
+      if (focus) h.redraw(focus);
+      else { renderReview(); renderPreview(); update(); }
+    }
+    function field(parent, id, text, owner, key, spec = {}, changed = change) {
+      const wrap = node("label");
+      const title = node("span", text);
+      const el = node(spec.options ? "select" : "input");
+      el.id = id;
+      let factor = draft.units[id] ?? (spec.units?.find(([, n]) => n === 1)?.[1] ?? spec.units?.[0]?.[1] ?? 1);
+      const display = () => { el.value = owner[key] === "" || owner[key] == null ? "" :
+        spec.type === "number" ? String(SettingsEditor.scaleDecimal(owner[key], factor, true)) : String(owner[key]); };
+      if (spec.options) {
+        // Keep a context-incompatible imported choice visible; Core decides its admission.
+        const choices = spec.options.map(v => [String(v), spec.labels?.[String(v)] ?? option(v)]);
+        if (!choices.some(([v]) => v === String(owner[key])) && owner[key] !== undefined)
+          choices.push([String(owner[key]), String(owner[key]) + " · " + tr("Unavailable", "不支援")]);
+        h.options(el, choices, String(owner[key]));
+      } else if (spec.type === "check") {
+        el.type = "checkbox"; el.checked = owner[key] === true;
+      } else {
+        el.type = spec.type === "number" ? "number" : "text";
+        if (spec.type === "number") {
+          el.step = spec.integer ? "1" : "any";
+          el.addEventListener("wheel", h.preventWheel, {passive:false});
+        }
+        display();
+      }
+      el.addEventListener(spec.options || spec.type === "check" ? "change" : "input", () => {
+        if (h.lock()) return;
+        const old = owner[key];
+        owner[key] = spec.options ? spec.options.find(v => String(v) === el.value) ?? el.value :
+          spec.type === "check" ? Boolean(el.checked) :
+          spec.type === "number" ? (el.value === "" ? "" : SettingsEditor.scaleDecimal(el.value, factor)) : el.value;
+        changed(spec.conditional ? id : null, key, old);
+      });
+      if (spec.type === "check") { wrap.className = "editor-check"; wrap.append(el, title); }
+      else if (spec.units) {
+        const row = node("div", null, "editor-number"), units = node("select");
+        units.id = id + "-unit";
+        units.setAttribute("aria-label", text + " " + h.t("unitLabel"));
+        h.options(units, spec.units.map(([name, n]) => [String(n), name]), String(factor));
+        units.addEventListener("change", () => {
+          if (h.lock()) return;
+          factor = Number(units.value); draft.units[id] = factor; display();
+        });
+        controls.push(units); row.append(el, units); wrap.append(title, row);
+      } else wrap.append(title, el);
+      if (spec.range) el.title = spec.range.join(" – ");
+      controls.push(el); parent.append(wrap); return el;
+    }
+    function num(parent, id, text, owner, key, units, integer = false, changed = change) {
+      return field(parent, id, text, owner, key, {type:"number", units, integer}, changed);
+    }
+    function channelField(parent, id, owner, all = false, changed = change) {
+      return field(parent,id,h.t("channel"),owner,"channel",{options:[...availableChannels(), ...(all ? ["all"] : [])],
+        labels:Object.fromEntries([...availableChannels().map(n=>[n,"CH"+n]),["all",tr("All","全部")]]),conditional:true},changed);
+    }
+
+    function lookup(record) {
+      const args = record.arguments;
+      if (record.action === "configure-tracked-waveform") return {entry:h.entry("tracking"), carrier:args.waveform, raw:args.arguments};
+      if (record.action === "configure-output") return {entry:h.entry("output-setup"), carrier:null, raw:args};
+      const match = /^configure-(sine|square|ramp|triangle|pulse|dc|noise|prbs)(-list-sweep|-sweep)?$/.exec(record.action);
+      if (!match) return null;
+      const carrier = match[1];
+      const key = match[2] === "-list-sweep" ? "list-sweep" : match[2] ? "frequency-sweep" :
+        SettingsEditor.modulation.find(k => args[k] != null) ?? args.burst?.mode ?? carrier;
+      return {entry:h.entry(key),carrier,raw:args};
+    }
+    function makeForm(record) {
+      const descriptor = lookup(record);
+      if (!descriptor?.entry) return null;
+      const {entry, carrier, raw} = descriptor;
+      const values = SettingsEditor.defaults(entry,carrier);
+      Object.assign(values,clone(raw));
+      if (raw.load != null) values.load = String(raw.load);
+      if (raw.high_level_v !== undefined) values.voltage_form = "levels";
+      if (raw.leading_edge_s !== undefined) values.edge_form = "independent";
+      if (entry.category === "modulation") Object.assign(values, raw[entry.key]);
+      if (entry.category === "burst") Object.assign(values, raw.burst);
+      if (entry.key === "tracking") {
+        const nested = SettingsEditor.modulation.find(k => raw[k] != null) ?? raw.burst?.mode ?? "cw";
+        values.tracked_mode = nested;
+        Object.assign(values, raw[nested] ?? raw.burst ?? {});
+      }
+      if (raw.trigger_delay_s !== undefined || raw.burst?.trigger_delay_s !== undefined) values.delay_enabled = true;
+      if (entry.key === "output-setup") {
+        for (const key of SettingsEditor.outputFields) values["update_" + key] = raw[key] !== undefined;
+        if (raw.load != null) {
+          values.load_mode = raw.load === "high-z" ? "high-z" : "resistance";
+          if (values.load_mode === "resistance") values.load_ohm = Number(raw.load);
+        }
+      }
+      values.verify_waveform_readback = false;
+      return {entry,carrier,values, channel:raw.channel ?? 1};
+    }
+    function makeStep(entry, chosen, channel, duration = 1) {
+      let a = {};
+      if (chosen === "wait") a = {seconds:1};
+      else if (chosen === "output") a = {channel:entry.key === "group-output" ? "all" : channel,enabled:false};
+      else if (chosen === "read-errors") a = {max_reads:20};
+      else if (["status","readback-advanced","list-arbitrary-memory"].includes(chosen)) a = {channel};
+      else if (chosen === "configure-frequency-coupling") a = {state:"on",mode:"ratio",reference_channel:1,ratio:1};
+      else if (chosen === "configure-voltage-coupling") a = {state:"on"};
+      else if (chosen === "update-coupled-frequency") a = {channel,frequency_hz:1000};
+      else if (chosen === "update-coupled-voltage") a = {channel,amplitude_vpp:.1,offset_v:0};
+      else if (chosen === "configure-tracking") a = {mode:"on",reference_channel:1};
+      else if (chosen === "configure-combine") a = {channel,source:"none"};
+      else if (chosen === "upload-arbitrary") a = {channel,name:"WAVE_A",path:""};
+      else if (chosen === "configure-arbitrary") a = {channel,name:"EXP_RISE",sample_rate_hz:1e6,amplitude_vpp:.1,offset_v:0,load:"50",load_builtin:true};
+      else if (chosen === "configure-arbitrary-sequence") a = {channel,document:{version:1,name:"TEST_SEQ",
+        sample_rate_hz:1e6,amplitude_vpp:.1,offset_v:0,load:"50",trigger_source:"bus",steps:[{waveform:"WAVE_A",play_control:"once"}]}};
+      const record = {id:draft.nextId++, action:chosen, arguments:a, duration_s:duration, expanded:false, valid:true, file:null};
+      if (entry && SettingsEditor.isEditor(entry) && (staticWave.has(chosen) || chosen.endsWith("-sweep") ||
+          chosen === "configure-output" || chosen === "configure-tracked-waveform")) {
+        const carrier = SettingsEditor.carriers(entry,model())[0] ??
+          chosen.match(/^configure-(sine|square|ramp|triangle|pulse|dc|noise|prbs)/)?.[1] ?? "sine";
+        const values = SettingsEditor.defaults(entry,carrier);
+        if (entry.key === "output-setup") values.update_load = true;
+        record.form = {entry,carrier,values,channel};
+        commitForm(record);
+      }
+      return record;
+    }
+    function commitForm(record) {
+      const form = record.form;
+      const request = SettingsEditor.payload(form.entry,form.carrier,form.values,model(),mode(),action === software ? form.channel : ch());
+      record.valid = Boolean(request);
+      if (!request) return;
+      const args = clone(request.args);
+      delete args.verify_waveform_readback;
+      if (action !== software) delete args.channel;
+      record.action = request.action;
+      record.arguments = args;
+    }
+    function importStep(entry, duration, owner=draft) {
+      return {id:owner.nextId++, action:entry.action, arguments:clone(entry.arguments ?? {}),
+        duration_s:duration ?? 1,expanded:false,valid:true,file:null};
+    }
+    function stepTitle(record) {
+      const desc = lookup(record);
+      const item = desc?.entry;
+      const direct = h.entries().find(e=>e.actions.includes(record.action) && !["waveform","modulation","burst","sweep","workflows"].includes(e.category));
+      const a = record.arguments;
+      const title = item ? h.localized(item) + (item.category !== "waveform" && desc.carrier ? " · " + desc.carrier : "")
+        : record.action === "wait" ? tr("Wait","等待")
+          : record.action === "output" ? (a.enabled ? h.t("turnOn") : h.t("turnOff"))
+            : h.t(record.action) !== record.action ? h.t(record.action) : direct ? h.localized(direct) + " · " + record.action : record.action;
+      const channel = a.channel ?? a.arguments?.channel;
+      return title + (action === software && channel != null ? " · " + (channel === "all" ? tr("All","全部") : "CH"+channel) : "")
+        + (action !== software ? " · " + record.duration_s + " s" : record.action === "wait" ? " · " + a.seconds + " s" : "");
+    }
+    function editorFields(parent, record, prefix) {
+      record.form ??= makeForm(record);
+      const f = record.form;
+      if (!f) return;
+      const changed = (focus, key, old) => {
+        if (key) SettingsEditor.convertForm(f.values,key,old);
+        commitForm(record); change(focus);
+        const summary = document.getElementById(prefix+"-summary");
+        if (summary) summary.textContent = (draft.steps.indexOf(record)+1)+" · "+stepTitle(record);
+      };
+      if (action === software) channelField(parent,prefix+"-channel",f,false,(focus)=>{commitForm(record);change(focus);});
+      if (SettingsEditor.isAdvanced(f.entry) || f.entry.key === "tracking") {
+        field(parent,prefix+"-carrier",h.t("carrier"),f,"carrier",
+          {options:SettingsEditor.carriers(f.entry,model()),conditional:true},(focus)=>{commitForm(record);change(focus);});
+      }
+      for (const spec of SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),action === software ? f.channel : ch())) {
+        if (spec.key === "verify_waveform_readback") continue;
+        if (spec.type === "list") {
+          const list = f.values[spec.key], part = node("div",null,"editor-full stage4-section");
+          part.append(node("strong",label(spec.key)));
+          for (const [i] of list.entries()) {
+            const row = node("div",null,"row");
+            num(row,prefix+"-"+spec.key+"-"+i,label(spec.key)+" "+(i+1),list,i,spec.units,false,changed);
+            button(row,prefix+"-list-up-"+i,h.t("moveUp"),()=>{[list[i-1],list[i]]=[list[i],list[i-1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i-1));},()=>i===0);
+            button(row,prefix+"-list-down-"+i,h.t("moveDown"),()=>{[list[i+1],list[i]]=[list[i],list[i+1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i+1));},()=>i===list.length-1);
+            button(row,prefix+"-list-remove-"+i,h.t("removePoint"),()=>{list.splice(i,1);commitForm(record);change(prefix+"-list-add");},()=>list.length<=spec.length[0]);
+            part.append(row);
+          }
+          button(part,prefix+"-list-add",h.t("addPoint"),()=>{list.push(list.at(-1)??1000);commitForm(record);change(prefix+"-"+spec.key+"-"+(list.length-1));},()=>list.length>=spec.length[1]);
+          parent.append(part); continue;
+        }
+        const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7)) : label(spec.key);
+        field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
+      }
+    }
+    function directFields(parent, record, prefix) {
+      const a=record.arguments, op=record.action;
+      const refresh = (focus) => { change(focus); const title=document.getElementById(prefix+"-summary"); if(title) title.textContent=(draft.steps.indexOf(record)+1)+" · "+stepTitle(record); };
+      const text=(key,name)=>field(parent,prefix+"-"+key,name,a,key,{},refresh);
+      const number=(key,name,units,integer=false)=>num(parent,prefix+"-"+key,name,a,key,units,integer,refresh);
+      const select=(key,name,options,conditional=false)=>field(parent,prefix+"-"+key,name,a,key,{options,conditional},refresh);
+      if (["status","readback-advanced","list-arbitrary-memory","output","upload-arbitrary","configure-arbitrary",
+        "configure-arbitrary-sequence","update-coupled-frequency","update-coupled-voltage","configure-combine"].includes(op)) {
+        a.channel ??= 1;
+        channelField(parent,prefix+"-channel",a,op==="output",(focus)=>{
+          if(op==="upload-arbitrary" && record.file) {
+            // A staged input is scoped to its original channel. The old
+            // reference is discarded explicitly; it cannot authorize a new one.
+            const old=record.file; record.file=null;
+            void h.perform(()=>discard(old),()=>{});
+          }
+          if(op==="configure-combine" && a.source==="ch"+a.channel) a.source="none";
+          refresh(focus);
+        });
+      }
+      if(op==="wait") number("seconds",tr("Wait seconds","等待秒數"),seconds);
+      else if(op==="read-errors") number("max_reads",tr("Maximum reads","最多讀取次數"),null,true);
+      else if(op==="output") select("enabled",tr("Output state","輸出狀態"),[true,false]);
+      else if(op==="configure-frequency-coupling" || op==="configure-voltage-coupling") {
+        field(parent,prefix+"-state",tr("State","狀態"),a,"state",{options:["on","off"],conditional:true},focus=>{
+          if(a.state==="off"){delete a.mode;delete a.reference_channel;delete a.ratio;delete a.offset_hz;}
+          else if(op==="configure-frequency-coupling"){a.mode="ratio";a.reference_channel=1;a.ratio=1;}
+          refresh(focus);
+        });
+        if(op==="configure-frequency-coupling" && a.state==="on"){
+          a.reference_channel??=1; a.mode??="ratio";
+          select("reference_channel",tr("Reference channel","參考通道"),availableChannels());
+          field(parent,prefix+"-mode",tr("Mode","模式"),a,"mode",{options:["ratio","offset"],conditional:true},focus=>{
+            if(a.mode==="ratio"){delete a.offset_hz;a.ratio=1;}else{delete a.ratio;a.offset_hz=0;}refresh(focus);
+          });
+          if(a.mode==="ratio") number("ratio",tr("Ratio","比例")); else number("offset_hz",tr("Offset","差值"),hz);
+        }
+      } else if(op==="update-coupled-frequency") number("frequency_hz",label("frequency_hz"),hz);
+      else if(op==="update-coupled-voltage") {number("amplitude_vpp",label("amplitude_vpp"),vpp);number("offset_v",label("offset_v"),volts);}
+      else if(op==="configure-tracking") {select("mode",tr("Tracking","追蹤"),["off","on","invert"]);select("reference_channel",tr("Reference channel","參考通道"),availableChannels());}
+      else if(op==="configure-combine") select("source",tr("Source channel","來源通道"),["none",...availableChannels().filter(n=>n!==a.channel).map(n=>"ch"+n)]);
+      else if(op==="upload-arbitrary") {
+        text("name",tr("Segment name","波形名稱"));
+        note(parent,tr("CSV reference: ","CSV 參照：")+(a.path||"—"));
+        fileInput(parent,prefix+"-csv",tr("Select and inspect CSV","選擇並檢查 CSV"),".csv,text/csv",async (file,source)=>{
+          const previous=record.file, channel=a.channel;
+          const received=await h.api("/api/arbitrary/files/workflow-csv/"+channel+"?revision="+source.revision,file);
+          record.file={token:received.file_token,revision:source.revision,channel,name:file.name,inspection:received.inspection};
+          a.path=file.name;
+          if(previous) await discard(previous);
+        });
+        if(record.file?.revision===revision) {
+          note(parent,record.file.name+" · "+tr("Samples","樣本")+" "+record.file.inspection.sample_count);
+          button(parent,prefix+"-discard",tr("Discard staged file","捨棄暫存檔"),()=>h.perform(async()=>{
+            const current=draft, old=record.file;record.file=null;current.review=null;
+            await discard(old);if(draft===current)h.redraw(prefix+"-csv");
+          },()=>h.redraw(prefix+"-csv")));
+        } else note(parent,tr("Re-select the CSV before Run; imported paths are never opened.","執行前請重新選取 CSV；不會開啟匯入的路徑。"));
+      } else if(op==="configure-arbitrary") {
+        text("name",tr("Segment or built-in name","波形或內建名稱"));
+        field(parent,prefix+"-builtin",tr("Load built-in","載入內建"),a,"load_builtin",{type:"check"},refresh);
+        playback(parent,a,prefix,refresh);
+      } else if(op==="configure-arbitrary-sequence") native(parent,record,prefix,refresh);
+    }
+    function playback(parent,a,prefix,refresh) {
+      for(const [key,units] of [["sample_rate_hz",hz],["amplitude_vpp",vpp],["offset_v",volts]])
+        num(parent,prefix+"-"+key,label(key),a,key,units,false,refresh);
+      a.load=String(a.load??"50");
+      field(parent,prefix+"-load",label("load"),a,"load",{options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}},refresh);
+    }
+    function native(parent,record,prefix,refresh) {
+      const a=record.arguments, doc=a.document;
+      const part=section(parent,tr("Native sequence playback","原生序列播放"));
+      field(part,prefix+"-native-name",tr("Name","名稱"),doc,"name",{},refresh);
+      playback(part,doc,prefix+"-native",refresh);
+      field(part,prefix+"-native-trigger",tr("Trigger source","觸發來源"),doc,"trigger_source",{options:["bus","external"],conditional:true},focus=>{
+        if(doc.trigger_source==="external")doc.trigger_slope??="positive";else delete doc.trigger_slope;refresh(focus);
+      });
+      if(doc.trigger_source==="external")field(part,prefix+"-native-slope",tr("Trigger slope","觸發邊緣"),doc,"trigger_slope",{options:["positive","negative"]},refresh);
+      fileInput(part,prefix+"-native-load",tr("Load native JSON","載入原生 JSON"),".json,application/json",async (file,source)=>{
+        const result=await h.api("/api/arbitrary/files/sequence/"+a.channel+"?revision="+source.revision,file);
+        a.document=result.document;
+      });
+      for(const [i,step] of doc.steps.entries()){
+        const row=node("div",null,"stage4-step");
+        field(row,prefix+"-native-wave-"+i,tr("Waveform name","波形名稱")+" "+(i+1),step,"waveform",{},refresh);
+        field(row,prefix+"-native-control-"+i,tr("Play control","播放控制"),step,"play_control",
+          {options:["once","repeat","onceWaitTrig","repeatTilTrig"],conditional:true},focus=>{
+            if(step.play_control==="repeat")step.repeat_count??=2;else delete step.repeat_count;refresh(focus);
+          });
+        if(step.play_control==="repeat")num(row,prefix+"-native-repeat-"+i,tr("Repeat count","重複次數"),step,"repeat_count",null,true,refresh);
+        const buttonsRow=node("div",null,"row");
+        button(buttonsRow,prefix+"-native-up-"+i,h.t("moveUp"),()=>{[doc.steps[i-1],doc.steps[i]]=[doc.steps[i],doc.steps[i-1]];refresh(prefix+"-native-wave-"+(i-1));},()=>i===0);
+        button(buttonsRow,prefix+"-native-down-"+i,h.t("moveDown"),()=>{[doc.steps[i+1],doc.steps[i]]=[doc.steps[i],doc.steps[i+1]];refresh(prefix+"-native-wave-"+(i+1));},()=>i===doc.steps.length-1);
+        button(buttonsRow,prefix+"-native-remove-"+i,h.t("removePoint"),()=>{doc.steps.splice(i,1);refresh(prefix+"-native-add");},()=>doc.steps.length<=1);
+        row.append(buttonsRow);part.append(row);
+      }
+      button(part,prefix+"-native-add",tr("Add native step","新增原生步驟"),()=>{doc.steps.push({waveform:"",play_control:"once"});refresh(prefix+"-native-wave-"+(doc.steps.length-1));},()=>doc.steps.length>=512);
+      note(part,tr("Native sequence creation requires one software loop; names may refer to an earlier upload step.","建立原生序列須使用一次軟體循環；名稱可參照前面的上傳步驟。"));
+    }
+
+    async function discard(file) {
+      if(file?.revision===ctx()?.revision && file.token)
+        await h.api("/api/arbitrary/discard",{revision:file.revision,channel:file.channel,file_token:file.token});
+    }
+    function fileInput(parent,id,text,accept,handler) {
+      const label=node("label"),input=node("input");
+      input.id=id;input.type="file";input.accept=accept;
+      label.append(node("span",text),input);parent.append(label);controls.push(input);
+      const currentDraft=draft, currentRevision=revision;
+      const source={draft:currentDraft,revision:currentRevision,action,channel:ch()};
+      input.addEventListener("change",async()=>{
+        const file=input.files?.[0];input.value="";
+        if(!file||h.lock()||ctx()?.revision!==currentRevision)return;
+        await h.perform(async()=>{
+          const changed=await handler(file,source);
+          if(changed!==false){currentDraft.review=null;currentDraft.reviewError=null;}
+        },()=>{});
+        if(draft===currentDraft && ctx()?.revision===currentRevision) h.redraw(id);
+      });
+    }
+
+    function choiceList() {
+      const allowed=new Set(model()?.software_sequence_actions??[]);
+      const result=[];
+      for(const entry of h.entries()){
+        if(entry.category==="workflows")continue;
+        if(action!==software && !["waveform","modulation","burst"].includes(entry.category))continue;
+        let candidates=entry.actions.filter(op=>allowed.has(op) && (action===software||staticWave.has(op)));
+        if(!candidates.length)continue;
+        if(["waveform","modulation","burst","sweep"].includes(entry.category)){
+          const carriers=SettingsEditor.carriers(entry,model());
+          const op=SettingsEditor.action(entry,carriers[0]);
+          result.push({entry,op:op??candidates[0],id:entry.key,title:h.localized(entry),category:entry.category});
+        } else {
+          for(const op of candidates) result.push({entry,op,id:entry.key+":"+op,
+            title:candidates.length===1?h.localized(entry):h.localized(entry)+" · "+op,category:entry.category});
+        }
+      }
+      if(action===software && allowed.has("wait"))result.push({entry:null,op:"wait",id:"wait",title:tr("Wait","等待"),category:"wait"});
+      return result;
+    }
+    function choiceReason(item) {
+      if(item.entry?.key==="group-output" && availableChannels().length!==2)return h.t("unsupportedModel");
+      if(item.entry?.category==="dual-channel" && item.op!=="phase-sync" && availableChannels().length!==2)return h.t("unsupportedModel");
+      const metadata=model()?.settings_metadata?.operations;
+      if(mode()==="live" && (["arbitrary","dual-channel"].includes(item.category) || item.op==="phase-sync" ||
+          metadata?.[item.op]?.product_live==="not_admitted"))return h.t("notAdmitted");
+      if(item.entry && SettingsEditor.isEditor(item.entry) && SettingsEditor.isAdvanced(item.entry)
+        && !SettingsEditor.carriers(item.entry,model()).length)return h.t("unsupportedModel");
+      if(item.op!=="wait" && metadata && !metadata[item.op])return h.t("unsupportedModel");
+      return "";
+    }
+    function chooser(parent,single=false){
+      const part=section(parent,tr(single?"Choose waveform":"Add step",single?"選擇波形":"新增步驟"));
+      const options=choiceList();
+      const cats=[...new Set(options.map(item=>item.category))];
+      if(!cats.includes(draft.category))draft.category=cats[0]??"waveform";
+      const fields=node("div",null,"fields");
+      field(fields,"workflow-action-category",tr("Category","分類"),draft,"category",{options:cats,
+        labels:Object.fromEntries(cats.map(id=>[id,id==="wait"?tr("Wait","等待"):h.categoryLabel(id)])),conditional:true},focus=>h.redraw(focus));
+      part.append(fields);
+      const filter=node("input");filter.type="text";filter.id="workflow-action-filter";
+      filter.value=draft.filter;filter.setAttribute("aria-label",tr("Filter actions","篩選操作"));
+      filter.placeholder=tr("Filter actions","篩選操作");controls.push(filter);part.append(filter);
+      const list=node("div",null,"workflow-action-list");part.append(list);
+      let choiceButtons=[];
+      function populate(){
+        buttons=buttons.filter(item=>!choiceButtons.includes(item.el));choiceButtons=[];
+        list.replaceChildren();
+        for(const item of options.filter(x=>x.category===draft.category && (x.title+" "+x.op).toLowerCase().includes(draft.filter.toLowerCase()))){
+          const reason=choiceReason(item);
+          const el=button(list,"workflow-add-"+item.id,item.title+(reason?" · "+reason:""),()=>{
+            const next=makeStep(item.entry,item.op,ch());
+            if(single){next.duration_s=draft.steps[0]?.duration_s??1;next.expanded=true;draft.steps=[next];}else draft.steps.push(next);
+            change("workflow-step-"+next.id+"-summary");
+          },()=>Boolean(reason)||(!single&&draft.steps.length>=limit()));
+          el.title=reason;choiceButtons.push(el);
+        }
+        update();
+      }
+      filter.addEventListener("input",()=>{if(!h.lock()){draft.filter=filter.value;populate();}});
+      populate();
+    }
+    function limit(){return action===software?250:action===waveSequence?62:1;}
+    function loopCount(){return action===software?(draft.loop?draft.loopCount:1):1;}
+    function move(index,delta){
+      const next=index+delta;
+      [draft.steps[index],draft.steps[next]]=[draft.steps[next],draft.steps[index]];
+      change("workflow-step-"+draft.steps[next].id+"-summary");
+    }
+    function renderSteps(parent) {
+      for(const [index,record] of draft.steps.entries()){
+        const prefix="workflow-step-"+record.id;
+        const wrapper=node("div",null,"workflow-step-wrap");
+        const card=node("details",null,"stage4-step workflow-step");card.id=prefix;card.open=record.expanded;
+        const title=node("summary",(index+1)+" · "+stepTitle(record));title.id=prefix+"-summary";card.append(title);
+        const content=node("div",null,"fields");
+        const build=()=>{
+          content.replaceChildren();
+          if(action!==software)num(content,prefix+"-duration",tr("Duration","持續時間"),record,"duration_s",seconds,false,()=>{change();title.textContent=(index+1)+" · "+stepTitle(record);});
+          if(lookup(record))editorFields(content,record,prefix);
+          else directFields(content,record,prefix);
+          update();
+        };
+        card.addEventListener("toggle",()=>{
+          if(document.getElementById(prefix)!==card)return;
+          record.expanded=card.open;
+          if(card.open && !content.children.length)build();
+        });
+        card.append(content);
+        if(card.open)build();
+        if(action!==timed){
+          const row=node("div",null,"row");
+          button(row,prefix+"-up",h.t("moveUp"),()=>move(index,-1),()=>index===0);
+          button(row,prefix+"-down",h.t("moveDown"),()=>move(index,1),()=>index===draft.steps.length-1);
+          button(row,prefix+"-remove",tr("Remove step","刪除步驟"),()=>{
+            const current=draft;
+            const remove=()=>{current.steps.splice(index,1);current.review=null;current.reviewError=null;if(draft===current)change(current.steps.length?"workflow-step-"+current.steps[Math.min(index,current.steps.length-1)].id+"-summary":"workflow-action-filter");};
+            if(record.file)return h.perform(async()=>{const old=record.file;record.file=null;await discard(old);remove();},()=>{if(draft===current)h.redraw(prefix+"-summary");});
+            remove();
+          });
+          wrapper.append(card,row);
+        }else wrapper.append(card);
+        parent.append(wrapper);
+      }
+    }
+
+    function documentForSave() {
+      if(!draft.steps.length || draft.steps.some(s=>!s.valid))return null;
+      const wave = s => ({action:s.action,arguments:clone(s.arguments)});
+      if(action===timed)return wave(draft.steps[0]);
+      if(action===waveSequence)return draft.steps.map(s=>({waveform:wave(s),duration_s:s.duration_s}));
+      if(action===software)return {version:1,loop_count:loopCount(),steps:draft.steps.map(wave)};
+      return null;
+    }
+    function payload(){
+      if(!draft)return null;
+      const channel=ch();
+      if(action===quick)return {channel,preset:draft.preset};
+      if(action==="run-output-cycle")return {channel,on_s:draft.on_s,off_s:draft.off_s,cycles:draft.cycles};
+      if(action==="run-amplitude-ramp")return {channel,start_vpp:draft.start_vpp,stop_vpp:draft.stop_vpp,step_vpp:draft.step_vpp,dwell_s:draft.dwell_s,frequency_hz:draft.frequency_hz};
+      if(action==="run-frequency-step")return {channel,start_frequency_hz:draft.start_frequency_hz,stop_frequency_hz:draft.stop_frequency_hz,frequency_step_hz:draft.frequency_step_hz,dwell_s:draft.dwell_s,
+        amplitude_vpp:draft.amplitude_vpp,offset_v:draft.offset_v,load:draft.load};
+      const document=documentForSave();
+      if(!document)return null;
+      if(action===timed)return {channel,waveform:document,duration_s:draft.steps[0].duration_s};
+      if(action===waveSequence)return {channel,waveforms:document};
+      if(!Number.isInteger(document.loop_count)||document.loop_count<1||document.loop_count>10000||document.steps.length*document.loop_count>1000000)return null;
+      const bindings={};
+      for(const [i,s] of draft.steps.entries())if(s.action==="upload-arbitrary"){
+        if(s.file?.revision!==revision||!s.file?.token||s.file.channel!==(s.arguments.channel??1))return null;
+        bindings[String(i+1)]=s.file.token;
+      }
+      return {document,file_bindings:bindings};
+    }
+    function validNumbers(value){
+      if(typeof value==="number")return finite(value);
+      if(Array.isArray(value))return value.every(validNumbers);
+      if(value&&typeof value==="object")return Object.values(value).every(validNumbers);
+      return value!=="";
+    }
+    function inputPayload(){
+      const value=payload();
+      if(!value||!validNumbers(value))return null;
+      return value;
+    }
+    function reviewCurrent(){
+      const value=inputPayload();
+      return value && draft.review?.revision===revision && draft.review?.key===JSON.stringify(value)?draft.review.result:null;
+    }
+    function executionReason(){
+      const reason=h.reason();
+      if(reason)return reason;
+      const result=reviewCurrent();
+      if(!result)return tr("Review the current draft before running.","執行前請先檢查目前草稿。");
+      if(mode()==="live" && result.writes && !ctx()?.authorized)return h.t("live_write_not_authorized");
+      return "";
+    }
+    function renderReview(){
+      if(!reviewPanel)return;
+      const review=reviewCurrent();
+      reviewPanel.replaceChildren();
+      const result=review??{};
+      const fields=node("div",null,"workflow-review-grid");
+      const pairs=[
+        [tr("Mode","模式"),h.t(mode())],[tr("Model","型號"),model()?.display_name??"—"],
+        [tr("Affected channels","受影響通道"),review?(result.channels??[]).map(n=>"CH"+n).join(", ")||"—":action===software?"—":"CH"+ch()],
+        [tr("Steps / Loops","步驟／循環"),review?result.step_count+" / "+result.loop_count:"—"],
+        [tr("Execution units","執行單位"),result.execution_units??"—"],
+        [tr("Scheduled wait","排程等待"),review?result.total_wait_seconds+" s":"—"],
+        [tr("Output ON","開啟輸出"),review?(result.enables_output?tr("Yes","是"):tr("No","否")):"—"],
+        [tr("Bus trigger","匯流排觸發"),review?(result.contains_trigger?tr("Yes","是"):tr("No","否")):"—"],
+      ];
+      for(const [name,value] of pairs){const p=node("div");p.append(node("span",name,"muted"),node("strong",String(value)));fields.append(p);}
+      reviewPanel.append(fields);
+      if(review?.writes)note(reviewPanel,tr("Controlled outputs must already be OFF. Run may change waveform, output, topology or memory; no automatic restore.","受控輸出必須事先 OFF。執行可能變更波形、輸出、通道關係或記憶體；不自動還原。"));
+      if(review?.enables_output)note(reviewPanel,tr("Output ON requires explicit confirmation at Run.","執行時須明確確認 Output ON。"));
+      if(draft.reviewError)note(reviewPanel,draft.reviewError);
+      if(action===software && draft.steps.some(s=>s.action==="upload-arbitrary" && !s.file?.token))
+        note(reviewPanel,tr("Select a CSV for every upload step before reviewing.","檢查前請為每個上傳步驟選取 CSV。"));
+      if(action===software && loopCount()>1 && draft.steps.some(s=>["upload-arbitrary","configure-arbitrary-sequence"].includes(s.action)))
+        note(reviewPanel,tr("Creation steps require one loop.","建立波形或序列須為一次循環。"));
+      if(mode()==="dry-run")note(reviewPanel,tr("Plan only. No output or simulator state changes.","僅規劃，不變更輸出或模擬器狀態。"));
+    }
+    function renderPreview(){
+      if(!previewPanel)return;
+      const review=reviewCurrent();
+      previewPanel.replaceChildren();
+      if(!review){
+        note(previewPanel,tr("Review to obtain the Core plan. Timing is not measured.","檢查後取得 Core 計畫；時間不是實際量測。"));
+        if(draft.steps.length)for(const [index,s] of draft.steps.entries())previewPanel.append(node("div",(index+1)+" · "+stepTitle(s),"workflow-preview-step"));
+        return;
+      }
+      const steps=review.steps??[];
+      note(previewPanel,tr("One-loop structure. Scheduled waits exclude communication time and unknown trigger timing.","單次循環結構。排程等待不包含通訊時間與未知觸發時間。"));
+      if(draft.view==="structure"){
+        for(const step of steps){
+          const fields=[step.step,step.action,step.channel!=null?"CH"+step.channel:null,
+            step.seconds!==undefined?step.seconds+" s":null,
+            step.frequency_hz!==undefined?step.frequency_hz+" Hz":null,
+            step.amplitude_vpp!==undefined?step.amplitude_vpp+" Vpp":null,
+            step.frequencies_hz?.length?step.frequencies_hz.length+" "+tr("points","點")+" · "+step.frequencies_hz[0]+" → "+step.frequencies_hz.at(-1)+" Hz":null];
+          previewPanel.append(node("div",fields.filter(v=>v!=null).join(" · "),"workflow-preview-step"));
+        }
+      } else {
+        const channels=review.channels??[];
+        const state=new Map(channels.map(c=>[c,{output:tr("Unknown","未知"),wave:"—"}]));
+        let start=0;
+        for(const step of steps){
+          const selected=step.channel==="all"?channels:[step.channel];
+          if(step.action==="output")for(const c of selected){if(state.has(c))state.get(c).output=typeof step.enabled==="boolean"?(step.enabled?"ON":"OFF"):tr("Unknown","未知");}
+          else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
+            for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.action.replace("configure-","")});
+          } else if(step.action==="update-sine-amplitude"){
+            for(const c of selected)if(state.has(c))state.get(c).wave="sine · "+step.amplitude_vpp+" Vpp";
+          }
+          if(step.action==="wait" || step.action==="run-sine-list-sweep-once"){
+            const duration=step.seconds??0;
+            const row=node("div",null,"workflow-timeline-row");
+            row.append(node("span",start+" → "+(start+duration)+" s","muted"));
+            for(const c of channels){
+              const info=state.get(c);
+              row.append(node("span","CH"+c+" · "+(step.action==="run-sine-list-sweep-once"&&step.channel===c
+                ?tr("Native list, one pass","原生清單，單次執行"):info.output+" · "+info.wave)));
+            }
+            previewPanel.append(row);start+=duration;
+          }else if(step.action==="trigger"||step.action.startsWith("configure-")||step.action==="output"){
+            if(!staticWave.has(step.action)&&!step.action.endsWith("-sweep")&&step.action!=="output")for(const c of channels)state.set(c,{output:tr("Unknown","未知"),wave:"—"});
+            previewPanel.append(node("div",step.action+" · "+tr("Communication / timing unknown","通訊／時間未知"),"muted workflow-preview-step"));
+          }
+        }
+        if(!steps.length)note(previewPanel,tr("No scheduled segments.","沒有排程區間。"));
+      }
+    }
+    function update(){
+      if(!panel)return;
+      const locked=Boolean(h.lock());
+      const reason=h.reason();
+      for(const control of controls)control.disabled=locked||Boolean(reason);
+      for(const {el,unavailable} of buttons)el.disabled=locked||Boolean(reason)||Boolean(unavailable());
+    }
+    function render(entry,parent){
+      action=entry.actions[0];
+      const key="workflow:"+JSON.stringify(h.scope(entry,action===software));
+      let found=h.drafts.get(key);
+      if(!found){found=defaults(action);}
+      draft=found;
+      if(ctx()){
+        h.drafts.delete(key);h.drafts.set(key,draft);
+        if(h.drafts.size>h.draftLimit)h.drafts.delete(h.drafts.keys().next().value);
+      }
+      revision=ctx()?.revision;
+      if(draft.revision!==revision){
+        draft.review=null;draft.reviewError=null;draft.revision=revision;
+        for(const step of draft.steps)if(step.file?.revision!==revision)step.file=null;
+      }
+      controls=[];buttons=[];reviewPanel=null;previewPanel=null;
+      panel=node("div",null,"stage4-panel workflow-panel");parent.append(panel);
+      if(!model()) {note(panel,h.t("identify_required"));return;}
+      if(action===quick){
+        const part=section(panel,tr("Fixed waveform preset","固定波形預設"));
+        field(part,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
+        note(part,"1 kHz · 0.1 Vpp · 0 V · High Z · 0°"+(draft.preset==="square"?" · 50%":""));
+        note(part,tr("Apply requires initial OFF and leaves output OFF. No instrument preset or reset.","套用要求初始 OFF，並保持輸出 OFF；不執行儀器預設或重設。"));
+      }else if(action==="run-output-cycle"){
+        const part=section(panel,tr("Output cycle","輸出循環")), fields=node("div",null,"fields");part.append(fields);
+        num(fields,"workflow-on_s",tr("ON duration","ON 時間"),draft,"on_s",seconds);
+        num(fields,"workflow-off_s",tr("OFF duration","OFF 時間"),draft,"off_s",seconds);
+        num(fields,"workflow-cycles",tr("Cycles","循環次數"),draft,"cycles",null,true);
+        const observed=h.observedWaveform(ch());
+        note(part,tr("Current waveform: ","目前波形：")+(observed??tr("Unknown","未知")));
+        note(part,tr("Uses the current waveform. The final OFF wait is included.","沿用目前波形，包含最後一次 OFF 等待。"));
+      }else if(action==="run-amplitude-ramp"||action==="run-frequency-step"){
+        const part=section(panel,tr("Parameters","參數")), fields=node("div",null,"fields");part.append(fields);
+        if(action==="run-amplitude-ramp"){
+          for(const [key,name,units] of [["start_vpp",tr("Start amplitude","起始振幅"),vpp],["stop_vpp",tr("Stop amplitude","結束振幅"),vpp],["step_vpp",tr("Amplitude step","振幅步進"),vpp],["frequency_hz",label("frequency_hz"),hz]])
+            num(fields,"workflow-"+key,name,draft,key,units);
+          note(part,tr("Sine · 0 V · 50 Ω · up to 124 points / 600 s dwell. Autorange changes may produce transients. Simulate / Dry-run only.","正弦波 · 0 V · 50 Ω · 最多 124 點／600 秒停留。自動量程變化可能產生暫態。僅模擬／規劃。"));
+        }else{
+          for(const [key,name,units] of [["start_frequency_hz",label("start_frequency_hz"),hz],["stop_frequency_hz",label("stop_frequency_hz"),hz],["frequency_step_hz",tr("Frequency step","頻率步進"),hz],["amplitude_vpp",label("amplitude_vpp"),vpp],["offset_v",label("offset_v"),volts]])
+            num(fields,"workflow-"+key,name,draft,key,units);
+          field(fields,"workflow-load",label("load"),draft,"load",{options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}});
+          note(part,tr("Sine · up to 128 points · native immediate list, one pass, final dwell, OFF then CW.","正弦波 · 最多 128 點 · 原生 Immediate List 單次執行、最後停留、OFF 後 CW。"));
+        }
+        num(fields,"workflow-dwell_s",label("dwell_s"),draft,"dwell_s",seconds);
+      }else{
+        if(!draft.steps.length && action===timed){const step=makeStep(h.entry("sine"),"configure-sine",ch());step.expanded=true;draft.steps.push(step);}
+        const files=section(panel,tr("JSON document","JSON 文件"));
+        fileInput(files,"workflow-load",tr("Load JSON","載入 JSON"),".json,application/json",async (file,source)=>{
+          const current=source.draft, op=source.action;
+          if(file.size>128*1024)throw new Error("file_too_large");
+          const reply=await h.api("/api/workflows/import",{revision:source.revision,action:op,channel:source.channel,text:await file.text()});
+          if(ctx()?.revision!==source.revision)return false;
+          if(!window.confirm(tr("Replace the current draft with this document? Review compatibility before running.","以此文件取代目前草稿？執行前請檢查相容性。")+(reply.warning?"\n"+h.t(reply.warning):"")))return false;
+          for(const step of current.steps)if(step.file){await discard(step.file);step.file=null;}
+          const doc=reply.document;
+          current.steps=op===timed?[importStep(doc,current.steps[0]?.duration_s,current)]:
+            op===waveSequence?doc.map(s=>importStep(s.waveform,s.duration_s,current)):doc.steps.map(s=>importStep(s,undefined,current));
+          if(op===timed)current.steps[0].expanded=true;
+          if(op===software){current.loop=(doc.loop_count??1)>1;current.loopCount=current.loop?doc.loop_count:2;}
+          current.review=null;
+        });
+        button(files,"workflow-save",tr("Save JSON","儲存 JSON"),()=>h.perform(async()=>{
+          const doc=documentForSave(), rev=revision, op=action, channel=ch();
+          await h.api("/api/workflows/import",{revision:rev,action:op,channel,text:JSON.stringify(doc)});
+          const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)+"\n"],{type:"application/json"}));
+          const a=node("a");a.href=url;a.download=entry.key+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);
+        },()=>{}),()=>!documentForSave());
+        if(action===software){
+          const loops=section(panel,tr("Loop","循環"));
+          field(loops,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
+          if(draft.loop)num(loops,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
+          note(loops,tr("1–250 steps, 1–10,000 loops, maximum 1,000,000 execution units. Creation steps require one loop.","1–250 步、1–10,000 次循環、最多 1,000,000 執行單位。建立波形或序列須為一次循環。"));
+        }
+        chooser(panel,action===timed);
+        renderSteps(panel);
+      }
+      const review=section(panel,tr("Execution Review","執行檢查"));
+      reviewPanel=node("div");review.append(reviewPanel);
+      const preview=section(panel,tr("Preview","預覽"));
+      field(preview,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
+      previewPanel=node("div");preview.append(previewPanel);
+      const row=node("div",null,"row actions");panel.append(row);
+      button(row,"workflow-review",tr("Review","檢查"),()=>h.perform(async()=>{
+        const value=inputPayload(), current=draft, rev=revision, op=action;
+        current.review=null;current.reviewError=null;
+        try{
+          const reply=await h.api("/api/workflows/review",{revision:rev,action:op,arguments:value});
+          if(ctx()?.revision===rev)current.review={revision:rev,key:JSON.stringify(value),result:reply.review};
+        }catch(error){current.reviewError=[h.t(error.message),error.reason?h.t("reason_"+error.reason):"",error.details?.failed_step?tr("Step ","步驟 ")+error.details.failed_step.step:""].filter(Boolean).join(" · ");throw error;}
+        finally{if(draft===current){renderReview();renderPreview();}}
+      },()=>{}),()=>!inputPayload());
+      button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>h.perform(async()=>{
+        const result=reviewCurrent(),value=inputPayload(),current=draft,op=action;
+        if(!result||!value||executionReason())return;
+        if(result.enables_output&&!window.confirm(tr("Confirm Output ON in this workflow?","確認此工作流程允許開啟輸出？")))return;
+        value.confirm_output=Boolean(result.enables_output);
+        const staged=current.steps.filter(s=>s.file);
+        try {
+          await h.start(op,value);
+          for(const s of staged)s.file=null;
+          current.review=null;
+        }catch(error){
+          if(error.ambiguous||["invalid_file_token","stale_host"].includes(error.message)){for(const s of staged)s.file=null;current.review=null;}
+          throw error;
+        }
+      },()=>{}),()=>Boolean(executionReason()),"primary");
+      if(action!==quick)note(panel,tr("Stop is cooperative; wait for cleanup. It is not an emergency stop.","停止為合作式取消，須等候清理；不是緊急停止。"));
+      renderReview();renderPreview();update();
+    }
+    function clear(){panel=null;reviewPanel=null;previewPanel=null;controls=[];buttons=[];draft=null;action=null;}
+    return {render,update,clear,actions};
+  }
+  return {create,actions};
+})();
+export {WorkflowEditor};

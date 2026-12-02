@@ -1,5 +1,6 @@
 import {SettingsEditor} from "./editor.js";
 import {WavegenPreview} from "./preview.js";
+import {WorkflowEditor} from "./workflows.js";
 
 const en = {
   theme: "Theme", systemTheme: "System", light: "Light", dark: "Dark", language: "Language",
@@ -235,6 +236,8 @@ Object.assign(en, {
   reason_arbitrary_capacity: "Insufficient volatile memory for this upload. Read the catalog and review available points.",
   reason_arbitrary_rate_coupling: "Arbitrary sample rate coupling must be confirmed OFF before configuring playback.",
   reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
+  reason_workflow_output_off: "Every affected output must be confirmed OFF before running.",
+  workflow_context_mismatch: "This document is not compatible with the current model or mode.",
   reason_frequency_coupling_conflict: "Explicitly disable tracking or existing frequency coupling first.",
   reason_frequency_coupling_required: "Frequency coupling must be active and tracking must be OFF.",
   reason_voltage_coupling_required: "Voltage coupling must be active and tracking must be OFF.",
@@ -272,6 +275,8 @@ Object.assign(zh, {
   reason_arbitrary_capacity: "揮發性記憶體容量不足，請讀取目錄並確認可用點數。",
   reason_arbitrary_rate_coupling: "設定播放前，須確認任意波形取樣率耦合已關閉。",
   reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
+  reason_workflow_output_off: "執行前所有受影響的輸出必須確認為 OFF。",
+  workflow_context_mismatch: "此文件與目前型號或模式不相容。",
   reason_frequency_coupling_conflict: "請先明確停用追蹤或既有頻率耦合。",
   reason_frequency_coupling_required: "頻率耦合必須啟用且追蹤必須為 OFF。",
   reason_voltage_coupling_required: "電壓耦合必須啟用且追蹤必須為 OFF。",
@@ -377,7 +382,7 @@ const categories = [
   id, label, translated,
   entries: items.map(([key, title, titleZh, actions, editor, group, advanced]) => ({
     key, title, titleZh, actions,
-    editor: editor ?? (stage4Keys.has(key) ? "stage4" : SettingsEditor.isEditor({key, category: id}) ? "settings" : undefined),
+    editor: editor ?? (id === "workflows" ? "workflow" : stage4Keys.has(key) ? "stage4" : SettingsEditor.isEditor({key, category: id}) ? "settings" : undefined),
     group, advanced, category: id,
   })),
 }));
@@ -441,6 +446,21 @@ let syncRequested = false;
 let syncRevision = 0;
 let contextUncertain = false;
 const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
+const workflowEditor = WorkflowEditor.create({
+  language:()=>language, channel:()=>Number($("channel").value||1),
+  model:currentModel, context:()=>context, lock:lockReason, t, localized,
+  reason:()=>entryReason(commandByKey.get(selectedCommand)),
+  entries:()=>commandEntries, entry:key=>commandByKey.get(key),
+  categoryLabel:id=>localized(categories.find(item=>item.id===id)),
+  scope:(entry,software)=>{const scope=draftScope(entry);if(software)scope[scope.length-2]=null;return scope;},
+  drafts, draftLimit, options:replaceOptions, api, perform, start:startJob,
+  preventWheel:preventNumericWheel,
+  observedWaveform:channel=>{
+    const key=channel+":basic", source=context?.readback?.[key];
+    return sourceCurrent(source,key)?source.data.function:null;
+  },
+  redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
+});
 
 function t(key) {
   return (language === "zh-TW" ? zh : en)[key] ?? key;
@@ -522,11 +542,12 @@ async function api(path, body, epoch = mutationEpoch) {
     if (mutation && (response.status >= 500 || !code)) throw uncertainMutation(epoch);
     const error = new Error(code ?? "requestFailed");
     error.status = response.status;
+    error.details = payload?.error?.details;
     error.reason = payload?.error?.reason;
     throw error;
   }
   if (mutation) {
-    const contextReply = path === "/api/context" || path === "/api/authorization" || path === "/api/arbitrary/discard";
+    const contextReply = path === "/api/context" || path === "/api/authorization" || path === "/api/arbitrary/discard" || path.startsWith("/api/workflows/");
     const valid = fileInput
       ? (path.includes("/sequence/") ? payload?.document && typeof payload.document === "object"
         : typeof payload?.file_token === "string" && Number.isInteger(payload?.inspection?.sample_count))
@@ -536,6 +557,8 @@ async function api(path, body, epoch = mutationEpoch) {
       : contextReply
         ? payload?.host_id === hostId && Number.isInteger(payload.revision)
           && Number.isSafeInteger(payload.mutation_epoch)
+          && (path !== "/api/workflows/review" || typeof payload.review?.execution_units === "number")
+          && (path !== "/api/workflows/import" || payload.document != null)
         : typeof payload?.job_id === "string" && Number.isInteger(payload.revision)
         && ["queued", "running", "cancel_requested", ...terminal].includes(payload.status);
     if (!valid) throw uncertainMutation(epoch);
@@ -574,6 +597,23 @@ function renderStatus() {
     ? " " + t(errorReasonKey) : "";
   $("error").textContent = errorKey ? message + reason : "";
   $("error").hidden = !errorKey;
+  const workflowProgress = $("workflow-progress");
+  const isWorkflow = active && WorkflowEditor.actions.has(active.action);
+  workflowProgress.hidden = !isWorkflow;
+  if (isWorkflow) {
+    const progress = active.progress;
+    const parts = [t(active.status)];
+    if (progress) {
+      const phase={preflight:s4("Preflight","前置檢查"),execution:s4("Execution","執行"),cleanup:s4("Cleanup","清理")}[progress.phase]??progress.phase;
+      const checkpoint={started:s4("Started","開始"),completed:s4("Completed","完成")}[progress.checkpoint]??progress.checkpoint;
+      parts.push(s4("Phase","階段")+": "+phase, checkpoint);
+      if (progress.current_loop != null) parts.push(s4("Loop","循環")+" "+progress.current_loop);
+      if (progress.current_step != null) parts.push(s4("Step","步驟")+" "+progress.current_step);
+      if (progress.current_action != null) parts.push(progress.current_action);
+      parts.push(progress.completed_step_executions+" / "+progress.execution_units+" "+s4("execution units","執行單位"));
+    } else parts.push(s4("Waiting for Core checkpoint","等待 Core 檢查點"));
+    workflowProgress.textContent = parts.join(" · ");
+  } else workflowProgress.textContent="";
 }
 
 function showError(error) {
@@ -594,9 +634,12 @@ function localized(entry) {
 function entryReason(entry) {
   if (!entry) return "notImplemented";
   if (entry.editor === "offline") return "";
-  // Workflow admission depends on the complete workflow, not static action metadata.
-  if (entry.category === "workflows") return "notImplemented";
   const model = currentModel();
+  if (entry.category === "workflows") {
+    if (!model) return "identify_required";
+    if (context.mode === "live" && (model.product_live === false || entry.key === "amplitude-ramp")) return "notAdmitted";
+    return "";
+  }
   if (entry.category === "dual-channel" && model && model.capabilities.channel_count !== 2) return "unsupportedModel";
   if (entry.category === "arbitrary" && model?.capabilities.max_arbitrary_sample_rate_hz === null) return "unsupportedModel";
   if (!model) return entry.editor ? "identify_required" : "notImplemented";
@@ -700,6 +743,7 @@ function updateButtons() {
   applyReason($("read-status"), actionReason("read-status"));
   updateSettingsButtons();
   updateStage4Buttons();
+  workflowEditor.update();
   applyReason($("main-trigger"), actionReason("trigger"));
   for (const {button, channel, enabled} of channelButtons) {
     applyReason(button, actionReason("output", channel, enabled));
@@ -731,6 +775,7 @@ function updateButtons() {
   $("tool-state").textContent = t(toolState);
   $("tool-state").dataset.state = toolState;
   // Editor controls use the same foreground lock; preview remains local.
+  $("cancel").textContent = active && WorkflowEditor.actions.has(active.action) ? s4("Stop","停止") : t("cancel");
   $("cancel").hidden = !active?.cancellable;
   $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
 }
@@ -740,6 +785,8 @@ function sourceAffected(key) {
   if (active.action === "identify") return true;
   if (active.action === "read-status") return key === "topology" || /:(basic|advanced)$/.test(key);
   if (active.action === "dual-channel-status") return key === "topology";
+  if (WorkflowEditor.actions.has(active.action)) return key === "topology" || key === "sync"
+    || (active.affected_channels ?? []).some(ch => key.startsWith(ch+":"));
   const channel = active.channel;
   if (arbitraryActions.has(active.action)) {
     if (active.action === "list-arbitrary-memory" || active.action === "upload-arbitrary")
@@ -1126,12 +1173,13 @@ function latestJobId() {
     return context?.latest_results?.[action + ":" + $("channel").value + variant];
   }
   const action = entry.actions[0];
-  const selected = ["read", "output"].includes(entry.editor);
+  const selected = ["read", "output"].includes(entry.editor) || (entry.editor === "workflow" && entry.key !== "software-sequence");
   return context?.latest_results?.[selected ? action + ":" + $("channel").value : action];
 }
 
 function resultKind(job) {
   if (!job?.result) return null;
+  if (WorkflowEditor.actions.has(job.action)) return job.result.status === "planned" ? "planned" : job.result.status === "completed" ? "executed" : null;
   if (job.result.executed === false) return "planned";
   if ((editorConfigureActions.has(job.action) || (stage4Actions.has(job.action)
       && !["list-arbitrary-memory", "phase-sync"].includes(job.action))
@@ -2185,6 +2233,7 @@ function drawStage4Preview(entry) {
 
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  workflowEditor.clear();
   stage4Draft = null; stage4Controls = []; stage4Buttons = [];
   stage4ReadbackPanel = null; stage4MemoryControl = null; stage4SequenceControls = [];
   secondaryPreviewGeometry = null;
@@ -2217,7 +2266,8 @@ function renderWorkspace() {
   $("workspace-title").textContent = localized(entry);
   const selectedChannel = ["sine", "read", "output"].includes(entry.editor)
     || ["waveform", "modulation", "burst", "sweep"].includes(entry.category)
-    || entry.category === "arbitrary" || ["output-setup", "tracking"].includes(entry.key);
+    || entry.category === "arbitrary" || ["output-setup", "tracking"].includes(entry.key)
+    || (entry.category === "workflows" && entry.key !== "software-sequence");
   $("workspace-channel").hidden = !selectedChannel;
   sine.hidden = !SettingsEditor.isEditor(entry);
   $("editor-readback").hidden = sine.hidden;
@@ -2250,8 +2300,9 @@ function renderWorkspace() {
   else data = workspaceSource(entry);
   renderWorkspaceReadbackState();
   if (stage4Keys.has(entry.key)) renderStage4(entry);
+  if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
-  if (data && !stage4Keys.has(entry.key)) {
+  if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(data, null, 2);
     $("workspace-info").append(pre);

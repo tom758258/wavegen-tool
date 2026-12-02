@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
-from threading import Event
+from threading import Event, Lock
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,15 +30,19 @@ from wavegen_tool_webui.settings import (
     WAVEFORM_ACTIONS, SettingsArguments, action_variant, joint_action, other_channel_source,
 )
 
+from wavegen_tool_webui.workflows import STOPPABLE_WORKFLOWS, WorkflowArguments
+
 TERMINAL = frozenset({"finished", "failed", "cancelled"})
 EVENT_NAMES = {"queued": "accepted", "running": "started"}
 IDENTITY_ERRORS = frozenset({"unsupported_instrument", "malformed_idn", "idn_query_error"})
 
 
 class Rejected(Exception):
-    def __init__(self, code: str, status: int = 409):
+    def __init__(self, code: str, status: int = 409, *, reason: str | None = None, details: dict | None = None):
         self.code = code
         self.status = status
+        self.reason = reason
+        self.details = details
         super().__init__(code)
 
 
@@ -58,11 +62,12 @@ class Job:
     result: dict | None = None
     error: dict | None = None
     live_generation: int | None = None
+    progress: dict | None = None
 
     @property
     def cancellable(self) -> bool:
         return self.status == "queued" or (
-            self.status == "running" and self.action in {"read-status", "read-settings"}
+            self.status == "running" and self.action in {"read-status", "read-settings"} | STOPPABLE_WORKFLOWS
         )
 
     def snapshot(self) -> dict:
@@ -82,7 +87,10 @@ class Job:
         if joint_action(self.action, self.arguments):
             caps = capabilities_for_model_id(model_id)
             affected_channels = list(range(1, caps.channel_count + 1))
+        if isinstance(self.arguments, WorkflowArguments):
+            affected_channels = list(self.arguments.affected_channels)
         return {
+            **({"progress": self.progress} if self.progress is not None else {}),
             **({"variant": variant} if variant is not None else {}),
             **({"affected_channels": affected_channels} if affected_channels else {}),
             "job_id": self.job_id,
@@ -189,7 +197,7 @@ class Jobs:
             caps = capabilities_for_model_id(selection.planning_model)
             if caps is None or caps.max_arbitrary_sample_rate_hz is None:
                 raise Rejected("operation_not_admitted", 400)
-        if selection.mode == "dry-run" and not joint and not arbitrary and action not in (
+        if selection.mode == "dry-run" and not joint and not arbitrary and not isinstance(arguments, WorkflowArguments) and action not in (
             WAVEFORM_ACTIONS | {"configure-output", "configure-sync", "dual-channel-status"}
         ):
             raise Rejected("readback_unavailable", 400)
@@ -200,6 +208,7 @@ class Jobs:
             requires_write = action in WAVEFORM_ACTIONS | {"configure-output", "configure-sync", "trigger"} or (
                 action == "output" and arguments.enabled
             ) or sync_on
+            requires_write = requires_write or (isinstance(arguments, WorkflowArguments) and arguments.writes)
             if requires_write and not context.authorized:
                 raise Rejected("live_write_not_authorized", 403)
             if action != "identify" and not context.detected_model:
@@ -207,6 +216,8 @@ class Jobs:
             if action in {"dual-channel-status", "configure-sync", "readback-waveform",
                           "readback-output", "readback-sync"} or sync_on:
                 raise Rejected("operation_not_admitted", 400)
+        if isinstance(arguments, WorkflowArguments) and arguments.enables_output and not arguments.confirm_output:
+            raise Rejected("output_confirmation_required", 400)
         if action == "output" and isinstance(arguments, OutputSettings):
             if arguments.enabled and not arguments.confirm_output:
                 raise Rejected("output_confirmation_required", 400)
@@ -265,9 +276,12 @@ class Jobs:
         else:
             job.publish("running")
             try:
-                outcome = await asyncio.to_thread(
-                    self.device.execute, job.action, job.context, job.arguments, job.stop
-                )
+                if isinstance(job.arguments, WorkflowArguments):
+                    outcome = await self.run_workflow(job)
+                else:
+                    outcome = await asyncio.to_thread(
+                        self.device.execute, job.action, job.context, job.arguments, job.stop
+                    )
             except WavegenError as exc:
                 outcome = Outcome(
                     error=public_error(exc, channel=selected_channel(job.arguments)),
@@ -276,9 +290,11 @@ class Jobs:
             except Exception:
                 outcome = Outcome(error={"code": "internal_error"})
 
-        if job.action == "upload-arbitrary":
+        paths = (job.arguments.file_paths if isinstance(job.arguments, WorkflowArguments)
+                 else (Path(job.arguments.values["path"]),) if job.action == "upload-arbitrary" else ())
+        for path in paths:
             try:
-                self.files.cleanup_path(Path(job.arguments.values["path"]))
+                self.files.cleanup_path(path)
             except FileInputError:
                 outcome.error = {**(outcome.error or {"code": "file_cleanup_error"}),
                                  "cleanup_failed": True}
@@ -298,6 +314,37 @@ class Jobs:
             job.publish("finished")
         self.active = None
 
+    async def run_workflow(self, job: Job) -> Outcome:
+        loop = asyncio.get_running_loop()
+        lock = Lock()
+        latest = None
+        pending = False
+
+        def flush():
+            nonlocal latest, pending
+            with lock:
+                progress, latest, pending = latest, None, False
+            if progress is not None and job.status not in TERMINAL:
+                job.progress = asdict(progress)
+                job.publish(job.status)
+
+        def observe(progress):
+            nonlocal latest, pending
+            with lock:
+                latest = progress
+                if pending:
+                    return
+                pending = True
+            loop.call_soon_threadsafe(flush)
+
+        try:
+            return await asyncio.to_thread(
+                self.device.execute_workflow, job.action, job.context,
+                job.arguments, job.stop, observe,
+            )
+        finally:
+            flush()
+
     def update_readback(self, job: Job, outcome: Outcome) -> None:
         readback = outcome.readback or {}
         # Feature-policy rejection occurs before opening an instrument session.
@@ -307,7 +354,7 @@ class Jobs:
             return
         # Queued cancellation (or a read stopped before its first source)
         # has neither executed a write nor observed a new instrument state.
-        if outcome.cancelled and not readback and outcome.error is None:
+        if outcome.cancelled and not readback and outcome.error is None and not isinstance(job.arguments, WorkflowArguments):
             return
         if job.context.selection.mode == "live":
             errors = [outcome.error or {}, *(entry.get("error", {}) for entry in readback.values())]
@@ -404,7 +451,19 @@ class Jobs:
 
         channel = selected_channel(job.arguments)
         if job.context.selection.mode != "dry-run":
-            if job.action in ARBITRARY_COMMANDS:
+            if isinstance(job.arguments, WorkflowArguments) and job.arguments.writes:
+                stale("topology")
+                for affected in job.arguments.affected_channels:
+                    self._observed_carriers.pop(str(affected), None)
+                    for kind in ("basic", "waveform", "advanced", "output"):
+                        stale(f"{affected}:{kind}")
+                    if any((step.action in {"upload-arbitrary", "configure-arbitrary-sequence"}
+                            or (step.action == "configure-arbitrary" and step.arguments.get("load_builtin")))
+                           and step.arguments.get("channel") == affected for step in job.arguments.sequence.steps):
+                        stale(f"{affected}:catalog")
+                if any(step.action == "configure-tracking" for step in job.arguments.sequence.steps):
+                    stale("sync")
+            elif job.action in ARBITRARY_COMMANDS:
                 if job.action in {"upload-arbitrary", "clear-arbitrary-memory", "configure-arbitrary-sequence"} or (
                     job.action == "configure-arbitrary" and job.arguments.values.get("load_builtin")
                 ):
@@ -549,6 +608,8 @@ class Jobs:
             if model != self.context.detected_model:
                 continue
             # An operation can succeed before a subsequent refresh/cleanup fails.
+            if isinstance(job.arguments, WorkflowArguments) and job.status != "finished":
+                continue
             if job.status != "finished" and not (
                 job.result.get("executed") is True or job.action == "identify"
             ):

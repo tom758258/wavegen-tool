@@ -81,6 +81,8 @@ _ACTIONS = _CHANNEL_WRITE_ACTIONS | DUAL_CHANNEL_COMMANDS | {
     "read-errors",
     "readback-advanced",
 }
+SOFTWARE_SEQUENCE_ACTIONS = _ACTIONS - {_AMPLITUDE_UPDATE, _FREQUENCY_LIST_ONCE}
+
 _READ_OPERATIONS = {
     "status": visa.query_status,
     "read-errors": visa.read_error_queue,
@@ -578,6 +580,7 @@ def run_software_sequence(
     cancel_event: Event | None = None,
     progress_callback: Callable[[WorkflowProgress], None] | None = None,
     _workflow_action: str | None = None,
+    _product_live_plan: bool = False,
 ) -> dict[str, object]:
     """Plan or execute; optionally observe synchronous execution checkpoints.
 
@@ -597,7 +600,7 @@ def run_software_sequence(
         raise WaveformParameterError(
             "Software sequence live validation requires an exact expected model."
         )
-    product_live = (
+    product_live = (resource is None and _product_live_plan) or (
         resource is not None
         and support_policy_mode != SUPPORT_POLICY_MODE_VALIDATION
         and not isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
@@ -801,3 +804,8 @@ def run_software_sequence(
             VisaCleanupError("Software sequence output cleanup failed."), details
         )
     return dict(details, status="completed", executed=True)
+
+
+def plan_software_sequence(document: object, model: str, *, product_live: bool = False) -> dict[str, object]:
+    """Plan without instrument access, optionally checking Product Live features."""
+    return run_software_sequence(document, model=model, _product_live_plan=product_live)

@@ -212,3 +212,13 @@ def run_basic_workflow(
         cancel_event=cancel_event, progress_callback=progress_callback, _workflow_action=action,
     )
     return dict(result, channel=arguments.get("channel", 1))
+
+
+def plan_basic_workflow(action: str, arguments: Mapping[str, object], model: str,
+                        *, product_live: bool = False) -> dict[str, object]:
+    """Plan a named workflow without accessing an instrument."""
+    validate_basic_workflow(action, arguments, product_live=product_live)
+    return run_software_sequence(
+        basic_workflow_document(action, arguments), model=model,
+        _workflow_action=action, _product_live_plan=product_live,
+    )

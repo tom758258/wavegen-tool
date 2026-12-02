@@ -285,3 +285,54 @@ not retained job history; a missing or different source identifier is not
 proof of the staged input. Successful operations refresh affected sources within the
 same job; uncertain state is invalidated rather than synthesized. Dry-run
 returns plans only and does not change simulator, readback or catalog.
+
+## Workflow operations
+
+The existing job endpoint accepts `apply-quick-output-preset`,
+`run-timed-output`, `run-output-cycle`, `run-amplitude-ramp`,
+`run-frequency-step`, `run-waveform-sequence`, and `run-software-sequence`.
+Basic workflow arguments follow Core, with an outer channel. Software Sequence
+uses `arguments.document` (version 1, steps, optional loop_count) and an optional
+`arguments.file_bindings` object mapping one-based upload step indices to
+opaque tokens. An outer `arguments.confirm_output: true` is required whenever
+any step enables output; confirmation is not part of exported documents.
+Core validates the complete sequence, model and policy before instrument writes.
+Live requires write authorization for every sequence containing a write,
+including OFF-only sequences. Amplitude Ramp is not admitted in Product Live.
+The existing foreground admission, identity, context, epoch and session rules
+apply to the entire job; direct output operations cannot bypass the busy slot.
+
+`POST /api/workflows/review` accepts the same action, revision and arguments
+as submission. It returns host_id, revision, mutation_epoch and an offline
+`review` with Core plan counters, one-loop steps, affected channels, total
+scheduled wait seconds, writes, enables_output and contains_trigger. Review
+never accesses an instrument or executes a job and is not an authorization.
+`POST /api/workflows/import` accepts revision, action (Timed Output, Waveform
+Sequence or Software Sequence), channel and bounded JSON text. It returns
+host_id, revision, mutation_epoch and document, with an optional
+workflow_context_mismatch warning. Invalid documents are rejected; a document
+valid for a different registered model or mode may remain editable. Imported
+paths are never opened. Both endpoints use the existing session and mutation
+fence checks and do not acquire the execution slot.
+
+`POST /api/arbitrary/files/workflow-csv/{channel}?revision={revision}`
+uses the same bounded raw CSV inspection as standalone file staging, but
+allows separate tokens for multiple upload steps (at most 250 staged workflow
+inputs). A token is bound to its channel, revision and workflow scope. A
+sequence must bind every upload step to a distinct current token. Only after
+job admission are all referenced files transferred to that job; terminal
+cleanup, explicit discard, context change and shutdown release them under the
+existing file ownership rules. Standalone CSV replacement behavior is unchanged.
+Neither tokens nor temporary paths appear in snapshots, history or results.
+
+The existing SSE stream carries an optional `progress` object on workflow
+snapshots (phase, checkpoint, loop, step, action, completed step executions,
+execution units and completed loops, as supplied by Core). It is a bounded
+latest snapshot, not a replay log. Stop uses the existing cancel endpoint and
+keeps the foreground slot until cleanup finishes. Running Quick Output Preset
+is not cancellable. Final results retain Core counters, at most 200 step
+results, a failed step when supplied, and cleanup attempted/confirmed channels
+and structured errors. Failed cleanup is not successful cancellation. Offline
+plans have no cleanup or new readback. Readback is refreshed only through
+applicable queries; unconfirmed affected sources remain stale. Raw diagnostic
+text and host-local paths are not returned.

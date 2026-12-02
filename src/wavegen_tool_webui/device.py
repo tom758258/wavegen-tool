@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import re
 from threading import Event
-from typing import Literal
+from typing import Callable, Literal
 
 from wavegen_tool_core import (
     CANONICAL_MODEL_ID,
@@ -30,7 +30,11 @@ from wavegen_tool_core import (
 from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.capabilities import capabilities_for_model_id
-from wavegen_tool_core.errors import WaveformParameterError, WavegenError
+from wavegen_tool_core.errors import SoftwareSequenceCancelled, WaveformParameterError, WavegenError
+from wavegen_tool_core.software_sequence import (
+    SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
+)
+from wavegen_tool_core.basic_workflows import run_basic_workflow
 from wavegen_tool_core.identity import (
     model_info_for_model_id,
     product_live_model_supported,
@@ -42,6 +46,8 @@ from wavegen_tool_webui.settings import (
     SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, joint_action,
     other_channel_source,
 )
+
+from wavegen_tool_webui.workflows import WorkflowArguments, safe_workflow_result
 
 Mode = Literal["live", "simulate", "dry-run"]
 Backend = Literal["system", "@py"]
@@ -60,6 +66,8 @@ Action = Literal[
     "configure-tracked-waveform", "configure-combine",
     "upload-arbitrary", "configure-arbitrary", "list-arbitrary-memory",
     "clear-arbitrary-memory", "configure-arbitrary-sequence",
+    "apply-quick-output-preset", "run-timed-output", "run-output-cycle",
+    "run-amplitude-ramp", "run-frequency-step", "run-waveform-sequence", "run-software-sequence",
 ]
 
 
@@ -138,11 +146,11 @@ class ErrorSettings:
     max_reads: int = 20
 
 
-JobArguments = SineSettings | ChannelSettings | OutputSettings | ErrorSettings | SettingsArguments | None
+JobArguments = SineSettings | ChannelSettings | OutputSettings | ErrorSettings | SettingsArguments | WorkflowArguments | None
 
 
 def selected_channel(arguments: JobArguments) -> int | None:
-    return arguments.channel if isinstance(arguments, (SineSettings, ChannelSettings, SettingsArguments)) else None
+    return arguments.channel if isinstance(arguments, (SineSettings, ChannelSettings, SettingsArguments, WorkflowArguments)) else None
 
 
 @dataclass
@@ -162,6 +170,7 @@ def models() -> list[dict]:
             **asdict(model_info_for_model_id(model_id)),
             "capabilities": asdict(capabilities_for_model_id(model_id)),
             "settings_metadata": settings_capability_metadata(model_id),
+            "software_sequence_actions": sorted(SOFTWARE_SEQUENCE_ACTIONS),
             "product_live": product_live_model_supported(model_id),
         }
         for model_id in registered_model_ids()
@@ -198,6 +207,7 @@ def public_error_reason(exc: WavegenError) -> str | None:
         (r"Sequence waveform " + name + r" is missing from the selected channel\.", "arbitrary_missing"),
         (r"Sequence waveform " + name + r" has too few samples\.", "arbitrary_short_segment"),
         (r"All affected main outputs must be confirmed OFF\.", "joint_outputs_off"),
+        (r"Channel \d+ output must be confirmed OFF\.", "workflow_output_off"),
         (r"Disable tracking or existing frequency coupling first\.", "frequency_coupling_conflict"),
         (r"Frequency coupling must be active without tracking\.", "frequency_coupling_required"),
         (r"Voltage coupling must be active without tracking\.", "voltage_coupling_required"),
@@ -460,6 +470,95 @@ class Device:
             error=readback_cleanup_error(readback),
         )
 
+    def execute_workflow(
+        self, action: Action, context: Context, arguments: WorkflowArguments, stop: Event,
+        progress: Callable[[WorkflowProgress], None],
+    ) -> Outcome:
+        selection = context.selection
+        options = ({"model": selection.planning_model} if selection.mode == "dry-run"
+                   else self.connection(context))
+        private = (selection.resource, *(str(path) for path in arguments.file_paths))
+        error = None
+        cancelled = False
+        try:
+            if action == "run-software-sequence":
+                result = run_software_sequence(
+                    arguments.values["document"], **options, cancel_event=stop,
+                    progress_callback=progress,
+                )
+            else:
+                result = run_basic_workflow(
+                    action, arguments.values, **options, cancel_event=stop,
+                    progress_callback=progress,
+                )
+        except SoftwareSequenceError as exc:
+            result = dict(exc.details)
+            cleanup = result.get("cleanup") or {}
+            cleanup_failed = bool(cleanup.get("errors") or exc.cleanup_errors)
+            cancelled = isinstance(exc.cause, SoftwareSequenceCancelled) and not cleanup_failed
+            result.update(status="cancelled" if cancelled else "failed",
+                          executed=result.get("cleanup") is not None)
+            if not cancelled:
+                error = public_error(exc.cause, channel=arguments.channel)
+                error["cleanup_failed"] = error["cleanup_failed"] or cleanup_failed
+        if selection.mode == "simulate":
+            staged = {str(item.path): item for item in arguments.staged}
+            for step_result in result.get("results", []):
+                if step_result.get("action") != "upload-arbitrary":
+                    continue
+                step = arguments.sequence.steps[step_result["step"] - 1]
+                item = staged.get(step.arguments["path"])
+                if item and step_result.get("name"):
+                    segment = (selection.planning_model, item.channel, step_result["name"])
+                    self.segment_provenance[segment] = {
+                        field: item.inspection[field] for field in ("source_id", "sample_count")
+                    }
+                    self.segment_previews[segment] = item.inspection
+                    if len(self.segment_previews) > 16:
+                        del self.segment_previews[next(iter(self.segment_previews))]
+        result = safe_workflow_result(result, private)
+        if arguments.channel is not None:
+            result["channel"] = arguments.channel
+        # No physical refresh for plans or a rejected preflight. Cleanup
+        # evidence is retained separately even if a following query fails.
+        if selection.mode == "dry-run" or result.get("cleanup") is None:
+            return Outcome(result=result, error=error, cancelled=cancelled,
+                           preflight_rejected=not (error and error["code"] in {
+                               "unsupported_instrument", "malformed_idn", "idn_query_error",
+                           }))
+        sources = {}
+        if arguments.writes and not (error and error["code"] in {
+            "unsupported_instrument", "malformed_idn", "idn_query_error",
+        }):
+            connection = options
+            model = connection["expected_model_id"]
+            simulate = selection.mode == "simulate"
+            for channel in arguments.affected_channels:
+                current, _ = read_status(connection, model, channel=channel)
+                sources.update(current)
+                if simulate:
+                    for kind, query in (("waveform", query_waveform_settings), ("output", query_output_settings)):
+                        sources[f"{channel}:{kind}"] = read_source(
+                            lambda: query(channel=channel, **connection), channel=channel,
+                        )
+                memory_changed = any(step.action in {
+                    "upload-arbitrary", "configure-arbitrary-sequence",
+                } or (step.action == "configure-arbitrary" and step.arguments.get("load_builtin"))
+                for step in arguments.sequence.steps if step.arguments.get("channel") == channel)
+                if simulate and memory_changed:
+                    sources[f"{channel}:catalog"] = read_source(
+                        lambda: self.arbitrary_catalog(connection, model, channel),
+                        channel=channel,
+                    )
+            if simulate and capabilities_for_model_id(model).channel_count == 2:
+                sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
+            if simulate and any(step.action == "configure-tracking" for step in arguments.sequence.steps):
+                sources["sync"] = read_source(lambda: query_sync_settings(**connection))
+        if sources:
+            result["refresh"] = refresh_details(sources)
+        return Outcome(result=result, error=error or readback_cleanup_error(sources),
+                       readback=sources, cancelled=cancelled)
+
     def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
         selection = context.selection
         if selection.mode == "dry-run":
@@ -516,6 +615,28 @@ class Device:
             readback=sources, error=readback_cleanup_error(sources),
         )
 
+    def arbitrary_catalog(self, connection: dict, model: str, channel: int) -> dict:
+        scope = (model, channel)
+        data = public_result(run_arbitrary("list-arbitrary-memory", {
+            "channel": channel,
+        }, **connection))
+        names = data["names"]
+        # Core verifies uploads by name and point count. Only this host
+        # owns the simulator; Clear (including uncertain Clear) discards
+        # that provenance. A truncated list cannot disprove an upload.
+        # A complete list can, so remove absent records in that case.
+        truncated = data["catalog_truncated"]
+        for segment in tuple(self.segment_provenance):
+            if segment[:2] == scope and not truncated and segment[2] not in names:
+                del self.segment_provenance[segment]
+                self.segment_previews.pop(segment, None)
+        data["known_segments"] = {
+            segment[2]: {**evidence, **self.segment_previews.get(segment, {})}
+            for segment, evidence in self.segment_provenance.items()
+            if segment[:2] == scope and (truncated or segment[2] in names)
+        }
+        return data
+
     def execute_arbitrary(self, action: Action, context: Context,
                           arguments: SettingsArguments) -> Outcome:
         selection = context.selection
@@ -535,25 +656,7 @@ class Device:
                     self.segment_previews.pop(key, None)
 
         def catalog():
-            data = public_result(run_arbitrary("list-arbitrary-memory", {
-                "channel": channel,
-            }, **connection))
-            names = data["names"]
-            # Core verifies uploads by name and point count. Only this host
-            # owns the simulator; Clear (including uncertain Clear) discards
-            # that provenance. A truncated list cannot disprove an upload.
-            # A complete list can, so remove absent records in that case.
-            truncated = data["catalog_truncated"]
-            for segment in tuple(self.segment_provenance):
-                if segment[:2] == scope and not truncated and segment[2] not in names:
-                    del self.segment_provenance[segment]
-                    self.segment_previews.pop(segment, None)
-            data["known_segments"] = {
-                segment[2]: {**evidence, **self.segment_previews.get(segment, {})}
-                for segment, evidence in self.segment_provenance.items()
-                if segment[:2] == scope and (truncated or segment[2] in names)
-            }
-            return data
+            return self.arbitrary_catalog(connection, model, channel)
 
         key = f"{channel}:catalog"
         if action == "list-arbitrary-memory":

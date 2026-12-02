@@ -2269,3 +2269,175 @@ def test_phase_sync_readback_preservation_and_uncertain_failure(monkeypatch, mod
             assert (await context(client))["readback"]["1:waveform"]["state"] == "available"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("action", "arguments"), [
+    ("apply-quick-output-preset", {"channel": 1, "preset": "square"}),
+    ("run-timed-output", {"channel": 1, "waveform": {"action": "configure-sine",
+        "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1}}, "duration_s": 0.01}),
+    ("run-output-cycle", {"channel": 1, "on_s": 0.01, "off_s": 0.01, "cycles": 2}),
+    ("run-amplitude-ramp", {"channel": 1, "start_vpp": 0.1, "stop_vpp": 0.3,
+        "step_vpp": 0.1, "dwell_s": 0.01}),
+    ("run-frequency-step", {"channel": 1, "start_frequency_hz": 1000, "stop_frequency_hz": 2000,
+        "frequency_step_hz": 500, "dwell_s": 0.01}),
+    ("run-waveform-sequence", {"channel": 1, "waveforms": [{"waveform": {
+        "action": "configure-sine", "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1}},
+        "duration_s": 0.01}]}),
+    ("run-software-sequence", {"document": {"version": 1, "steps": [
+        {"action": "wait", "arguments": {"seconds": 0}}], "loop_count": 2}}),
+])
+def test_workflow_review_and_dry_run(action, arguments):
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="dry-run")
+            before = await context(client)
+            response = await client.post("/api/workflows/review", json={
+                "revision": before["revision"], "action": action, "arguments": arguments,
+            })
+            assert response.status_code == 200, response.text
+            review = response.json()["review"]
+            assert review["status"] == "planned"
+            assert review["cleanup"] is None
+            assert review["execution_units"] >= 1
+            assert (await context(client))["readback"] == before["readback"]
+            if review["enables_output"]:
+                refused = await submit(client, action, **arguments)
+                assert refused.status_code == 400
+                assert refused.json()["error"]["code"] == "output_confirmation_required"
+            job = await run(client, action, **arguments, confirm_output=True)
+            assert job["status"] == "finished", job
+            assert job["result"]["status"] == "planned"
+            assert job["result"]["executed"] is False
+            assert job["result"]["execution_units"] == review["execution_units"]
+            assert (await context(client))["readback"] == before["readback"]
+            await select(client, mode="simulate")
+            job = await run(client, action, **arguments, confirm_output=True)
+            assert job["status"] == "finished", job
+            assert job["result"]["status"] == "completed"
+            assert job["result"]["completed_step_executions"] == review["execution_units"]
+            if review["enables_output"]:
+                assert job["result"]["cleanup"]["confirmed_off_channels"] == [1]
+
+    asyncio.run(scenario())
+
+
+def test_workflow_foreground_stop_and_initial_off_guard():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate")
+            preset = await run(client, "apply-quick-output-preset", channel=1, preset="sine")
+            assert preset["status"] == "finished", preset
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            refused = await run(client, "apply-quick-output-preset", channel=1, preset="square")
+            assert refused["status"] == "failed"
+            assert refused["error"]["reason"] == "workflow_output_off"
+            assert refused["result"]["cleanup"] is None
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            accepted = await submit(client, "run-output-cycle", channel=1, on_s=20, off_s=1,
+                                    cycles=2, confirm_output=True)
+            assert accepted.status_code == 202
+            job_id = accepted.json()["job_id"]
+            for _ in range(250):
+                current = (await client.get("/api/jobs/" + job_id)).json()
+                progress = current.get("progress") or {}
+                if progress.get("current_action") == "wait":
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("No workflow wait checkpoint")
+            assert current["cancellable"]
+            assert (await submit(client, "output", channel=1, enabled=False)).status_code == 409
+            stopped = await client.post("/api/jobs/" + job_id + "/cancel")
+            assert stopped.status_code == 202
+            job = await detail(client, job_id)
+            assert job["status"] == "cancelled", job
+            assert job["result"]["cleanup"]["confirmed_off_channels"] == [1]
+            assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+
+    asyncio.run(scenario())
+
+
+def test_workflow_import_never_opens_csv_and_validates_document():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="dry-run")
+            revision = (await context(client))["revision"]
+            document = {"version": 1, "steps": [{"action": "upload-arbitrary",
+                "arguments": {"channel": 1, "name": "Example", "path": "not-selected.csv"}}]}
+            response = await client.post("/api/workflows/import", json={
+                "revision": revision, "action": "run-software-sequence", "channel": 1,
+                "text": json.dumps(document),
+            })
+            assert response.status_code == 200, response.text
+            assert response.json()["document"] == document
+            refused = await submit(client, "run-software-sequence", document=document)
+            assert refused.status_code == 400
+            assert refused.json()["error"]["code"] == "invalid_file_token"
+            document["steps"][0]["action"] = "clear-arbitrary-memory"
+            response = await client.post("/api/workflows/import", json={
+                "revision": revision, "action": "run-software-sequence", "channel": 1,
+                "text": json.dumps(document),
+            })
+            assert response.status_code == 422
+            assert (await context(client))["active_job"] is None
+
+    asyncio.run(scenario())
+
+
+def test_workflow_multiple_csv_bindings_and_terminal_ownership():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33521b")
+            revision = (await context(client))["revision"]
+            files = app.state.jobs.files
+            tokens = []
+            paths = []
+            for sample in ("0", "0.5"):
+                response = await client.post(
+                    f"/api/arbitrary/files/workflow-csv/1?revision={revision}",
+                    content=(sample + "\n") * 8, headers={"content-type": "application/octet-stream"},
+                )
+                assert response.status_code == 200, response.text
+                token = response.json()["file_token"]
+                tokens.append(token)
+                paths.append(files.resolve(token, revision, 1, workflow=True).path)
+            document = {"version": 1, "steps": [
+                {"action": "upload-arbitrary", "arguments": {"channel": 1, "name": name,
+                    "path": "portable.csv"}} for name in ("WAVE_A", "WAVE_B")
+            ]}
+            invalid = await submit(client, "run-software-sequence", document=document,
+                                   file_bindings={"1": tokens[0], "2": tokens[0]})
+            assert invalid.status_code == 400
+            assert all(path.exists() for path in paths)
+            job = await run(client, "run-software-sequence", document=document,
+                            file_bindings=dict(zip(("1", "2"), tokens)))
+            assert job["status"] == "finished", job
+            assert job["result"]["completed_step_executions"] == 2
+            assert not any(path.exists() for path in paths)
+            assert not files.workflow_staged
+            assert not any(token in json.dumps(job) for token in tokens)
+            assert not any(str(path) in json.dumps(job) for path in paths)
+            catalog = (await context(client))["readback"]["1:catalog"]["data"]
+            assert {"WAVE_A", "WAVE_B"} <= set(catalog["known_segments"])
+
+    asyncio.run(scenario())
+
+
+def test_live_workflow_requires_write_authorization_even_for_off_only():
+    async def scenario():
+        factory = FakeVisa()
+        async with browser(factory) as (client, _app):
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            identified = await run(client, "identify")
+            assert identified["status"] == "finished", identified
+            before = list(factory.writes)
+            document = {"version": 1, "steps": [
+                {"action": "output", "arguments": {"channel": 1, "enabled": False}}
+            ]}
+            response = await submit(client, "run-software-sequence", document=document)
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "live_write_not_authorized"
+            assert factory.writes == before
+
+    asyncio.run(scenario())

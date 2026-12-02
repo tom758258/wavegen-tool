@@ -8,7 +8,8 @@ const staticSource = name => fs.readFileSync(
 );
 const editorSource = staticSource("editor.js").replace("export {SettingsEditor};", "");
 const previewSource = staticSource("preview.js").replace("export {WavegenPreview};", "");
-const appSource = editorSource + "\n" + previewSource + "\n"
+const workflowSource = staticSource("workflows.js").replace(/^import .*;\n/gm, "").replace("export {WorkflowEditor};", "");
+const appSource = editorSource + "\n" + previewSource + "\n" + workflowSource + "\n"
   + staticSource("app.js").replace(/^import .*;\n/gm, "");
 const editorApi = new Function(editorSource + "\nreturn SettingsEditor;")();
 const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
@@ -19,7 +20,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
-  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false } = {}) {
+  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -171,8 +172,10 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
+      software_sequence_actions: ["configure-sine", "configure-square", "wait", "output", "status"],
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
     }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
+      software_sequence_actions: ["configure-sine", "configure-square", "wait", "output", "status"],
       settings_metadata: {limits:{frequency_hz:[1e-6,20e6],voltage_by_load:{
         "50":{amplitude_vpp:[.001,10],peak_limit_v:5},
         "high-z":{amplitude_vpp:[.001,20],peak_limit_v:10},
@@ -209,6 +212,10 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
           ...(csv ? {reason:"csv_number"} : {})}})};
       payload = csv ? stagedFile : {document:stagedSequence};
     }
+    else if (url === "/api/workflows/review" && workflowReview) payload = {
+      host_id: context.host_id, revision: context.revision, mutation_epoch: context.mutation_epoch,
+      review: workflowReview,
+    };
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
@@ -3237,4 +3244,33 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   }
   assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
   assert.equal(ui.requests.length,count);
+});
+
+
+test("workflow review gates execution and ordered steps remain local until explicit review", async () => {
+  const ui = browser({workflowReview: {status:"planned", execution_units:2, step_count:2,
+    loop_count:1, channels:[], total_wait_seconds:2, writes:false, enables_output:false, steps:[]}});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  assert.equal(ui.get("workflow-run").disabled,true);
+  const category = ui.get("workflow-action-category");
+  category.value="wait";category.listeners.get("change")();
+  ui.get("workflow-add-wait").listeners.get("click")();
+  ui.get("workflow-add-wait").listeners.get("click")();
+  assert.equal(ui.get("workflow-step-1-up").disabled,true);
+  assert.equal(ui.get("workflow-step-2-up").disabled,false);
+  ui.get("workflow-step-2-up").listeners.get("click")();
+  assert.ok(ui.get("workflow-step-2-summary").textContent.startsWith("1"));
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
+  await ui.get("workflow-review").listeners.get("click")();
+  await settled();
+  const review = ui.requests.filter(r=>r.url==="/api/workflows/review");
+  assert.equal(review.length,1);
+  assert.deepEqual(JSON.parse(review[0].body).arguments.document,
+    {version:1,loop_count:1,steps:[{action:"wait",arguments:{seconds:1}},{action:"wait",arguments:{seconds:1}}]});
+  assert.equal(ui.get("workflow-run").disabled,false);
+  ui.get("workflow-step-1-remove").listeners.get("click")();
+  assert.equal(ui.get("workflow-run").disabled,true);
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
