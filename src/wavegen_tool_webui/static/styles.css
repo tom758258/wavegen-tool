@@ -243,6 +243,13 @@ button.icon { min-width: 34px; font-size: 17px; }
 #editor-readback pre { max-height: 180px; }
 #preview-canvas, #preview-canvas-secondary { display: block; width: 100%; min-height: 240px; touch-action: pan-y; }
 #preview-tooltip { min-height: 1.5em; }
+.preview-legend { margin: 6px 0; font-weight: 600; }
+.preview-legend span::before {
+  content: ""; display: inline-block; width: 16px;
+  border-top: 2px solid currentColor; margin-right: 5px; vertical-align: middle;
+}
+.preview-channel-one { color: var(--accent); }
+.preview-channel-two { color: var(--channel-two); }
 :root { --channel-two: #7954ad; }
 :root[data-theme="dark"] { --channel-two: #c2a8f0; }
 @media (prefers-color-scheme: dark) { :root[data-theme="system"] { --channel-two: #c2a8f0; } }

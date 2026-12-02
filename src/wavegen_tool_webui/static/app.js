@@ -1231,8 +1231,12 @@ function s4Catalog(channel = s4Channel()) {
 function s4CatalogNames(catalog) {
   // Keep the bounded Core list honest; verified uploads outside a truncated
   // list are separately identified by the host's current sample provenance.
-  return [...new Set([...(catalog?.names ?? []),
-    ...(catalog?.catalog_truncated ? Object.keys(catalog.known_segments ?? {}) : [])])];
+  const names = catalog?.names ?? [];
+  const listed = new Set(names);
+  // Preserve raw multiplicity: Core rejects even identical repeated entries.
+  // Only suppress overlap between the list and supplemental upload evidence.
+  return [...names, ...(catalog?.catalog_truncated
+    ? Object.keys(catalog.known_segments ?? {}).filter(name => !listed.has(name)) : [])];
 }
 function s4Match(catalog, name, waveOnly = true) {
   if (!s4Name(name)) return null;
@@ -1370,20 +1374,32 @@ function s4File(parent, labelText, kind, channel, complete, begin = null) {
         || lockReason() || entryReason(commandByKey.get(selectedCommand))) return;
     const workspace = selectedCommand;
     const hadFocus = document.activeElement === input || document.activeElement === document.body;
+    const sameWorkspace = () => context?.revision === revision && selectedCommand === workspace
+      && channel === s4Channel();
+    let redraw = false;
+    // Allow choosing the same file again, including after a definite rejection.
+    input.value = "";
     await perform(async () => {
       begin?.();
+      redraw = Boolean(begin);
       updateStage4Buttons();
       const result = await api("/api/arbitrary/files/" + kind + "/" + channel + "?revision=" + revision,file);
-      if (context.revision === revision) complete(result,file.name,revision);
-      renderWorkspace();
-    });
-    // The picker may lose focus when its input is disabled or replaced.
-    // Restore it only in the original context, without stealing a new focus.
-    if (hadFocus && context?.revision === revision && selectedCommand === workspace
-        && channel === s4Channel() && !lockReason()
-        && (document.activeElement === input || document.activeElement === document.body)) {
-      const target = $(input.id);
-      if (target && !target.disabled) target.focus({preventScroll:true});
+      if (context.revision === revision) {
+        complete(result,file.name,revision);
+        redraw = true;
+      }
+    }, () => { /* A definite file rejection does not change the context. */ });
+    if (!sameWorkspace() || hostInvalid) return;
+    // Capture focus at response time, before replacing any DOM. A different
+    // workspace must not be rebuilt just because this input has completed.
+    const focused = document.activeElement;
+    const pickerLostFocus = hadFocus && (focused === input || focused === document.body);
+    const focusId = pickerLostFocus ? input.id : focused?.id;
+    if (redraw) { renderWorkspace(); updateButtons(); }
+    if (!lockReason() && (document.activeElement === focused || document.activeElement === document.body)) {
+      const target = focusId ? document.getElementById(focusId) : null;
+      if (target && !target.disabled && target !== document.activeElement) target.focus({preventScroll:true});
+      else if (redraw && focusId && !target && document.activeElement === document.body) focusWorkspace();
     }
   });
   label.append(input); parent.append(label); stage4Controls.push(input);
@@ -2089,11 +2105,18 @@ function s4DualPreview(entry,d,view) {
     && requests[1-i] && requests[1-i].entry.category !== "waveform");
   return WavegenPreview.dual(models,{allowPartial:unsupportedSource});
 }
+function showDualPreviewLegend(dual = false, stacked = false) {
+  $("preview-legend").hidden = !dual;
+  $("preview-legend-ch2").hidden = stacked;
+  $("preview-legend-secondary").hidden = !dual || !stacked;
+}
+
 function drawStage4Preview(entry) {
   if(!entry||!stage4Draft||$("editor-preview").hidden)return;
   if (entryReason(entry)) {
     $("editor-preview").hidden=true;
     $("preview-canvas-secondary").hidden=true;
+    showDualPreviewLegend();
     previewGeometry=secondaryPreviewGeometry=null;
     return;
   }
@@ -2147,6 +2170,7 @@ function drawStage4Preview(entry) {
   const colors={...previewColors(String(traceChannel)),secondary:previewColors("2").signal};
   const main=stacked?{...model.traces[0],tooltipTraces:model.traces}:model;
   $("preview-canvas-secondary").hidden=!stacked;
+  showDualPreviewLegend(Boolean(model?.traces), stacked);
   previewGeometry=WavegenPreview.draw($("preview-canvas"),main,range,colors);
   secondaryPreviewGeometry=stacked ? WavegenPreview.draw($("preview-canvas-secondary"),
     {...model.traces[1],tooltipTraces:model.traces},range,previewColors("2")) : null;
@@ -2165,6 +2189,7 @@ function renderWorkspace() {
   stage4ReadbackPanel = null; stage4MemoryControl = null; stage4SequenceControls = [];
   secondaryPreviewGeometry = null;
   $("preview-canvas-secondary").hidden = true;
+  showDualPreviewLegend();
   renderWorkspaceRelationship();
   if (!entry) {
     const advanced = choiceKind === "advancedMode";
@@ -2640,6 +2665,7 @@ function drawEditorPreview() {
   const entry = commandByKey.get(selectedCommand);
   if (stage4Keys.has(entry?.key)) return drawStage4Preview(entry);
   $("preview-canvas-secondary").hidden = true;
+  showDualPreviewLegend();
   secondaryPreviewGeometry = null;
   if (!editorDraft || !editorCarrier || !SettingsEditor.isEditor(entry) || $("editor-preview").hidden) return;
   const state = editorDraft.preview;
@@ -3020,7 +3046,7 @@ function watch(job, showResult = true) {
   receive(job).catch(showError);
 }
 
-async function perform(operation) {
+async function perform(operation, onRejected = null) {
   if (pending || syncing || contextUncertain || hostInvalid) return;
   pending = true;
   errorKey = "";
@@ -3047,6 +3073,7 @@ async function perform(operation) {
         contextUncertain = true;
       });
     } else if (error.status === 409) await refreshContext().catch(showError);
+    else if (onRejected) onRejected();
     else if (context) renderContext(context);
   } finally {
     pending = false;

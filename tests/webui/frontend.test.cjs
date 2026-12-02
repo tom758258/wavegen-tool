@@ -18,7 +18,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
-  rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false } = {}) {
+  rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
+  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -48,6 +49,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     const node = {
       value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
       replaceChildren(...children) {
+        if (simulateFocusLoss && this.id === "workspace-info") {
+          const containsFocus = node => node === document.activeElement
+            || node.children?.some(containsFocus);
+          if (this.children.some(containsFocus)) document.activeElement = document.body;
+        }
         this.children = children;
         if (children[0]?.value !== undefined) this.value = children[0].value;
       },
@@ -66,6 +72,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     return node;
   }
   const document = {
+    body: {},
     getElementById(id) {
       if (id === "stage4-sequence-preview" && !elements.has(id)) return null;
       if (!elements.has(id)) {
@@ -186,12 +193,17 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       }
     }
     else if (url.startsWith("/api/arbitrary/files/csv/") && stagedFile) {
+      if (fileGate) await fileGate;
       if (options.body?.name === rejectCsvName) return { ok:false, status:422,
         json:async()=>({error:{code:"waveform_parameter_error",reason:"csv_number"}}) };
       payload = stagedFile;
     }
-    else if (url.startsWith("/api/arbitrary/files/sequence/") && stagedSequence)
+    else if (url.startsWith("/api/arbitrary/files/sequence/") && stagedSequence) {
+      if (fileGate) await fileGate;
+      if (options.body?.name === rejectSequenceName) return {ok:false,status:422,
+        json:async()=>({error:{code:"waveform_parameter_error"}})};
       payload = {document:stagedSequence};
+    }
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
@@ -2606,6 +2618,46 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.ok(!descendants(ui.get("workspace-info")).some(n=>n.textContent?.startsWith("test.csv ·")));
   assert.ok(ui.get("error").textContent.includes("finite number"));
 
+  // A response must not steal focus moved to a newly selected control while
+  // the file request was pending, even when that control belongs to a new workspace.
+  const sequence={version:1,name:"IMPORTED",sample_rate_hz:1e6,amplitude_vpp:.1,
+    offset_v:0,load:"50",trigger_source:"bus",steps:[{waveform:"WAVE_A",play_control:"once"}]};
+  for (const [kind,reject,cross] of [
+    ["csv",false,true],["csv",true,true],
+    ["sequence",true,false],["sequence",false,false],
+  ]) {
+    let release;
+    const fileGate=new Promise(resolve=>{release=resolve;});
+    const delayed=browser({selection:{planning_model:"keysight-33512b"},
+      stagedFile:{file_token:"new-token",inspection},stagedSequence:sequence,
+      rejectCsvName:"invalid.csv",rejectSequenceName:"invalid.json",fileGate,simulateFocusLoss:true});
+    await settled();
+    const go=key=>{
+      delayed.get("categories").children[7].listeners.get("click")();
+      delayed.get("command-list").children.flatMap(p=>p.children)
+        .find(b=>b.id==="command-"+key).listeners.get("click")();
+    };
+    go(kind==="csv"?"arbitrary-waveform":"native-sequence");
+    const chooser=delayed.get("stage4-file-"+kind);
+    chooser.files=[{name:(reject?"invalid":"valid")+(kind==="csv"?".csv":".json")}];
+    chooser.focus();
+    const operation=chooser.listeners.get("change")();
+    if (cross) go("native-sequence");
+    const summary=delayed.get("stage4-step-summary-0");
+    summary.focus();
+    release(); await operation; await settled();
+    assert.equal(delayed.document.activeElement,delayed.get("stage4-step-summary-0"));
+    if(cross||reject) assert.equal(delayed.document.activeElement,summary);
+    assert.ok(delayed.get("stage4-step-summary-0").textContent.includes(
+      kind==="sequence"&&!reject?"WAVE_A":"—"));
+    assert.equal(delayed.requests.filter(x=>x.method==="POST").length,1);
+    if (cross) {
+      go("arbitrary-waveform");
+      const upload=descendants(delayed.get("workspace-info")).find(n=>n.textContent==="Upload CSV");
+      assert.equal(upload.disabled,reject);
+    }
+  }
+
   // A second tab can replace the token while this tab still holds its draft.
   // A definite rejection must not re-enable the same Upload or Discard.
   for (const [lostPath, rejectCode, label] of [
@@ -2659,6 +2711,24 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label==="WAVE_A"));
   assert.equal(button(ui,"Apply playback").disabled,false);
   assert.ok(ui.get("error").textContent.includes("referenced waveform is missing"));
+  catalog.data.names=["WAVE_A","WAVE_A","UNIQUE","CASE.arb","case.barb"];
+  catalog.data.catalog_truncated=true;
+  catalog.data.known_segments={WAVE_A:{sample_count:8},UNIQUE:{sample_count:16},EXTRA:{sample_count:8}};
+  ui.inspect().refresh();
+  // The real observation also updates admission buttons after rendering.
+  open(ui,7,"arbitrary-waveform");
+  assert.equal(button(ui,"Apply playback").disabled,true);
+  assert.equal(ui.get("stage4-memory").value,"WAVE_A");
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  assert.ok(!ui.get("stage4-memory").children.some(o=>o.value==="CASE"||o.value==="case"));
+  assert.equal(ui.get("stage4-memory").children.filter(o=>o.value==="UNIQUE").length,1);
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="EXTRA"));
+  const catalogTable=descendants(ui.get("workspace-info")).find(n=>n.className==="stage4-table");
+  assert.equal(catalogTable.children.filter(row=>row.children[0]?.textContent==="WAVE_A").length,2);
+  change(ui,"stage4-memory","UNIQUE");
+  assert.equal(button(ui,"Apply playback").disabled,false);
+  change(ui,"stage4-memory","WAVE_A");
+  catalog.data.catalog_truncated=false;
   catalog.data.names=[];
   ui.inspect().refresh();
   // The previous name is visible only as an unconfirmed draft, never an admitted reference.
@@ -2762,6 +2832,28 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   ui.context.readback["1:advanced"]=cw;
   ui.context.readback["2:advanced"]=cw;
   ui.inspect().refresh();
+  assert.equal(ui.get("preview-legend").hidden,false);
+  assert.equal(ui.get("preview-legend-ch2").hidden,true);
+  assert.equal(ui.get("preview-legend-secondary").hidden,false);
+  const legendRequests=ui.requests.length;
+  for (const lang of ["zh-TW","en"]) {
+    change("language",lang);
+    for (const theme of ["dark","light","system"]) {
+      change("theme",theme);
+      change("preview-view","overlay");
+      assert.equal(ui.get("preview-legend").hidden,false);
+      assert.equal(ui.get("preview-legend-ch2").hidden,false);
+      assert.equal(ui.get("preview-legend-secondary").hidden,true);
+      change("preview-view","stacked");
+      assert.equal(ui.get("preview-legend-ch2").hidden,true);
+      assert.equal(ui.get("preview-legend-secondary").hidden,false);
+    }
+  }
+  assert.equal(ui.requests.length,legendRequests);
+  open(1,"sine");
+  assert.equal(ui.get("preview-legend").hidden,true);
+  assert.equal(ui.get("preview-legend-secondary").hidden,true);
+  open(8,"group-output");
   const start=ui.get("preview-start");
   start.focus(); start.value="-2"; start.listeners.get("input")();
   const before=ui.requests.length;
@@ -2770,6 +2862,8 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   ui.get("preview-fit").listeners.get("click")();
   assert.equal(start.value,"0");
   open(7,"arbitrary-waveform"); change("channel",2); change("stage4-source","builtin");
+  assert.equal(ui.get("preview-legend").hidden,true);
+  assert.equal(ui.get("preview-legend-secondary").hidden,true);
   assert.equal(strokes.at(-1),"#7954ad");
   assert.ok(ui.get("preview-note").textContent.startsWith("CH2"));
   change("channel",1); open(8,"group-output");
@@ -2782,6 +2876,21 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   const timing=button("Timing");
   timing.focus(); timing.listeners.get("click")();
   assert.equal(ui.document.activeElement,button("Timing"));
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
+  catalog.data.names=["WAVE_A","WAVE_A","UNIQUE"];
+  catalog.data.catalog_truncated=true;
+  catalog.data.known_segments.UNIQUE={sample_count:16};
+  ui.inspect().refresh();
+  assert.equal(ui.get("stage4-step-wave-0").value,"WAVE_A");
+  assert.ok(ui.get("stage4-step-wave-0").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Unknown"));
+  change("stage4-step-wave-0","UNIQUE");
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000016"));
+  catalog.data.names=["WAVE_A"];
+  catalog.data.catalog_truncated=false;
+  delete catalog.data.known_segments.UNIQUE;
+  ui.inspect().refresh();
+  change("stage4-step-wave-0","WAVE_A");
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
   const structure=button("Structure");
   structure.focus(); structure.listeners.get("click")();
