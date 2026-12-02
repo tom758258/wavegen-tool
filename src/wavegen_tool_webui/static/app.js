@@ -486,13 +486,15 @@ const workflowEditor = WorkflowEditor.create({
   redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
   redrawFile:(input,hadFocus)=>{
     if(hostInvalid)return;
-    const pickerLostFocus=hadFocus && document.activeElement===document.body;
-    renderWorkbench({preserveFocus:true});
+    const focused=document.activeElement, workspace=$("workspace-info");
+    const pickerLostFocus=hadFocus && focused===document.body;
+    const focusId=workspace.contains(focused)?focused.id:pickerLostFocus?input.id:null;
+    renderWorkspace();
     updateButtons();
-    if(pickerLostFocus && !lockReason() && document.activeElement===document.body){
-      const target=document.getElementById(input.id);
-      if(target && !target.disabled && $("workspace-info").contains(target))target.focus({preventScroll:true});
-      else focusWorkspace();
+    if(focusId && !lockReason() && (document.activeElement===focused || document.activeElement===document.body)){
+      const target=document.getElementById(focusId);
+      if(target && !target.disabled && workspace.contains(target))target.focus({preventScroll:true});
+      else if(document.activeElement===document.body)focusWorkspace();
     }
   },
 });

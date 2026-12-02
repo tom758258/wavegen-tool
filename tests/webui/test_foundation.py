@@ -2507,6 +2507,19 @@ def test_workflow_cleanup_evidence_survives_failed_refresh(monkeypatch):
                 "output_state": "off", "source": "workflow_cleanup",
             }
             monkeypatch.setattr(device, "query_status", original_status)
+            assert (await run(client, "output", channel=1, enabled=True, confirm_output=True))["status"] == "finished"
+            sources = (await context(client))["readback"]
+            assert "1:output-evidence" not in sources
+            assert sources["1:basic"]["data"]["output_state"] == "on"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+
+            monkeypatch.setattr(device, "query_status", failed_status)
+            job = await run(client, "run-timed-output", channel=1, waveform={
+                "action": "configure-sine", "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+            }, duration_s=0.001, confirm_output=True)
+            assert job["status"] == "finished", job
+            assert "1:output-evidence" in (await context(client))["readback"]
+            monkeypatch.setattr(device, "query_status", original_status)
             simulator = _app.state.jobs.device.simulators["keysight-33521b"]
             set_output(resource=simulator.resource_name, resource_manager_factory=simulator,
                        expected_model_id="keysight-33521b", state="on")
@@ -2515,11 +2528,6 @@ def test_workflow_cleanup_evidence_survives_failed_refresh(monkeypatch):
             assert rejected["error"]["reason"] == "workflow_output_off"
             assert "1:output-evidence" not in (await context(client))["readback"]
             assert (await run(client, "status", channel=1))["result"]["output_state"] == "on"
-            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
-            assert (await run(client, "output", channel=1, enabled=True, confirm_output=True))["status"] == "finished"
-            sources = (await context(client))["readback"]
-            assert "1:output-evidence" not in sources
-            assert sources["1:basic"]["data"]["output_state"] == "on"
             assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
 
     asyncio.run(scenario())
