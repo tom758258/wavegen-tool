@@ -21,7 +21,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
-  rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false } = {}) {
+  rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
+  invalidDiscardTokens = [] } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -218,6 +219,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       payload = stagedFile;
     }
     else if (url === "/api/arbitrary/discard" && options.method === "POST") {
+      if (invalidDiscardTokens.includes(JSON.parse(options.body).file_token))
+        return {ok:false,status:400,json:async()=>({error:{code:"invalid_file_token"}})};
       if (workflowDiscardBusy) {
         workflowDiscardBusy=false;
         return {ok:false,status:409,json:async()=>({error:{code:"busy"}})};
@@ -3681,4 +3684,89 @@ test("lost workflow CSV response retains discard-only receipt without replay",as
   assert.equal(ui.get("workflow-review").disabled,false);
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.file_bindings["1"],"new-token");
+});
+
+test("workflow Run recovery retains discard-only CSV handles without replay", async () => {
+  for (const [options, admitted, missingSibling] of [
+    [{lostResponse:"delayed"}, false, false],
+    [{fastTerminal:true}, true, false],
+    [{rejectMutation:true,rejectCode:"invalid_file_token"}, false, true],
+  ]) {
+    const stagedFile={file_token:"old-1",inspection:{sample_count:8}};
+    const invalidDiscardTokens=[];
+    const count=missingSibling?2:1;
+    const ui=browser({lostPath:"/api/jobs",...options,stagedFile,invalidDiscardTokens,
+      confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:count,
+        step_count:count,loop_count:1,channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+    await settled();
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+    const doc={version:1,steps:Array.from({length:count},(_,i)=>({
+      action:"upload-arbitrary",arguments:{channel:1,name:"WAVE_"+(i+1),path:"portable.csv"},
+    }))};
+    const file=ui.get("workflow-load");
+    file.files=[{size:400,text:async()=>JSON.stringify(doc)}];
+    await file.listeners.get("change")();await settled();
+    async function select(i,token){
+      stagedFile.file_token=token;
+      const input=ui.get("workflow-step-"+i+"-csv");
+      input.files=[{name:token+".csv"}];
+      await input.listeners.get("change")();await settled();
+    }
+    for(let i=1;i<=count;i++){
+      const card=ui.get("workflow-step-"+i);
+      card.open=true;card.listeners.get("toggle")();
+      await select(i,"old-"+i);
+    }
+    const posts=path=>ui.requests.filter(r=>r.url===path && r.method==="POST");
+    const review=async()=>{
+      await ui.get("workflow-review").listeners.get("click")();await settled();
+      return JSON.parse(posts("/api/workflows/review").at(-1).body).arguments.file_bindings;
+    };
+    const bindings=Object.fromEntries(Array.from({length:count},(_,i)=>[String(i+1),"old-"+(i+1)]));
+    assert.deepEqual(await review(),bindings);
+    assert.equal(ui.get("workflow-run").disabled,false);
+    if(admitted)invalidDiscardTokens.push("old-1");
+    if(missingSibling)invalidDiscardTokens.push("old-2");
+    await ui.get("workflow-run").listeners.get("click")();await settled();
+    assert.equal(posts("/api/jobs").length,1);
+    assert.equal(ui.context.active_job,null);
+    assert.equal(ui.get("history").children.length,admitted?1:0);
+    assert.equal(ui.lateRejected(),options.lostResponse==="delayed");
+    assert.equal(posts("/api/reconcile").length,missingSibling?0:1);
+    assert.equal(posts("/api/arbitrary/discard").length,0);
+    // A fresh render must still offer cleanup, never reuse the old binding.
+    ui.get("command-quick-output-preset").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+    assert.equal(ui.get("workflow-review").disabled,true);
+    assert.equal(ui.get("workflow-run").disabled,true);
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    for(let i=1;i<=count;i++){
+      const discard=walk(ui.get("workspace-info")).find(n=>n.id==="workflow-step-"+i+"-discard");
+      assert.ok(discard && !discard.disabled,"Retain discard access for every uncertain binding");
+    }
+    if(missingSibling){
+      // Explicit discard of the missing sibling is harmless; the valid
+      // sibling must remain reachable until its own replacement/discard.
+      await ui.get("workflow-step-2-discard").listeners.get("click")();await settled();
+      assert.equal(JSON.parse(posts("/api/arbitrary/discard").at(-1).body).file_token,"old-2");
+      assert.equal(ui.get("workflow-review").disabled,true);
+    }
+    const start=ui.requests.length;
+    await select(1,"new-1");
+    const mutations=ui.requests.slice(start).filter(r=>r.method==="POST");
+    assert.equal(mutations.length,2);
+    assert.equal(mutations[0].url,"/api/arbitrary/discard");
+    assert.equal(JSON.parse(mutations[0].body).file_token,"old-1");
+    assert.ok(mutations[1].url.includes("/workflow-csv/"));
+    if(missingSibling){
+      assert.equal(ui.get("workflow-review").disabled,true);
+      await select(2,"new-2");
+    }
+    assert.equal(ui.get("workflow-review").disabled,false);
+    assert.equal(ui.get("workflow-run").disabled,true);
+    assert.deepEqual(await review(),Object.fromEntries(Array.from({length:count},(_,i)=>[String(i+1),"new-"+(i+1)])));
+    assert.equal(ui.get("workflow-run").disabled,false);
+    assert.equal(posts("/api/jobs").length,1);
+  }
 });

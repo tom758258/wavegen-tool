@@ -843,7 +843,17 @@ const WorkflowEditor = (() => {
           for(const s of staged)s.file=null;
           current.review=null;
         }catch(error){
-          if(error.ambiguous||["invalid_file_token","stale_host"].includes(error.message)){for(const s of staged)s.file=null;current.review=null;}
+          if(error.ambiguous||error.message==="invalid_file_token"){
+            // Admission may not have transferred ownership, or only one
+            // binding may be invalid. Keep every cleanup handle, but never
+            // authorize another Review/Run with these uncertain bindings.
+            for(const s of staged)if(s.file)s.file.retired=true;
+            current.review=null;
+            if(draft===current && staged.length)h.redraw();
+          }else if(error.message==="stale_host"){
+            for(const s of staged)s.file=null;
+            current.review=null;
+          }
           throw error;
         }
       },()=>{}),()=>Boolean(executionReason()),"primary");
