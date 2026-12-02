@@ -70,7 +70,10 @@ const WorkflowEditor = (() => {
       const el = node(spec.options ? "select" : "input");
       el.id = id;
       let factor = draft.units[id] ?? (spec.units?.find(([, n]) => n === 1)?.[1] ?? spec.units?.[0]?.[1] ?? 1);
-      const value = () => owner[key] ?? spec.defaultValue;
+      const value = () => {
+        const raw = owner[key] ?? spec.defaultValue;
+        return spec.displayValue ? spec.displayValue(raw) : raw;
+      };
       const display = () => { el.value = value() === "" || value() == null ? "" :
         spec.type === "number" ? String(SettingsEditor.scaleDecimal(value(), factor, true)) : String(value()); };
       if (spec.options) {
@@ -137,7 +140,7 @@ const WorkflowEditor = (() => {
       const {entry, carrier, raw} = descriptor;
       const values = SettingsEditor.defaults(entry,carrier);
       Object.assign(values,clone(raw));
-      if (raw.load != null) values.load = String(raw.load);
+      if (raw.load != null) values.load = String(raw.load).trim().toLowerCase();
       if (raw.high_level_v !== undefined) values.voltage_form = "levels";
       if (raw.leading_edge_s !== undefined) values.edge_form = "independent";
       if (entry.category === "modulation") Object.assign(values, raw[entry.key]);
@@ -147,11 +150,16 @@ const WorkflowEditor = (() => {
         values.tracked_mode = nested;
         Object.assign(values, raw[nested] ?? raw.burst ?? {});
       }
+      // Project Core-accepted spellings into the editor's canonical choices.
+      // Opening a card must not rewrite the portable document or invalidate Review.
+      for (const key of ["trigger_source", "trigger_slope", "spacing", "polarity"])
+        if (typeof values[key] === "string") values[key] = values[key].trim().toLowerCase();
+      if (typeof values.pattern === "string") values.pattern = values.pattern.trim().toUpperCase();
       if (raw.trigger_delay_s !== undefined || raw.burst?.trigger_delay_s !== undefined) values.delay_enabled = true;
       if (entry.key === "output-setup") {
         for (const key of SettingsEditor.outputFields) values["update_" + key] = raw[key] !== undefined;
         if (raw.load != null) {
-          values.load_mode = raw.load === "high-z" ? "high-z" : "resistance";
+          values.load_mode = values.load === "high-z" ? "high-z" : "resistance";
           if (values.load_mode === "resistance") values.load_ohm = Number(raw.load);
         }
       }
@@ -358,23 +366,24 @@ const WorkflowEditor = (() => {
         playback(parent,a,prefix,refresh);
       } else if(op==="configure-arbitrary-sequence") native(parent,record,prefix,refresh);
     }
-    function playback(parent,a,prefix,refresh) {
+    function playback(parent,a,prefix,refresh,loadId=prefix+"-load") {
       const maxRate=model()?.capabilities?.max_arbitrary_sample_rate_hz;
       field(parent,prefix+"-sample_rate_hz",label("sample_rate_hz"),a,"sample_rate_hz",
         {type:"number",units:sampleRates,range:maxRate == null ? undefined : [1e-6,maxRate]},refresh);
-      for(const [key,units] of [["amplitude_vpp",vpp],["offset_v",volts]])
-        num(parent,prefix+"-"+key,label(key),a,key,units,false,refresh);
-      field(parent,prefix+"-load",label("load"),a,"load",{defaultValue:"50",options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}},refresh);
+      num(parent,prefix+"-amplitude_vpp",label("amplitude_vpp"),a,"amplitude_vpp",vpp,false,refresh);
+      field(parent,prefix+"-offset_v",label("offset_v"),a,"offset_v",{type:"number",units:volts,defaultValue:0},refresh);
+      field(parent,loadId,label("load"),a,"load",{defaultValue:"50",displayValue:value=>String(value).trim().toLowerCase(),
+        options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}},refresh);
     }
     function native(parent,record,prefix,refresh) {
       const a=record.arguments, doc=a.document;
       const part=section(parent,tr("Native sequence playback","原生序列播放"));
       field(part,prefix+"-native-name",tr("Name","名稱"),doc,"name",{},refresh);
-      playback(part,doc,prefix+"-native",refresh);
+      playback(part,doc,prefix+"-native",refresh,prefix+"-native-load-value");
       field(part,prefix+"-native-trigger",tr("Trigger source","觸發來源"),doc,"trigger_source",{options:["bus","external"],conditional:true},focus=>{
         if(doc.trigger_source==="external")doc.trigger_slope??="positive";else delete doc.trigger_slope;refresh(focus);
       });
-      if(doc.trigger_source==="external")field(part,prefix+"-native-slope",tr("Trigger slope","觸發邊緣"),doc,"trigger_slope",{options:["positive","negative"]},refresh);
+      if(doc.trigger_source==="external")field(part,prefix+"-native-slope",tr("Trigger slope","觸發邊緣"),doc,"trigger_slope",{defaultValue:"positive",options:["positive","negative"]},refresh);
       fileInput(part,prefix+"-native-load",tr("Load native JSON","載入原生 JSON"),".json,application/json",async (file,source)=>{
         const result=await h.api("/api/arbitrary/files/sequence/"+(a.channel??1)+"?revision="+source.revision,file);
         if(ctx()?.revision!==source.revision)return false;

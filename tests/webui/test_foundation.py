@@ -2823,6 +2823,38 @@ def test_live_workflow_static_policy_failure_preserves_identity():
                 assert error["reason"] == "product_live_feature"
                 assert error["details"]["failed_step"]["step"] == position
                 assert (await context(client))["active_job"] is None
+            # Plural Core policy reasons must not be mistaken for a lost identity.
+            cross = {"action": "configure-sine", "arguments": {
+                "frequency_hz": 1000, "amplitude_vpp": 0.1,
+                "am": {"source": "ch2", "depth_percent": 50},
+            }}
+            wait = {"action": "wait", "arguments": {"seconds": 0}}
+            for action, arguments, position in (
+                ("run-timed-output", {"channel": 1, "waveform": cross, "duration_s": 1}, 1),
+                ("run-waveform-sequence", {"channel": 1, "waveforms": [
+                    {"waveform": {"action": "configure-sine", "arguments": {
+                        "frequency_hz": 1000, "amplitude_vpp": 0.1}}, "duration_s": 1},
+                    {"waveform": cross, "duration_s": 1},
+                ]}, 2),
+                ("run-software-sequence", {"document": {"version": 1, "steps": [wait, cross]}}, 2),
+                ("run-software-sequence", {"document": {"version": 1, "steps": [
+                    wait, {"action": "dual-channel-status", "arguments": {}},
+                ]}}, 2),
+                ("run-software-sequence", {"document": {"version": 1, "steps": [
+                    wait, {"action": "list-arbitrary-memory", "arguments": {"channel": 1}},
+                ]}}, 2),
+            ):
+                reviewed = await client.post("/api/workflows/review", json={
+                    "revision": before["revision"], "action": action, "arguments": arguments,
+                })
+                submitted = await submit(client, action, **arguments)
+                for response in (reviewed, submitted):
+                    assert response.status_code == 422, response.text
+                    error = response.json()["error"]
+                    assert error["code"] == "unsupported_instrument"
+                    assert error["reason"] == "product_live_feature"
+                    assert error["details"]["failed_step"]["step"] == position
+                assert (await context(client))["active_job"] is None
             assert factory.writes == writes and factory.queries == queries
             rejected = await run(client, "run-software-sequence", document=document)
             assert rejected["status"] == "failed", rejected
@@ -2941,26 +2973,29 @@ def test_workflow_review_reports_document_positions():
                 assert response.json()["error"]["details"]["failed_step"]["step"] == 2
                 assert (await context(client))["active_job"] is None
 
-            document = {"version": 1, "steps": [
-                {"action": "wait", "arguments": {"seconds": 0}},
-                {"action": "status", "arguments": {"channel": 2}},
-            ]}
-            response = await client.post("/api/workflows/import", json={
-                "revision": revision, "action": "run-software-sequence", "channel": 1,
-                "text": json.dumps(document),
-            })
-            assert response.status_code == 200, response.text
-            assert response.json()["warning"] == "workflow_context_mismatch"
-            response = await client.post("/api/workflows/review", json={
-                "revision": revision, "action": "run-software-sequence",
-                "arguments": {"document": document},
-            })
-            assert response.status_code == 422, response.text
-            error = response.json()["error"]
-            assert error["code"] == "waveform_parameter_error"
-            assert error["reason"] == "workflow_channel"
-            assert error["details"]["failed_step"]["step"] == 2
-            assert (await context(client))["active_job"] is None
+            for step, reason in (
+                ({"action": "status", "arguments": {"channel": 2}}, "workflow_channel"),
+                ({"action": "dual-channel-status", "arguments": {}}, "workflow_two_channel"),
+            ):
+                document = {"version": 1, "steps": [
+                    {"action": "wait", "arguments": {"seconds": 0}}, step,
+                ]}
+                response = await client.post("/api/workflows/import", json={
+                    "revision": revision, "action": "run-software-sequence", "channel": 1,
+                    "text": json.dumps(document),
+                })
+                assert response.status_code == 200, response.text
+                assert response.json()["warning"] == "workflow_context_mismatch"
+                response = await client.post("/api/workflows/review", json={
+                    "revision": revision, "action": "run-software-sequence",
+                    "arguments": {"document": document},
+                })
+                assert response.status_code == 422, response.text
+                error = response.json()["error"]
+                assert error["code"] == "waveform_parameter_error"
+                assert error["reason"] == reason
+                assert error["details"]["failed_step"]["step"] == 2
+                assert (await context(client))["active_job"] is None
 
     asyncio.run(scenario())
 

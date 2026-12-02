@@ -184,9 +184,10 @@ def public_error_reason(exc: WavegenError) -> str | None:
     the original structured error code; no validation decision is made here.
     """
     if exc.code == "unsupported_instrument" and re.fullmatch(
-        r"(?:Dual channel operations|Arbitrary operations|Amplitude Ramp|Other channel modulation|"
-        r"Trigger Delay|Nonzero Burst start phase|Non-sine modulation shapes|"
-        r"External trigger for ordinary sweeps) is outside Product Live feature scope\.",
+        r"(?:(?:Dual channel operations|Arbitrary operations) are|"
+        r"(?:Amplitude Ramp|Other channel modulation|Trigger Delay|Nonzero Burst start phase|"
+        r"Non-sine modulation shapes|External trigger for ordinary sweeps) is)"
+        r" outside Product Live feature scope\.",
         str(exc),
     ):
         return "product_live_feature"
@@ -216,6 +217,7 @@ def public_error_reason(exc: WavegenError) -> str | None:
         (r"All affected main outputs must be confirmed OFF\.", "joint_outputs_off"),
         (r"Channel \d+ output must be confirmed OFF\.", "workflow_output_off"),
         (r"Unsupported channel\.", "workflow_channel"),
+        (r"This operation requires a two-channel model\.", "workflow_two_channel"),
         (r"Amplitude Ramp total dwell may not exceed 600 seconds\.", "workflow_ramp_dwell"),
         (r"The stepped range may contain at most 124 points\.", "workflow_ramp_points"),
         (r"The stepped range may contain at most 128 points\.", "workflow_frequency_points"),

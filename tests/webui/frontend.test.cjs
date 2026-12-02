@@ -3558,6 +3558,7 @@ test("workflow review rejection retains structured reason and translates on lang
   for(const [code,reason,english,chinese] of [
     ["unsupported_instrument","product_live_feature","not admitted in Product Live","尚未開放實機操作"],
     ["waveform_parameter_error","workflow_channel","does not support this step's channel","不支援此步驟的通道"],
+    ["waveform_parameter_error","workflow_two_channel","requires a two-channel model","需要雙通道型號"],
   ]){
     const ui=browser({confirmGroupOn:()=>true,lostPath:"/api/workflows/review",
       rejectMutation:true,rejectCode:code,rejectReason:reason,rejectDetails:{failed_step:{step:2}}});
@@ -3694,6 +3695,97 @@ test("workflow imports retain hidden verification through unrelated edits and sh
   assert.ok(texts.includes("Load built-in waveform if needed"));
   assert.ok(texts.includes("EXP_RISE"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
+
+test("workflow imports display Core-accepted choices and defaults without changing the reviewed document", async () => {
+  const review={status:"planned",execution_units:6,step_count:6,loop_count:1,channels:[1,2],
+    total_wait_seconds:0,writes:true,enables_output:false,steps:[]};
+  const sine={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,load:" HIGH-Z "}};
+  const software={version:1,steps:[
+    sine,
+    {action:"configure-output",arguments:{channel:1,load:"HIGH-Z",polarity:" NORMAL ",autorange_enabled:false}},
+    {action:"configure-sine-sweep",arguments:{channel:1,start_frequency_hz:1000,stop_frequency_hz:2000,
+      spacing:" LINEAR ",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"BUS"}},
+    {action:"configure-arbitrary",arguments:{channel:1,name:"EXP_RISE",sample_rate_hz:1e6,amplitude_vpp:.1,load:50}},
+    {action:"configure-arbitrary-sequence",arguments:{channel:1,document:{version:1,name:"TEST_SEQ",
+      sample_rate_hz:1e6,amplitude_vpp:.1,trigger_source:"external",steps:[{waveform:"WAVE_A",play_control:"once"}]}}},
+    {action:"configure-tracked-waveform",arguments:{waveform:"sine",arguments:{...sine.arguments,channel:1}}},
+  ]};
+  for(const [entry,document] of [
+    ["timed-output",sine],
+    ["waveform-sequence",[{waveform:sine,duration_s:1}]],
+    ["software-sequence",software],
+  ]){
+    const ui=browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},confirmGroupOn:()=>true,workflowReview:review});
+    await settled();
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-"+entry).listeners.get("click")();
+    const file=ui.get("workflow-load");
+    file.files=[{size:2000,text:async()=>JSON.stringify(document)}];
+    await file.listeners.get("change")();await settled();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    const cards=()=>walk(ui.get("workspace-info")).filter(n=>n.className==="stage4-step workflow-step");
+    const ids=cards().map(n=>n.id);
+    const get=key=>{
+      const [index,...rest]=String(key).split("-");
+      return ui.get(ids[Number(index)-1]+(rest.length?"-"+rest.join("-"):""));
+    };
+    const reviewDraft=async()=>{
+      assert.equal(ui.get("workflow-review").disabled,false);
+      await ui.get("workflow-review").listeners.get("click")();await settled();
+      return JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments;
+    };
+    const initial=await reviewDraft();
+    const count=entry==="software-sequence"?6:1;
+    assert.equal(ids.length,count);
+    for(let i=1;i<=count;i++){
+      const card=get(i);card.open=true;card.listeners.get("toggle")();
+    }
+    assert.deepEqual(await reviewDraft(),initial);
+    assert.equal(get("1-load").value,"high-z");
+    const setNumber=(key,value)=>{const el=get(key);el.value=value;el.listeners.get("input")();};
+    setNumber("1-frequency_hz","2000");
+    if(entry==="software-sequence"){
+      assert.equal(get("2-load_mode").value,"high-z");
+      assert.equal(get("2-polarity").value,"normal");
+      get("2-autorange_enabled").value="true";get("2-autorange_enabled").listeners.get("change")();
+      assert.equal(get("3-trigger_source").value,"bus");
+      assert.equal(get("3-spacing").value,"linear");
+      setNumber("3-stop_frequency_hz","3000");
+      assert.equal(get("4-offset_v").value,"0");
+      assert.equal(get("4-load").value,"50");
+      assert.equal(get("5-native-offset_v").value,"0");
+      assert.equal(get("5-native-load-value").value,"50");
+      assert.equal(get("5-native-slope").value,"positive");
+      setNumber("5-native-amplitude_vpp","0.2");
+      assert.equal(get("6-load").value,"high-z");
+      setNumber("6-frequency_hz","3000");
+    }
+    const edited=await reviewDraft();
+    const a=entry==="timed-output"?edited.waveform.arguments:
+      entry==="waveform-sequence"?edited.waveforms[0].waveform.arguments:edited.document.steps[0].arguments;
+    assert.equal(a.frequency_hz,2000);
+    assert.equal(a.load,"high-z");
+    if(entry==="software-sequence"){
+      const steps=edited.document.steps;
+      assert.equal(steps[1].arguments.load,"high-z");
+      assert.equal(steps[1].arguments.autorange_enabled,true);
+      assert.equal(steps[1].arguments.polarity,"normal");
+      assert.equal(steps[2].arguments.trigger_source,"bus");
+      assert.equal(steps[2].arguments.stop_frequency_hz,3000);
+      assert.equal(steps[2].arguments.spacing,"linear");
+      assert.deepEqual(steps[3],software.steps[3]);
+      assert.deepEqual(steps[4].arguments.document,{...software.steps[4].arguments.document,amplitude_vpp:.2});
+      assert.equal(steps[5].arguments.arguments.frequency_hz,3000);
+      assert.equal(steps[5].arguments.arguments.load,"high-z");
+    }
+    assert.equal(ui.get("workflow-run").disabled,false);
+    await ui.get("workflow-save").listeners.get("click")();await settled();
+    const saved=JSON.parse(ui.downloads.at(-1));
+    assert.deepEqual(saved,entry==="timed-output"?edited.waveform:entry==="waveform-sequence"?edited.waveforms:edited.document);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+  }
 });
 
 test("workflow CSV replacement revokes previous review and token before failed receipt", async () => {
