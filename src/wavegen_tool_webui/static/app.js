@@ -481,7 +481,7 @@ const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wave
 const workflowEditor = WorkflowEditor.create({
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized,
-  reason:()=>entryReason(commandByKey.get(selectedCommand)),
+  reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
   entries:()=>commandEntries, entry:key=>commandByKey.get(key),
   categoryLabel:id=>localized(categories.find(item=>item.id===id)),
   scope:(entry,software)=>{const scope=draftScope(entry);if(software)scope[scope.length-2]=null;return scope;},
@@ -728,14 +728,18 @@ function lockReason() {
   return "";
 }
 
+function liveResourceReason() {
+  return !context?.resource || $("resource").value.trim() !== context.resource
+    ? "live_resource_required" : "";
+}
+
 function actionReason(action, channel = null, enabled = false) {
   const lock = lockReason();
   if (lock) return lock;
   const live = context.mode === "live";
   const model = currentModel();
   if (action === "identify") {
-    return !live || !context.resource || $("resource").value.trim() !== context.resource
-      ? "live_resource_required" : "";
+    return !live ? "live_resource_required" : liveResourceReason();
   }
   if (!model) return "identify_required";
   const group = action === "output" && channel === "all";
@@ -750,7 +754,8 @@ function actionReason(action, channel = null, enabled = false) {
   if (!group && channel !== null && (!Number.isInteger(channel) || channel < 1
       || channel > model.capabilities.channel_count)) return "unsupported_channel";
   if (live) {
-    if (!context.resource || $("resource").value.trim() !== context.resource) return "live_resource_required";
+    const resourceReason = liveResourceReason();
+    if (resourceReason) return resourceReason;
     if (!context.detected_model || model.product_live === false) return "notAdmitted";
     const scope = model.settings_metadata?.operations?.[action]?.product_live;
     if (scope === "not_admitted" || ["dual-channel-status", "configure-sync", "readback-waveform",

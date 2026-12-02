@@ -495,6 +495,7 @@ class Device:
         private = (selection.resource, *(str(path) for path in arguments.file_paths))
         error = None
         cancelled = False
+        read_failure = None
         # Collect only verified upload completions, independently of the
         # public result detail cap. Creation steps can execute only once.
         completed_uploads: set[int] = set()
@@ -528,6 +529,8 @@ class Device:
             if not cancelled:
                 error = public_error(exc.cause, channel=arguments.channel)
                 error["cleanup_failed"] = error["cleanup_failed"] or cleanup_failed
+            if not isinstance(exc.cause, SoftwareSequenceCancelled):
+                read_failure = exc.cause
         if selection.mode == "simulate":
             staged = {str(item.path): item for item in arguments.staged}
             for index in sorted(completed_uploads):
@@ -584,17 +587,34 @@ class Device:
         elif not arguments.writes and not (error and error["code"] in {
             "unsupported_instrument", "malformed_idn", "idn_query_error",
         }):
-            # Refresh completed reads only, even on cancellation or failure.
-            # The full completed-unit count identifies the completed prefix
-            # of one loop, independently of the capped results.
-            # Never repeat an error-queue drain.
+            # Refresh only completed reads, independently of the capped results.
+            # An attempted read that failed must invalidate its source without
+            # retrying it, even if an earlier step read that same source.
+            # Cancellation before a read and error-queue drains are not reads
+            # to repeat or invalidate here.
             connection = options
-            model = connection["expected_model_id"]
+            read_kinds = {
+                "status": "basic", "readback-advanced": "advanced",
+                "list-arbitrary-memory": "catalog", "dual-channel-status": "topology",
+            }
             completed = result["completed_step_executions"]
             requested = {(step.action, step.arguments.get("channel"))
-                         for step in arguments.sequence.steps[:completed] if step.action in {
-                             "status", "readback-advanced", "list-arbitrary-memory", "dual-channel-status",
-                         }}
+                         for step in arguments.sequence.steps[:completed] if step.action in read_kinds}
+            failed_source = None
+            index = result.get("failed_step", {}).get("step")
+            if read_failure is not None and type(index) is int and 1 <= index <= len(arguments.sequence.steps):
+                step = arguments.sequence.steps[index - 1]
+                kind = read_kinds.get(step.action)
+                if kind is not None:
+                    channel = step.arguments.get("channel")
+                    requested.discard((step.action, channel))
+                    key = kind if channel is None else f"{channel}:{kind}"
+                    failed_source = (key, {
+                        "state": "error",
+                        "error": public_error(read_failure, channel=channel, stage="readback"),
+                        "attempted_at": datetime.now(timezone.utc).isoformat(),
+                    })
+            model = connection["expected_model_id"]
             for channel in arguments.affected_channels:
                 if ("status", channel) in requested:
                     sources[f"{channel}:basic"] = read_source(
@@ -610,6 +630,9 @@ class Device:
                     )
             if ("dual-channel-status", None) in requested:
                 sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
+            if failed_source is not None:
+                key, entry = failed_source
+                sources[key] = entry
         if sources:
             result["refresh"] = refresh_details(sources)
         return Outcome(result=result, error=error or readback_cleanup_error(sources),

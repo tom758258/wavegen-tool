@@ -3310,6 +3310,72 @@ test("workflow review gates execution and ordered steps remain local until expli
 });
 
 
+test("Live workflow Run shares explicit resource admission and explains authorization", async () => {
+  const selected = {mode:"live",resource:"fixture-original",detected_model:"keysight-33521b",authorized:true};
+  const cases = [
+    ["quick-output-preset", null, true, false],
+    ["timed-output", null, true, true],
+    ["software-sequence", {action:"status",arguments:{channel:1}}, false, false],
+    ["software-sequence", {action:"output",arguments:{channel:1,enabled:false}}, true, false],
+  ];
+  for(const [workspace,step,writes,enables_output] of cases){
+    const review={status:"planned",execution_units:1,step_count:1,loop_count:1,
+      channels:[1],total_wait_seconds:0,writes,enables_output,steps:[]};
+    const ui=browser({selection:selected,workflowReview:review,confirmGroupOn:()=>true,
+      lostPath:"/api/jobs",rejectMutation:true});
+    await settled();
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-"+workspace).listeners.get("click")();
+    if(step){
+      const document={version:1,steps:[step]};
+      const input=ui.get("workflow-load");
+      input.files=[{name:"portable.json",size:100,text:async()=>JSON.stringify(document)}];
+      await input.listeners.get("change")();await settled();
+    }
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,false);
+    for(const value of ["fixture-other",""]){
+      ui.get("resource").value=value;ui.get("resource").listeners.get("input")();
+      assert.equal(ui.get("workflow-run").disabled,true);
+      assert.equal(ui.get("read-status").disabled,true);
+      assert.equal(ui.get("workspace-on").disabled,true);
+      assert.equal(ui.get("workspace-off").disabled,true);
+      assert.equal(ui.get("workflow-run-reason").hidden,false);
+      assert.ok(ui.get("workflow-run-reason").textContent.includes("VISA resource"));
+      await ui.get("workflow-run").listeners.get("click")();await settled();
+    }
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+    ui.get("resource").value=selected.resource;ui.get("resource").listeners.get("input")();
+    assert.equal(ui.get("workflow-run").disabled,false);
+    assert.equal(ui.get("workflow-run-reason").hidden,true);
+
+    // A committed authorization change invalidates the old review. Review
+    // again; read-only remains allowed, while OFF-only also needs write permission.
+    ui.context.authorized=false;ui.context.revision++;
+    ui.peer.get("focus")();await settled();
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,writes);
+    assert.equal(ui.get("workflow-run-reason").hidden,!writes);
+    if(writes){
+      assert.ok(ui.get("workflow-run-reason").textContent.includes("Live write authorization"));
+      assert.equal(ui.get("workflow-run").title,ui.get("workflow-run-reason").textContent);
+      await ui.get("workflow-run").listeners.get("click")();await settled();
+      assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+    }
+    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    if(writes)assert.ok(ui.get("workflow-run-reason").textContent.includes("授權寫入實機"));
+    ui.context.authorized=true;ui.context.revision++;
+    ui.peer.get("focus")();await settled();
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,false);
+    assert.equal(ui.get("workflow-run-reason").hidden,true);
+    await ui.get("workflow-run").listeners.get("click")();await settled();
+    const posts=ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST");
+    assert.equal(posts.length,1);
+    assert.equal(JSON.parse(posts[0].body).arguments.confirm_output,enables_output);
+  }
+});
+
 test("workflow nested editors retain shared Pulse duty, sample-rate units and local preview collapse", async () => {
   const ui = browser();
   await settled();

@@ -184,8 +184,10 @@ class FakeVisa:
         self.idn = self.simulator.state.idn_response
         self.opens = []
         self.writes = []
+        self.queries = []
         self.block_read = False
         self.fail_read = False
+        self.fail_read_after = None
         self.fail_read_cleanup = False
         self.fail_write_cleanup = False
         self.fail_write = False
@@ -208,6 +210,7 @@ class FakeVisa:
                     wrote = False
 
                     def query(self, command):
+                        owner.queries.append(command)
                         if command == "*IDN?":
                             if owner.block_idn:
                                 owner.read_started.set()
@@ -220,8 +223,11 @@ class FakeVisa:
                             owner.read_started.set()
                             if not owner.release_read.wait(5):
                                 raise RuntimeError("Timed out waiting for the test to release VISA")
-                        if owner.fail_read and command == "OUTPut1?":
-                            raise RuntimeError("Fixture read failure")
+                        if command == "OUTPut1?":
+                            if owner.fail_read or owner.fail_read_after == 0:
+                                raise RuntimeError("Fixture read failure")
+                            if owner.fail_read_after is not None:
+                                owner.fail_read_after -= 1
                         return real.query(command)
 
                     def write(self, command):
@@ -2743,6 +2749,55 @@ def test_read_only_workflow_refreshes_requested_sources():
                 assert result["status"] == "finished"
                 assert "refresh" not in result["result"]
                 assert (await context(client))["readback"] == before
+
+    asyncio.run(scenario())
+
+
+def test_read_only_workflow_failed_read_invalidates_only_attempted_source():
+    async def scenario():
+        factory = FakeVisa()
+        async with browser(factory) as (client, _app):
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            status = {"action": "status", "arguments": {"channel": 1}}
+            advanced = {"action": "readback-advanced", "arguments": {"channel": 1}}
+            for completed in (0, 1):
+                before = (await context(client))["readback"]
+                assert before["1:basic"]["state"] == "available"
+                assert before["1:advanced"]["state"] == "available"
+                # Fail the first status or the second status of the same source.
+                factory.fail_read_after = completed
+                queries = len(factory.queries)
+                writes = list(factory.writes)
+                try:
+                    job = await run(client, "run-software-sequence", document={
+                        "version": 1, "steps": [status] * (completed + 1) + [advanced],
+                    })
+                    assert job["status"] == "failed", job
+                    result = job["result"]
+                    assert result["completed_step_executions"] == completed
+                    assert result["failed_step"]["step"] == completed + 1
+                    refresh = result["refresh"]
+                    assert not refresh["ok"]
+                    assert set(refresh["sources"]) == {"1:basic"}
+                    assert refresh["sources"]["1:basic"]["state"] == "error"
+                    current = await context(client)
+                    basic = current["readback"]["1:basic"]
+                    assert basic["state"] == "stale"
+                    assert basic["data"] == before["1:basic"]["data"]
+                    assert basic["last_success_at"] == before["1:basic"]["last_success_at"]
+                    assert basic["error"]["stage"] == "readback"
+                    assert basic["error"]["code"] == job["error"]["code"]
+                    assert basic["attempted_at"] == refresh["sources"]["1:basic"]["attempted_at"]
+                    assert "1:output-evidence" not in current["readback"]
+                    assert current["readback"]["1:advanced"] == before["1:advanced"]
+                    assert current["detected_model"] == "keysight-33521b"
+                    assert factory.queries[queries:].count("OUTPut1?") == completed + 1
+                    assert factory.writes == writes
+                finally:
+                    factory.fail_read_after = None
+                assert (await run(client, "read-status"))["status"] == "finished"
+                assert (await context(client))["readback"]["1:basic"]["state"] == "available"
 
     asyncio.run(scenario())
 

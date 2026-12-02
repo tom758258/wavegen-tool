@@ -353,7 +353,10 @@ plans have no cleanup or new readback. Readback is refreshed only through
 applicable queries; unconfirmed affected sources remain stale. Read-only
 sequences refresh only explicitly requested status, advanced, catalog or
 topology sources whose read steps completed, without repeating error-queue
-drains or querying unexecuted read steps after cancellation or failure. Offline step-planning
+drains or querying unexecuted read steps after cancellation or failure. An
+attempted read that fails records an error for its source, retaining previous
+successful data only as stale; the failed read is not retried for refresh,
+even if an earlier step read the same source. Offline step-planning
 rejections preserve the context and prior observations; a failed instrument
 preflight invalidates affected observations without extra writes or queries.
 If a workflow confirms a main output

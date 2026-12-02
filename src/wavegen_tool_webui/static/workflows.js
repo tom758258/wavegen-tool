@@ -29,7 +29,7 @@ const WorkflowEditor = (() => {
 
   function create(h) {
     let draft = null, panel = null, controls = [], buttons = [], reviewPanel = null, previewPanel = null;
-    let action = null, revision = null;
+    let action = null, revision = null, runButton = null, runMessage = null;
     const tr = (en, zh) => h.language() === "zh-TW" ? zh : en;
     const label = key => SettingsEditor.label(key, h.language() === "zh-TW");
     const option = val => SettingsEditor.option(val, h.language() === "zh-TW");
@@ -590,7 +590,11 @@ const WorkflowEditor = (() => {
     }
     function executionReason(){
       const reason=h.reason();
-      if(reason)return reason;
+      if(reason)return h.t(reason);
+      if(mode()==="live"){
+        const resourceReason=h.liveResourceReason();
+        if(resourceReason)return h.t(resourceReason)+" "+tr("Submit and identify the resource before running.","執行前請提交並識別資源。");
+      }
       const result=reviewCurrent();
       if(!result)return tr("Review the current draft before running.","執行前請先檢查目前草稿。");
       if(mode()==="live" && result.writes && !ctx()?.authorized)return h.t("live_write_not_authorized");
@@ -704,10 +708,16 @@ const WorkflowEditor = (() => {
     }
     function update(){
       if(!panel)return;
-      const locked=Boolean(h.lock());
+      const lock=h.lock(), locked=Boolean(lock);
       const reason=h.reason();
       for(const control of controls)control.disabled=locked||Boolean(reason);
       for(const {el,unavailable} of buttons)el.disabled=locked||Boolean(reason)||Boolean(unavailable());
+      if(runMessage){
+        const why=lock?h.t(lock):executionReason();
+        runMessage.hidden=!why;
+        if(runMessage.textContent!==why)runMessage.textContent=why;
+        runButton.title=why;
+      }
     }
     function render(entry,parent){
       action=entry.actions[0];
@@ -721,7 +731,7 @@ const WorkflowEditor = (() => {
         draft.review=null;draft.reviewError=null;draft.revision=revision;
         for(const step of draft.steps)if(step.file?.revision!==revision)step.file=null;
       }
-      controls=[];buttons=[];reviewPanel=null;previewPanel=null;
+      controls=[];buttons=[];reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;
       panel=node("div",null,"stage4-panel workflow-panel");parent.append(panel);
       if(!model()) {note(panel,h.t("identify_required"));return;}
       if(action===quick){
@@ -832,7 +842,7 @@ const WorkflowEditor = (() => {
         }catch(error){current.reviewError=documentErrorText(error);throw error;}
         finally{if(draft===current){renderReview();renderPreview();}}
       },()=>{}),()=>!inputPayload());
-      button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>h.perform(async()=>{
+      runButton=button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>h.perform(async()=>{
         const result=reviewCurrent(),value=inputPayload(),current=draft,op=action;
         if(!result||!value||executionReason())return;
         if(result.enables_output&&!window.confirm(tr("Confirm Output ON in this workflow?","確認此工作流程允許開啟輸出？")))return;
@@ -857,10 +867,14 @@ const WorkflowEditor = (() => {
           throw error;
         }
       },()=>{}),()=>Boolean(executionReason()),"primary");
+      runMessage=node("p","","muted");
+      runMessage.id="workflow-run-reason";runMessage.setAttribute("role","status");
+      runButton.setAttribute("aria-describedby",runMessage.id);
+      panel.append(runMessage);
       if(action!==quick)note(panel,tr("Stop is cooperative; wait for cleanup. It is not an emergency stop.","停止為合作式取消，須等候清理；不是緊急停止。"));
       renderReview();renderPreview();update();
     }
-    function clear(){panel=null;reviewPanel=null;previewPanel=null;controls=[];buttons=[];draft=null;action=null;}
+    function clear(){panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;controls=[];buttons=[];draft=null;action=null;}
     return {render,update,clear,actions};
   }
   return {create,actions};
