@@ -330,8 +330,14 @@ cleanup, explicit discard, context change and shutdown release them under the
 existing file ownership rules. Replacing a workflow CSV revokes the previous step binding before receiving the
 new bytes, including on rejection. The browser retains current drafts owning
 staged CSV tokens until the input is released or the context changes.
-Standalone CSV replacement behavior is unchanged.
-Neither tokens nor temporary paths appear in snapshots, history or results.
+A workflow CSV receipt may also include a client-generated discard-only
+`receipt` query parameter (`receipt-` followed by 32 lowercase hexadecimal
+digits). It is scoped to the same channel and revision, and can be supplied
+as `file_token` to the existing discard endpoint after a lost response.
+It never authorizes review or execution; only the host-issued token does.
+Reconciliation fences late receipt; the browser retains the discard handle
+without replaying the upload. Standalone CSV replacement behavior is unchanged.
+Neither tokens, receipts nor temporary paths appear in snapshots, history or results.
 
 The existing SSE stream carries an optional `progress` object on workflow
 snapshots (phase, checkpoint, loop, step, action, completed step executions,
@@ -346,7 +352,8 @@ Failed cleanup is not successful cancellation. Offline
 plans have no cleanup or new readback. Readback is refreshed only through
 applicable queries; unconfirmed affected sources remain stale. Read-only
 sequences refresh only explicitly requested status, advanced, catalog or
-topology sources, without repeating error-queue drains. Offline step-planning
+topology sources whose read steps completed, without repeating error-queue
+drains or querying unexecuted read steps after cancellation or failure. Offline step-planning
 rejections preserve the context and prior observations; a failed instrument
 preflight invalidates affected observations without extra writes or queries.
 If a workflow confirms a main output

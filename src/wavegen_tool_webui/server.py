@@ -345,7 +345,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
 
     @app.post("/api/arbitrary/files/{kind}/{channel}")
     async def receive_file(kind: Literal["csv", "sequence", "workflow-csv"], channel: int,
-                           revision: int, request: Request):
+                           revision: int, request: Request, receipt: str | None = None):
         def check_current():
             check_epoch(request)
             jobs.check_available(revision)
@@ -361,7 +361,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             return await files.receive(
                 request.stream(), revision=revision, channel=channel,
                 check_current=check_current, model=jobs.context.selection.planning_model,
-                sequence=kind == "sequence", workflow=kind == "workflow-csv",
+                sequence=kind == "sequence", workflow=kind == "workflow-csv", receipt=receipt,
             )
         except WavegenError as exc:
             return error(exc.code, 422, public_error_reason(exc))
@@ -373,6 +373,19 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         files.release(data.file_token, data.revision, data.channel)
         return {"host_id": host_id, "revision": jobs.context.revision,
                 "mutation_epoch": mutation_epoch}
+
+    def workflow_error_details(action: str, exc: Exception) -> dict:
+        if isinstance(exc, WaveformSequenceEntryError):
+            return {"failed_step": {"step": exc.waveform_index}}
+        details = safe_workflow_result(getattr(exc, "details", {}))
+        failed = details.get("failed_step", {})
+        index = failed.get("step")
+        if type(index) is int and index > 0:
+            if action == "run-waveform-sequence":
+                failed["step"] = (index - 1) // 4 + 1
+            elif action == "run-timed-output":
+                failed["step"] = 1
+        return details
 
     def workflow_arguments(data: WorkflowRequest, request: Request):
         check_epoch(request)
@@ -388,9 +401,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             code = exc.code if isinstance(exc, WavegenError) else "invalid_request"
             cause = getattr(exc, "cause", exc)
             reason = public_error_reason(cause) if isinstance(cause, WavegenError) else None
-            details = ({"failed_step": {"step": exc.waveform_index}}
-                       if isinstance(exc, WaveformSequenceEntryError)
-                       else safe_workflow_result(getattr(exc, "details", {})))
+            details = workflow_error_details(data.action, exc)
             raise Rejected(code, 422, reason=reason, details=details) from exc
 
     @app.post("/api/workflows/import")
@@ -435,7 +446,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             result = await asyncio.to_thread(review_workflow, data.action, arguments, model, selection.mode)
         except WavegenError as exc:
             return error(exc.code, 422, public_error_reason(getattr(exc, "cause", exc)),
-                         safe_workflow_result(getattr(exc, "details", {})))
+                         workflow_error_details(data.action, exc))
         check_epoch(request)
         jobs.check_available(data.revision)
         return {"host_id": host_id, "revision": data.revision, "mutation_epoch": mutation_epoch,

@@ -198,6 +198,13 @@ const WorkflowEditor = (() => {
       if (mode() === "dry-run" && SettingsEditor.isAdvanced(form.entry)
           && Object.hasOwn(record.arguments,"verify_readback"))
         args.verify_readback = form.values.verify_readback;
+      // Live hides the normal delay editor, not an imported explicit delay.
+      if (mode() === "live" && form.values.delay_enabled) {
+        if (Object.hasOwn(record.arguments, "trigger_delay_s"))
+          args.trigger_delay_s = form.values.trigger_delay_s;
+        if (args.burst && Object.hasOwn(record.arguments.burst ?? {}, "trigger_delay_s"))
+          args.burst.trigger_delay_s = form.values.trigger_delay_s;
+      }
       if (action !== software) delete args.channel;
       record.action = request.action;
       record.arguments = args;
@@ -254,6 +261,14 @@ const WorkflowEditor = (() => {
         }
         const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7)) : label(spec.key);
         field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
+      }
+      if (mode() === "live" && f.values.delay_enabled &&
+          (Object.hasOwn(record.arguments, "trigger_delay_s") ||
+           Object.hasOwn(record.arguments.burst ?? {}, "trigger_delay_s"))) {
+        note(parent, tr("Imported explicit trigger delay is not admitted in Live: ",
+          "Live 不允許匯入的明確觸發延遲：") + f.values.trigger_delay_s + " s");
+        field(parent,prefix+"-delay_enabled",label("delay_enabled"),f.values,"delay_enabled",
+          {type:"check",conditional:true},changed);
       }
       if (f.carrier === "pulse") {
         duty = node("p",null,"muted editor-full"); duty.id=prefix+"-duty"; parent.append(duty); updateDuty();
@@ -316,8 +331,18 @@ const WorkflowEditor = (() => {
           source.draft.reviewError=null;
           a.path=file.name;
           await retireFile(record);
-          const received=await h.api("/api/arbitrary/files/workflow-csv/"+channel+"?revision="+source.revision,file);
-          record.file={token:received.file_token,revision:source.revision,channel,name:file.name,inspection:received.inspection};
+          // Keep a discard-only handle before sending bytes. Reconciliation
+          // fences late receipt after a lost response; never replay the upload.
+          const receipt="receipt-"+crypto.randomUUID().replaceAll("-","");
+          record.file={token:receipt,revision:source.revision,channel,name:file.name,retired:true};
+          try {
+            const received=await h.api("/api/arbitrary/files/workflow-csv/"+channel+
+              "?revision="+source.revision+"&receipt="+receipt,file);
+            record.file={token:received.file_token,revision:source.revision,channel,name:file.name,inspection:received.inspection};
+          } catch(error) {
+            if(!error.ambiguous)record.file=null;
+            throw error;
+          }
         });
         if(record.file?.revision===revision) {
           if(record.file.retired)note(parent,tr("Previous CSV is not authorized. Retry discard or reselect.","先前的 CSV 已失去授權；請重試捨棄或重新選取。"));
@@ -590,7 +615,7 @@ const WorkflowEditor = (() => {
       reviewPanel.append(fields);
       if(review?.writes)note(reviewPanel,tr("Controlled outputs must already be OFF. Run may change waveform, output, topology or memory; no automatic restore.","受控輸出必須事先 OFF。執行可能變更波形、輸出、通道關係或記憶體；不自動還原。"));
       if(review?.enables_output)note(reviewPanel,tr("Output ON requires explicit confirmation at Run.","執行時須明確確認 Output ON。"));
-      if(review && action===software){
+      if(review && draft.steps.length){
         // This draft is exactly the one accepted by the current Core review.
         for(const [i,step] of draft.steps.entries()){
           const a=step.arguments, op=step.action;
@@ -604,9 +629,13 @@ const WorkflowEditor = (() => {
           else if(["configure-frequency-coupling","configure-voltage-coupling","configure-tracking","configure-combine",
             "configure-tracked-waveform","update-coupled-frequency","update-coupled-voltage"].includes(op))
             effect=tr("Change channel relationship or coupled settings: ","變更通道關係或耦合設定：")+stepTitle(step);
-          else if(SettingsEditor.modulation.some(key=>["ch1","ch2"].includes(a[key]?.source)))
-            effect=tr("Configure other-channel modulation: ","設定其他通道調變：")+stepTitle(step);
-          if(effect)note(reviewPanel,tr("Step ","步驟 ")+(i+1)+" · "+(Number.isInteger(a.channel)?"CH"+a.channel+" · ":"")+effect);
+          else {
+            const source=SettingsEditor.modulation.map(key=>a[key]?.source).find(s=>["ch1","ch2"].includes(s));
+            if(source)effect=tr("Configure other-channel modulation: ","設定其他通道調變：")+
+              source.toUpperCase()+" → "+stepTitle(step);
+          }
+          const affected=action===software?a.channel:ch();
+          if(effect)note(reviewPanel,tr("Step ","步驟 ")+(i+1)+" · "+(Number.isInteger(affected)?"CH"+affected+" · ":"")+effect);
         }
       }
       if(draft.reviewError)note(reviewPanel,draft.reviewError);
@@ -629,7 +658,10 @@ const WorkflowEditor = (() => {
       note(previewPanel,tr("One-loop structure. Scheduled waits exclude communication time and unknown trigger timing.","單次循環結構。排程等待不包含通訊時間與未知觸發時間。"));
       if(draft.view==="structure"){
         for(const step of steps){
-          const fields=[step.step,step.action,step.channel!=null?"CH"+step.channel:null,
+          const output=step.action==="output"?(step.channel==="all"?step.requested_output_state:
+            typeof step.enabled==="boolean"?(step.enabled?"on":"off"):null):null;
+          const fields=[step.step,step.action,output?output.toUpperCase():null,
+            step.channel==="all"?tr("All channels","全部通道"):step.channel!=null?"CH"+step.channel:null,
             step.seconds!==undefined?step.seconds+" s":null,
             step.frequency_hz!==undefined?step.frequency_hz+" Hz":null,
             step.amplitude_vpp!==undefined?step.amplitude_vpp+" Vpp":null,

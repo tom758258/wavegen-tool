@@ -584,13 +584,15 @@ class Device:
         elif not arguments.writes and not (error and error["code"] in {
             "unsupported_instrument", "malformed_idn", "idn_query_error",
         }):
-            # Read-only sequences refresh only the sources they explicitly
-            # request. Do not use the first 200 retained step results as a
-            # latest observation, and never repeat an error-queue drain.
+            # Refresh completed reads only, even on cancellation or failure.
+            # The full completed-unit count identifies the completed prefix
+            # of one loop, independently of the capped results.
+            # Never repeat an error-queue drain.
             connection = options
             model = connection["expected_model_id"]
+            completed = result["completed_step_executions"]
             requested = {(step.action, step.arguments.get("channel"))
-                         for step in arguments.sequence.steps if step.action in {
+                         for step in arguments.sequence.steps[:completed] if step.action in {
                              "status", "readback-advanced", "list-arbitrary-memory", "dual-channel-status",
                          }}
             for channel in arguments.affected_channels:

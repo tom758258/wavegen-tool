@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+import re
 import secrets
 import stat
 from tempfile import TemporaryDirectory
@@ -27,6 +28,7 @@ class StagedCsv:
     channel: int
     path: Path
     inspection: dict
+    receipt: str | None = None
 
 
 class InputFiles:
@@ -43,11 +45,16 @@ class InputFiles:
     async def receive(
         self, chunks: AsyncIterable[bytes], *, revision: int, channel: int,
         check_current: Callable[[], None], model: str, sequence: bool = False,
-        workflow: bool = False,
+        workflow: bool = False, receipt: str | None = None,
     ) -> dict:
         check_current()
         if self.closed or self.receiving:
             raise FileInputError("file_receive_busy")
+        if receipt is not None and (
+            not workflow or not re.fullmatch(r"receipt-[0-9a-f]{32}", receipt)
+            or any(item.receipt == receipt for item in self.workflow_staged.values())
+        ):
+            raise FileInputError("invalid_file_token")
         if workflow and len(self.workflow_staged) >= 250:
             raise FileInputError("file_receive_busy")
         self.receiving = True
@@ -109,7 +116,7 @@ class InputFiles:
                 raise FileInputError("file_receive_busy")
             if sequence:
                 return {"document": result}
-            staged = StagedCsv(token, revision, channel, path, result)
+            staged = StagedCsv(token, revision, channel, path, result, receipt)
             if workflow:
                 self.workflow_staged[token] = staged
             else:
@@ -157,6 +164,13 @@ class InputFiles:
         return staged
 
     def release(self, token: str, revision: int, channel: int) -> None:
+        # A receipt is only a discard handle, never an admission token.
+        if isinstance(token, str) and re.fullmatch(r"receipt-[0-9a-f]{32}", token):
+            item = next((item for item in self.workflow_staged.values()
+                         if item.receipt == token), None)
+            if item is None or item.revision != revision or item.channel != channel:
+                raise FileInputError("invalid_file_token")
+            token = item.token
         if isinstance(token, str) and token in self.workflow_staged:
             staged = self.resolve(token, revision, channel, workflow=True)
             del self.workflow_staged[token]

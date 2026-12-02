@@ -21,7 +21,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
-  rejectDetails = null, workflowDiscardBusy = false } = {}) {
+  rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -214,6 +214,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     else if (url.startsWith("/api/arbitrary/files/workflow-csv/") && stagedFile) {
       if (options.body?.name === rejectCsvName)
         return {ok:false,status:422,json:async()=>({error:{code:"waveform_parameter_error",reason:"csv_number"}})};
+      if(loseWorkflowCsv){loseWorkflowCsv=false;throw new Error("Fixture lost accepted CSV response");}
       payload = stagedFile;
     }
     else if (url === "/api/arbitrary/discard" && options.method === "POST") {
@@ -280,8 +281,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", "Blob", "URL", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, watch });")(
-    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator, Blob, URL
+    "window", "BroadcastChannel", "FormData", "navigator", "Blob", "URL", "crypto", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, watch });")(
+    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator, Blob, URL,
+    {randomUUID: (()=>{let n=0;return ()=>String(++n).padStart(32,"0");})()}
   );
   return {
     get: id => document.getElementById(id), downloads,
@@ -3461,9 +3463,13 @@ test("workflow timeline shows selected and group output states from the Core pla
   file.files=[{size:400,text:async()=>JSON.stringify(document)}];
   await file.listeners.get("change")();await settled();
   await ui.get("workflow-review").listeners.get("click")();await settled();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const structure=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-preview-step").map(n=>n.textContent);
+  assert.ok(structure[0].includes("ON · All channels"));
+  assert.ok(structure[2].includes("OFF · CH1"));
+  assert.ok(structure[4].includes("OFF · All channels"));
   const view=ui.get("workflow-preview-view");
   view.value="timeline";view.listeners.get("change")();
-  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
   assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
     ["CH1 · ON · —","CH2 · ON · —"],
@@ -3621,4 +3627,58 @@ test("workflow staged draft survives same-context cache pressure",async()=>{
   const req=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
   assert.equal(req.arguments.file_bindings["1"],"pinned-token");
   assert.equal(ui.requests.slice(before).filter(r=>r.method==="POST").length,1);
+});
+
+test("workflow Live imported delay remains explicit until deliberately removed", async()=>{
+  const ui=browser({selection:{mode:"live",planning_model:"keysight-33512b",detected_model:"keysight-33512b",resource:"fixture",authorized:true},
+    confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();ui.get("command-software-sequence").listeners.get("click")();
+  const doc={version:1,steps:[{action:"configure-sine-sweep",arguments:{channel:1,start_frequency_hz:1000,stop_frequency_hz:2000,spacing:"linear",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"immediate",trigger_delay_s:0}}]};
+  const file=ui.get("workflow-load");file.files=[{size:400,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  const amp=ui.get("workflow-step-1-amplitude_vpp");amp.value="0.2";amp.listeners.get("input")();
+  const request=async()=>{await ui.get("workflow-review").listeners.get("click")();await settled();return JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.document.steps[0].arguments;};
+  assert.equal((await request()).trigger_delay_s,0);
+  const delay=ui.get("workflow-step-1-delay_enabled");assert.equal(delay.checked,true);
+  delay.checked=false;delay.listeners.get("change")();
+  assert.equal(Object.hasOwn(await request(),"trigger_delay_s"),false);
+});
+
+test("workflow cross-channel modulation is identified in all waveform reviews",async()=>{
+  for(const command of ["timed-output","waveform-sequence","software-sequence"]){
+    const ui=browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},confirmGroupOn:()=>true,
+      workflowReview:{status:"planned",execution_units:4,step_count:4,loop_count:1,channels:[1,2],total_wait_seconds:1,writes:true,enables_output:true,steps:[]}});
+    await settled();ui.get("category-workflows").listeners.get("click")();ui.get("command-"+command).listeners.get("click")();
+    const wave={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,am:{source:"ch2",depth_percent:50}}};
+    const doc=command==="timed-output"?wave:command==="waveform-sequence"?[{waveform:wave,duration_s:1}]:{version:1,steps:[wave]};
+    const file=ui.get("workflow-load");file.files=[{size:400,text:async()=>JSON.stringify(doc)}];await file.listeners.get("change")();await settled();
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent?.includes("Configure other-channel modulation: CH2")));
+  }
+});
+
+test("lost workflow CSV response retains discard-only receipt without replay",async()=>{
+  const ui=browser({stagedFile:{file_token:"new-token",inspection:{sample_count:8}},loseWorkflowCsv:true,
+    confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();ui.get("category-workflows").listeners.get("click")();ui.get("command-software-sequence").listeners.get("click")();
+  const file=ui.get("workflow-load");file.files=[{size:200,text:async()=>JSON.stringify({version:1,steps:[{action:"upload-arbitrary",arguments:{channel:1,name:"WAVE_A",path:"portable.csv"}}]})}];
+  await file.listeners.get("change")();await settled();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  const select=async()=>{const input=ui.get("workflow-step-1-csv");input.files=[{name:"good.csv"}];await input.listeners.get("change")();await settled();};
+  await select();
+  const uploads=()=>ui.requests.filter(r=>r.url.includes("/workflow-csv/"));
+  assert.equal(uploads().length,1);
+  const receipt=uploads()[0].url.split("&receipt=")[1];assert.ok(receipt.startsWith("receipt-"));
+  assert.equal(ui.get("workflow-review").disabled,true);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  await select();
+  assert.equal(uploads().length,2);
+  const discard=ui.requests.filter(r=>r.url==="/api/arbitrary/discard").at(-1);
+  assert.equal(JSON.parse(discard.body).file_token,receipt);
+  assert.equal(ui.get("workflow-review").disabled,false);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.file_bindings["1"],"new-token");
 });

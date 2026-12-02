@@ -2745,3 +2745,123 @@ def test_read_only_workflow_refreshes_requested_sources():
                 assert (await context(client))["readback"] == before
 
     asyncio.run(scenario())
+
+
+def test_workflow_review_reports_document_positions():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="dry-run")
+            revision = (await context(client))["revision"]
+            waveform = {"action": "configure-sine", "arguments": {
+                "frequency_hz": 1000, "amplitude_vpp": 0.1,
+            }}
+            for bad in (
+                {"waveform": waveform, "duration_s": 10**12},
+                {"waveform": {"action": "configure-sine", "arguments": {
+                    "frequency_hz": -1, "amplitude_vpp": 0.1,
+                }}, "duration_s": 1},
+            ):
+                response = await client.post("/api/workflows/review", json={
+                    "revision": revision, "action": "run-waveform-sequence",
+                    "arguments": {"channel": 1, "waveforms": [
+                        {"waveform": waveform, "duration_s": 1}, bad,
+                    ]},
+                })
+                assert response.status_code == 422, response.text
+                assert response.json()["error"]["details"]["failed_step"]["step"] == 2
+                assert (await context(client))["active_job"] is None
+
+    asyncio.run(scenario())
+
+
+def test_workflow_csv_lost_response_receipt_is_discard_only():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33521b")
+            revision = (await context(client))["revision"]
+            base = f"/api/arbitrary/files/workflow-csv/1?revision={revision}"
+            headers = {"content-type": "application/octet-stream"}
+            others = set()
+            for _ in range(249):
+                first = await client.post(base, content="0\n" * 8, headers=headers)
+                assert first.status_code == 200
+                others.add(first.json()["file_token"])
+            assert len(others) == 249
+            standalone = await client.post(
+                f"/api/arbitrary/files/csv/1?revision={revision}",
+                content="0\n" * 8, headers=headers,
+            )
+            assert standalone.status_code == 200
+            receipt = "receipt-" + "a" * 32
+            received = await client.post(base + "&receipt=" + receipt,
+                                         content="0.5\n" * 8, headers=headers)
+            assert received.status_code == 200
+            token = received.json()["file_token"]
+            path = app.state.jobs.files.resolve(token, revision, 1, workflow=True).path
+            document = {"version": 1, "steps": [{"action": "upload-arbitrary",
+                "arguments": {"channel": 1, "name": "WAVE_A", "path": "portable.csv"}}]}
+            denied = await submit(client, "run-software-sequence", document=document,
+                                  file_bindings={"1": receipt})
+            assert denied.status_code == 400
+            assert path.exists()
+            blocked = await client.post(base, content="0\n" * 8, headers=headers)
+            assert blocked.status_code == 400
+            wrong_channel = await client.post("/api/arbitrary/discard", json={
+                "revision": revision, "channel": 2, "file_token": receipt,
+            })
+            assert wrong_channel.status_code == 400
+            assert path.exists()
+            discarded = await client.post("/api/arbitrary/discard", json={
+                "revision": revision, "channel": 1, "file_token": receipt,
+            })
+            assert discarded.status_code == 200
+            assert not path.exists()
+            assert set(app.state.jobs.files.workflow_staged) == others
+            assert app.state.jobs.files.resolve(standalone.json()["file_token"], revision, 1).path.exists()
+            replacement = await client.post(base + "&receipt=receipt-" + "b" * 32,
+                                            content="0\n" * 8, headers=headers)
+            assert replacement.status_code == 200
+
+    asyncio.run(scenario())
+
+
+def test_read_only_workflow_stop_does_not_refresh_unexecuted_read(monkeypatch):
+    from wavegen_tool_webui import device
+
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate", planning_model="keysight-33521b")
+            assert (await run(client, "read-status"))["status"] == "finished"
+            before = (await context(client))["readback"]
+            calls = []
+            original = device.query_status
+
+            def observed(**kwargs):
+                calls.append(kwargs["channel"])
+                return original(**kwargs)
+
+            monkeypatch.setattr(device, "query_status", observed)
+            accepted = await submit(client, "run-software-sequence", document={
+                "version": 1, "steps": [
+                    {"action": "wait", "arguments": {"seconds": 20}},
+                    {"action": "status", "arguments": {"channel": 1}},
+                ],
+            })
+            assert accepted.status_code == 202
+            job_id = accepted.json()["job_id"]
+            for _ in range(250):
+                current = (await client.get("/api/jobs/" + job_id)).json()
+                if (current.get("progress") or {}).get("current_action") == "wait":
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("No workflow wait checkpoint")
+            assert (await client.post("/api/jobs/" + job_id + "/cancel")).status_code == 202
+            job = await detail(client, job_id)
+            assert job["status"] == "cancelled", job
+            assert job["result"]["completed_step_executions"] == 0
+            assert "refresh" not in job["result"]
+            assert calls == []
+            assert (await context(client))["readback"] == before
+
+    asyncio.run(scenario())
