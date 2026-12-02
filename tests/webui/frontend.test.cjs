@@ -16,7 +16,10 @@ const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
 function browser({ job = null, complete = null, activeJob = job, detailFailures = 0,
   selection = {}, draftField = false, lostPath = null, fastTerminal = false,
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
-  loseFence = false, clipboardError = false } = {}) {
+  loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
+  rejectCsvName = null, stagedSequence = null, contextWarning = null,
+  rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
+  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -45,7 +48,15 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   function element() {
     const node = {
       value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      contains(target) {
+        const contains = child => child === target || child.children?.some(contains);
+        return Boolean(contains(this));
+      },
       replaceChildren(...children) {
+        if (simulateFocusLoss && this.id === "workspace-info"
+            && this.children.some(child => child.contains?.(document.activeElement))) {
+          document.activeElement = document.body;
+        }
         this.children = children;
         if (children[0]?.value !== undefined) this.value = children[0].value;
       },
@@ -64,11 +75,13 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     return node;
   }
   const document = {
+    body: {},
     getElementById(id) {
+      if (id === "stage4-sequence-preview" && !elements.has(id)) return null;
       if (!elements.has(id)) {
         const next = element();
         if (id === "max-reads") next.value = "20";
-        elements.set(id, next);
+        next.id = id;
       }
       return elements.get(id);
     },
@@ -93,7 +106,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     emit(name, data) { this.listeners.get(name)({ data: JSON.stringify(data) }); }
   }
   const localStorage = { getItem: () => null, setItem() {} };
-  const window = { addEventListener: (name, fn) => peer.set(name, fn) };
+  const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
     postMessage(message) { posted.push(message); }
@@ -121,7 +134,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     if (responseLost && failRecovery && options.method !== "POST"
       && url === "/api/observation") throw new Error("Fixture recovery unavailable");
     if (url === lostPath && options.method === "POST") {
-      if (rejectMutation) return { ok: false, status: 422, json: async () => ({ error: { code: "invalid_request" } }) };
+      if (rejectMutation) return { ok: false, status: 422, json: async () => ({
+        error: { code: rejectCode, ...(rejectReason ? {reason: rejectReason} : {}) }
+      }) };
       const body = JSON.parse(options.body);
       if (lostResponse === "delayed") {
         lateEpoch = epoch;
@@ -155,12 +170,15 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       mutation_epoch: context.mutation_epoch };
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
-      capabilities: { channel_count: 1 },
+      capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
-    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2 },
-      settings_metadata: {modulation_sources: {configurable_by_channel: {
+    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
+      settings_metadata: {limits:{frequency_hz:[1e-6,20e6],voltage_by_load:{
+        "50":{amplitude_vpp:[.001,10],peak_limit_v:5},
+        "high-z":{amplitude_vpp:[.001,20],peak_limit_v:10},
+      }},modulation_sources: {configurable_by_channel: {
         "1": ["internal", "ch2"], "2": ["internal", "ch1"],
-      }}} }];
+      }}, ...dualModelMetadata} }];
     else if (url === "/api/observation") {
       if (beforeObservation) {
         const callback = beforeObservation;
@@ -177,12 +195,26 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         callback();
       }
     }
+    else if ((url.startsWith("/api/arbitrary/files/csv/") && stagedFile)
+      || (url.startsWith("/api/arbitrary/files/sequence/") && stagedSequence)) {
+      if (fileGate) await fileGate;
+      // As in file receipt, check admission again after the delayed bytes.
+      const conflict = epoch !== context.mutation_epoch ? "stale_mutation"
+        : context.active_job ? "busy"
+        : Number(url.split("revision=")[1]) !== context.revision ? "stale_context" : null;
+      if (conflict) return {ok:false,status:409,json:async()=>({error:{code:conflict}})};
+      const csv = url.includes("/csv/");
+      if (options.body?.name === (csv ? rejectCsvName : rejectSequenceName))
+        return {ok:false,status:422,json:async()=>({error:{code:"waveform_parameter_error",
+          ...(csv ? {reason:"csv_number"} : {})}})};
+      payload = csv ? stagedFile : {document:stagedSequence};
+    }
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
       Object.assign(context, selection, { revision: context.revision + 1,
         detected_model: null, authorized: false, readback: {} });
-      payload = { ...context };
+      payload = { ...context, ...(contextWarning ? {warning:{code:contextWarning}} : {}) };
     }
     else if (url === "/api/context") payload = { ...context };
     else if (jobDetails.has(url)) {
@@ -212,7 +244,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input });")(
+    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, watch });")(
     document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator
   );
   return {
@@ -692,6 +724,17 @@ test("ambiguous context, authorization and cancel reconcile without repeating mu
   assert.equal(ui.get("cancel").hidden, true);
   assert.equal(ui.get("apply").disabled, true);
   assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
+});
+
+test("committed context cleanup warning keeps the new selection and reports the failure", async () => {
+  const ui=browser({selection:{mode:"dry-run"},contextWarning:"file_cleanup_error"});
+  await settled();
+  ui.get("planning-model").value="keysight-33512b";
+  await ui.get("planning-model").listeners.get("change")(); await settled();
+  assert.equal(ui.context.planning_model,"keysight-33512b");
+  assert.equal(ui.get("planning-model").value,"keysight-33512b");
+  assert.ok(ui.get("error").textContent.includes("Temporary file cleanup failed"));
+  assert.equal(ui.requests.filter(x=>x.method==="POST").length,1);
 });
 
 test("host replacement with same revision discards previous observation and locks old page", async () => {
@@ -2240,4 +2283,958 @@ test("periodic preview preserves peaks at large absolute phase boundaries", () =
     assert.deepEqual(previewApi.periodicBounds("pulse", cycle + .2, cycle + .4, pulse), [-1, -1]);
     assert.deepEqual(previewApi.periodicBounds("pulse", cycle - .01, cycle + .01, pulse), [-1, 1]);
   }
+});
+
+
+test("joint workspaces retain explicit group and coupling payloads and keep Live gated", async () => {
+  let accept = false;
+  const prompts = [];
+  const ui = browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
+    lostPath:"/api/jobs",rejectMutation:true,
+    confirmGroupOn: message => { prompts.push(message); return accept; }});
+  await settled();
+  const open = (category,key) => {
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const descendants = node => [node,...(node.children??[]).flatMap(descendants)];
+  const button = label => descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const post = () => JSON.parse(ui.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST").at(-1).body);
+  open(8,"frequency-coupling");
+  assert.equal(button("Enable coupling").disabled,false);
+  await button("Enable coupling").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{state:"on",mode:"ratio",reference_channel:1,ratio:1});
+  await button("Disable coupling").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{state:"off"});
+  open(8,"group-output");
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>
+    n.textContent?.includes("Turn All OFF does not require outputs to be OFF first")));
+  assert.ok(!descendants(ui.get("workspace-info")).some(n=>
+    n.textContent?.includes("Joint configuration requires both")));
+  const beforeOn = ui.requests.length;
+  await button("Turn All ON").listeners.get("click")();
+  await settled();
+  assert.equal(ui.requests.length,beforeOn);
+  assert.equal(prompts.length,1);
+  assert.ok(prompts[0].includes("No output will change"));
+  accept = true;
+  await button("Turn All ON").listeners.get("click")();
+  await settled();
+  assert.equal(prompts.length,2);
+  assert.equal(ui.requests.filter(x=>x.url==="/api/jobs" && x.method==="POST").length,3);
+  assert.deepEqual(post().arguments,{channel:"all",enabled:true,confirm_output:true});
+  await button("Turn All OFF").listeners.get("click")();
+  await settled();
+  assert.equal(prompts.length,2);
+  assert.deepEqual(post().arguments,{channel:"all",enabled:false,confirm_output:false});
+  const simulate=browser({selection:{planning_model:"keysight-33512b"},
+    lostPath:"/api/jobs",rejectMutation:true,
+    confirmGroupOn: message => { prompts.push(message); return accept; }});
+  await settled();
+  simulate.get("categories").children[8].listeners.get("click")();
+  simulate.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-group-output").listeners.get("click")();
+  const groupButton=label=>descendants(simulate.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  accept=false;
+  await groupButton("Turn All ON").listeners.get("click")();
+  assert.equal(simulate.requests.filter(x=>x.method==="POST").length,0);
+  assert.equal(prompts.length,3);
+  accept=true;
+  await groupButton("Turn All ON").listeners.get("click")();
+  await settled();
+  const groupPosts=simulate.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST");
+  assert.equal(groupPosts.length,1);
+  assert.deepEqual(JSON.parse(groupPosts[0].body).arguments,{channel:"all",enabled:true,confirm_output:true});
+  open(8,"tracking");
+  assert.equal(ui.get("sine-form").hidden,false);
+  assert.equal(ui.get("editor-carrier").children.length,8);
+  open(7,"native-sequence");
+  assert.equal(ui.get("stage4-sequence-name").value,"TEST_SEQ");
+  assert.equal(ui.get("stage4-trigger_source").value,"bus");
+  const count=ui.requests.length;
+  button("Add step").listeners.get("click")();
+  assert.ok(ui.get("stage4-step-summary-1").textContent.includes("Step 2"));
+  assert.equal(ui.requests.length,count);
+  open(7,"arbitrary-memory");
+  assert.equal(button("Clear all").disabled,true);
+  ui.get("stage4-confirm-clear").checked=true;
+  ui.get("stage4-confirm-clear").listeners.get("change")();
+  assert.equal(button("Clear all").disabled,false);
+  await button("Clear all").listeners.get("click")();
+  await settled();
+  assert.deepEqual(post().arguments,{channel:1,confirm_clear:true});
+
+  const live=browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
+    detected_model:"keysight-33512b",authorized:true}});
+  await settled();
+  live.get("categories").children[8].listeners.get("click")();
+  assert.equal(live.get("workspace-reason").textContent,"Product Live not admitted");
+  live.get("categories").children[7].listeners.get("click")();
+  live.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
+  live.inspect().refresh();
+  assert.ok(live.requests.every(x=>x.method==="GET"));
+});
+
+test("tracked editor and arbitrary previews preserve physical units, bounds and unknown timing", () => {
+  const entry={key:"tracking",category:"dual-channel",actions:["configure-tracked-waveform"]};
+  const model={settings_metadata:{waveforms:["sine","square","ramp","triangle","pulse","dc","noise","prbs"],
+    advanced_modes_by_waveform:{sine:["am","fm","burst","sweep","list-sweep"]}}};
+  const draft=editorApi.defaults(entry,"sine");
+  const basic=editorApi.payload(entry,"sine",draft,model,"simulate",2);
+  assert.equal(basic.action,"configure-tracked-waveform");
+  assert.equal(basic.args.waveform,"sine");
+  assert.equal(basic.args.arguments.channel,2);
+  assert.equal(editorApi.payload(entry,"sine",draft,model,"simulate",2,{preview:true}).action,"configure-sine");
+  const incoming={tracked_mode:"am",source:"internal",shape:"sine",modulation_frequency_hz:123,
+    depth_percent:73,am_type:"normal",frequency_hz:2000,amplitude_vpp:.3,offset_v:.2,
+    voltage_form:"amplitude",load:"50"};
+  const copied=editorApi.mergeReadback(entry,"sine",draft,incoming,model,"simulate",2);
+  assert.equal(copied.tracked_mode,"am");
+  assert.equal(copied.modulation_frequency_hz,123);
+  assert.equal(copied.depth_percent,73);
+  const fm=editorApi.mergeReadback(entry,"sine",copied,{tracked_mode:"fm",source:"internal",
+    shape:"sine",modulation_frequency_hz:321,deviation_hz:125},model,"simulate",2);
+  assert.equal(fm.tracked_mode,"fm");
+  assert.equal(fm.modulation_frequency_hz,321);
+  assert.equal(fm.deviation_hz,125);
+  draft.tracked_mode="am";
+  const mod=editorApi.payload(entry,"sine",draft,model,"simulate",2);
+  assert.equal(mod.args.arguments.am.source,"internal");
+  draft.source="ch1";
+  assert.equal(editorApi.payload(entry,"sine",draft,model,"simulate",2),null);
+  draft.source="internal";draft.tracked_mode="list-sweep";
+  assert.equal(editorApi.payload(entry,"sine",draft,model,"simulate",2),null);
+  const inspection={sample_count:8,min_sample:-1,max_sample:1,preview_representation:"min-max",
+    preview:[[0,0],[1,-1],[6,1],[7,0]]};
+  const playback={sample_rate_hz:1e6,amplitude_vpp:.2,offset_v:.5};
+  const a=previewApi.arbitrary(inspection,playback,"voltage");
+  assert.equal(a.duration,8e-6);
+  assert.equal(a.low,.4);assert.equal(a.high,.6);
+  assert.equal(a.value(1e-6),.4);assert.equal(a.value(6e-6),.6);
+  assert.ok(Number.isNaN(a.value(3e-6)));
+  assert.equal(a.decimated,true);
+  for (const view of ["normalized","voltage"]) {
+    const m=previewApi.arbitrary(inspection,playback,view);
+    assert.ok(Number.isNaN(m.value(-.25e-6)));
+    assert.ok(Number.isNaN(m.value(8e-6)));
+    assert.ok(Number.isNaN(m.value(9e-6)));
+    assert.ok(Number.isNaN(m.value(2.75e-6)));
+    assert.equal(m.value(7.75e-6),view==="normalized"?0:.5);
+  }
+  for(const name of ["CARDIAC","EXP_RISE","EXP_FALL","GAUSSIAN","HAVERSINE","LORENTZ","D_LORENTZ","NEG_RAMP","SINC"]){
+    const built=previewApi.builtin(name,playback,"normalized");
+    assert.equal(built.quality,"schematic");
+    assert.equal(built.xUnit,"normalized");
+  }
+  const first=previewApi.build("configure-sine",{frequency_hz:1000,amplitude_vpp:2,offset_v:.5});
+  const second=previewApi.build("configure-sine",{frequency_hz:2000,amplitude_vpp:1,offset_v:3});
+  const combined=previewApi.combine(first,second,3);
+  for(const time of [0,.000125,.00025,.000375,.0005]){
+    assert.equal(combined.value(time),first.value(time)+second.value(time)-3);
+    assert.ok(Math.abs(previewApi.inverted(first,.5).value(time)-(1-first.value(time)))<1e-12);
+  }
+  // A complete CSV remains drawable inside every known sample interval;
+  // min/max gaps and times outside the half-open duration stay unavailable.
+  const full=previewApi.arbitrary({...inspection,preview_representation:"samples",
+    preview:[[0,0],[1,-1],[2,0],[3,0],[4,0],[5,0],[6,1],[7,0]]},playback,"normalized");
+  const lines=[];
+  const ctx={clearRect(){},beginPath(){},moveTo(x,y){lines.push([x,y]);},lineTo(x,y){lines.push([x,y]);},
+    stroke(){},fillText(){},save(){},rect(){},clip(){},restore(){}};
+  const canvas={clientWidth:500,getContext:()=>ctx};
+  const draw=(m,start,end)=>previewApi.draw(canvas,m,{start,end,low:-2,high:2},{});
+  for(const index of [0,1,7]){
+    const g=draw(full,(index+.2)/1e6,(index+.8)/1e6);
+    assert.ok(g);
+    assert.equal(full.value((index+.5)/1e6),index===1?-1:0);
+    assert.equal(lines.at(-2)[0],g.left);
+    assert.equal(lines.at(-1)[0],g.right);
+  }
+  assert.equal(draw(full,8e-6,9e-6),null);
+  assert.equal(draw(a,2.2e-6,2.8e-6),null);
+  for (const [action,args] of [
+    ["configure-noise",{bandwidth_hz:1000,amplitude_vpp:1,offset_v:0}],
+    ["configure-prbs",{bit_rate_bps:1000,pattern:"PN7",edge_time_s:8.4e-9,amplitude_vpp:1,offset_v:0}],
+  ]) {
+    const m=previewApi.build(action,args);
+    const original=previewApi.samples(m,0,1e-8,2);
+    const inverted=previewApi.samples(previewApi.inverted(m,0),0,1e-8,2);
+    assert.deepEqual(inverted.map(p=>[p.low,p.high,p.value]),
+      original.map(p=>[-p.high,-p.low,-p.value]));
+  }
+  const gated=previewApi.build("configure-sine",{
+    frequency_hz:1000,amplitude_vpp:1,offset_v:0,burst:{mode:"gated",start_phase_deg:0},
+  });
+  assert.equal(previewApi.dual([first,gated]).quality,"schematic");
+  assert.equal(previewApi.combine(first,gated,0).quality,"schematic");
+  const overlay=previewApi.dual([first,second]);
+  assert.equal(overlay.low,Math.min(first.low,second.low));
+  assert.equal(overlay.high,Math.max(first.high,second.high));
+  const doc={sample_rate_hz:1e6,steps:[{waveform:"A",play_control:"repeat",repeat_count:3},
+    {waveform:"B",play_control:"onceWaitTrig"}]};
+  const timing=previewApi.sequenceTiming(doc,()=>100);
+  assert.ok(Math.abs(timing.steps[0].duration-.0003)<1e-12);
+  assert.equal(timing.steps[1].waiting,true);assert.equal(timing.total,null);
+  assert.equal(previewApi.sequenceTiming(doc,()=>undefined).steps[0].duration,null);
+});
+
+test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated history", async () => {
+  const wave=(f,amp,offset)=>({state:"available",data:{function:"SIN",settings:{
+    frequency_hz:f,amplitude:amp,amplitude_unit:"VPP",offset_v:offset,phase_deg:0,load:"50"}}});
+  const cw={state:"available",data:{advanced_mode:"CW",settings:{}}};
+  const topology={state:"available",data:{frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{polarity:"normal",tracking:"off",combine_source:"ch2"},
+      "2":{polarity:"normal",tracking:"off",combine_source:"none"}}}};
+  const inspection={source_id:"fixture-source-a",sample_count:8,min_sample:-1,max_sample:1,
+    preview_representation:"samples",preview:[[0,-1],[7,1]]};
+  const catalog={state:"available",data:{names:["WAVE_A"],known_segments:{
+    WAVE_A:{...inspection,source_id:"different-source"}}}};
+  const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b",readback:{
+    "1:waveform":wave(1000,2,.5),"2:waveform":wave(2000,1,1),
+    "1:advanced":cw,"2:advanced":cw,topology,"1:catalog":catalog}},
+    stagedFile:{file_token:"fixture-token",inspection},rejectCsvName:"invalid.csv"});
+  await settled();
+  const open=(category,key)=>{
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
+  const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
+  const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  open(8,"group-output");
+  assert.ok(Math.abs(ui.inspect().stage4Preview().traces[0].value(.000125)-1.7071067811865475)<1e-12);
+  open(8,"voltage-coupling");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change("stage4-previewOperation","update");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  topology.data.voltage_coupling=true;
+  const voltage=ui.inspect().stage4Preview();
+  assert.ok(voltage && Math.abs(voltage.traces[1].high-.05)<1e-12);
+  topology.data.voltage_coupling=false;
+  open(8,"frequency-coupling");
+  ui.context.readback["1:waveform"]=wave(20e6,2,.5);
+  change("stage4-ratio",1000,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change("stage4-ratio",1,"input");
+  assert.ok(ui.inspect().stage4Preview());
+  change("stage4-reference_channel",2);
+  change("stage4-ratio",1000,"input");
+  assert.ok(ui.inspect().stage4Preview());
+  change("stage4-ratio",1000.1,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  open(7,"arbitrary-waveform");
+  delete ui.context.readback["1:catalog"];
+  ui.inspect().refresh();
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="Free points: Unknown"));
+  const input=ui.get("stage4-file-csv");
+  input.files=[{name:"test.csv"}];
+  input.focus();
+  await input.listeners.get("change")(); await settled();
+  assert.equal(ui.document.activeElement,ui.get("stage4-file-csv"));
+  assert.ok(ui.document.activeElement !== input);
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="Free points: Unknown"));
+  const requestCount=ui.requests.length;
+  change("language","zh-TW");
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent?.includes("最小值 -1 · 最大值 1")));
+  change("language","en");
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent?.includes("Min -1 · Max 1")));
+  assert.equal(ui.requests.length,requestCount);
+  ui.context.readback["1:catalog"]=catalog;
+  ui.inspect().refresh();
+  // A same-name segment from a different staged input is not proof.
+  assert.equal(button("Apply playback").disabled,true);
+  ui.get("preview-in").listeners.get("click")();
+  assert.equal(ui.get("preview-start").value,"0.000002");
+  change("stage4-source","builtin");
+  assert.equal(ui.get("preview-start").value,"0");
+  assert.equal(ui.get("preview-end").value,"1");
+  ui.get("preview-in").listeners.get("click")();
+  change("stage4-source","csv");
+  assert.equal(ui.get("preview-end").value,"0.000008");
+  change("preview-view","voltage");
+  assert.equal(ui.get("preview-end").value,"0.000008");
+  catalog.data.known_segments.WAVE_A=inspection;
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  // Catalog confirmation is enough even without any upload job in history
+  // (e.g. a lost response followed by authoritative readback).
+  assert.equal(button("Apply playback").disabled,false);
+  // The bounded verified upload can be outside the truncated Core list.
+  catalog.data.catalog_truncated=true;
+  catalog.data.names=["OTHER"];
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Apply playback").disabled,false);
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent.includes("Verified upload (outside catalog)")));
+  catalog.data.known_segments.WAVE_A={source_id:inspection.source_id,sample_count:8};
+  ui.inspect().refresh();
+  assert.equal(button("Apply playback").disabled,false);
+  change("stage4-source","memory");
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"));
+  change("stage4-memory","WAVE_A");
+  assert.equal(button("Apply playback").disabled,false);
+  change("stage4-source","csv");
+  catalog.data.names=["WAVE_A"]; catalog.data.catalog_truncated=false;
+  change("stage4-playback-sample-rate",160000001,"input");
+  assert.equal(button("Apply playback").disabled,true);
+  assert.ok(ui.get("preview-note").textContent.includes("unavailable") ||
+    ui.get("preview-note").textContent.includes("Unavailable"));
+  const rateId="stage4-playback-sample-rate";
+  change(rateId,1e-6,"input");
+  for (const [factor,min,max] of [[1,1e-6,160e6],[1e3,1e-9,160e3],[1e6,1e-12,160],[1e-6,1,160e12]]) {
+    const unit=descendants(ui.get("workspace-info")).find(n=>n.attributes?.["aria-label"]==="Sample rate unit");
+    unit.value=String(factor); unit.listeners.get("change")();
+    assert.equal(Number(ui.get(rateId).min),min);
+    assert.equal(Number(ui.get(rateId).max),max);
+    assert.equal(Number(ui.get(rateId).value),min);
+    assert.equal(button("Apply playback").disabled,false);
+    change(rateId,min/2,"input");
+    assert.equal(button("Apply playback").disabled,true);
+    change(rateId,min,"input");
+    assert.equal(button("Apply playback").disabled,false);
+  }
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(Number(ui.get(rateId).min),1);
+  assert.equal(Number(ui.get(rateId).value),1);
+  const rateUnit=descendants(ui.get("workspace-info")).find(n=>n.attributes?.["aria-label"]==="Sample rate unit");
+  rateUnit.value="1"; rateUnit.listeners.get("change")();
+  change(rateId,1e6,"input");
+  catalog.data.known_segments.WAVE_A={...inspection,source_id:"different-source"};
+  ui.inspect().refresh();
+  // A new workspace render re-evaluates the current catalog.
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Apply playback").disabled,true);
+  delete catalog.data.known_segments.WAVE_A;
+  catalog.data.names=[];
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Apply playback").disabled,true);
+  catalog.data.names=["WAVE_A"];
+  catalog.data.known_segments.WAVE_A=inspection;
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(button("Upload CSV").disabled,false);
+  assert.equal(button("Apply playback").disabled,false);
+  const replacement=ui.get("stage4-file-csv");
+  replacement.files=[{name:"invalid.csv"}];
+  replacement.focus();
+  const rejected=replacement.listeners.get("change")();
+  ui.get("command-filter").focus();
+  await rejected; await settled();
+  assert.equal(ui.document.activeElement,ui.get("command-filter"));
+  assert.equal(button("Upload CSV").disabled,true);
+  assert.equal(button("Apply playback").disabled,true);
+  assert.ok(!descendants(ui.get("workspace-info")).some(n=>n.textContent?.startsWith("test.csv ·")));
+  assert.ok(ui.get("error").textContent.includes("finite number"));
+
+  // A response must not steal focus moved to a newly selected control while
+  // the file request was pending, even when that control belongs to a new workspace.
+  const sequence={version:1,name:"IMPORTED",sample_rate_hz:1e6,amplitude_vpp:.1,
+    offset_v:0,load:"50",trigger_source:"bus",steps:[{waveform:"WAVE_A",play_control:"once"}]};
+  for (const [kind,reject,cross,conflict,externalFocus] of [
+    ["csv",false,true],["csv",true,true],
+    ["sequence",true,false],["sequence",false,false],
+    ["csv",true,true,"busy"],["sequence",true,false,"stale_mutation"],
+    ["sequence",true,false,"stale_context"],["csv",true,true,"busy",true],
+  ]) {
+    let release;
+    const fileGate=new Promise(resolve=>{release=resolve;});
+    const delayed=browser({selection:{planning_model:"keysight-33512b"},
+      stagedFile:{file_token:"new-token",inspection},stagedSequence:sequence,
+      rejectCsvName:"invalid.csv",rejectSequenceName:"invalid.json",fileGate,simulateFocusLoss:true});
+    await settled();
+    const go=key=>{
+      delayed.get("categories").children[7].listeners.get("click")();
+      delayed.get("command-list").children.flatMap(p=>p.children)
+        .find(b=>b.id==="command-"+key).listeners.get("click")();
+    };
+    go(kind==="csv"?"arbitrary-waveform":"native-sequence");
+    const chooser=delayed.get("stage4-file-"+kind);
+    chooser.files=[{name:(reject?"invalid":"valid")+(kind==="csv"?".csv":".json")}];
+    chooser.focus();
+    const operation=chooser.listeners.get("change")();
+    if (cross) go("native-sequence");
+    const summary=delayed.get("stage4-step-summary-0");
+    const focused=externalFocus ? delayed.get("command-filter") : summary;
+    focused.focus();
+    const peerJob={job_id:"file-peer",action:"read-status",mode:"simulate",context_revision:1,
+      status:"running",revision:1,cancellable:false};
+    if(conflict==="busy") {
+      delayed.context.active_job=peerJob; delayed.setJobs([peerJob]);
+    } else if(conflict==="stale_mutation") delayed.context.mutation_epoch++;
+    else if(conflict==="stale_context") delayed.context.revision++;
+    release(); await operation; await settled();
+    const expectedFocus=()=>externalFocus ? focused : delayed.get(
+      conflict==="stale_context" ? "workspace-title" : "stage4-step-summary-0");
+    assert.equal(delayed.document.activeElement,expectedFocus());
+    if(!conflict && (cross||reject)) assert.equal(delayed.document.activeElement,summary);
+    assert.ok(delayed.get("stage4-step-summary-0").textContent.includes(
+      kind==="sequence"&&!reject?"WAVE_A":"—"));
+    assert.equal(delayed.requests.filter(x=>x.method==="POST").length,1);
+    if (conflict) assert.ok(delayed.requests.filter(x=>x.url==="/api/observation").length>=2);
+    if (conflict==="busy") {
+      const stream=delayed.sources.find(s=>s.url.includes("job_id=file-peer"));
+      assert.ok(stream);
+      const done={...peerJob,status:"finished",revision:2};
+      delayed.context.active_job=null; delayed.setJobs([done]);
+      delayed.setDetail(done.job_id,{...done,result:{executed:true}});
+      stream.emit("finished",done); await settled();
+      assert.equal(delayed.document.activeElement,expectedFocus());
+      assert.equal(delayed.requests.filter(x=>x.method==="POST").length,1);
+      assert.equal(stream.closed,true);
+    }
+    if (cross) {
+      go("arbitrary-waveform");
+      const upload=descendants(delayed.get("workspace-info")).find(n=>n.textContent==="Upload CSV");
+      assert.equal(upload.disabled,reject);
+    }
+  }
+
+  // A second tab can replace the token while this tab still holds its draft.
+  // A definite rejection must not re-enable the same Upload or Discard.
+  for (const [lostPath, rejectCode, label] of [
+    ["/api/jobs", "invalid_file_token", "Upload CSV"],
+    ["/api/arbitrary/discard", "file_cleanup_error", "Discard staged file"],
+  ]) {
+    const peer = browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+      stagedFile:{file_token:"old-token",inspection},lostPath,rejectMutation:true,rejectCode});
+    await settled();
+    peer.get("categories").children[7].listeners.get("click")();
+    peer.get("command-list").children.flatMap(p=>p.children)
+      .find(b=>b.id==="command-arbitrary-waveform").listeners.get("click")();
+    const file=peer.get("stage4-file-csv");
+    file.files=[{name:"old.csv"}];
+    await file.listeners.get("change")(); await settled();
+    const find=caption=>descendants(peer.get("workspace-info"))
+      .find(n=>n.textContent===caption&&n.listeners?.has("click"));
+    assert.equal(find("Upload CSV").disabled,false);
+    await find(label).listeners.get("click")(); await settled();
+    assert.equal(find("Upload CSV").disabled,true);
+    assert.equal(find("Discard staged file"),undefined);
+    assert.ok(!descendants(peer.get("workspace-info")).some(n=>n.textContent?.startsWith("old.csv ·")));
+    assert.equal(peer.requests.filter(x=>x.url===lostPath&&x.method==="POST").length,1);
+  }
+});
+
+
+test("Stage 4 readback transitions preserve the visible memory draft and current evidence", async () => {
+  const descendants = n => [n,...(n.children??[]).flatMap(descendants)];
+  const open = (ui,category,key) => {
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const change = (ui,id,value,event="change") => {
+    const el=ui.get(id); el.value=String(value); el.listeners.get(event)();
+  };
+  const button = (ui,label) => descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const catalog = {state:"available",data:{names:["WAVE_A"],free_points:100,catalog_truncated:false}};
+  const topology = {state:"available",data:{frequency_coupling:{enabled:false},
+    voltage_coupling:false,channel_status:{"1":{output_state:"off"},"2":{output_state:"off"}}}};
+  const ui=browser({selection:{planning_model:"keysight-33512b",readback:{"1:catalog":catalog,topology}},
+    lostPath:"/api/jobs",rejectMutation:true,rejectReason:"arbitrary_missing"});
+  await settled();
+  open(ui,7,"arbitrary-waveform");
+  change(ui,"stage4-source","memory");
+  change(ui,"stage4-memory","WAVE_A");
+  assert.equal(button(ui,"Apply playback").disabled,false);
+  await button(ui,"Apply playback").listeners.get("click")();
+  await settled();
+  assert.equal(ui.get("stage4-memory").value,"WAVE_A");
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label==="WAVE_A"));
+  assert.equal(button(ui,"Apply playback").disabled,false);
+  assert.ok(ui.get("error").textContent.includes("referenced waveform is missing"));
+  catalog.data.names=["WAVE_A","WAVE_A","UNIQUE","CASE.arb","case.barb"];
+  catalog.data.catalog_truncated=true;
+  catalog.data.known_segments={WAVE_A:{sample_count:8},UNIQUE:{sample_count:16},EXTRA:{sample_count:8}};
+  ui.inspect().refresh();
+  // The real observation also updates admission buttons after rendering.
+  open(ui,7,"arbitrary-waveform");
+  assert.equal(button(ui,"Apply playback").disabled,true);
+  assert.equal(ui.get("stage4-memory").value,"WAVE_A");
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  assert.ok(!ui.get("stage4-memory").children.some(o=>o.value==="CASE"||o.value==="case"));
+  assert.equal(ui.get("stage4-memory").children.filter(o=>o.value==="UNIQUE").length,1);
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="EXTRA"));
+  const catalogTable=descendants(ui.get("workspace-info")).find(n=>n.className==="stage4-table");
+  assert.equal(catalogTable.children.filter(row=>row.children[0]?.textContent==="WAVE_A").length,2);
+  change(ui,"stage4-memory","UNIQUE");
+  assert.equal(button(ui,"Apply playback").disabled,false);
+  change(ui,"stage4-memory","WAVE_A");
+  catalog.data.catalog_truncated=false;
+  catalog.data.names=[];
+  ui.inspect().refresh();
+  // The previous name is visible only as an unconfirmed draft, never an admitted reference.
+  assert.equal(ui.get("stage4-memory").value,"WAVE_A");
+  assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  open(ui,7,"native-sequence");
+  // With a current empty catalog, a retained/imported name remains marked
+  // unconfirmed. Initial no-catalog input also transitions on explicit read.
+  const empty=browser({selection:{planning_model:"keysight-33512b"}});
+  await settled();
+  open(empty,7,"native-sequence");
+  const card=empty.get("stage4-step-0");
+  card.open=true; card.listeners.get("toggle")();
+  change(empty,"stage4-step-wave-0","MISSING","input");
+  empty.get("stage4-step-wave-0").focus();
+  empty.context.readback["1:catalog"]={state:"available",data:{names:["NEW_WAVE"]}};
+  empty.inspect().refresh();
+  const step=empty.get("stage4-step-wave-0");
+  assert.equal(step.value,"MISSING");
+  assert.ok(step.children.some(o=>o.value==="NEW_WAVE"));
+  assert.ok(step.children.some(o=>o.value==="MISSING"&&o.label.includes("Not confirmed")));
+  assert.equal(empty.document.activeElement,step);
+  open(ui,7,"arbitrary-memory");
+  ui.inspect().watch({job_id:"clear-peer",action:"clear-arbitrary-memory",channel:1,mode:"simulate",
+    status:"running",revision:1,context_revision:1,cancellable:false});
+  await settled();
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="CH1 · Readback · Stale"));
+  const dual=browser({selection:{planning_model:"keysight-33512b",readback:{topology}}});
+  await settled(); open(dual,8,"dual-channel-status");
+  dual.inspect().watch({job_id:"group-peer",action:"output",variant:"all",affected_channels:[1,2],mode:"simulate",
+    status:"running",revision:1,context_revision:1,cancellable:false});
+  await settled();
+  const table=descendants(dual.get("workspace-info")).find(n=>n.className==="stage4-table");
+  assert.equal(table.children[0].children[0].textContent,"Stale");
+});
+
+test("Stage 4 invalid preview bounds, native timing, and stacked/step interactions", async () => {
+  const wave=(f,amp,load="50")=>({state:"available",data:{function:"SIN",settings:{
+    frequency_hz:f,amplitude:amp,amplitude_unit:"VPP",offset_v:0,phase_deg:0,load}}});
+  const cw={state:"available",data:{advanced_mode:"CW",settings:{}}};
+  const topology={state:"available",data:{frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{polarity:"NORM",tracking:"off",combine_source:"none"},
+      "2":{polarity:"NORM",tracking:"off",combine_source:"none"}}}};
+  const catalog={state:"available",data:{names:["WAVE_A"],known_segments:{WAVE_A:{sample_count:8}}}};
+  const ui=browser({selection:{planning_model:"keysight-33512b",readback:{
+    "1:waveform":wave(1000,8),"2:waveform":wave(1000,8),"1:advanced":cw,"2:advanced":cw,
+    topology,"1:catalog":catalog}}});
+  await settled();
+  const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
+  const open=(category,key)=>{
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
+  const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const strokes=[];
+  const canvasContext={strokeStyle:"",clearRect(){},beginPath(){},moveTo(){},lineTo(){},
+    stroke(){strokes.push(this.strokeStyle)},fillText(){},save(){},rect(){},clip(){},restore(){}};
+  ui.get("preview-canvas").getContext=()=>canvasContext;
+  open(8,"combine"); change("stage4-combine","ch2"); change("preview-view","result");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  strokes.length=0; change("preview-view","source");
+  assert.equal(ui.inspect().stage4Preview()?.channel,2);
+  assert.equal(strokes.at(-1),"#7954ad");
+  assert.ok(ui.get("preview-note").textContent.startsWith("CH2"));
+  change("preview-view","receiver");
+  assert.equal(ui.inspect().stage4Preview()?.channel,1);
+  assert.equal(strokes.at(-1),"#0b66c3");
+  change("preview-view","result");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  ui.context.readback["2:waveform"]=wave(1000,1);
+  assert.ok(ui.inspect().stage4Preview());
+  ui.context.readback["2:waveform"]=wave(1000,8,"high-z");
+  assert.equal(ui.inspect().stage4Preview()?.combineLoadUncertain,true);
+  // Receiver reversal uses the same channel attribution for source and result.
+  change("stage4-receiver",2); change("stage4-combine","ch1");
+  change("preview-view","source"); assert.equal(strokes.at(-1),"#0b66c3");
+  change("preview-view","result"); assert.equal(strokes.at(-1),"#7954ad");
+  open(8,"group-output");
+  // A non-CW other-channel source cannot be replaced by its CW carrier.
+  topology.data.channel_status["1"].combine_source="none";
+  ui.context.readback["1:waveform"]=wave(1000,1);
+  ui.context.readback["2:waveform"]=wave(100,1);
+  ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"AM",settings:{source:"ch2",depth_percent:100}}};
+  ui.context.readback["2:advanced"]=cw;
+  assert.ok(Number.isFinite(ui.inspect().stage4Preview().traces[0].value(.00825)));
+  for(const settings of [
+    {advanced_mode:"FSK",settings:{source:"internal",hop_frequency_hz:200,rate_hz:100}},
+    {advanced_mode:"BPSK",settings:{source:"internal",phase_shift_deg:180,rate_hz:100}},
+  ]){
+    ui.context.readback["2:advanced"]={state:"available",data:settings};
+    ui.inspect().refresh();
+    const partial=ui.inspect().stage4Preview();
+    assert.deepEqual(partial.missingChannels,[1]);
+    assert.ok(Number.isNaN(partial.traces[0].value(.00825)));
+    assert.ok(Number.isFinite(partial.traces[1].value(.00825)));
+    change("preview-view","overlay");
+    assert.ok(ui.get("preview-note").textContent.includes("CH1 · Unavailable"));
+    change("preview-view","stacked");
+  }
+  ui.context.readback["1:advanced"]=cw;
+  ui.context.readback["2:advanced"]=cw;
+  ui.inspect().refresh();
+  assert.equal(ui.get("preview-legend").hidden,false);
+  assert.equal(ui.get("preview-legend-ch2").hidden,true);
+  assert.equal(ui.get("preview-legend-secondary").hidden,false);
+  const legendRequests=ui.requests.length;
+  for (const lang of ["zh-TW","en"]) {
+    change("language",lang);
+    for (const theme of ["dark","light","system"]) {
+      change("theme",theme);
+      change("preview-view","overlay");
+      assert.equal(ui.get("preview-legend").hidden,false);
+      assert.equal(ui.get("preview-legend-ch2").hidden,false);
+      assert.equal(ui.get("preview-legend-secondary").hidden,true);
+      change("preview-view","stacked");
+      assert.equal(ui.get("preview-legend-ch2").hidden,true);
+      assert.equal(ui.get("preview-legend-secondary").hidden,false);
+    }
+  }
+  assert.equal(ui.requests.length,legendRequests);
+  open(1,"sine");
+  assert.equal(ui.get("preview-legend").hidden,true);
+  assert.equal(ui.get("preview-legend-secondary").hidden,true);
+  open(8,"group-output");
+  const start=ui.get("preview-start");
+  start.focus(); start.value="-2"; start.listeners.get("input")();
+  const before=ui.requests.length;
+  ui.peer.get("resize")();
+  assert.equal(start.value,"-2"); assert.equal(ui.requests.length,before);
+  ui.get("preview-fit").listeners.get("click")();
+  assert.equal(start.value,"0");
+  open(7,"arbitrary-waveform"); change("channel",2); change("stage4-source","builtin");
+  assert.equal(ui.get("preview-legend").hidden,true);
+  assert.equal(ui.get("preview-legend-secondary").hidden,true);
+  assert.equal(strokes.at(-1),"#7954ad");
+  assert.ok(ui.get("preview-note").textContent.startsWith("CH2"));
+  change("channel",1); open(8,"group-output");
+  for(const event of ["wheel","pointerdown","pointerup","pointercancel","pointermove","pointerleave"])
+    assert.ok(ui.get("preview-canvas-secondary").listeners.has(event));
+  open(7,"native-sequence");
+  const firstCard=ui.get("stage4-step-0");
+  firstCard.open=true; firstCard.listeners.get("toggle")();
+  change("stage4-step-wave-0","WAVE_A");
+  const timing=button("Timing");
+  timing.focus(); timing.listeners.get("click")();
+  assert.equal(ui.document.activeElement,button("Timing"));
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
+  catalog.data.names=["WAVE_A","WAVE_A","UNIQUE"];
+  catalog.data.catalog_truncated=true;
+  catalog.data.known_segments.UNIQUE={sample_count:16};
+  ui.inspect().refresh();
+  assert.equal(ui.get("stage4-step-wave-0").value,"WAVE_A");
+  assert.ok(ui.get("stage4-step-wave-0").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Unknown"));
+  change("stage4-step-wave-0","UNIQUE");
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000016"));
+  catalog.data.names=["WAVE_A"];
+  catalog.data.catalog_truncated=false;
+  delete catalog.data.known_segments.UNIQUE;
+  ui.inspect().refresh();
+  change("stage4-step-wave-0","WAVE_A");
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
+  const structure=button("Structure");
+  structure.focus(); structure.listeners.get("click")();
+  assert.equal(ui.document.activeElement,button("Structure"));
+  assert.ok(!ui.get("stage4-sequence-preview").children[0].textContent.includes("Total programmed duration"));
+  timing.focus(); timing.listeners.get("click")();
+  const step=ui.get("stage4-step-wave-0");
+  step.focus();
+  catalog.data.names.push("NEW_WAVE");
+  ui.inspect().refresh();
+  assert.ok(step.children.some(o=>o.value==="NEW_WAVE"));
+  assert.equal(ui.document.activeElement,step);
+  assert.equal(step.value,"WAVE_A");
+  catalog.data.names=["NEW_WAVE"];
+  delete catalog.data.known_segments.WAVE_A;
+  ui.inspect().refresh();
+  assert.ok(step.children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
+  assert.equal(step.value,"WAVE_A");
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Unknown"));
+  change("stage4-step-wave-0","NEW_WAVE");
+  assert.equal(step.value,"NEW_WAVE");
+  catalog.data.names=["WAVE_A","NEW_WAVE"];
+  catalog.data.known_segments.WAVE_A={sample_count:8};
+  ui.inspect().refresh();
+  change("stage4-step-wave-0","WAVE_A");
+  change("stage4-sequence-sample-rate",160000001,"input");
+  assert.equal(button("Apply").disabled,true);
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Check the draft values"));
+  assert.ok(!ui.get("stage4-sequence-preview").children[1].textContent.includes("0.000008"));
+  const sequenceRate="stage4-sequence-sample-rate";
+  change(sequenceRate,1e-6,"input");
+  const sequenceUnit=descendants(ui.get("workspace-info")).find(n=>n.attributes?.["aria-label"]==="Sample rate unit");
+  sequenceUnit.value="1000000"; sequenceUnit.listeners.get("change")();
+  assert.equal(Number(ui.get(sequenceRate).min),1e-12);
+  assert.equal(Number(ui.get(sequenceRate).max),160);
+  assert.equal(Number(ui.get(sequenceRate).value),1e-12);
+  assert.equal(button("Apply").disabled,false);
+  change(sequenceRate,5e-13,"input");
+  assert.equal(button("Apply").disabled,true);
+  change(sequenceRate,160,"input");
+  assert.equal(button("Apply").disabled,false);
+  change(sequenceRate,160.000001,"input");
+  assert.equal(button("Apply").disabled,true);
+  sequenceUnit.value="1"; sequenceUnit.listeners.get("change")();
+  change(sequenceRate,1e6,"input");
+  button("Add step").listeners.get("click")();
+  assert.equal(ui.document.activeElement.id,"stage4-step-summary-1");
+  button("Move down").listeners.get("click")();
+  assert.equal(ui.document.activeElement.id,"stage4-step-summary-1");
+
+  // Both supported capacity limits at once: collapsed cards must not own
+  // 512 copies of the catalog. Expand, update and close only one step.
+  const names=Array.from({length:1024},(_,i)=>"W"+i);
+  const largeCatalog={state:"available",data:{names,free_points:1000}};
+  const large=browser({selection:{planning_model:"keysight-33512b",readback:{"1:catalog":largeCatalog}},
+    stagedSequence:{version:1,name:"LARGE",sample_rate_hz:1e6,amplitude_vpp:.1,offset_v:0,
+      load:"50",trigger_source:"bus",steps:Array.from({length:512},(_,i)=>({waveform:"W"+i,play_control:"once"}))}});
+  await settled();
+  large.get("categories").children[7].listeners.get("click")();
+  large.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
+  const file=large.get("stage4-file-sequence"); file.files=[{name:"large.json"}];
+  file.focus();
+  await file.listeners.get("change")(); await settled();
+  assert.equal(large.document.activeElement,large.get("stage4-file-sequence"));
+  assert.ok(large.document.activeElement !== file);
+  const fields=()=>descendants(large.get("workspace-info")).filter(n=>n.id?.startsWith("stage4-step-wave-"));
+  assert.equal(descendants(large.get("workspace-info")).filter(n=>n.className==="stage4-step").length,512);
+  assert.equal(fields().length,0);
+  assert.ok(large.get("stage4-step-summary-511").textContent.includes("W511"));
+  const last=large.get("stage4-step-511");
+  last.open=true;last.listeners.get("toggle")();
+  assert.equal(fields().length,1);
+  const select=fields()[0];
+  assert.equal(select.children.length,1025);
+  assert.equal(select.value,"W511");
+  select.focus();
+  names[0]="NEW_WAVE"; large.inspect().refresh();
+  assert.equal(fields()[0],select);
+  assert.ok(select.children.some(o=>o.value==="NEW_WAVE"));
+  assert.equal(large.document.activeElement,select);
+  select.value="NEW_WAVE";select.listeners.get("change")();
+  last.open=false;last.listeners.get("toggle")();
+  assert.equal(fields().length,0);
+  assert.ok(large.get("stage4-step-summary-511").textContent.includes("NEW_WAVE"));
+  last.open=true;last.listeners.get("toggle")();
+  assert.equal(fields()[0].value,"NEW_WAVE");
+  assert.equal(large.requests.filter(x=>x.method==="POST").length,1);
+});
+
+test("joint preview honors model capability, readback evidence, uncertainty and draft reset", async () => {
+  const wave=(amplitude=2)=>({state:"available",data:{function:"SIN",settings:{
+    frequency_hz:1000,amplitude,amplitude_unit:"VPP",offset_v:0,phase_deg:0,load:"50"}}});
+  const cw={state:"available",data:{advanced_mode:"CW",settings:{}}};
+  const output=(polarity="normal",enabled=false,low=-5,high=5)=>({state:"available",data:{settings:{
+    polarity,voltage_limits_enabled:enabled,voltage_limit_low:low,voltage_limit_high:high}}});
+  const topology={state:"available",data:{frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{polarity:"NORM",tracking:"off",combine_source:"none"},
+      "2":{polarity:"NORM",tracking:"off",combine_source:"none"}}}};
+  const open=(ui,category,key)=>{
+    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
+  };
+  const change=(ui,id,value,event="change")=>{
+    const e=ui.get(id);e.value=String(value);e.listeners.get(event)();
+  };
+  const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
+  const single=browser({selection:{planning_model:"keysight-33521b",readback:{
+    "1:waveform":wave(),"1:advanced":cw,"1:output":output("inverted")}}});
+  await settled();
+  open(single,6,"phase-sync");
+  assert.equal(single.get("preview-source").value,"readback");
+  assert.deepEqual(single.get("preview-source").children.map(o=>o.value),["readback"]);
+  assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)+1)<1e-12);
+  single.context.readback["1:output"]=output();
+  single.inspect().refresh();
+  assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)-1)<1e-12);
+  single.context.readback["1:output"].state="stale";
+  single.inspect().refresh();
+  assert.equal(single.inspect().stage4Preview(),null);
+  open(single,8,"tracking");
+  assert.equal(single.get("apply").disabled,true);
+  assert.equal(single.get("editor-preview").hidden,true);
+  assert.equal(single.get("preview-canvas-secondary").hidden,true);
+  assert.equal(single.inspect().stage4Preview(),null);
+  // Unsupported Tracking must not dispatch the shared Read Settings action.
+  // The same selected read remains available from a supported workspace.
+  for (const [fixture,allowed] of [
+    [single,false],
+    [browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
+      detected_model:"keysight-33512b",authorized:true}}),false],
+    [browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"}}),false],
+    [browser({selection:{planning_model:"keysight-33512b"}}),true],
+  ]) {
+    await settled();
+    open(fixture,8,"tracking");
+    assert.equal(fixture.get("editor-read").disabled,!allowed);
+    if (!allowed) {
+      const before=fixture.requests.length;
+      await fixture.get("editor-read").listeners.get("click")();
+      await settled();
+      assert.equal(fixture.requests.length,before);
+    }
+    open(fixture,1,"sine");
+    assert.equal(fixture.get("editor-read").disabled,fixture.context.mode==="dry-run");
+  }
+
+  const ui=browser({dualModelMetadata:{advanced_modes_by_waveform:{sine:["am","fm"]}},
+    selection:{planning_model:"keysight-33512b",readback:{
+    "1:waveform":wave(),"2:waveform":wave(1),"1:advanced":cw,"2:advanced":cw,
+    "1:output":output(),"2:output":output("normal",true,-.2,.2),topology}}});
+  await settled();
+  const count=ui.requests.length;
+  open(ui,8,"group-output");
+  assert.deepEqual(ui.get("preview-source").children.map(o=>o.value),["readback"]);
+  ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"BURST",
+    settings:{burst_mode:"gated",gate_polarity:"normal",phase_deg:0}}};
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().quality,"schematic");
+  assert.ok(ui.get("preview-note").textContent.includes("Trigger/gate timing is unknown"));
+  ui.context.readback["1:advanced"]=cw;
+  ui.inspect().refresh();
+  open(ui,8,"tracking");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  ui.context.readback["2:output"]=output();
+  ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"AM",
+    settings:{source:"internal",shape:"sine",internal_frequency_hz:10,depth_percent:100}}};
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().conservativeBounds,true);
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
+  ui.context.readback["1:advanced"]=cw;
+  open(ui,8,"voltage-coupling");
+  topology.data.voltage_coupling=true;
+  change(ui,"stage4-previewOperation","update");
+  change(ui,"stage4-amplitude_vpp",2,"input");
+  ui.context.readback["2:output"]=output("normal",true,-.2,.2);
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview(),null);
+  ui.context.readback["2:output"].state="stale";
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,true);
+  ui.context.readback["2:output"]=output();
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
+
+  // Compare the conservative joint envelope rather than the smaller normal
+  // AM drawing. The legal trace itself must keep the half-carrier amplitude.
+  topology.data.voltage_coupling=false;
+  ui.context.readback["1:waveform"]=wave(1);
+  ui.context.readback["2:waveform"]=wave(.1);
+  const normalAm={state:"available",data:{advanced_mode:"AM",settings:{
+    source:"internal",shape:"sine",internal_frequency_hz:10,depth_percent:100}}};
+  ui.context.readback["1:advanced"]=normalAm;
+  ui.context.readback["1:output"]=output("normal",true,-.75,.75);
+  ui.context.readback["2:output"]=output("normal",true,-.75,.75);
+  open(ui,8,"tracking");
+  assert.equal(ui.inspect().stage4Preview(),null); // Enable
+  ui.context.readback["1:waveform"]=wave(.5);
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().traces[0].high,.25);
+  ui.context.readback["1:waveform"]=wave(1);
+  topology.data.channel_status["1"].tracking="on";
+  topology.data.channel_status["2"].tracking="on";
+  change(ui,"stage4-previewOperation","update");
+  ui.get("editor-use").listeners.get("click")();
+  assert.equal(ui.get("editor-tracked_mode").value,"am");
+  assert.equal(ui.get("editor-depth_percent").value,"100");
+  assert.equal(ui.inspect().stage4Preview(),null); // Tracked Waveform
+  topology.data.channel_status["1"].tracking="off";
+  topology.data.channel_status["2"].tracking="off";
+  topology.data.voltage_coupling=true;
+  open(ui,8,"voltage-coupling");
+  change(ui,"stage4-previewOperation","update");
+  change(ui,"stage4-amplitude_vpp",1,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change(ui,"stage4-amplitude_vpp",.5,"input");
+  assert.ok(ui.inspect().stage4Preview());
+  topology.data.voltage_coupling=false;
+  open(ui,8,"combine");
+  change(ui,"stage4-combine","ch2");
+  change(ui,"preview-view","result");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change(ui,"preview-view","receiver");
+  assert.equal(ui.inspect().stage4Preview().high,.5);
+  change(ui,"preview-view","result");
+  ui.context.readback["1:waveform"]=wave(.5);
+  ui.inspect().refresh();
+  assert.ok(ui.inspect().stage4Preview());
+  ui.context.readback["1:waveform"]=wave(1);
+  ui.context.readback["1:output"].state="stale";
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,true);
+
+  // Tracking Enable preserves its reference, whereas a tracked waveform
+  // update rewrites both channels. Exercise asymmetric limits in both directions.
+  for (const ref of [1,2]) {
+    const peer=3-ref;
+    const trackingTopology={state:"available",data:{
+      frequency_coupling:{enabled:false},voltage_coupling:false,
+      channel_status:{"1":{polarity:"NORM",tracking:"off",combine_source:"none"},
+        "2":{polarity:"NORM",tracking:"off",combine_source:"none"}}}};
+    const signals={"1:waveform":wave(1),"2:waveform":wave(1),
+      "1:advanced":cw,"2:advanced":cw,"1:output":output(),"2:output":output(),
+      topology:trackingTopology};
+    signals[ref+":waveform"].data.settings.offset_v=.25;
+    signals[ref+":advanced"]=normalAm;
+    const trackingUi=browser({dualModelMetadata:{advanced_modes_by_waveform:{sine:["am"]}},
+      selection:{planning_model:"keysight-33512b",readback:signals}});
+    await settled();
+    const before=trackingUi.requests.length;
+    open(trackingUi,8,"tracking");
+    change(trackingUi,"stage4-reference_channel",ref);
+    for (const mode of ["on","invert"]) {
+      change(trackingUi,"stage4-tracking",mode);
+      for (const [refLimited,peerLimited] of [[false,false],[true,false],[false,true],[true,true]]) {
+        signals[ref+":output"]=output("normal",refLimited,-.5,1);
+        signals[peer+":output"]=output("normal",peerLimited,-.5,1);
+        trackingUi.inspect().refresh();
+        const result=trackingUi.inspect().stage4Preview();
+        assert.equal(Boolean(result),!peerLimited,`Enable CH${ref} ${mode}: ref=${refLimited}, peer=${peerLimited}`);
+        if (result) {
+          assert.equal(result.traces[ref-1].low,-.25);
+          assert.equal(result.traces[ref-1].high,.75);
+          assert.equal(result.traces[peer-1].low,-.25);
+          assert.equal(result.traces[peer-1].high,.75);
+          assert.ok(Math.abs(result.traces[ref-1].value(.00025) -
+            (mode==="invert" ? .5-result.traces[peer-1].value(.00025) : result.traces[peer-1].value(.00025)))<1e-12);
+        }
+      }
+    }
+    signals[ref+":output"]=output("normal",true,-.5,1);
+    signals[peer+":output"]=output();
+    signals[peer+":output"].state="stale";
+    trackingUi.inspect().refresh();
+    assert.equal(trackingUi.inspect().stage4Preview().voltageLimitsUncertain,true);
+    signals[peer+":waveform"]=wave(1);
+    signals[peer+":waveform"].data.settings.offset_v=.25;
+    signals[peer+":advanced"]=normalAm;
+    trackingTopology.data.channel_status["1"].tracking="on";
+    trackingTopology.data.channel_status["2"].tracking="on";
+    change(trackingUi,"channel",ref);
+    change(trackingUi,"stage4-previewOperation","update");
+    trackingUi.get("editor-use").listeners.get("click")();
+    assert.equal(trackingUi.get("editor-tracked_mode").value,"am");
+    for (const [refLimited,peerLimited] of [[false,false],[true,false],[false,true],[true,true]]) {
+      signals[ref+":output"]=output("normal",refLimited,-.5,1);
+      signals[peer+":output"]=output("normal",peerLimited,-.5,1);
+      trackingUi.inspect().refresh();
+      assert.equal(Boolean(trackingUi.inspect().stage4Preview()),!refLimited&&!peerLimited,
+        `Update CH${ref}: ref=${refLimited}, peer=${peerLimited}`);
+    }
+    assert.equal(trackingUi.requests.length,before);
+  }
+
+  // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
+  // compatible carrier while explicitly disclosing the retained draft mode.
+  open(ui,8,"tracking");
+  ui.get("editor-reset").listeners.get("click")();
+  for (const mode of ["LIST","SWEEP","CW"]) {
+    ui.context.readback["1:waveform"]=wave(.5);
+    ui.context.readback["1:waveform"].data.settings.frequency_hz=4000;
+    ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:mode,settings:{}}};
+    ui.inspect().refresh();
+    ui.get("editor-use").listeners.get("click")();
+    assert.equal(ui.get("editor-tracked_mode").value,"cw");
+    assert.equal(ui.get("editor-frequency_hz").value,"4000");
+    const note=ui.get("editor-copy-note").textContent;
+    assert.equal(note.includes(mode+" → Continuous"),mode!=="CW");
+  }
+  for (const key of ["frequency-coupling","voltage-coupling"]) {
+    open(ui,8,key);
+    change(ui,"stage4-update_channel",2);
+    const reset=descendants(ui.get("workspace-info")).find(n=>
+      n.textContent==="Reset draft" && n.listeners?.has("click"));
+    reset.listeners.get("click")();
+    assert.equal(ui.get("stage4-update_channel").value,"1");
+  }
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+  assert.equal(ui.requests.length,count);
 });

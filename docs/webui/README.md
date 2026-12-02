@@ -72,3 +72,23 @@ repository root:
 ```sh
 uv run --locked --extra dev --extra webui pytest tests/webui tests/architecture
 ```
+
+
+Dual-channel models support frequency/voltage coupling, tracking (including
+joint waveform configuration), combine, and explicit group output in
+Simulate and Dry-run. Phase Sync preserves programmed phase values; it
+does not measure physical alignment. Group ON requires a separate confirmation
+before submission in both modes; Group OFF needs no confirmation. Group ON
+does not guarantee simultaneous switching. Conflicting relationships must be
+released explicitly. No joint operation is admitted in Product Live.
+
+Arbitrary-capable models provide CSV, built-in and volatile-memory sources
+in Simulate and Dry-run. Select and inspect a CSV before uploading it; upload
+does not select or play the segment. Apply playback separately, then explicitly
+enable output if appropriate. The selected channel's catalog reports names
+and free points, not total memory usage or downloaded samples. Clear All
+requires confirmation. Native Arbitrary Sequence uses version-one JSON,
+ordered step cards and Bus or External trigger. Loading JSON does not
+execute the sequence. Dry-run does not establish memory availability or
+verify references. Preview data is bounded and theoretical; built-in shapes
+are schematic, and missing samples and unknown trigger waits are not inferred.

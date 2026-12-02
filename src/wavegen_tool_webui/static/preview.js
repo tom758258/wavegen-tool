@@ -423,6 +423,149 @@ const WavegenPreview = (() => {
     return {duration, xUnit: "s", yUnit: "V", quality, low, high, value, bounds, conservativeBounds};
   }
 
+  function arbitrary(inspection, playback, view) {
+    if (!inspection || !positive(playback?.sample_rate_hz)
+        || !Number.isInteger(inspection.sample_count) || inspection.sample_count < 8
+        || !Array.isArray(inspection.preview) || !inspection.preview.length
+        || inspection.preview.length > 10000) return null;
+    const rate = playback.sample_rate_hz;
+    const normalized = view === "normalized";
+    const amp = normalized ? 1 : playback.amplitude_vpp / 2;
+    const offset = normalized ? 0 : playback.offset_v;
+    if (!positive(amp) || !finite(offset)) return null;
+    const points = [];
+    let previous = -1;
+    for (const [index, sample] of inspection.preview) {
+      if (!Number.isInteger(index) || index <= previous || index >= inspection.sample_count
+          || !finite(sample) || Math.abs(sample) > 1) return null;
+      points.push([index, offset + sample * amp]);
+      previous = index;
+    }
+    if (!finite(inspection.min_sample) || !finite(inspection.max_sample)
+        || inspection.min_sample > inspection.max_sample) return null;
+    const retained = new Map(points);
+    const duration = inspection.sample_count / rate;
+    return {
+      duration, xUnit: "s", yUnit: normalized ? "normalized" : "V",
+      low: offset + inspection.min_sample * amp, high: offset + inspection.max_sample * amp,
+      quality: "analytic", discrete: points, rate,
+      decimated: inspection.preview_representation !== "samples",
+      // Half-open sample intervals; no values outside the recorded duration.
+      // Correct floating-point rounding at exact sample-time boundaries.
+      value: at => {
+        if (!finite(at) || at < 0 || at >= duration) return NaN;
+        let index = Math.min(inspection.sample_count - 1, Math.floor(at * rate));
+        if (index + 1 < inspection.sample_count && at >= (index + 1) / rate) index++;
+        if (at < index / rate) index--;
+        return retained.get(index) ?? NaN;
+      },
+    };
+  }
+
+  function builtin(name, playback, view) {
+    // Recognizable ideal shapes only; no claimed instrument samples or duration.
+    const shapes = {
+      CARDIAC: x => Math.exp(-1*((x-.36)/.04)**2) - .28*Math.exp(-1*((x-.43)/.035)**2)
+        + .22*Math.exp(-1*((x-.7)/.11)**2),
+      EXP_RISE: x => (Math.exp(4*x)-1)/(Math.exp(4)-1),
+      EXP_FALL: x => Math.exp(-4*x),
+      GAUSSIAN: x => Math.exp(-1*((x-.5)/.16)**2),
+      HAVERSINE: x => (1-Math.cos(TAU*x))/2,
+      LORENTZ: x => 1/(1+((x-.5)/.1)**2),
+      D_LORENTZ: x => (x-.5)/.1/(1+((x-.5)/.1)**2)**2,
+      NEG_RAMP: x => 1-2*x,
+      SINC: x => { const v = (x-.5)*8*Math.PI; return v === 0 ? 1 : Math.sin(v)/v; },
+    };
+    const shape = shapes[name];
+    if (!shape) return null;
+    const amp = view === "normalized" ? 1 : playback.amplitude_vpp / 2;
+    const offset = view === "normalized" ? 0 : playback.offset_v;
+    if (!positive(amp) || !finite(offset)) return null;
+    return {duration: 1, xUnit: "normalized", yUnit: view === "normalized" ? "normalized" : "V",
+      quality: "schematic", low: offset-amp, high: offset+amp,
+      value: x => offset + amp*shape(clamp(x,0,1))};
+  }
+
+  function intervalBounds(model, lo, hi) {
+    const exact = model.bounds?.(lo, hi);
+    if (exact) return exact;
+    // Nonperiodic/schematic models without interval extrema use a conservative
+    // enclosure, not an under-sampled claim about the physical signal.
+    return [model.low, model.high];
+  }
+
+  function combinedQuality(models, approximate = false) {
+    if (models.some(m => m.quality === "schematic")) return "schematic";
+    return approximate || models.some(m => m.quality !== "analytic") ? "approximate" : "analytic";
+  }
+
+  function combinedEvidence(models) {
+    return {
+      conservativeBounds: models.some(m => m.conservativeBounds),
+      combineLoadUncertain: models.some(m => m.combineLoadUncertain),
+      voltageLimitsUncertain: models.some(m => m.voltageLimitsUncertain),
+      timingUnknown: models.some(m => m.timingUnknown),
+    };
+  }
+
+  function dual(models, {allowPartial = false} = {}) {
+    if (models.length !== 2 || models.some(m => m && (m.yUnit !== "V" || m.xUnit !== "s"))) return null;
+    const available = models.filter(Boolean);
+    if (!available.length || (!allowPartial && available.length !== 2)) return null;
+    const missingChannels = models.flatMap((m,i) => m ? [] : [i+1]);
+    // An unavailable trace has no samples or tooltip values. Its peer
+    // retains the common axes and original channel position/color.
+    const traces = models.map(m => m ?? {xUnit:"s",yUnit:"V",value:()=>NaN});
+    return {duration: Math.max(...available.map(m => m.duration)), xUnit: "s", yUnit: "V",
+      low: Math.min(...available.map(m => m.low)), high: Math.max(...available.map(m => m.high)),
+      quality: combinedQuality(available, missingChannels.length > 0),
+      ...combinedEvidence(available),
+      value: traces[0].value, traces, missingChannels};
+  }
+
+  function combine(receiver, source, sourceOffset) {
+    if (!receiver || !source || !finite(sourceOffset)
+        || receiver.xUnit !== "s" || source.xUnit !== "s"
+        || receiver.yUnit !== "V" || source.yUnit !== "V") return null;
+    return {duration: Math.max(receiver.duration, source.duration), xUnit: "s", yUnit: "V",
+      low: receiver.low + source.low - sourceOffset, high: receiver.high + source.high - sourceOffset,
+      quality: combinedQuality([receiver,source],true),
+      ...combinedEvidence([receiver,source]), conservativeBounds: true,
+      value: t => receiver.value(t) + source.value(t) - sourceOffset,
+      bounds: (lo,hi) => {
+        const a = intervalBounds(receiver,lo,hi), b = intervalBounds(source,lo,hi);
+        return [a[0]+b[0]-sourceOffset, a[1]+b[1]-sourceOffset];
+      }};
+  }
+
+  function inverted(model, offset) {
+    if (!model || !finite(offset) || model.yUnit !== "V") return null;
+    return {...model, low: 2*offset-model.high, high: 2*offset-model.low,
+      value: t => 2*offset-model.value(t), bounds: (lo,hi) => {
+        // Preserve the original local-sampling fallback when no interval bound exists.
+        const b = model.bounds?.(lo,hi);
+        return b ? [2*offset-b[1],2*offset-b[0]] : null;
+      }};
+  }
+
+  function sequenceTiming(document, countFor) {
+    if (!positive(document?.sample_rate_hz) || !Array.isArray(document.steps)
+        || !document.steps.length || document.steps.length > 512) return null;
+    let total = 0, known = true;
+    const steps = document.steps.map(step => {
+      const count = countFor(step.waveform);
+      const repeats = step.play_control === "repeat" ? step.repeat_count : 1;
+      const waiting = ["onceWaitTrig", "repeatTilTrig"].includes(step.play_control);
+      const duration = Number.isInteger(count) && count >= 8 && Number.isInteger(repeats)
+        && repeats >= 1 && repeats <= 1000000 && step.play_control !== "repeatTilTrig"
+        ? count / document.sample_rate_hz * repeats : null;
+      if (duration === null || waiting) known = false;
+      if (duration !== null) total += duration;
+      return {duration, waiting};
+    });
+    return {steps, total: known && finite(total) ? total : null};
+  }
+
   function samples(model, start, end, width) {
     if (!model || !finite(start) || !finite(end) || end <= start) return [];
     const count = clamp(Math.floor(width) || 1, 1, 2048);
@@ -488,19 +631,60 @@ const WavegenPreview = (() => {
     }
     ctx.textAlign = "center"; ctx.fillText(xu[1], (left + right) / 2, height - 4);
     ctx.textAlign = "left"; ctx.fillText(yu[1], 4, 12);
-    const points = samples(model, range.start, range.end, right - left);
-    if (!points.length) return null;
     ctx.save(); ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip();
-    ctx.strokeStyle = colors.signal; ctx.beginPath();
-    for (const p of points) { ctx.moveTo(x(p.x), y(p.low)); ctx.lineTo(x(p.x), y(p.high)); }
-    ctx.stroke();
-    ctx.beginPath();
-    points.forEach((p, i) => i ? ctx.lineTo(x(p.x), y(p.value)) : ctx.moveTo(x(p.x), y(p.value)));
-    ctx.stroke(); ctx.restore();
+    let drawn = false;
+    for (const [index, trace] of (model.traces ?? [model]).entries()) {
+      ctx.strokeStyle = index ? colors.secondary ?? colors.signal : colors.signal;
+      if (trace.discrete) {
+        if (!trace.decimated) {
+          // Full samples have known half-open sample intervals. Clip each
+          // independent illustrative hold to the viewport, including zoom
+          // windows wholly inside the first or last sample. No interpolation.
+          ctx.beginPath();
+          for (const [sample,value] of trace.discrete) {
+            const lo = Math.max(range.start,sample/trace.rate);
+            const hi = Math.min(range.end,(sample+1)/trace.rate);
+            if (hi <= lo) continue;
+            ctx.moveTo(x(lo),y(value)); ctx.lineTo(x(hi),y(value));
+            drawn = true;
+          }
+          ctx.stroke();
+          continue;
+        }
+        // Only retained points, with actual indices. Never interpolate missing
+        // samples in a min/max preview or invent data when zooming.
+        const bins = new Map();
+        for (const [sample, value] of trace.discrete) {
+          const time = sample / trace.rate;
+          if (time < range.start || time > range.end) continue;
+          const pixel = Math.floor(x(time));
+          const bin = bins.get(pixel);
+          bins.set(pixel, bin ? [Math.min(bin[0],value),Math.max(bin[1],value)] : [value,value]);
+        }
+        ctx.beginPath();
+        for (const [pixel, [lo,hi]] of bins) {
+          ctx.moveTo(pixel, y(lo)+.5); ctx.lineTo(pixel, y(hi)-.5);
+        }
+        ctx.stroke();
+        drawn = drawn || bins.size > 0;
+        continue;
+      }
+      const points = samples(trace, range.start, range.end, right-left);
+      if (!points.length) continue;
+      drawn = true;
+      ctx.beginPath();
+      for (const p of points) { ctx.moveTo(x(p.x), y(p.low)); ctx.lineTo(x(p.x), y(p.high)); }
+      ctx.stroke();
+      ctx.beginPath();
+      points.forEach((p, i) => i ? ctx.lineTo(x(p.x), y(p.value)) : ctx.moveTo(x(p.x), y(p.value)));
+      ctx.stroke();
+    }
+    ctx.restore();
+    if (!drawn) return null;
     return {left, right, top, bottom, range, model};
   }
 
-  return {build, samples, fit, draw, shape, periodicBounds};
+  return {build, samples, fit, draw, shape, periodicBounds, arbitrary, builtin, dual, combine, inverted, sequenceTiming};
 })();
 
 export {WavegenPreview};

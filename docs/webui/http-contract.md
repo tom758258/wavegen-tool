@@ -205,4 +205,83 @@ Structured Core errors include the safe output-state evidence, if supplied by
 Core, the applicable channel and operation/readback stage, and cleanup failure
 indicator. An absent output state is not evidence of OFF; an operation-reported
 state is not an independent physical observation. Raw exception and identity
-text are not returned.
+text are not returned. Known parameter or verification failures may include an
+optional allowlisted diagnostic `reason` identifier for localized presentation,
+including file inspection failures. The existing error code, HTTP status and
+operation outcome remain authoritative; unmatched diagnostics omit `reason`.
+
+
+## Dual channel and Arbitrary operations
+
+The existing `POST /api/jobs` endpoint accepts the Core structured
+arguments for frequency and voltage coupling configuration and updates,
+tracking and tracked waveform configuration, combine, phase-sync,
+Arbitrary playback, catalog, clear and native sequence. These operations,
+and `output` with `channel: "all"`, are admitted only in Simulate and
+Dry-run on applicable models. Group ON requires `confirm_output: true`;
+Clear requires `confirm_clear: true` in both modes. The group result is
+keyed separately as `output:all` with affected channels in the job snapshot.
+A failed group operation retains its safe per-channel post-failure observations
+in the job detail's `error.refresh` when those queries were attempted. They
+remain distinct from the mutable current readback and do not mark the job
+successful.
+Tracked waveform results identify channel and waveform variant. Phase Sync
+uses an empty arguments object. All writes use the same foreground slot
+and Core safety rules. No operation auto-releases topology.
+
+`POST /api/arbitrary/files/csv/{channel}?revision={revision}` accepts
+the raw selected CSV bytes. It uses the existing local session, host,
+mutation-epoch and context gates before and after bounded reception and
+Core inspection. The response includes an opaque `file_token` and
+`inspection` (sample count, min/max, allocation points, indexed bounded
+preview and non-authorizing `source_id`). The source identifier is distinct
+from the file token and is retained with the verified upload's bounded catalog
+provenance; it cannot authorize file access. It does not establish instrument
+capacity. There is at most one
+staged CSV per channel and one incoming file request per host. Browser
+paths are never accepted or returned. Upload arguments are exactly
+`channel`, `name`, and `file_token`; the host resolves the current
+token and transfers temporary-file ownership to the admitted job.
+Terminal jobs, including queued cancellation, remove their temporary
+input. A new selection, explicit discard via
+`POST /api/arbitrary/discard` (revision, channel, file_token), replacement,
+or host shutdown releases remaining staged files. A new CSV reception
+revokes the previous same-channel token before inspecting the new bytes,
+including when the replacement is invalid; sequence import does not replace
+a CSV. A failed deletion leaves any old token revoked. Failed deletion
+of staged, incoming (including JSON) or completed Job inputs retains a
+non-authorizing cleanup record. Selection and subsequent file reception
+retry pending cleanup; new file allocation fails with `file_cleanup_error`
+while unresolved deletion would allow residue to accumulate. Previously
+staged valid inputs remain independently scoped. Shutdown cleans the
+host-owned directory. If a committed
+context selection encounters such a failure, its successful response still
+contains the authoritative new context plus `warning: {"code":"file_cleanup_error"}`.
+The token is not a job history or SSE field. A lost mutation response is reconciled without
+replaying an upload. The maximum CSV transport size follows the Core row
+and sample limits. File validation is Core-owned, with no instrument I/O.
+
+`POST /api/arbitrary/files/sequence/{channel}?revision={revision}`
+accepts bounded version-one JSON bytes using the same gates. Core parses
+and plans the document without accessing memory or executing it. It
+returns the validated editable document with canonical playback defaults.
+Sequence application uses the existing `document` argument and selected
+channel. File inspection is not a playback operation.
+
+Readback adds the selected-channel `{channel}:catalog` source. It includes
+Core catalog names, free points and truncation; only verified uploads in
+the same simulator model and channel can contribute sample provenance.
+Compact verified upload identifiers and sample counts are bounded by the
+simulator's finite segment memory, independently of the bounded preview arrays
+(which may be evicted without removing verified upload evidence). When the Core
+catalog is truncated, verified uploads may also appear in `known_segments`
+outside its `names` list; the list and its truncation flag remain unchanged.
+A complete catalog removes absent provenance; successful or uncertain Clear
+invalidates it, while confirmed pre-write guard rejection retains it. The UI identifies these supplemental entries as
+verified uploads, not a complete memory listing. Core still checks the full
+catalog for existence and ambiguity on playback or sequence application.
+CSV playback eligibility uses matching current catalog provenance,
+not retained job history; a missing or different source identifier is not
+proof of the staged input. Successful operations refresh affected sources within the
+same job; uncertain state is invalidated rather than synthesized. Dry-run
+returns plans only and does not change simulator, readback or catalog.

@@ -8,6 +8,7 @@ import hmac
 import json
 import secrets
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Literal
@@ -20,11 +21,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from wavegen_tool_core.capabilities import capabilities_for_model_id
-from wavegen_tool_core.errors import WaveformParameterError
+from wavegen_tool_core.errors import WaveformParameterError, WavegenError
+from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles
 from wavegen_tool_webui.settings import prepare_arguments
 from wavegen_tool_webui.device import (
     Backend, ChannelSettings, Device, ErrorSettings, Mode, OutputSettings,
-    Selection, SineSettings, models,
+    Selection, SineSettings, models, public_error_reason,
 )
 from wavegen_tool_webui.jobs import EVENT_NAMES, TERMINAL, Job, Jobs, Rejected
 
@@ -50,6 +52,11 @@ class AuthorizationRequest(RevisionRequest):
     authorized: bool
 
 
+class DiscardFileRequest(RevisionRequest):
+    channel: int = Field(ge=1)
+    file_token: str = Field(max_length=100)
+
+
 class SineRequest(BaseModel):
     model_config = RevisionRequest.model_config
     frequency_hz: float
@@ -69,6 +76,11 @@ class ConfigureRequest(RevisionRequest):
         "configure-ramp-list-sweep", "configure-triangle-list-sweep",
         "configure-output", "configure-sync", "sync-output",
         "readback-waveform", "readback-output", "readback-sync", "read-settings",
+        "phase-sync", "configure-frequency-coupling", "update-coupled-frequency",
+        "configure-voltage-coupling", "update-coupled-voltage", "configure-tracking",
+        "configure-tracked-waveform", "configure-combine",
+        "upload-arbitrary", "configure-arbitrary", "list-arbitrary-memory",
+        "clear-arbitrary-memory", "configure-arbitrary-sequence",
     ]
     arguments: dict
 
@@ -88,6 +100,7 @@ class SelectedReadRequest(RevisionRequest):
 
 
 class OutputArguments(ChannelRequest):
+    channel: Annotated[int, Field(ge=1)] | Literal["all"]
     enabled: bool
     confirm_output: bool = False
 
@@ -113,8 +126,9 @@ JobRequest = Annotated[
 ]
 
 
-def error(code: str, status: int) -> JSONResponse:
-    return JSONResponse({"error": {"code": code}}, status_code=status)
+def error(code: str, status: int, reason: str | None = None) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, **({"reason": reason} if reason else {})}},
+                        status_code=status)
 
 
 async def stream(job: Job):
@@ -138,7 +152,8 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     session_cookie = f"wavegen_session_{port}"
     session_token = secrets.token_urlsafe(32).encode()
     host_id = secrets.token_hex(16)
-    jobs = Jobs(Device(live_factory))
+    files = InputFiles()
+    jobs = Jobs(Device(live_factory), files)
     mutation_epoch = 0
     application_version = version("wavegen-tool")
 
@@ -147,7 +162,10 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         try:
             yield
         finally:
-            await jobs.close()
+            try:
+                await jobs.close()
+            finally:
+                files.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.jobs = jobs
@@ -182,6 +200,10 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     @app.exception_handler(Rejected)
     async def rejected(_request: Request, exc: Rejected):
         return error(exc.code, exc.status)
+
+    @app.exception_handler(FileInputError)
+    async def file_error(_request: Request, exc: FileInputError):
+        return error(str(exc), 400)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, _exc: RequestValidationError):
@@ -259,6 +281,12 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             ),
             data.revision,
         )
+        try:
+            files.discard_old(jobs.context.revision)
+        except FileInputError:
+            # Selection already committed; return its authoritative snapshot,
+            # not an admission rejection or an ambiguous mutation response.
+            return {**current_context(), "warning": {"code": "file_cleanup_error"}}
         return current_context()
 
     @app.post("/api/authorization")
@@ -296,15 +324,58 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     async def job_history():
         return recent_jobs()
 
+    @app.post("/api/arbitrary/files/{kind}/{channel}")
+    async def receive_file(kind: Literal["csv", "sequence"], channel: int,
+                           revision: int, request: Request):
+        def check_current():
+            check_epoch(request)
+            jobs.check_available(revision)
+            selection = jobs.context.selection
+            caps = capabilities_for_model_id(selection.planning_model)
+            if selection.mode == "live":
+                raise Rejected("operation_not_admitted", 400)
+            if (caps is None or caps.max_arbitrary_sample_rate_hz is None
+                    or not 1 <= channel <= caps.channel_count):
+                raise Rejected("unsupported_channel", 400)
+
+        try:
+            return await files.receive(
+                request.stream(), revision=revision, channel=channel,
+                check_current=check_current, model=jobs.context.selection.planning_model,
+                sequence=kind == "sequence",
+            )
+        except WavegenError as exc:
+            return error(exc.code, 422, public_error_reason(exc))
+
+    @app.post("/api/arbitrary/discard")
+    async def discard_file(data: DiscardFileRequest, request: Request):
+        check_epoch(request)
+        jobs.check_available(data.revision)
+        files.release(data.file_token, data.revision, data.channel)
+        return {"host_id": host_id, "revision": jobs.context.revision,
+                "mutation_epoch": mutation_epoch}
+
     @app.post("/api/jobs", status_code=202)
     async def submit(data: JobRequest, request: Request):
         check_epoch(request)
         arguments = None
+        staged = None
         if isinstance(data, ConfigureRequest):
             try:
                 if (data.action == "configure-sine"
                         and data.arguments.keys() <= SineRequest.model_fields.keys()):
                     arguments = SineSettings(**SineRequest.model_validate(data.arguments).model_dump())
+                elif data.action == "upload-arbitrary":
+                    jobs.check_available(data.revision)
+                    if jobs.context.selection.mode == "live":
+                        raise Rejected("operation_not_admitted", 400)
+                    raw = data.arguments
+                    if set(raw) != {"channel", "name", "file_token"} or type(raw["channel"]) is not int:
+                        raise Rejected("invalid_request", 422)
+                    staged = files.resolve(raw["file_token"], data.revision, raw["channel"])
+                    arguments = replace(prepare_arguments(data.action, {
+                        "channel": raw["channel"], "name": raw["name"], "path": str(staged.path),
+                    }), inspection=staged.inspection)
                 else:
                     arguments = prepare_arguments(data.action, data.arguments)
             except (WaveformParameterError, ValueError, OverflowError) as exc:
@@ -312,10 +383,18 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         elif isinstance(data, SelectedReadRequest):
             arguments = ChannelSettings(**data.arguments.model_dump())
         elif isinstance(data, OutputRequest):
-            arguments = OutputSettings(**data.arguments.model_dump())
+            if data.arguments.channel == "all":
+                try:
+                    arguments = prepare_arguments("output", data.arguments.model_dump())
+                except (WaveformParameterError, ValueError, OverflowError) as exc:
+                    raise Rejected("invalid_request", 422) from exc
+            else:
+                arguments = OutputSettings(**data.arguments.model_dump())
         elif isinstance(data, DiagnosticsRequest):
             arguments = ErrorSettings(**data.arguments.model_dump())
         job = jobs.submit(data.action, data.revision, arguments)
+        if staged is not None:
+            files.take(staged)
         return job.snapshot()
 
     @app.get("/api/jobs/{job_id}")

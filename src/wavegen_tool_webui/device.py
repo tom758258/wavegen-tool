@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
+import re
 from threading import Event
 from typing import Literal
 
@@ -22,12 +23,14 @@ from wavegen_tool_core import (
     query_status,
     read_error_queue,
     run_dual_channel,
+    run_arbitrary,
     send_bus_trigger,
     set_output,
 )
 from wavegen_tool_core.action_arguments import settings_capability_metadata
+from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.capabilities import capabilities_for_model_id
-from wavegen_tool_core.errors import WavegenError
+from wavegen_tool_core.errors import WaveformParameterError, WavegenError
 from wavegen_tool_core.identity import (
     model_info_for_model_id,
     product_live_model_supported,
@@ -36,7 +39,8 @@ from wavegen_tool_core.identity import (
 from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 
 from wavegen_tool_webui.settings import (
-    SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, other_channel_source,
+    SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, joint_action,
+    other_channel_source,
 )
 
 Mode = Literal["live", "simulate", "dry-run"]
@@ -51,6 +55,11 @@ Action = Literal[
     "configure-ramp-list-sweep", "configure-triangle-list-sweep",
     "configure-output", "configure-sync", "sync-output",
     "readback-waveform", "readback-output", "readback-sync", "read-settings",
+    "phase-sync", "configure-frequency-coupling", "update-coupled-frequency",
+    "configure-voltage-coupling", "update-coupled-voltage", "configure-tracking",
+    "configure-tracked-waveform", "configure-combine",
+    "upload-arbitrary", "configure-arbitrary", "list-arbitrary-memory",
+    "clear-arbitrary-memory", "configure-arbitrary-sequence",
 ]
 
 
@@ -159,12 +168,73 @@ def models() -> list[dict]:
     ]
 
 
+def public_error_reason(exc: WavegenError) -> str | None:
+    """Project known Core rejection reasons without publishing exception text.
+
+    This is diagnostic presentation only. Unknown or changed messages retain
+    the original structured error code; no validation decision is made here.
+    """
+    if exc.code not in {"waveform_parameter_error", "waveform_verification_error"}:
+        return None
+    name = r"[A-Za-z][A-Za-z0-9_]{0,11}"
+    reasons = (
+        (r"Arbitrary CSV exceeds the 16 MSa input limit\.", "csv_count"),
+        (r"Arbitrary CSV requires at least 8 samples\.", "csv_count"),
+        (r"Selected output must be OFF for this Arbitrary operation\.", "arbitrary_output_off"),
+        (r"Arbitrary upload requires \d+ allocated points but only \d+ are available\.",
+         "arbitrary_capacity"),
+        (r"Arbitrary sample rate coupling must be confirmed off before configuring playback\.",
+         "arbitrary_rate_coupling"),
+        (r"Arbitrary CSV row \d+ is too long\.", "csv_row_length"),
+        (r"Arbitrary CSV row \d+ must contain one finite number\.", "csv_number"),
+        (r"Arbitrary CSV row \d+ must be within \[-1, 1\]\.", "csv_range"),
+        (r"Could not read a valid UTF-8 arbitrary CSV file\.", "csv_format"),
+        (r"Arbitrary name " + name + r" already exists\. Explicitly clear volatile memory before reusing it\.",
+         "arbitrary_duplicate"),
+        (r"Arbitrary name " + name + r" conflicts with a catalog entry of unconfirmed built-in origin\.",
+         "arbitrary_origin"),
+        (r"Arbitrary memory contains ambiguous matches for " + name + r"\.", "arbitrary_ambiguous"),
+        (r"The named Arbitrary waveform is missing from the selected channel\.", "arbitrary_missing"),
+        (r"Sequence waveform " + name + r" is missing from the selected channel\.", "arbitrary_missing"),
+        (r"Sequence waveform " + name + r" has too few samples\.", "arbitrary_short_segment"),
+        (r"All affected main outputs must be confirmed OFF\.", "joint_outputs_off"),
+        (r"Disable tracking or existing frequency coupling first\.", "frequency_coupling_conflict"),
+        (r"Frequency coupling must be active without tracking\.", "frequency_coupling_required"),
+        (r"Voltage coupling must be active without tracking\.", "voltage_coupling_required"),
+        (r"Disable tracking first\.", "tracking_conflict"),
+        (r"Explicitly disable conflicting coupling and combine first\.", "topology_conflict"),
+        (r"Tracking and another combine receiver must be OFF\.", "combine_conflict"),
+        (r"Tracking must be active without conflicting coupling\.", "tracking_required"),
+        (r"Tracking cannot (?:copy|use) other-channel modulation\.", "tracking_modulation_conflict"),
+        (r"Sync output must be OFF before changing its source by tracking\.", "tracking_sync_off"),
+        (r"Tracking requires only the default built-in waveform in volatile memory\.", "tracking_memory"),
+        (r"Tracking Arbitrary is outside the supported scope\.", "tracking_memory"),
+        (r"Inconsistent or conflicting dual channel topology\.", "topology_unknown"),
+        (r"Conflicting other-channel modulation routes\.", "topology_unknown"),
+        (r"Independent channel operation rejected: frequency coupling is active\.", "independent_frequency"),
+        (r"Independent channel operation rejected: voltage coupling is active\.", "independent_voltage"),
+        (r"Independent channel operation rejected: channel tracking is active\.", "independent_tracking"),
+        (r"Independent channel operation rejected: combine is active or unknown\.", "independent_combine"),
+        (r"Independent channel operation rejected: (?:other-channel modulation is active|unknown modulation source)\.",
+         "independent_modulation"),
+        (r"Frequency coupling updates require CW frequency mode\.", "coupled_frequency_cw"),
+        (r"Frequency exceeds Channel [12] limits\.", "coupled_frequency_limit"),
+        (r"Voltage exceeds Channel [12] (?:output rating|programmed limits)\.", "joint_voltage_limit"),
+        (r"DC cannot be combined\.", "combine_dc"),
+        (r"Coupled amplitude update requires two non-DC waveforms\.", "coupled_voltage_dc"),
+        (r"Mixed DC/non-DC voltage coupling cannot verify equal amplitudes\.", "coupled_voltage_dc"),
+    )
+    return next((reason for pattern, reason in reasons if re.fullmatch(pattern, str(exc))), None)
+
+
 def public_error(
     exc: WavegenError, *, channel: int | None = None, stage: str = "operation"
 ) -> dict:
     # Preserve only safe structured evidence, not raw exception or identity text.
+    reason = public_error_reason(exc) if stage == "operation" else None
     return {
         "code": exc.code,
+        **({"reason": reason} if reason else {}),
         "cleanup_failed": bool(exc.cleanup_errors) or exc.code == "visa_cleanup_error",
         "stage": stage,
         "channel": channel,
@@ -244,6 +314,11 @@ class Device:
     def __init__(self, live_factory=None):
         self.live_factory = live_factory
         self.simulators: dict[str, SimulatedResourceManagerFactory] = {}
+        # Compact upload provenance lives as long as the simulator segment.
+        # Successful distinct uploads consume finite simulator memory; Clear
+        # releases the scope. Independently bound expensive preview arrays.
+        self.segment_provenance: dict[tuple[str, int, str], dict] = {}
+        self.segment_previews: dict[tuple[str, int, str], dict] = {}
 
     def connection(self, context: Context) -> dict:
         selection = context.selection
@@ -292,6 +367,12 @@ class Device:
                 detected_model=model,
                 error=readback_cleanup_error(readback),
             )
+
+        if action in ARBITRARY_COMMANDS:
+            return self.execute_arbitrary(action, context, arguments)
+
+        if joint_action(action, arguments):
+            return self.execute_joint(action, context, arguments.values)
 
         if isinstance(arguments, SettingsArguments) and action in SETTINGS_ACTIONS:
             return self.execute_settings(action, context, arguments.values, stop)
@@ -378,6 +459,147 @@ class Device:
             readback=readback,
             error=readback_cleanup_error(readback),
         )
+
+    def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
+        selection = context.selection
+        if selection.mode == "dry-run":
+            return Outcome(result=public_result(run_dual_channel(
+                action, values, model=selection.planning_model,
+            )))
+        if selection.mode != "simulate":
+            raise ValueError("Joint operations require Simulate or Dry-run.")
+        connection = self.connection(context)
+        model = selection.planning_model
+        try:
+            result = public_result(run_dual_channel(action, values, **connection))
+        except WavegenError as exc:
+            if (isinstance(exc, WaveformParameterError) and exc.output_state is None
+                    and not exc.cleanup_errors):
+                return Outcome(error=public_error(exc), preflight_rejected=True)
+            if action == "phase-sync" and (
+                exc.output_state is None and not exc.cleanup_errors
+                and public_error_reason(exc) == "joint_outputs_off"
+            ):
+                # Core rejected before writing; a post-write failure carries
+                # OFF or cleanup evidence from the joint configuration guard.
+                return Outcome(error=public_error(exc), preflight_rejected=True)
+            if action != "output":
+                raise
+            sources, _ = read_status(connection, model, topology=True, basic_only=True)
+            # Preserve the observations with this failed operation as well as
+            # in the mutable current cache. Never infer a peer's OFF state.
+            return Outcome(
+                error={**public_error(exc), "refresh": refresh_details(sources)},
+                readback=sources,
+            )
+        if action == "phase-sync":
+            return Outcome(result=result)
+        sources, _ = read_status(connection, model, topology=True)
+        for channel in (1, 2):
+            sources[f"{channel}:output"] = read_source(
+                lambda: query_output_settings(channel=channel, **connection), channel=channel,
+            )
+            if action != "output":
+                basic = sources.get(f"{channel}:basic", {}).get("data", {})
+                if basic.get("function") in {
+                    "SIN", "SINUSOID", "SINE", "SQU", "SQUARE", "RAMP", "TRI",
+                    "TRIANGLE", "PULS", "PULSE", "DC", "NOIS", "NOISE", "PRBS",
+                }:
+                    sources[f"{channel}:waveform"] = read_source(
+                        lambda: query_waveform_settings(channel=channel, **connection),
+                        channel=channel,
+                    )
+        if action == "configure-tracking":
+            sources["sync"] = read_source(lambda: query_sync_settings(**connection))
+        return Outcome(
+            result={**result, "refresh": refresh_details(sources)},
+            readback=sources, error=readback_cleanup_error(sources),
+        )
+
+    def execute_arbitrary(self, action: Action, context: Context,
+                          arguments: SettingsArguments) -> Outcome:
+        selection = context.selection
+        values = arguments.values
+        channel = arguments.channel
+        model = selection.planning_model
+        if selection.mode == "dry-run":
+            return Outcome(result=public_result(run_arbitrary(action, values, model=model)))
+        if selection.mode != "simulate":
+            raise ValueError("Arbitrary operations require Simulate or Dry-run.")
+        connection = self.connection(context)
+        scope = (model, channel)
+        def forget_segments():
+            for key in tuple(self.segment_provenance):
+                if key[:2] == scope:
+                    del self.segment_provenance[key]
+                    self.segment_previews.pop(key, None)
+
+        def catalog():
+            data = public_result(run_arbitrary("list-arbitrary-memory", {
+                "channel": channel,
+            }, **connection))
+            names = data["names"]
+            # Core verifies uploads by name and point count. Only this host
+            # owns the simulator; Clear (including uncertain Clear) discards
+            # that provenance. A truncated list cannot disprove an upload.
+            # A complete list can, so remove absent records in that case.
+            truncated = data["catalog_truncated"]
+            for segment in tuple(self.segment_provenance):
+                if segment[:2] == scope and not truncated and segment[2] not in names:
+                    del self.segment_provenance[segment]
+                    self.segment_previews.pop(segment, None)
+            data["known_segments"] = {
+                segment[2]: {**evidence, **self.segment_previews.get(segment, {})}
+                for segment, evidence in self.segment_provenance.items()
+                if segment[:2] == scope and (truncated or segment[2] in names)
+            }
+            return data
+
+        key = f"{channel}:catalog"
+        if action == "list-arbitrary-memory":
+            entry = read_source(catalog, channel=channel)
+            return Outcome(result=entry.get("data"), error=entry.get("error"),
+                           readback={key: entry})
+        try:
+            result = public_result(run_arbitrary(action, values, **connection))
+        except WavegenError as exc:
+            preflight = (isinstance(exc, WaveformParameterError)
+                         and exc.output_state is None and not exc.cleanup_errors)
+            # These exact Core diagnostics originate in the independent
+            # guard before the Clear write. Unknown or post-write failures
+            # still invalidate provenance; do not infer from generic codes.
+            if (action == "clear-arbitrary-memory" and exc.output_state is None
+                    and not exc.cleanup_errors and public_error_reason(exc) in {
+                        "independent_frequency", "independent_voltage", "independent_tracking",
+                        "independent_combine", "independent_modulation",
+                    }):
+                preflight = True
+            if action == "clear-arbitrary-memory" and not preflight:
+                forget_segments()
+            return Outcome(error=public_error(exc, channel=channel), preflight_rejected=preflight)
+        if action == "clear-arbitrary-memory":
+            forget_segments()
+        if action == "upload-arbitrary" and arguments.inspection is not None:
+            segment = (*scope, result["name"])
+            self.segment_provenance[segment] = {
+                field: arguments.inspection[field] for field in ("source_id", "sample_count")
+            }
+            self.segment_previews[segment] = arguments.inspection
+            if len(self.segment_previews) > 16:
+                del self.segment_previews[next(iter(self.segment_previews))]
+        sources = {}
+        if action in {"upload-arbitrary", "clear-arbitrary-memory", "configure-arbitrary-sequence"} or (
+            action == "configure-arbitrary" and values.get("load_builtin")
+        ):
+            sources[key] = read_source(catalog, channel=channel)
+        if action != "upload-arbitrary":
+            status, _ = read_status(connection, model, channel=channel)
+            sources.update(status)
+            sources[f"{channel}:output"] = read_source(
+                lambda: query_output_settings(channel=channel, **connection), channel=channel,
+            )
+        return Outcome(result={**result, "refresh": refresh_details(sources)},
+                       readback=sources, error=readback_cleanup_error(sources))
 
     def execute_settings(self, action: Action, context: Context, values: dict, stop: Event) -> Outcome:
         selection = context.selection

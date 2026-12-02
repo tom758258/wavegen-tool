@@ -160,7 +160,15 @@
               <button id="preview-right" class="secondary" type="button" data-text="panRight">Pan right</button>
               <button id="preview-fit" class="secondary" type="button" data-text="autoFit">Auto fit</button>
             </div>
+            <div id="preview-legend" class="row preview-legend" hidden>
+              <span class="preview-channel-one">CH1</span>
+              <span id="preview-legend-ch2" class="preview-channel-two">CH2</span>
+            </div>
             <canvas id="preview-canvas" aria-label="Waveform preview" data-label="preview"></canvas>
+            <div id="preview-legend-secondary" class="preview-legend" hidden>
+              <span class="preview-channel-two">CH2</span>
+            </div>
+            <canvas id="preview-canvas-secondary" aria-label="CH2" hidden></canvas>
             <p id="preview-note" class="muted" role="status"></p>
             <p id="preview-tooltip" class="muted"></p>
             <div class="fields preview-range">

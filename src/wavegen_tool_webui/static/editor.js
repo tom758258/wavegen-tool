@@ -65,6 +65,7 @@ const SettingsEditor = (() => {
     dwell_s: ["Dwell time", "停留時間"], voltage_limit_low: ["Voltage limit low", "電壓下限"],
     voltage_limit_high: ["Voltage limit high", "電壓上限"], voltage_limits_enabled: ["Voltage limits", "電壓限制"],
     autorange_enabled: ["Autorange", "自動量程"], source_channel: ["Source channel", "來源通道"],
+    tracked_mode: ["Tracked waveform mode", "追蹤波形模式"],
     mode: ["Sync mode", "同步模式"], verify_readback: ["Verify advanced readback", "驗證進階讀回"],
     verify_waveform_readback: ["Verify waveform readback", "驗證波形讀回"],
   };
@@ -80,18 +81,23 @@ const SettingsEditor = (() => {
     positive: ["Positive", "正緣"], negative: ["Negative", "負緣"],
     linear: ["Linear", "線性"], logarithmic: ["Logarithmic", "對數"],
     true: ["Enabled", "啟用"], false: ["Disabled", "停用"], carrier: ["Carrier", "載波"],
+    cw: ["Continuous", "連續"], counted: ["Counted burst", "計數突發"], gated: ["Gated burst", "閘控突發"],
+    am: ["AM","AM"], fm: ["FM","FM"], pm: ["PM","PM"], fsk: ["FSK","FSK"],
+    bpsk: ["BPSK","BPSK"], pwm: ["PWM","PWM"], sum: ["Sum","訊號相加"],
   };
   function label(key, zh) { return text[key]?.[zh ? 1 : 0] ?? key; }
   function option(value, zh) { return choicesText[String(value)]?.[zh ? 1 : 0] ?? String(value); }
 
   function isEditor(entry) {
     return entry && (["waveform", "modulation", "burst", "sweep"].includes(entry.category)
-      || ["output-setup", "sync-output"].includes(entry.key));
+      || ["output-setup", "sync-output", "tracking"].includes(entry.key));
   }
   function isAdvanced(entry) { return entry && ["modulation", "burst", "sweep"].includes(entry.category); }
   function carriers(entry, model) {
     if (!entry) return [];
     if (entry.category === "waveform") return [entry.key];
+    if (entry.key === "tracking") return model?.settings_metadata?.waveforms
+      ?? ["sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"];
     if (!isAdvanced(entry)) return [];
     const names = entry.actions.map(action => action.replace(/^configure-/, "").replace(/-(?:list-)?sweep$/, ""));
     const meta = model?.settings_metadata?.advanced_modes_by_waveform;
@@ -102,6 +108,7 @@ const SettingsEditor = (() => {
     if (!entry) return null;
     if (entry.key === "output-setup") return "configure-output";
     if (entry.key === "sync-output") return "configure-sync";
+    if (entry.key === "tracking") return carrier ? "configure-tracked-waveform" : null;
     if (!carrier) return null;
     if (entry.category === "sweep") return "configure-" + carrier + (entry.key === "list-sweep" ? "-list-sweep" : "-sweep");
     return "configure-" + carrier;
@@ -127,6 +134,7 @@ const SettingsEditor = (() => {
       autorange_enabled: true, source_channel: 1, mode: "normal",
       verify_readback: false, verify_waveform_readback: false,
     };
+    if (entry?.key === "tracking") values.tracked_mode = "cw";
     if (entry?.category === "sweep") values.trigger_timer_s = 2;
     if (entry?.key === "output-setup") for (const field of outputFields) values["update_" + field] = false;
     return values;
@@ -137,7 +145,28 @@ const SettingsEditor = (() => {
       ? [limits.frequency_hz?.[0] ?? 1e-6, limits.ramp_triangle_max_frequency_hz] : limits.frequency_hz;
   }
 
+  function trackedModes(carrier, model) {
+    const modes = model?.settings_metadata?.advanced_modes_by_waveform?.[carrier] ?? [];
+    return ["cw", ...modulation.filter(m => modes.includes(m)),
+      ...(modes.includes("burst") ? ["counted", "gated"] : [])];
+  }
+
+  function trackedEntry(carrier, values) {
+    const key = values.tracked_mode ?? "cw";
+    return key === "cw" ? {key:carrier, category:"waveform"}
+      : modulation.includes(key) ? {key, category:"modulation", advanced:key}
+      : {key, category:"burst", advanced:"burst"};
+  }
+
   function fields(entry, carrier, values, model, mode, channel) {
+    if (entry.key === "tracking") {
+      const options = trackedModes(carrier,model);
+      const chosen = options.includes(values.tracked_mode) ? values.tracked_mode : "cw";
+      const specs = fields(trackedEntry(carrier,{...values,tracked_mode:chosen}),
+        carrier, values, model, mode, channel).filter(spec => !spec.key.startsWith("verify_"));
+      for (const spec of specs) if (spec.key === "source") spec.options = ["internal"];
+      return [{key:"tracked_mode",type:"select",options,conditional:true}, ...specs];
+    }
     const meta = model?.settings_metadata ?? {};
     const limits = meta.limits ?? {};
     const live = mode === "live";
@@ -344,6 +373,14 @@ const SettingsEditor = (() => {
   function payload(entry, carrier, values, model, mode, channel, {preview = false, observed = false} = {}) {
     const op = action(entry, carrier);
     if (!op) return null;
+    if (entry.key === "tracking") {
+      if (!trackedModes(carrier,model).includes(values.tracked_mode ?? "cw") || values.source && values.source !== "internal") return null;
+      const request = payload(trackedEntry(carrier,values), carrier, {
+        ...values, verify_readback: false, verify_waveform_readback: false,
+      }, model, mode, channel, {preview, observed});
+      if (!request) return null;
+      return preview ? request : {action: op, args: {waveform: carrier, arguments: request.args}};
+    }
     const visible = fields(entry, carrier, values, model, mode, channel);
     // Readback-only previews may use a measured/configured resistance that
     // is not a writable waveform load option. Never extend Apply choices.
@@ -479,6 +516,16 @@ const SettingsEditor = (() => {
       values.edge_form = d.leading_edge_s === d.trailing_edge_s ? "shared" : "independent";
       if (values.edge_form === "shared") values.edge_time_s = d.leading_edge_s;
     }
+    if (entry.key === "tracking" && advanced) {
+      const rawMode = String(advanced.advanced_mode).toUpperCase();
+      const mode = rawMode === "CW" ? "cw" : rawMode === "AM-DSSC" ? "am"
+        : rawMode === "BURST" ? advanced.settings?.burst_mode : rawMode.toLowerCase();
+      if (["cw",...modulation,"counted","gated"].includes(mode)) {
+        return {...readbackValues(trackedEntry(carrier,{tracked_mode:mode}),carrier,data,advanced,{observed,omitted}),
+          tracked_mode:mode};
+      }
+      if (omitted && advanced.advanced_mode != null) omitted.tracked_mode = rawMode;
+    }
     if (!isAdvanced(entry) || !advanced) return values;
     const s = advanced.settings ?? {};
     const raw = String(advanced.advanced_mode).toUpperCase();
@@ -542,6 +589,11 @@ const SettingsEditor = (() => {
       if (payload(entry, carrier, draft, model, mode, channel)
           && !payload(entry, carrier, next, model, mode, channel)) return draft;
       return next;
+    }
+    // Choose the observed tracked mode before building its conditional
+    // fields, so legal modulation/burst values are copied in the same pass.
+    if (entry.key === "tracking" && compatible("tracked_mode", incoming.tracked_mode)) {
+      next.tracked_mode = incoming.tracked_mode;
     }
     if (compatible("load", incoming.load, {...next, load: incoming.load})) next.load = incoming.load;
     if (["amplitude", "levels"].includes(incoming.voltage_form)) {

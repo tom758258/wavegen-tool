@@ -59,7 +59,7 @@ async def submit(client, action, **args):
     payload = {"revision": (await context(client))["revision"], "action": action}
     if action == "configure-sine":
         payload["arguments"] = {"frequency_hz": 1000, "amplitude_vpp": 0.1, **args}
-    elif args or action == "readback-sync":
+    elif args or action in {"readback-sync", "phase-sync"}:
         payload["arguments"] = args
     return await client.post("/api/jobs", json=payload)
 
@@ -1037,7 +1037,26 @@ def test_queued_cancel_preserves_readback(monkeypatch):
         async with browser(never_open) as (client, app):
             await select(client, mode="simulate", planning_model="keysight-33512b")
             assert (await run(client, "read-status"))["result"]["ok"]
+            from pathlib import Path
+            from wavegen_tool_webui.settings import SettingsArguments
+
+            csv = b"0\n-1\n1\n0.5\n0\n-0.5\n1\n0\n"
+
+            async def stage():
+                revision = (await context(client))["revision"]
+                response = await client.post(
+                    f"/api/arbitrary/files/csv/1?revision={revision}",
+                    content=csv, headers={"content-type": "application/octet-stream"},
+                )
+                assert response.status_code == 200, response.text
+                return response.json()["file_token"]
+
+            token = await stage()
+            known = await run(client, "upload-arbitrary", channel=1,
+                              name="KNOWN_SEG", file_token=token)
+            assert known["status"] == "finished"
             before = await context(client)
+            assert before["readback"]["1:catalog"]["state"] == "available"
             jobs = app.state.jobs
 
             def unexpected_execute(*args):
@@ -1059,6 +1078,43 @@ def test_queued_cancel_preserves_readback(monkeypatch):
                     current = await context(client)
                     assert current["readback"] == before["readback"]
                     assert current["latest_results"] == before["latest_results"]
+
+                for cleanup_fails in (False, True):
+                    token = await stage()
+                    staged = jobs.files.resolve(token, before["revision"], 1)
+                    unlink = Path.unlink
+
+                    def fail_unlink(path, *args, **kwargs):
+                        if path == staged.path and cleanup_fails:
+                            raise PermissionError("injected cleanup failure")
+                        return unlink(path, *args, **kwargs)
+
+                    with monkeypatch.context() as cleanup_patch:
+                        cleanup_patch.setattr(Path, "unlink", fail_unlink)
+                        # Match the HTTP adapter's synchronous ownership transfer.
+                        job = jobs.submit("upload-arbitrary", before["revision"], SettingsArguments({
+                            "channel": 1, "name": "CANCELLED_SEG", "path": str(staged.path),
+                        }, inspection=staged.inspection))
+                        jobs.files.take(staged)
+                        jobs.cancel(job)
+                        cancelled = await detail(client, job.job_id)
+                        assert cancelled["status"] == ("failed" if cleanup_fails else "cancelled")
+                        assert cancelled["result"] is None
+                        if cleanup_fails:
+                            assert cancelled["error"] == {"code": "file_cleanup_error", "cleanup_failed": True}
+                        current = await context(client)
+                        assert current["readback"] == before["readback"]
+                        assert current["latest_results"] == before["latest_results"]
+                        rejected = await submit(client, "upload-arbitrary", channel=1,
+                                                name="CANCELLED_SEG", file_token=token)
+                        assert rejected.json()["error"]["code"] == "invalid_file_token"
+                        assert staged.path.exists() == cleanup_fails
+                    await select(client, planning_model="keysight-33512b")
+                    assert not staged.path.exists()
+
+            playback = await run(client, "configure-arbitrary", channel=1, name="KNOWN_SEG",
+                                 sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
+            assert playback["status"] == "finished"
 
     asyncio.run(scenario())
 
@@ -1438,6 +1494,9 @@ def test_extended_live_admission_and_strict_request_fields():
             sync_off = await run(client, "sync-output", state="off")
             assert sync_off["status"] == "finished", sync_off
             assert not any(command in {"*RST", "*CLS", "*RCL"} for command in visa.writes)
+            rejected = await submit(client, "read-settings", channel="all")
+            assert rejected.status_code == 422
+            assert rejected.json()["error"]["code"] == "invalid_request"
             read = await run(client, "read-settings", channel=1)
             assert set(read["result"]["sources"]) == {"1:basic", "1:advanced"}
             await select(client, mode="simulate")
@@ -1661,5 +1720,552 @@ def test_minimum_voltage_levels_and_live_feature_rejection_preserve_context():
                     assert after[key] == before[key]
                 assert after["latest_results"]["status:1"] == before["latest_results"]["status:1"]
                 assert visa.opens == opens and visa.writes == writes
+
+    asyncio.run(scenario())
+
+
+def test_joint_webui_operations_use_core_and_isolate_group_results():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="dry-run", planning_model="keysight-33512b")
+            for action, args in (
+                ("configure-frequency-coupling", {"state": "on", "mode": "offset",
+                                                "offset_hz": 1000, "reference_channel": 2}),
+                ("configure-voltage-coupling", {"state": "on"}),
+                ("configure-tracking", {"mode": "invert", "reference_channel": 1}),
+                ("configure-tracked-waveform", {"waveform": "sine", "arguments": {
+                    "channel": 2, "frequency_hz": 1000, "amplitude_vpp": 0.1}}),
+                ("configure-combine", {"channel": 1, "source": "ch2"}),
+                ("output", {"channel": "all", "enabled": True, "confirm_output": True}),
+                ("phase-sync", {}),
+            ):
+                planned = await run(client, action, **args)
+                assert planned["status"] == "finished", planned
+                assert planned["result"]["executed"] is False
+            # Core defaults these joint updates to CH1 when channel is absent.
+            for action, args in (
+                ("update-coupled-frequency", {"frequency_hz": 3000}),
+                ("update-coupled-voltage", {"amplitude_vpp": 0.2, "offset_v": 0.05}),
+            ):
+                planned = await run(client, action, **args)
+                assert planned["status"] == "finished"
+                assert planned["channel"] == planned["result"]["channel"] == 1
+                latest = (await context(client))["latest_results"]
+                assert latest[f"{action}:1"] == planned["job_id"]
+                assert action not in latest
+            assert not app.state.jobs.device.simulators
+            assert not (await context(client))["readback"]
+            assert (await submit(client, "output", channel="all", enabled=True)).status_code == 400
+
+            await select(client, mode="simulate")
+            for ch in (1, 2):
+                assert (await run(client, "configure-sine", channel=ch))["status"] == "finished"
+            selected = await run(client, "output", channel=1, enabled=False)
+            freq = await run(client, "configure-frequency-coupling", state="on", mode="ratio",
+                             ratio=2, reference_channel=1)
+            assert freq["status"] == "finished", freq
+            conflict = await run(client, "configure-tracking", mode="on", reference_channel=1)
+            assert conflict["status"] == "failed"
+            assert conflict["error"]["reason"] == "topology_conflict"
+            updated = await run(client, "update-coupled-frequency", channel=2, frequency_hz=4000)
+            assert updated["status"] == "finished", updated
+            channels = updated["result"]["channel_status"]
+            assert channels["1"]["frequency_hz"] == 2000
+            assert channels["2"]["frequency_hz"] == 4000
+
+            voltage = await run(client, "configure-voltage-coupling", state="on")
+            assert voltage["status"] == "finished", voltage
+            updated = await run(client, "update-coupled-voltage", channel=1,
+                                amplitude_vpp=0.2, offset_v=0.05)
+            assert updated["status"] == "finished", updated
+            for ch in ("1", "2"):
+                assert updated["result"]["channel_status"][ch]["offset_v"] == pytest.approx(0.05)
+            on = await run(client, "output", channel="all", enabled=True, confirm_output=True)
+            assert on["status"] == "finished", on
+            assert on["result"]["output_states"] == {"1": "on", "2": "on"}
+            off = await run(client, "output", channel="all", enabled=False)
+            assert off["status"] == "finished", off
+            assert off["result"]["output_states"] == {"1": "off", "2": "off"}
+            results = (await context(client))["latest_results"]
+            assert results["output:1"] == selected["job_id"]
+            assert results["output:all"] == off["job_id"]
+            assert off["affected_channels"] == [1, 2]
+            for action in ("configure-frequency-coupling", "configure-voltage-coupling"):
+                assert (await run(client, action, state="off"))["status"] == "finished"
+
+            tracked = await run(client, "configure-tracking", mode="invert", reference_channel=1)
+            assert tracked["status"] == "finished", tracked
+            joint = await run(client, "configure-tracked-waveform", waveform="sine", arguments={
+                "channel": 2, "frequency_hz": 3000, "amplitude_vpp": 0.2, "offset_v": 0.1,
+            })
+            assert joint["status"] == "finished", joint
+            assert joint["channel"] == 2 and joint["affected_channels"] == [1, 2]
+            assert joint["result"]["channel_status"]["1"]["offset_v"] == pytest.approx(0.1)
+            assert joint["result"]["channel_status"]["2"]["offset_v"] == pytest.approx(0.1)
+            assert (await context(client))["latest_results"]["configure-tracked-waveform:2:sine"] == joint["job_id"]
+            assert (await run(client, "configure-tracking", mode="off"))["status"] == "finished"
+            combined = await run(client, "configure-combine", channel=1, source="ch2")
+            assert combined["status"] == "finished", combined
+            assert combined["result"]["channel_status"]["1"]["combine_source"] == "ch2"
+            assert (await run(client, "configure-combine", channel=1, source="none"))["status"] == "finished"
+            sync = await run(client, "phase-sync")
+            assert sync["status"] == "finished" and sync["result"]["phase_settings_preserved"]
+
+            await select(client, mode="dry-run", planning_model="keysight-33521b")
+            assert (await submit(client, "output", channel="all", enabled=False)).status_code == 400
+            assert (await run(client, "phase-sync"))["status"] == "finished"
+            await select(client, mode="dry-run", planning_model="keysight-33510b")
+            assert (await submit(client, "list-arbitrary-memory", channel=1)).status_code == 400
+            await select(client, mode="live")
+            for action, args in (
+                ("phase-sync", {}), ("output", {"channel": "all", "enabled": False}),
+                ("configure-tracking", {"mode": "off"}),
+                ("list-arbitrary-memory", {"channel": 1}),
+            ):
+                assert (await submit(client, action, **args)).status_code == 400
+
+    asyncio.run(scenario())
+
+
+def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="dry-run", planning_model="keysight-33512b")
+
+            async def stage(content, channel=1, kind="csv"):
+                revision = (await context(client))["revision"]
+                return await client.post(
+                    f"/api/arbitrary/files/{kind}/{channel}?revision={revision}",
+                    content=content, headers={"content-type": "application/octet-stream"},
+                )
+
+            csv = b"0\n-1\n1\n0.5\n0\n-0.5\n1\n0\n"
+            monkeypatch.setattr("wavegen_tool_webui.arbitrary_files.MAX_CSV_BYTES", 64)
+            assert (await stage(b"0" * 65)).status_code == 400
+            invalid = await stage(b"header\n")
+            assert invalid.status_code == 422
+            assert invalid.json()["error"]["reason"] == "csv_number"
+            out_of_range = await stage(b"2\n" + csv)
+            assert out_of_range.status_code == 422
+            assert out_of_range.json()["error"]["reason"] == "csv_range"
+
+            # An invalid replacement must revoke the previous same-channel
+            # input, not leave it available for an unintended upload.
+            old = (await stage(csv)).json()["file_token"]
+            peer = (await stage(csv, channel=2)).json()["file_token"]
+            assert (await stage(b"header\n")).status_code == 422
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="OLD", file_token=old)).status_code == 400
+            peer_upload = await run(client, "upload-arbitrary", channel=2,
+                                    name="PEER", file_token=peer)
+            assert peer_upload["status"] == "finished"
+
+            # A failed OS cleanup after context commit must report the new
+            # context and revoke the old token, retaining a bounded retry path.
+            from pathlib import Path
+            old = (await stage(csv)).json()["file_token"]
+            peer = (await stage(csv, channel=2)).json()["file_token"]
+            original_unlink = Path.unlink
+            failed_paths = []
+            peer_paths = []
+
+            def fail_old_unlink(path, *args, **kwargs):
+                if path.name == old:
+                    failed_paths.append(path)
+                    raise PermissionError("private path")
+                if path.name == peer:
+                    peer_paths.append(path)
+                return original_unlink(path, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "unlink", fail_old_unlink)
+                changed = await select(client, planning_model="keysight-33521b")
+                assert changed["planning_model"] == "keysight-33521b"
+                assert changed["warning"] == {"code": "file_cleanup_error"}
+                assert "private path" not in json.dumps(changed)
+                assert (await context(client))["revision"] == changed["revision"]
+                assert (await submit(client, "upload-arbitrary", channel=1,
+                                     name="OLD", file_token=old)).status_code == 400
+                assert failed_paths and failed_paths[0].exists()
+                assert peer_paths and not peer_paths[0].exists()
+            retried = await select(client, planning_model="keysight-33521b")
+            assert "warning" not in retried and not failed_paths[0].exists()
+            await select(client, planning_model="keysight-33512b")
+
+            # Explicit discard, unfinished reception and terminal Job deletion
+            # all revoke ownership before retrying physical file cleanup.
+            old = (await stage(csv)).json()["file_token"]
+            peer = (await stage(csv, channel=2)).json()["file_token"]
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "unlink", fail_old_unlink)
+                discarded = await client.post("/api/arbitrary/discard", json={
+                    "revision": (await context(client))["revision"],
+                    "channel": 1, "file_token": old,
+                })
+                assert discarded.status_code == 400
+                assert discarded.json()["error"]["code"] == "file_cleanup_error"
+                invalid_token = await submit(client, "upload-arbitrary", channel=1,
+                                             name="OLD", file_token=old)
+                assert invalid_token.json()["error"]["code"] == "invalid_file_token"
+                assert (await run(client, "upload-arbitrary", channel=2,
+                                  name="PEER", file_token=peer))["status"] == "finished"
+            assert (await stage(csv)).status_code == 200
+            assert not failed_paths[-1].exists()
+
+            # Fault injection uses the host-owned directory, not a real instrument.
+            directory = Path(app.state.jobs.files.directory.name)
+            for kind in ("csv", "sequence"):
+                def fail_input_unlink(path, *args, **kwargs):
+                    if path.parent == directory:
+                        raise PermissionError("private path")
+                    return original_unlink(path, *args, **kwargs)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(Path, "unlink", fail_input_unlink)
+                    # Use CH2 so a valid staged CH1 file is not superseded.
+                    rejected = await stage(b"invalid", channel=2, kind=kind)
+                    assert rejected.json()["error"]["code"] == "file_cleanup_error"
+                    residue = set(directory.iterdir())
+                    assert len(residue) == 2
+                    for _ in range(2):
+                        rejected = await stage(csv, channel=2)
+                        assert rejected.json()["error"]["code"] == "file_cleanup_error"
+                        assert set(directory.iterdir()) == residue
+                await select(client, planning_model="keysight-33512b")
+                # An unchanged context retains CH1, but retries revoked inputs.
+                assert len(list(directory.iterdir())) == 1
+
+            terminal = (await stage(csv, channel=2)).json()["file_token"]
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "unlink", fail_input_unlink)
+                uploaded = await run(client, "upload-arbitrary", channel=2,
+                                     name="TERMINAL", file_token=terminal)
+                assert uploaded["status"] == "failed"
+                assert uploaded["result"]["executed"] is False
+                assert uploaded["error"] == {"code": "file_cleanup_error", "cleanup_failed": True}
+                assert (directory / terminal).exists()
+                assert (await submit(client, "upload-arbitrary", channel=2,
+                                     name="OLD", file_token=terminal)).status_code == 400
+            await select(client, planning_model="keysight-33512b")
+            assert not (directory / terminal).exists()
+
+            staged = await stage(csv)
+            assert staged.status_code == 200, staged.text
+            record = staged.json()
+            token = record["file_token"]
+            assert record["inspection"]["sample_count"] == 8
+            assert record["inspection"]["allocation_points"] == 128
+            assert record["inspection"]["min_sample"] == -1
+            assert record["inspection"]["max_sample"] == 1
+            assert set(record) == {"file_token", "inspection"}
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_A", path="/private/path")).status_code == 422
+            assert (await submit(client, "upload-arbitrary", channel=2,
+                                 name="WAVE_A", file_token=token)).status_code == 400
+            upload = await run(client, "upload-arbitrary", channel=1, name="WAVE_A", file_token=token)
+            assert upload["status"] == "finished", upload
+            assert upload["result"]["executed"] is False
+            assert not app.state.jobs.device.simulators
+            job = app.state.jobs.get(upload["job_id"])
+            assert not Path(job.arguments.values["path"]).exists()
+            assert token not in json.dumps(upload)
+            assert job.arguments.values["path"] not in json.dumps(upload)
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_A", file_token=token)).status_code == 400
+            catalog = await run(client, "list-arbitrary-memory", channel=1)
+            assert catalog["result"]["executed"] is False
+            assert "names" not in catalog["result"] and "free_points" not in catalog["result"]
+
+            await select(client, mode="simulate")
+            # Exercise Core's real guard paths through the HTTP adapter.
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            token_on = (await stage(csv)).json()["file_token"]
+            blocked_upload = await run(client, "upload-arbitrary", channel=1,
+                                       name="BLOCKED", file_token=token_on)
+            assert blocked_upload["status"] == "failed"
+            assert blocked_upload["error"]["reason"] == "arbitrary_output_off"
+            assert (await run(client, "status", channel=1))["result"]["output_state"] == "on"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+
+            from wavegen_tool_core.simulator import SimulatedResource
+            original_query = SimulatedResource.query
+
+            def low_capacity(resource, command):
+                if command == "SOURce1:DATA:VOLatile:FREe?":
+                    return "0"
+                return original_query(resource, command)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(SimulatedResource, "query", low_capacity)
+                token_full = (await stage(csv)).json()["file_token"]
+                no_space = await run(client, "upload-arbitrary", channel=1,
+                                     name="BLOCKED", file_token=token_full)
+                assert no_space["status"] == "failed"
+                assert no_space["error"]["reason"] == "arbitrary_capacity"
+
+            fresh_record = (await stage(csv)).json()
+            fresh = fresh_record["file_token"]
+            source_id = fresh_record["inspection"]["source_id"]
+            assert source_id != fresh and source_id != record["inspection"]["source_id"]
+            upload = await run(client, "upload-arbitrary", channel=1, name="WAVE_A", file_token=fresh)
+            assert upload["status"] == "finished", upload
+            state = await context(client)
+            known = state["readback"]["1:catalog"]["data"]["known_segments"]
+            assert known["WAVE_A"]["sample_count"] == 8
+            assert known["WAVE_A"]["source_id"] == source_id
+            assert fresh not in json.dumps(state)
+            duplicate = (await stage(csv)).json()
+            repeated = await run(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_A", file_token=duplicate["file_token"])
+            assert repeated["status"] == "failed"
+            assert repeated["error"]["reason"] == "arbitrary_duplicate"
+            assert duplicate["file_token"] not in json.dumps(repeated)
+            assert (await submit(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_B", file_token=source_id)).status_code == 400
+            other = await run(client, "list-arbitrary-memory", channel=2)
+            assert "WAVE_A" not in other["result"]["names"]
+            assert not other["result"]["known_segments"]
+
+            def coupled_rate(resource, command):
+                if command == "RATE:COUPle:STATe?":
+                    return "1"
+                return original_query(resource, command)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(SimulatedResource, "query", coupled_rate)
+                blocked_playback = await run(
+                    client, "configure-arbitrary", channel=1, name="WAVE_A",
+                    sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50",
+                )
+                assert blocked_playback["status"] == "failed"
+                assert blocked_playback["error"]["reason"] == "arbitrary_rate_coupling"
+            playback = await run(client, "configure-arbitrary", channel=1, name="WAVE_A",
+                                 sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
+            assert playback["status"] == "finished", playback
+            assert playback["result"]["output_state"] == "off"
+
+            document = {"version": 1, "name": "TEST_SEQ", "sample_rate_hz": 1e6,
+                        "amplitude_vpp": 0.1, "offset_v": 0, "load": "50",
+                        "trigger_source": "bus", "steps": [
+                            {"waveform": "WAVE_A", "play_control": "repeat", "repeat_count": 3},
+                            {"waveform": "WAVE_A", "play_control": "onceWaitTrig"},
+                        ]}
+            loaded = await stage(json.dumps(document).encode(), kind="sequence")
+            assert loaded.status_code == 200, loaded.text
+            assert loaded.json()["document"] == document
+            normalized = {**document, "sample_rate_hz": "1000000",
+                          "amplitude_vpp": "0.1", "offset_v": "0"}
+            loaded_numeric = await stage(json.dumps(normalized).encode(), kind="sequence")
+            assert loaded_numeric.status_code == 200
+            canonical = loaded_numeric.json()["document"]
+            assert canonical == document
+            assert type(canonical["sample_rate_hz"]) is float
+            assert type(canonical["amplitude_vpp"]) is float
+            assert type(canonical["offset_v"]) is float
+            invalid = {**document, "trigger_slope": "negative"}
+            assert (await stage(json.dumps(invalid).encode(), kind="sequence")).status_code == 422
+            missing = {**document, "steps": [{"waveform": "MISSING", "play_control": "once"}]}
+            rejected = await run(client, "configure-arbitrary-sequence", channel=1, document=missing)
+            assert rejected["status"] == "failed"
+            assert rejected["error"]["reason"] == "arbitrary_missing"
+            sequence = await run(client, "configure-arbitrary-sequence", channel=1, document=document)
+            assert sequence["status"] == "finished", sequence
+            assert sequence["result"]["step_count"] == 2
+            assert sequence["result"]["output_state"] == "off"
+            assert (await submit(client, "clear-arbitrary-memory", channel=1,
+                                 confirm_clear=False)).status_code == 422
+            cleared = await run(client, "clear-arbitrary-memory", channel=1, confirm_clear=True)
+            assert cleared["status"] == "finished", cleared
+            catalog = (await context(client))["readback"]["1:catalog"]["data"]
+            assert "WAVE_A" not in catalog["names"]
+            assert not catalog["known_segments"]
+            replacement = (await stage(csv)).json()
+            assert replacement["inspection"]["source_id"] != source_id
+            reupload = await run(client, "upload-arbitrary", channel=1, name="WAVE_A",
+                                 file_token=replacement["file_token"])
+            assert reupload["status"] == "finished", reupload
+            known = (await context(client))["readback"]["1:catalog"]["data"]["known_segments"]
+            assert known["WAVE_A"]["source_id"] == replacement["inspection"]["source_id"]
+
+            # Exercise the Core truncation boundary without filling 1024 entries.
+            monkeypatch.setattr("wavegen_tool_core.arbitrary._MAX_CATALOG_ENTRIES", 1)
+            outside = (await stage(csv)).json()
+            uploaded = await run(client, "upload-arbitrary", channel=1, name="WAVE_B",
+                                 file_token=outside["file_token"])
+            assert uploaded["status"] == "finished", uploaded
+            catalog = (await context(client))["readback"]["1:catalog"]["data"]
+            assert catalog["catalog_truncated"] and len(catalog["names"]) == 1
+            assert "WAVE_B" not in catalog["names"]
+            assert catalog["known_segments"]["WAVE_B"]["source_id"] == outside["inspection"]["source_id"]
+            other = await run(client, "list-arbitrary-memory", channel=2)
+            assert "WAVE_B" not in other["result"]["known_segments"]
+            # Evict the expensive preview arrays without removing compact
+            # upload evidence from another channel's truncated catalog.
+            for index in range(16):
+                staged_other = (await stage(csv, channel=2)).json()
+                uploaded_other = await run(client, "upload-arbitrary", channel=2,
+                                           name=f"PEER_{index}", file_token=staged_other["file_token"])
+                assert uploaded_other["status"] == "finished", uploaded_other
+            refreshed = await run(client, "list-arbitrary-memory", channel=1)
+            known = refreshed["result"]["known_segments"]
+            assert known["WAVE_B"]["source_id"] == outside["inspection"]["source_id"]
+            assert known["WAVE_B"]["sample_count"] == 8
+            assert "preview" not in known["WAVE_B"]
+            playback = await run(client, "configure-arbitrary", channel=1, name="WAVE_B",
+                                 sample_rate_hz=1e6, amplitude_vpp=0.1, offset_v=0, load="50")
+            assert playback["status"] == "finished" and playback["result"]["output_state"] == "off"
+            # Core rejects an independent Clear before writing when a peer
+            # modulation route is active. Do not erase the upload evidence.
+            for ch in (1, 2):
+                assert (await run(client, "configure-sine", channel=ch))["status"] == "finished"
+            modulated = await run(client, "configure-sine", channel=1, am={
+                "source": "ch2", "depth_percent": 50,
+            })
+            assert modulated["status"] == "finished", modulated
+            rejected_clear = await run(client, "clear-arbitrary-memory", channel=1, confirm_clear=True)
+            assert rejected_clear["status"] == "failed"
+            assert rejected_clear["error"]["reason"] == "independent_modulation"
+            refreshed = await run(client, "list-arbitrary-memory", channel=1)
+            assert refreshed["result"]["known_segments"]["WAVE_B"]["source_id"] == outside["inspection"]["source_id"]
+            assert (await run(client, "configure-sine", channel=1))["status"] == "finished"
+            assert (await run(client, "clear-arbitrary-memory", channel=1,
+                              confirm_clear=True))["status"] == "finished"
+            assert not (await context(client))["readback"]["1:catalog"]["data"]["known_segments"]
+            # Unknown post-write failures still discard provenance.
+            staged_again = (await stage(csv)).json()
+            assert (await run(client, "upload-arbitrary", channel=1, name="WAVE_C",
+                              file_token=staged_again["file_token"]))["status"] == "finished"
+            from wavegen_tool_core.errors import WaveformVerificationError
+            from wavegen_tool_webui import device
+            original = device.run_arbitrary
+
+            def uncertain_clear(action, values, **kwargs):
+                result = original(action, values, **kwargs)
+                if action == "clear-arbitrary-memory":
+                    raise WaveformVerificationError("Injected post-write verification failure.")
+                return result
+
+            monkeypatch.setattr(device, "run_arbitrary", uncertain_clear)
+            assert (await run(client, "clear-arbitrary-memory", channel=1,
+                              confirm_clear=True))["status"] == "failed"
+            refreshed = await run(client, "list-arbitrary-memory", channel=1)
+            assert not refreshed["result"]["known_segments"]
+
+    asyncio.run(scenario())
+
+
+def test_joint_failure_projects_only_confirmed_channel_evidence(monkeypatch):
+    from wavegen_tool_core.errors import VisaWriteError, WaveformVerificationError, StatusQueryError
+    from wavegen_tool_webui import device
+
+    original_joint = device.run_dual_channel
+    original_status = device.query_status
+    failed = False
+
+    def joint(action, args, **kwargs):
+        nonlocal failed
+        if action == "output" and args.get("enabled"):
+            failed = True
+            raise VisaWriteError("private diagnostic").attach_cleanup_errors(("private cleanup",))
+        if failed and action == "dual-channel-status":
+            raise WaveformVerificationError("private topology diagnostic")
+        return original_joint(action, args, **kwargs)
+
+    def status(**kwargs):
+        if failed and kwargs["channel"] == 2:
+            raise StatusQueryError("private channel diagnostic")
+        return original_status(**kwargs)
+
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            assert (await run(client, "read-status"))["status"] == "finished"
+            monkeypatch.setattr(device, "run_dual_channel", joint)
+            monkeypatch.setattr(device, "query_status", status)
+            result = await run(client, "output", channel="all", enabled=True, confirm_output=True)
+            assert result["status"] == "failed"
+            assert result["error"]["cleanup_failed"] is True
+            assert result["error"]["output_state"] is None
+            assert "private" not in json.dumps(result)
+            sources = (await context(client))["readback"]
+            assert sources["1:basic"]["state"] == "available"
+            assert sources["1:basic"]["data"]["output_state"] == "off"
+            assert sources["2:basic"]["state"] == "stale"
+            assert sources["topology"]["state"] == "stale"
+            assert "output:all" not in (await context(client))["latest_results"]
+            assert result["result"] is None
+            evidence = result["error"]["refresh"]
+            assert evidence["complete"] and not evidence["ok"]
+            assert evidence["sources"]["1:basic"]["data"]["output_state"] == "off"
+            assert evidence["sources"]["2:basic"]["state"] == "error"
+            assert "data" not in evidence["sources"]["2:basic"]
+            monkeypatch.setattr(device, "run_dual_channel", original_joint)
+            monkeypatch.setattr(device, "query_status", original_status)
+            assert (await run(client, "read-status"))["status"] == "finished"
+            assert (await context(client))["readback"]["2:basic"]["state"] == "available"
+            retained = await detail(client, result["job_id"])
+            assert retained["error"]["refresh"] == evidence
+            assert retained["status"] == "failed"
+            assert "output:all" not in (await context(client))["latest_results"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("model", ["keysight-33512b", "keysight-33521b"])
+def test_phase_sync_readback_preservation_and_uncertain_failure(monkeypatch, model):
+    from wavegen_tool_core.errors import WaveformVerificationError
+    from wavegen_tool_webui import device
+
+    original_joint = device.run_dual_channel
+    fail_after_write = False
+
+    def joint(action, args, **kwargs):
+        result = original_joint(action, args, **kwargs)
+        if action == "phase-sync" and fail_after_write:
+            raise WaveformVerificationError("Injected post-write verification failure", output_state="off")
+        return result
+
+    async def scenario():
+        nonlocal fail_after_write
+        monkeypatch.setattr(device, "run_dual_channel", joint)
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate", planning_model=model)
+            channels = (1, 2) if model == "keysight-33512b" else (1,)
+            for ch in channels:
+                assert (await run(client, "configure-sine", channel=ch,
+                                  phase_deg=20))["status"] == "finished"
+                assert (await run(client, "read-settings", channel=ch))["status"] == "finished"
+            if len(channels) == 2:
+                assert (await run(client, "dual-channel-status"))["status"] == "finished"
+            before = (await context(client))["readback"]
+            assert before["1:waveform"]["state"] == "available"
+            sync = await run(client, "phase-sync")
+            assert sync["status"] == "finished" and sync["result"]["phase_settings_preserved"]
+            assert (await context(client))["readback"] == before
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            before_reject = (await context(client))["readback"]
+            rejected = await run(client, "phase-sync")
+            assert rejected["status"] == "failed"
+            assert rejected["error"]["reason"] == "joint_outputs_off"
+            assert (await context(client))["readback"] == before_reject
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            for ch in channels:
+                assert (await run(client, "read-settings", channel=ch))["status"] == "finished"
+            if len(channels) == 2:
+                assert (await run(client, "dual-channel-status"))["status"] == "finished"
+            fail_after_write = True
+            failed = await run(client, "phase-sync")
+            assert failed["status"] == "failed"
+            assert failed["error"]["code"] == "waveform_verification_error"
+            state = (await context(client))["readback"]
+            for ch in channels:
+                assert state[f"{ch}:waveform"]["state"] == "stale"
+                assert state[f"{ch}:basic"]["state"] == "stale"
+            if len(channels) == 2:
+                assert state["topology"]["state"] == "stale"
+            assert (await run(client, "read-settings", channel=1))["status"] == "finished"
+            assert (await context(client))["readback"]["1:waveform"]["state"] == "available"
 
     asyncio.run(scenario())
