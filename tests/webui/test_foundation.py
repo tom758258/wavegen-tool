@@ -2631,6 +2631,94 @@ def test_workflow_cleanup_evidence_survives_failed_refresh(monkeypatch):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("kind, action, query", [
+    ("output", "readback-output", "query_output_settings"),
+    ("waveform", "readback-waveform", "query_waveform_settings"),
+    ("topology", "dual-channel-status", "run_dual_channel"),
+])
+@pytest.mark.parametrize("state", ["off", "on"])
+def test_workflow_derived_output_evidence_follows_source(monkeypatch, kind, action, query, state):
+    from wavegen_tool_core import software_sequence
+    from wavegen_tool_core.errors import StatusQueryError
+    from wavegen_tool_webui import device
+
+    def failed_read(*args, **kwargs):
+        raise StatusQueryError("fixture read failure")
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            model = "keysight-33512b"
+            await select(client, mode="simulate", planning_model=model)
+            assert (await run(client, "read-status"))["status"] == "finished"
+            # Isolate explicit cleanup confirmation from Basic and Topology.
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_status", failed_read)
+                patch.setattr(device, "run_dual_channel", failed_read)
+                job = await run(client, "apply-quick-output-preset", channel=1, preset="sine")
+                assert job["status"] == "finished", job
+            key = "1:output-evidence"
+            source = "topology" if kind == "topology" else f"1:{kind}"
+            initial = (await context(client))["readback"][key]
+            assert initial["state"] == "available"
+            assert initial["data"] == {"output_state": "off", "source": "workflow_cleanup"}
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_advanced_mode", failed_read)
+                assert (await run(client, "readback-advanced", channel=1))["status"] == "failed"
+            assert (await context(client))["readback"][key] == initial
+
+            simulator = app.state.jobs.device.simulators[model]
+            external = {"resource": simulator.resource_name, "resource_manager_factory": simulator,
+                        "expected_model_id": model, "channel": 1}
+            set_output(**external, state=state)
+            args = {} if kind == "topology" else {"channel": 1}
+            assert (await run(client, action, **args))["status"] == "finished"
+            before = (await context(client))["readback"]
+            assert before[key]["state"] == "available"
+            assert before[key]["data"] == {"output_state": state, "source": kind}
+            set_output(**external, state="off" if state == "on" else "on")
+            with monkeypatch.context() as patch:
+                patch.setattr(device, query, failed_read)
+                job = await run(client, action, **args)
+                assert job["status"] == "failed", job
+            after = (await context(client))["readback"]
+            assert after[source]["state"] == after[key]["state"] == "stale"
+            assert after[source]["last_success_at"] == before[source]["last_success_at"]
+            assert after[key]["data"] == before[key]["data"]
+            assert after[key]["last_success_at"] == before[key]["last_success_at"]
+            assert (await run(client, action, **args))["status"] == "finished"
+            restored = (await context(client))["readback"]
+            assert restored[key]["state"] == "available"
+            assert restored[key]["data"]["output_state"] != state
+
+            if kind == "topology":
+                # The same invalidation applies to an attempted sequence read,
+                # without retrying the failed step to obtain a refresh.
+                original_dual = software_sequence.run_dual_channel
+                attempts = []
+
+                def fail_execution(operation, values, **kwargs):
+                    if kwargs.get("resource") is not None:
+                        attempts.append(operation)
+                        return failed_read()
+                    return original_dual(operation, values, **kwargs)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(software_sequence, "run_dual_channel", fail_execution)
+                    job = await run(client, "run-software-sequence", document={
+                        "version": 1, "steps": [{"action": "wait", "arguments": {"seconds": 0}},
+                                                {"action": "dual-channel-status", "arguments": {}}],
+                    })
+                    assert job["status"] == "failed", job
+                    assert job["result"]["failed_step"]["step"] == 2
+                    assert attempts == ["dual-channel-status"]
+                after = (await context(client))["readback"]
+                assert after[source]["state"] == after[key]["state"] == "stale"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+
+    asyncio.run(scenario())
+
+
 def test_workflow_latest_success_survives_refresh_cleanup_failure(monkeypatch):
     from wavegen_tool_core.errors import VisaCleanupError
     from wavegen_tool_webui import device
@@ -2711,10 +2799,35 @@ def test_live_workflow_static_policy_failure_preserves_identity():
                 "channel": 1, "frequency_hz": 1000, "amplitude_vpp": 0.1,
                 "am": {"shape": "square", "modulation_frequency_hz": 10, "depth_percent": 50},
             }}]}
-            writes = list(factory.writes)
+            writes, queries = list(factory.writes), list(factory.queries)
+            waveform = {"action": document["steps"][0]["action"], "arguments": {
+                key: value for key, value in document["steps"][0]["arguments"].items() if key != "channel"
+            }}
+            for action, arguments, position in (
+                ("run-timed-output", {"channel": 1, "waveform": waveform, "duration_s": 1}, 1),
+                ("run-waveform-sequence", {"channel": 1, "waveforms": [
+                    {"waveform": {"action": "configure-sine", "arguments": {
+                        "frequency_hz": 1000, "amplitude_vpp": 0.1}}, "duration_s": 1},
+                    {"waveform": waveform, "duration_s": 1},
+                ]}, 2),
+                ("run-software-sequence", {"document": {"version": 1, "steps": [
+                    {"action": "wait", "arguments": {"seconds": 0}}, *document["steps"],
+                ]}}, 2),
+            ):
+                response = await client.post("/api/workflows/review", json={
+                    "revision": before["revision"], "action": action, "arguments": arguments,
+                })
+                assert response.status_code == 422, response.text
+                error = response.json()["error"]
+                assert error["code"] == "unsupported_instrument"
+                assert error["reason"] == "product_live_feature"
+                assert error["details"]["failed_step"]["step"] == position
+                assert (await context(client))["active_job"] is None
+            assert factory.writes == writes and factory.queries == queries
             rejected = await run(client, "run-software-sequence", document=document)
             assert rejected["status"] == "failed", rejected
             assert rejected["error"]["code"] == "unsupported_instrument"
+            assert rejected["error"]["reason"] == "product_live_feature"
             assert rejected["result"]["failed_step"]["step"] == 1
             assert factory.writes == writes
             current = await context(client)
@@ -2723,6 +2836,8 @@ def test_live_workflow_static_policy_failure_preserves_identity():
             factory.idn = "Keysight Technologies,UNREGISTERED,fixture,1"
             rejected = await run(client, "run-software-sequence", document=document)
             assert rejected["status"] == "failed"
+            assert rejected["error"]["code"] == "unsupported_instrument"
+            assert "reason" not in rejected["error"]
             assert factory.writes == writes
             assert (await context(client))["detected_model"] is None
 
@@ -2825,6 +2940,27 @@ def test_workflow_review_reports_document_positions():
                 assert response.status_code == 422, response.text
                 assert response.json()["error"]["details"]["failed_step"]["step"] == 2
                 assert (await context(client))["active_job"] is None
+
+            document = {"version": 1, "steps": [
+                {"action": "wait", "arguments": {"seconds": 0}},
+                {"action": "status", "arguments": {"channel": 2}},
+            ]}
+            response = await client.post("/api/workflows/import", json={
+                "revision": revision, "action": "run-software-sequence", "channel": 1,
+                "text": json.dumps(document),
+            })
+            assert response.status_code == 200, response.text
+            assert response.json()["warning"] == "workflow_context_mismatch"
+            response = await client.post("/api/workflows/review", json={
+                "revision": revision, "action": "run-software-sequence",
+                "arguments": {"document": document},
+            })
+            assert response.status_code == 422, response.text
+            error = response.json()["error"]
+            assert error["code"] == "waveform_parameter_error"
+            assert error["reason"] == "workflow_channel"
+            assert error["details"]["failed_step"]["step"] == 2
+            assert (await context(client))["active_job"] is None
 
     asyncio.run(scenario())
 

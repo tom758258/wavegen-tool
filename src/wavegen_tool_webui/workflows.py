@@ -15,7 +15,7 @@ from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_mo
 from wavegen_tool_core.errors import WaveformParameterError, WavegenError
 from wavegen_tool_core.identity import registered_model_ids
 from wavegen_tool_core.software_sequence import (
-    SOFTWARE_SEQUENCE_ACTION, SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequence,
+    SOFTWARE_SEQUENCE_ACTION, SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequence, SoftwareSequenceError,
     parse_software_sequence_json, plan_software_sequence, validate_software_sequence,
 )
 from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles, StagedCsv
@@ -144,12 +144,13 @@ def prepare_workflow(action: str, raw: dict, *, model: str, mode: str,
     if caps is None:
         raise WaveformParameterError("Unsupported model.")
     channels = set()
-    for step in sequence.steps:
+    for index, step in enumerate(sequence.steps, 1):
         arguments = step.arguments
         channel = arguments.get("channel")
         if type(channel) is int:
             if not 1 <= channel <= caps.channel_count:
-                raise WaveformParameterError("Unsupported channel.")
+                cause = WaveformParameterError("Unsupported channel.")
+                raise SoftwareSequenceError(cause, {"failed_step": {"step": index}}) from cause
             channels.add(channel)
         if (is_dual_action(step.action, arguments) or uses_other_channel_modulation(arguments)
                 or step.action == "trigger"):

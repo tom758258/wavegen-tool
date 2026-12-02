@@ -316,7 +316,9 @@ the exact exported document, using compact JSON when needed. It returns
 host_id, revision, mutation_epoch and document, with an optional
 workflow_context_mismatch warning. Invalid documents are rejected with a safe
 reason and one-based document step position when available; a document valid
-for a different registered model or mode may remain editable. Imported paths
+for a different registered model or mode may remain editable. The browser
+requires explicit confirmation before replacing a workflow draft, including
+a nested native sequence document. Imported paths
 are never opened. Both endpoints use the existing session and mutation fence
 checks and do not acquire the execution slot.
 
@@ -364,7 +366,10 @@ OFF but a subsequent Basic refresh fails, the separate `CH:output-evidence`
 source (numeric channel prefix) retains that output-only confirmation, not a
 synthesized Basic result. A newer successful Basic, topology, waveform or
 output settings observation takes precedence over conflicting older output
-evidence. Affected writes or later Basic attempts invalidate older evidence.
+evidence. Evidence derived from topology, waveform or output settings becomes
+stale when its source becomes stale; an unrelated failed read does not revoke
+an independent cleanup confirmation. Affected writes or later Basic attempts
+invalidate older evidence.
 A completed workflow remains eligible for latest successful operation results
 if only its subsequent refresh fails; an unsuccessful or cancelled sequence
 does not replace it. Raw diagnostic text and host-local paths are not returned.

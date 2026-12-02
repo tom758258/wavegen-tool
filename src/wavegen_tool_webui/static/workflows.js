@@ -377,6 +377,9 @@ const WorkflowEditor = (() => {
       if(doc.trigger_source==="external")field(part,prefix+"-native-slope",tr("Trigger slope","觸發邊緣"),doc,"trigger_slope",{options:["positive","negative"]},refresh);
       fileInput(part,prefix+"-native-load",tr("Load native JSON","載入原生 JSON"),".json,application/json",async (file,source)=>{
         const result=await h.api("/api/arbitrary/files/sequence/"+(a.channel??1)+"?revision="+source.revision,file);
+        if(ctx()?.revision!==source.revision)return false;
+        if(!window.confirm(tr("Replace the current native sequence draft with this document?",
+          "以此文件取代目前原生序列草稿？")))return false;
         a.document=result.document;
       });
       for(const [i,step] of doc.steps.entries()){
@@ -542,7 +545,8 @@ const WorkflowEditor = (() => {
 
     function documentErrorText(error) {
       const index = error.details?.failed_step?.step;
-      return [h.t(error.message), error.reason?h.t("reason_"+error.reason):"",
+      return [error.reason==="product_live_feature"?"":h.t(error.message),
+        error.reason?h.t("reason_"+error.reason):"",
         Number.isInteger(index)&&index>0?tr("Step ","步驟 ")+index:""].filter(Boolean).join(" · ");
     }
     function documentForSave() {
@@ -642,7 +646,7 @@ const WorkflowEditor = (() => {
           if(effect)note(reviewPanel,tr("Step ","步驟 ")+(i+1)+" · "+(Number.isInteger(affected)?"CH"+affected+" · ":"")+effect);
         }
       }
-      if(draft.reviewError)note(reviewPanel,draft.reviewError);
+      if(draft.reviewError)note(reviewPanel,documentErrorText(draft.reviewError));
       if(action===software && draft.steps.some(s=>s.action==="upload-arbitrary" && (!s.file?.token||s.file.retired)))
         note(reviewPanel,tr("Select a CSV for every upload step before reviewing.","檢查前請為每個上傳步驟選取 CSV。"));
       if(action===software && loopCount()>1 && draft.steps.some(s=>["upload-arbitrary","configure-arbitrary-sequence"].includes(s.action)))
@@ -839,7 +843,7 @@ const WorkflowEditor = (() => {
         try{
           const reply=await h.api("/api/workflows/review",{revision:rev,action:op,arguments:value});
           if(ctx()?.revision===rev)current.review={revision:rev,key:JSON.stringify(value),result:reply.review};
-        }catch(error){current.reviewError=documentErrorText(error);throw error;}
+        }catch(error){current.reviewError=error;throw error;}
         finally{if(draft===current){renderReview();renderPreview();}}
       },()=>{}),()=>!inputPayload());
       runButton=button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>h.perform(async()=>{

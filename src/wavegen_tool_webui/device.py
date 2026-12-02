@@ -183,6 +183,13 @@ def public_error_reason(exc: WavegenError) -> str | None:
     This is diagnostic presentation only. Unknown or changed messages retain
     the original structured error code; no validation decision is made here.
     """
+    if exc.code == "unsupported_instrument" and re.fullmatch(
+        r"(?:Dual channel operations|Arbitrary operations|Amplitude Ramp|Other channel modulation|"
+        r"Trigger Delay|Nonzero Burst start phase|Non-sine modulation shapes|"
+        r"External trigger for ordinary sweeps) is outside Product Live feature scope\.",
+        str(exc),
+    ):
+        return "product_live_feature"
     if exc.code not in {"waveform_parameter_error", "waveform_verification_error"}:
         return None
     name = r"[A-Za-z][A-Za-z0-9_]{0,11}"
@@ -208,6 +215,7 @@ def public_error_reason(exc: WavegenError) -> str | None:
         (r"Sequence waveform " + name + r" has too few samples\.", "arbitrary_short_segment"),
         (r"All affected main outputs must be confirmed OFF\.", "joint_outputs_off"),
         (r"Channel \d+ output must be confirmed OFF\.", "workflow_output_off"),
+        (r"Unsupported channel\.", "workflow_channel"),
         (r"Amplitude Ramp total dwell may not exceed 600 seconds\.", "workflow_ramp_dwell"),
         (r"The stepped range may contain at most 124 points\.", "workflow_ramp_points"),
         (r"The stepped range may contain at most 128 points\.", "workflow_frequency_points"),

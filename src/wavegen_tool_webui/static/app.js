@@ -237,6 +237,8 @@ Object.assign(en, {
   reason_arbitrary_rate_coupling: "Arbitrary sample rate coupling must be confirmed OFF before configuring playback.",
   reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
   reason_workflow_output_off: "Every affected output must be confirmed OFF before running.",
+  reason_product_live_feature: "This feature is not admitted in Product Live.",
+  reason_workflow_channel: "The selected model does not support this step's channel.",
   reason_workflow_ramp_dwell: "Amplitude Ramp total dwell must not exceed 600 seconds.",
   reason_workflow_ramp_points: "Amplitude Ramp allows at most 124 points.",
   reason_workflow_frequency_points: "Frequency Step allows at most 128 points.",
@@ -292,6 +294,8 @@ Object.assign(zh, {
   reason_arbitrary_rate_coupling: "設定播放前，須確認任意波形取樣率耦合已關閉。",
   reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
   reason_workflow_output_off: "執行前所有受影響的輸出必須確認為 OFF。",
+  reason_product_live_feature: "此功能尚未開放實機操作（Product Live）。",
+  reason_workflow_channel: "所選型號不支援此步驟的通道。",
   reason_workflow_ramp_dwell: "振幅漸變的總停留時間不得超過 600 秒。",
   reason_workflow_ramp_points: "振幅漸變最多 124 點。",
   reason_workflow_frequency_points: "頻率階梯最多 128 點。",
@@ -647,7 +651,8 @@ function renderStatus() {
   const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
   const reason = Object.hasOwn(en, errorReasonKey) && errorReasonKey.startsWith("reason_")
     ? " " + t(errorReasonKey) : "";
-  $("error").textContent = errorKey ? message + reason : "";
+  $("error").textContent = errorKey
+    ? (errorReasonKey === "reason_product_live_feature" ? reason.trim() : message + reason) : "";
   $("error").hidden = !errorKey;
   const workflowProgress = $("workflow-progress");
   const isWorkflow = active && WorkflowEditor.actions.has(active.action);
@@ -1025,9 +1030,14 @@ function renderReadback() {
       const state = source?.data?.settings?.output_state;
       return sourceCurrent(source, key) && ["on", "off"].includes(state) && state !== evidenceState;
     });
+    const evidenceSource = outputEvidence?.data?.source;
+    const originKey = evidenceSource === "topology" ? "topology" :
+      ["waveform", "output"].includes(evidenceSource) ? ch + ":" + evidenceSource : null;
+    const originCurrent = evidenceSource === "workflow_cleanup" ||
+      (originKey && sourceCurrent(sources[originKey], originKey));
     const evidenceKnown = !basicKnown && sourceCurrent(outputEvidence, ch + ":basic")
       && active?.action !== "dual-channel-status" && ["on", "off"].includes(evidenceState)
-      && !conflictingSettings;
+      && originCurrent && !conflictingSettings;
     const actualOutput = evidenceKnown ? outputEvidence.data.output_state : data?.output_state;
     const outputKnown = basicKnown || evidenceKnown;
     const state = outputKnown ? t(actualOutput) : t("unknown");

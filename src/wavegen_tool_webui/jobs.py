@@ -620,6 +620,16 @@ class Jobs:
                 evidence_source = "workflow_cleanup"
                 stamp = datetime.now(timezone.utc).isoformat()
             else:
+                # Derived evidence shares its source's validity. Retain the
+                # stale record so a later successful read can refresh it, but
+                # keep an independent cleanup confirmation when an unrelated
+                # source fails. New observations above always take precedence.
+                evidence_source = self.readback.get(key, {}).get("data", {}).get("source")
+                origin = ("topology" if evidence_source == "topology"
+                          else f"{affected}:{evidence_source}" if evidence_source in {"waveform", "output"}
+                          else None)
+                if origin and self.readback.get(origin, {}).get("state") != "available":
+                    stale(key)
                 continue
             self.readback[key] = {
                 "state": "available", "data": {"output_state": state, "source": evidence_source},

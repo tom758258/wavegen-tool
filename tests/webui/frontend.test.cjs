@@ -3424,9 +3424,19 @@ test("workflow cleanup evidence displays only the confirmed output, not fresh wa
     ui.context.readback["1:output-evidence"]={state:"available",data:{output_state:"on",source:kind}};
     ui.peer.get("focus")(); await settled();
     assert.equal(ui.get("readback").children[0].dataset.state,"on");
+    ui.context.readback["1:"+kind].state="stale";
+    ui.peer.get("focus")(); await settled();
+    assert.equal(ui.get("readback").children[0].dataset.state,"unknown");
     delete ui.context.readback["1:"+kind];
     ui.context.readback["1:output-evidence"]={state:"available",data:{output_state:"off",source:"workflow_cleanup"}};
   }
+  ui.context.readback.topology={state:"available",data:{channel_status:{"1":{output_state:"off"}}}};
+  ui.context.readback["1:output-evidence"]={state:"available",data:{output_state:"off",source:"topology"}};
+  ui.peer.get("focus")(); await settled();
+  assert.equal(ui.get("readback").children[0].dataset.state,"off");
+  ui.context.readback.topology.state="stale";
+  ui.peer.get("focus")(); await settled();
+  assert.equal(ui.get("readback").children[0].dataset.state,"unknown");
   ui.context.readback["1:basic"]={state:"available",data:{function:"SIN",output_state:"on"}};
   ui.peer.get("focus")(); await settled();
   assert.equal(ui.get("readback").children[0].dataset.state,"on");
@@ -3502,6 +3512,79 @@ test("workflow import and card expansion preserve reviewed document and external
   assert.equal(rejected.document.activeElement.id,"theme");
   assert.ok(rejected.get("workflow-step-1-summary").textContent.includes("Sine"));
   assert.ok(rejected.get("workflow-document-error").textContent.includes("Step 2"));
+});
+
+
+test("nested workflow native import preserves review until confirmed replacement", async () => {
+  let accept=false, prompts=0;
+  const document={version:1,name:"REPLACEMENT",sample_rate_hz:1e6,amplitude_vpp:.1,
+    offset_v:0,load:"50",trigger_source:"bus",steps:[{waveform:"WAVE_B",play_control:"once"}]};
+  const ui=browser({stagedSequence:document,rejectSequenceName:"invalid.json",
+    confirmGroupOn:()=>{prompts++;return accept;},workflowReview:{
+      status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],
+      total_wait_seconds:0,writes:true,enables_output:false,steps:[],
+    }});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const category=ui.get("workflow-action-category");
+  category.value="arbitrary";category.listeners.get("change")();
+  ui.get("workflow-add-native-sequence:configure-arbitrary-sequence").listeners.get("click")();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  async function load(name){
+    const file=ui.get("workflow-step-1-native-load");
+    file.files=[{name,size:100,text:async()=>JSON.stringify(document)}];
+    await file.listeners.get("change")();await settled();
+  }
+  await load("invalid.json");
+  assert.equal(prompts,0);
+  assert.equal(ui.get("workflow-step-1-native-name").value,"TEST_SEQ");
+  assert.equal(ui.get("workflow-run").disabled,false);
+  await load("native.json");
+  assert.equal(prompts,1);
+  assert.equal(ui.get("workflow-step-1-native-name").value,"TEST_SEQ");
+  assert.equal(ui.get("workflow-run").disabled,false);
+  accept=true;await load("native.json");
+  assert.equal(prompts,2);
+  assert.equal(ui.get("workflow-step-1-native-name").value,"REPLACEMENT");
+  assert.equal(ui.get("workflow-run").disabled,true);
+  assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
+});
+
+
+test("workflow review rejection retains structured reason and translates on language change", async () => {
+  for(const [code,reason,english,chinese] of [
+    ["unsupported_instrument","product_live_feature","not admitted in Product Live","尚未開放實機操作"],
+    ["waveform_parameter_error","workflow_channel","does not support this step's channel","不支援此步驟的通道"],
+  ]){
+    const ui=browser({confirmGroupOn:()=>true,lostPath:"/api/workflows/review",
+      rejectMutation:true,rejectCode:code,rejectReason:reason,rejectDetails:{failed_step:{step:2}}});
+    await settled();
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+    const file=ui.get("workflow-load");
+    const document={version:1,steps:[{action:"wait",arguments:{seconds:0}},
+      {action:"status",arguments:{channel:2}}]};
+    file.files=[{name:"sequence.json",size:100,text:async()=>JSON.stringify(document)}];
+    await file.listeners.get("change")();await settled();
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    const texts=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+    assert.ok(texts().includes(english));
+    assert.ok(texts().includes("Step 2"));
+    assert.ok(!texts().includes("differs from the expected model"));
+    assert.equal(ui.get("workflow-run").disabled,true);
+    const count=ui.requests.length;
+    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    assert.ok(texts().includes(chinese));
+    assert.ok(texts().includes("步驟 2"));
+    assert.ok(!texts().includes("Step 2"));
+    assert.ok(!ui.get("error").textContent.includes("型號與預期不符"));
+    assert.equal(ui.get("workflow-run").disabled,true);
+    assert.equal(ui.requests.length,count);
+  }
 });
 
 
