@@ -237,6 +237,18 @@ Object.assign(en, {
   reason_arbitrary_rate_coupling: "Arbitrary sample rate coupling must be confirmed OFF before configuring playback.",
   reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
   reason_workflow_output_off: "Every affected output must be confirmed OFF before running.",
+  reason_workflow_ramp_dwell: "Amplitude Ramp total dwell must not exceed 600 seconds.",
+  reason_workflow_ramp_points: "Amplitude Ramp allows at most 124 points.",
+  reason_workflow_frequency_points: "Frequency Step allows at most 128 points.",
+  reason_workflow_loops: "Loop count must be an integer from 1 to 10,000.",
+  reason_workflow_units: "Total step executions must not exceed 1,000,000.",
+  reason_workflow_creation_loop: "Arbitrary creation requires exactly one loop.",
+  reason_workflow_duplicate_name: "Arbitrary creation names must be unique on each channel.",
+  reason_workflow_steps: "Software Sequence requires 1 to 250 steps.",
+  reason_workflow_waveforms: "Waveform Sequence requires 1 to 62 waveforms.",
+  reason_workflow_wait: "Wait must be non-negative and within the host timer range.",
+  reason_workflow_step_size: "Step size is too small to produce distinct points.",
+  workflowCleanupEvidence: "Confirmed by workflow cleanup",
   workflow_context_mismatch: "This document is not compatible with the current model or mode.",
   reason_frequency_coupling_conflict: "Explicitly disable tracking or existing frequency coupling first.",
   reason_frequency_coupling_required: "Frequency coupling must be active and tracking must be OFF.",
@@ -276,6 +288,18 @@ Object.assign(zh, {
   reason_arbitrary_rate_coupling: "設定播放前，須確認任意波形取樣率耦合已關閉。",
   reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
   reason_workflow_output_off: "執行前所有受影響的輸出必須確認為 OFF。",
+  reason_workflow_ramp_dwell: "振幅漸變的總停留時間不得超過 600 秒。",
+  reason_workflow_ramp_points: "振幅漸變最多 124 點。",
+  reason_workflow_frequency_points: "頻率階梯最多 128 點。",
+  reason_workflow_loops: "循環次數須為 1 至 10,000 的整數。",
+  reason_workflow_units: "總步驟執行次數不得超過 1,000,000。",
+  reason_workflow_creation_loop: "建立任意波形或原生序列須為一次循環。",
+  reason_workflow_duplicate_name: "同一通道的任意波形建立名稱不得重複。",
+  reason_workflow_steps: "自訂軟體序列須包含 1 至 250 個步驟。",
+  reason_workflow_waveforms: "波形序列須包含 1 至 62 個波形。",
+  reason_workflow_wait: "等待時間須為非負值且在主機計時範圍內。",
+  reason_workflow_step_size: "步進值太小，無法產生不同的點。",
+  workflowCleanupEvidence: "工作流程清理已確認",
   workflow_context_mismatch: "此文件與目前型號或模式不相容。",
   reason_frequency_coupling_conflict: "請先明確停用追蹤或既有頻率耦合。",
   reason_frequency_coupling_required: "頻率耦合必須啟用且追蹤必須為 OFF。",
@@ -960,8 +984,12 @@ function renderReadback() {
     const row = document.createElement("div");
     row.className = "channel-card ch" + ch;
     const waveform = waveformEntry(data);
-    const actualOutput = data?.output_state;
-    const outputKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(actualOutput);
+    const outputEvidence = sources[ch + ":output-evidence"];
+    const basicKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(data?.output_state);
+    const evidenceKnown = !basicKnown && sourceCurrent(outputEvidence, ch + ":basic")
+      && active?.action !== "dual-channel-status" && ["on", "off"].includes(outputEvidence?.data?.output_state);
+    const actualOutput = evidenceKnown ? outputEvidence.data.output_state : data?.output_state;
+    const outputKnown = basicKnown || evidenceKnown;
     const state = outputKnown ? t(actualOutput) : t("unknown");
     row.dataset.state = outputKnown ? actualOutput : "unknown";
     const summary = [
@@ -969,6 +997,8 @@ function renderReadback() {
       t("waveform") + ": " + (data?.function ?? "—") + " · " + sourceLabel(basic, ch + ":basic"),
       t("advancedMode") + ": " + (mode ?? "—") + " · " + sourceLabel(advanced, ch + ":advanced"),
     ];
+    if (evidenceKnown) summary.push(outputEvidence.data.source === "workflow_cleanup"
+      ? t("workflowCleanupEvidence") : t("topology"));
     if (!outputKnown && ["on", "off"].includes(actualOutput)) summary.push(t("stale") + ": " + t(actualOutput));
     if (data) {
       if (waveform === "dc") summary.push("DC: " + displayValue(data.offset_v, "V"));
@@ -2659,11 +2689,8 @@ function renderSettingsEditor(entry) {
 
 function renderDerivedDuty() {
   if (editorCarrier !== "pulse" || !editorDraft) return;
-  const {frequency_hz, pulse_width_s} = editorDraft.values;
-  const duty = typeof frequency_hz === "number" && typeof pulse_width_s === "number"
-    ? frequency_hz * pulse_width_s * 100 : NaN;
   const element = $("editor-duty");
-  if (element) element.textContent = t("dutyDerived") + ": " + (Number.isFinite(duty) ? String(duty) : "—");
+  if (element) element.textContent = t("dutyDerived") + ": " + SettingsEditor.pulseDuty(editorDraft.values);
 }
 
 function storeEditorFields(event) {

@@ -60,7 +60,7 @@ def import_document(action: str, text: str, channel: int, model: str, mode: str)
     """Parse a portable document without resolving any imported filesystem paths."""
     document = parse_software_sequence_json(text.removeprefix("\ufeff"))
     if action == SOFTWARE_SEQUENCE_ACTION:
-        validate_document(document)
+        sequence = validate_document(document)
     elif action == TIMED_OUTPUT:
         validate_basic_workflow(action, {"channel": channel, "waveform": document, "duration_s": 1})
     elif action == WAVEFORM_SEQUENCE:
@@ -71,10 +71,16 @@ def import_document(action: str, text: str, channel: int, model: str, mode: str)
     # has already been validated; all other steps can be planned offline.
     def plan(candidate: str, live: bool) -> None:
         if action == SOFTWARE_SEQUENCE_ACTION:
+            caps = capabilities_for_model_id(candidate)
+            for step in sequence.steps:
+                if step.action != "upload-arbitrary":
+                    continue
+                # Check Core capability and channel without resolving a portable path.
+                if (live or caps is None or caps.max_arbitrary_sample_rate_hz is None
+                        or not 1 <= step.arguments["channel"] <= caps.channel_count):
+                    raise WaveformParameterError("Arbitrary upload is not supported in this context.")
             portable = deepcopy(document)
             portable["steps"] = [step for step in portable["steps"] if step["action"] != "upload-arbitrary"]
-            if live and len(portable["steps"]) != len(document["steps"]):
-                raise WaveformParameterError("Arbitrary uploads are not admitted in Product Live.")
             if portable["steps"]:
                 plan_software_sequence(portable, candidate, product_live=live)
         else:

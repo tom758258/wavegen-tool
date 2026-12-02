@@ -374,7 +374,13 @@ class Jobs:
                 self.readback = {}
                 self._observed_carriers.clear()
 
+        previous_output_evidence = {
+            key.split(":")[0] for key in self.readback if key.endswith(":output-evidence")
+        }
+
         def stale(source: str) -> None:
+            if source.endswith(":basic"):
+                self.readback.pop(source.replace(":basic", ":output-evidence"), None)
             previous = self.readback.get(source)
             if previous and "data" in previous:
                 self.readback[source] = {**previous, "state": "stale"}
@@ -515,6 +521,7 @@ class Jobs:
                         stale(f"{channel}:{kind}")
                 stale("topology")
             elif job.action == "output":
+                self.readback.pop(f"{channel}:output-evidence", None)
                 stale("topology")
                 if outcome.error:
                     stale(f"{channel}:basic")
@@ -546,6 +553,8 @@ class Jobs:
         # Install full settings in observation order. A later source must not
         # be invalidated by an earlier source in the same refresh batch.
         for source, entry in readback.items():
+            if source.endswith(":basic"):
+                self.readback.pop(source.replace(":basic", ":output-evidence"), None)
             entry = {**entry, "context_revision": self.context.revision}
             if entry["state"] == "available":
                 entry["last_success_revision"] = self.context.revision
@@ -579,6 +588,38 @@ class Jobs:
                 if changed:
                     stale(f"{channel}:advanced")
                     stale(f"{channel}:waveform")
+
+        # Cleanup confirms only the main output state, not waveform settings.
+        # Newer successful observations win; a failed refresh in this job
+        # does not erase an explicit per-channel OFF confirmation.
+        cleanup = (outcome.result or {}).get("cleanup") or {}
+        confirmed = {str(ch) for ch in cleanup.get("confirmed_off_channels", ())} if (
+            isinstance(job.arguments, WorkflowArguments) and job.context.selection.mode != "dry-run"
+        ) else set()
+        for affected in confirmed | previous_output_evidence:
+            key = f"{affected}:output-evidence"
+            basic = self.readback.get(f"{affected}:basic", {})
+            if basic.get("state") == "available" and basic.get("data", {}).get("output_state") in ("on", "off"):
+                self.readback.pop(key, None)
+                continue
+            observed = (topology.get("data", {}).get("channel_status", {}).get(affected, {})
+                        if topology.get("state") == "available" else {})
+            state = observed.get("output_state")
+            if state in ("on", "off"):
+                evidence_source = "topology"
+                stamp = topology["last_success_at"]
+            elif affected in confirmed:
+                state = "off"
+                evidence_source = "workflow_cleanup"
+                stamp = datetime.now(timezone.utc).isoformat()
+            else:
+                continue
+            self.readback[key] = {
+                "state": "available", "data": {"output_state": state, "source": evidence_source},
+                "last_success_at": stamp, "attempted_at": stamp,
+                "context_revision": self.context.revision,
+                "last_success_revision": self.context.revision,
+            }
 
     def latest_results(self) -> dict[str, str]:
         """Retained results for the selection and current Live identification generation."""

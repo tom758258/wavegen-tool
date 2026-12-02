@@ -273,6 +273,7 @@ button.icon { min-width: 34px; font-size: 17px; }
 .workflow-action-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
 .workflow-review-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .workflow-review-grid > div { display:flex; flex-direction:column; gap:3px; overflow-wrap:anywhere; }
+.workflow-preview > summary { cursor: pointer; font-weight: 600; }
 .workflow-preview-step,.workflow-timeline-row { padding:6px 8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .workflow-timeline-row { display:flex; flex-wrap:wrap; gap:8px; }
 .workflow-step > .fields { margin:8px 0; }

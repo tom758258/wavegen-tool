@@ -12,6 +12,7 @@ const WorkflowEditor = (() => {
   const clone = value => JSON.parse(JSON.stringify(value));
   const hz = [["Hz", 1], ["kHz", 1e3], ["MHz", 1e6], ["µHz", 1e-6]];
   const seconds = [["s", 1], ["ms", 1e-3], ["µs", 1e-6], ["ns", 1e-9]];
+  const sampleRates = [["Sa/s",1],["kSa/s",1e3],["MSa/s",1e6],["µSa/s",1e-6]];
   const volts = [["V", 1], ["mV", .001]];
   const vpp = [["Vpp", 1], ["mVpp", .001]];
   function defaults(action) {
@@ -20,7 +21,7 @@ const WorkflowEditor = (() => {
       start_frequency_hz: 1000, stop_frequency_hz: 5000, frequency_step_hz: 1000,
       dwell_s: .1, amplitude_vpp: .1, offset_v: 0, load: "50",
       loop: false, loopCount: 2, steps: [], nextId: 1, review: null,
-      units: {}, view: "structure", filter: "", category: "waveform", action};
+      units: {}, view: "structure", previewOpen: true, filter: "", category: "waveform", action};
   }
 
   function create(h) {
@@ -213,9 +214,11 @@ const WorkflowEditor = (() => {
       record.form ??= makeForm(record);
       const f = record.form;
       if (!f) return;
+      let duty = null;
+      const updateDuty = () => { if (duty) duty.textContent = h.t("dutyDerived") + ": " + SettingsEditor.pulseDuty(f.values); };
       const changed = (focus, key, old) => {
         if (key) SettingsEditor.convertForm(f.values,key,old);
-        commitForm(record); change(focus);
+        commitForm(record); updateDuty(); change(focus);
         const summary = document.getElementById(prefix+"-summary");
         if (summary) summary.textContent = (draft.steps.indexOf(record)+1)+" · "+stepTitle(record);
       };
@@ -242,6 +245,9 @@ const WorkflowEditor = (() => {
         }
         const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7)) : label(spec.key);
         field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
+      }
+      if (f.carrier === "pulse") {
+        duty = node("p",null,"muted editor-full"); duty.id=prefix+"-duty"; parent.append(duty); updateDuty();
       }
     }
     function directFields(parent, record, prefix) {
@@ -309,7 +315,10 @@ const WorkflowEditor = (() => {
       } else if(op==="configure-arbitrary-sequence") native(parent,record,prefix,refresh);
     }
     function playback(parent,a,prefix,refresh) {
-      for(const [key,units] of [["sample_rate_hz",hz],["amplitude_vpp",vpp],["offset_v",volts]])
+      const maxRate=model()?.capabilities?.max_arbitrary_sample_rate_hz;
+      field(parent,prefix+"-sample_rate_hz",label("sample_rate_hz"),a,"sample_rate_hz",
+        {type:"number",units:sampleRates,range:maxRate == null ? undefined : [1e-6,maxRate]},refresh);
+      for(const [key,units] of [["amplitude_vpp",vpp],["offset_v",volts]])
         num(parent,prefix+"-"+key,label(key),a,key,units,false,refresh);
       a.load=String(a.load??"50");
       field(parent,prefix+"-load",label("load"),a,"load",{options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}},refresh);
@@ -684,7 +693,13 @@ const WorkflowEditor = (() => {
       }
       const review=section(panel,tr("Execution Review","執行檢查"));
       reviewPanel=node("div");review.append(reviewPanel);
-      const preview=section(panel,tr("Preview","預覽"));
+      const preview=node("details",null,"stage4-section workflow-preview");
+      preview.id="workflow-preview"; preview.open=draft.previewOpen!==false;
+      const previewDraft=draft;
+      preview.append(node("summary",tr("Preview","預覽"))); panel.append(preview);
+      preview.addEventListener("toggle",()=>{
+        if(draft===previewDraft && document.getElementById(preview.id)===preview)previewDraft.previewOpen=preview.open;
+      });
       field(preview,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
       previewPanel=node("div");preview.append(previewPanel);
       const row=node("div",null,"row actions");panel.append(row);

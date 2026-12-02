@@ -2449,3 +2449,68 @@ def test_live_workflow_requires_write_authorization_even_for_off_only():
             assert factory.writes == before
 
     asyncio.run(scenario())
+
+
+def test_workflow_import_upload_context_and_review_reason():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            document = {"version": 1, "steps": [{"action": "upload-arbitrary",
+                "arguments": {"channel": 2, "name": "WAVE_A", "path": "portable.csv"}}]}
+            for model, channel, mismatch in (
+                ("keysight-33521b", 2, True),
+                ("keysight-33510b", 1, True),
+                ("keysight-33512b", 2, False),
+            ):
+                await select(client, mode="dry-run", planning_model=model)
+                document["steps"][0]["arguments"]["channel"] = channel
+                reply = await client.post("/api/workflows/import", json={
+                    "revision": (await context(client))["revision"],
+                    "action": "run-software-sequence", "channel": 1, "text": json.dumps(document),
+                })
+                assert reply.status_code == 200, reply.text
+                assert reply.json()["document"] == document
+                assert (reply.json().get("warning") == "workflow_context_mismatch") is mismatch
+            reply = await client.post("/api/workflows/review", json={
+                "revision": (await context(client))["revision"], "action": "run-amplitude-ramp",
+                "arguments": {"channel": 1, "start_vpp": 0.1, "stop_vpp": 0.5,
+                              "step_vpp": 0.1, "dwell_s": 121},
+            })
+            assert reply.status_code == 422, reply.text
+            assert reply.json()["error"]["reason"] == "workflow_ramp_dwell"
+            assert (await context(client))["active_job"] is None
+
+    asyncio.run(scenario())
+
+
+def test_workflow_cleanup_evidence_survives_failed_refresh(monkeypatch):
+    from wavegen_tool_core.errors import StatusQueryError
+    from wavegen_tool_webui import device
+
+    original_status = device.query_status
+
+    def failed_status(**kwargs):
+        raise StatusQueryError("private status diagnostic")
+
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="simulate", planning_model="keysight-33521b")
+            assert (await run(client, "read-status"))["status"] == "finished"
+            monkeypatch.setattr(device, "query_status", failed_status)
+            job = await run(client, "run-timed-output", channel=1, waveform={
+                "action": "configure-sine", "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+            }, duration_s=0.001, confirm_output=True)
+            assert job["status"] == "finished", job
+            assert job["result"]["cleanup"]["confirmed_off_channels"] == [1]
+            sources = (await context(client))["readback"]
+            assert sources["1:basic"]["state"] == "stale"
+            assert sources["1:output-evidence"]["data"] == {
+                "output_state": "off", "source": "workflow_cleanup",
+            }
+            monkeypatch.setattr(device, "query_status", original_status)
+            assert (await run(client, "output", channel=1, enabled=True, confirm_output=True))["status"] == "finished"
+            sources = (await context(client))["readback"]
+            assert "1:output-evidence" not in sources
+            assert sources["1:basic"]["data"]["output_state"] == "on"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+
+    asyncio.run(scenario())

@@ -172,10 +172,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     else if (url === "/api/models") payload = [{
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
-      software_sequence_actions: ["configure-sine", "configure-square", "wait", "output", "status"],
+      software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
+        "configure-arbitrary-sequence", "wait", "output", "status"],
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
     }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
-      software_sequence_actions: ["configure-sine", "configure-square", "wait", "output", "status"],
+      software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
+        "configure-arbitrary-sequence", "wait", "output", "status"],
       settings_metadata: {limits:{frequency_hz:[1e-6,20e6],voltage_by_load:{
         "50":{amplitude_vpp:[.001,10],peak_limit_v:5},
         "high-z":{amplitude_vpp:[.001,20],peak_limit_v:10},
@@ -3273,4 +3275,51 @@ test("workflow review gates execution and ordered steps remain local until expli
   ui.get("workflow-step-1-remove").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
+
+test("workflow nested editors retain shared Pulse duty, sample-rate units and local preview collapse", async () => {
+  const ui = browser();
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-timed-output").listeners.get("click")();
+  ui.get("workflow-add-pulse").listeners.get("click")();
+  assert.equal(ui.get("workflow-step-2-duty").textContent, "Derived duty cycle (%): 10");
+  const width = ui.get("workflow-step-2-pulse_width_s");
+  width.value = "0.0002"; width.listeners.get("input")();
+  assert.equal(ui.get("workflow-step-2-duty").textContent, "Derived duty cycle (%): 20");
+  const preview = ui.get("workflow-preview");
+  assert.equal(preview.open, true);
+  preview.open = false; preview.listeners.get("toggle")();
+  ui.get("language").value = "zh-TW"; ui.get("language").listeners.get("change")();
+  assert.equal(ui.get("workflow-preview").open, false);
+  assert.ok(ui.get("workflow-step-2-duty").textContent.includes("20"));
+  ui.get("command-software-sequence").listeners.get("click")();
+  const cat = ui.get("workflow-action-category");
+  cat.value = "arbitrary"; cat.listeners.get("change")();
+  ui.get("workflow-add-arbitrary-waveform:configure-arbitrary").listeners.get("click")();
+  const card = ui.get("workflow-step-1"); card.open = true; card.listeners.get("toggle")();
+  assert.deepEqual(ui.get("workflow-step-1-sample_rate_hz-unit").children.map(x=>x.label),
+    ["Sa/s","kSa/s","MSa/s","µSa/s"]);
+  const rate = ui.get("workflow-step-1-sample_rate_hz");
+  const units = ui.get("workflow-step-1-sample_rate_hz-unit");
+  units.value = "1000000"; units.listeners.get("change")();
+  assert.equal(rate.value, "1");
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
+});
+
+test("workflow cleanup evidence displays only the confirmed output, not fresh waveform settings", async () => {
+  const ui = browser({selection:{planning_model:"keysight-33512b",readback:{
+    "1:basic": {state:"stale",data:{function:"SIN",output_state:"on"}},
+    "1:output-evidence": {state:"available",data:{output_state:"off",source:"workflow_cleanup"}},
+    "2:basic": {state:"stale",data:{function:"SIN",output_state:"on"}},
+  }}});
+  await settled();
+  assert.equal(ui.get("readback").children[0].dataset.state,"off");
+  assert.ok(ui.get("readback").children[0].textContent.includes("Confirmed by workflow cleanup"));
+  assert.ok(ui.get("readback").children[0].textContent.includes("Stale"));
+  assert.equal(ui.get("readback").children[1].dataset.state,"unknown");
+  ui.context.readback["1:basic"]={state:"available",data:{function:"SIN",output_state:"on"}};
+  ui.peer.get("focus")(); await settled();
+  assert.equal(ui.get("readback").children[0].dataset.state,"on");
 });
