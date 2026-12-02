@@ -18,7 +18,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
-  rejectCode = "invalid_request" } = {}) {
+  rejectCode = "invalid_request", dualModelMetadata = {} } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -168,7 +168,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         "high-z":{amplitude_vpp:[.001,20],peak_limit_v:10},
       }},modulation_sources: {configurable_by_channel: {
         "1": ["internal", "ch2"], "2": ["internal", "ch1"],
-      }}} }];
+      }}, ...dualModelMetadata} }];
     else if (url === "/api/observation") {
       if (beforeObservation) {
         const callback = beforeObservation;
@@ -2819,8 +2819,30 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   assert.equal(single.get("editor-preview").hidden,true);
   assert.equal(single.get("preview-canvas-secondary").hidden,true);
   assert.equal(single.inspect().stage4Preview(),null);
+  // Unsupported Tracking must not dispatch the shared Read Settings action.
+  // The same selected read remains available from a supported workspace.
+  for (const [fixture,allowed] of [
+    [single,false],
+    [browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
+      detected_model:"keysight-33512b",authorized:true}}),false],
+    [browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"}}),false],
+    [browser({selection:{planning_model:"keysight-33512b"}}),true],
+  ]) {
+    await settled();
+    open(fixture,8,"tracking");
+    assert.equal(fixture.get("editor-read").disabled,!allowed);
+    if (!allowed) {
+      const before=fixture.requests.length;
+      await fixture.get("editor-read").listeners.get("click")();
+      await settled();
+      assert.equal(fixture.requests.length,before);
+    }
+    open(fixture,1,"sine");
+    assert.equal(fixture.get("editor-read").disabled,fixture.context.mode==="dry-run");
+  }
 
-  const ui=browser({selection:{planning_model:"keysight-33512b",readback:{
+  const ui=browser({dualModelMetadata:{advanced_modes_by_waveform:{sine:["am","fm"]}},
+    selection:{planning_model:"keysight-33512b",readback:{
     "1:waveform":wave(),"2:waveform":wave(1),"1:advanced":cw,"2:advanced":cw,
     "1:output":output(),"2:output":output("normal",true,-.2,.2),topology}}});
   await settled();
@@ -2856,6 +2878,70 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   ui.context.readback["2:output"]=output();
   ui.inspect().refresh();
   assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
+
+  // Compare the conservative joint envelope rather than the smaller normal
+  // AM drawing. The legal trace itself must keep the half-carrier amplitude.
+  topology.data.voltage_coupling=false;
+  ui.context.readback["1:waveform"]=wave(1);
+  ui.context.readback["2:waveform"]=wave(.1);
+  const normalAm={state:"available",data:{advanced_mode:"AM",settings:{
+    source:"internal",shape:"sine",internal_frequency_hz:10,depth_percent:100}}};
+  ui.context.readback["1:advanced"]=normalAm;
+  ui.context.readback["1:output"]=output("normal",true,-.75,.75);
+  ui.context.readback["2:output"]=output("normal",true,-.75,.75);
+  open(ui,8,"tracking");
+  assert.equal(ui.inspect().stage4Preview(),null); // Enable
+  ui.context.readback["1:waveform"]=wave(.5);
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().traces[0].high,.25);
+  ui.context.readback["1:waveform"]=wave(1);
+  topology.data.channel_status["1"].tracking="on";
+  topology.data.channel_status["2"].tracking="on";
+  change(ui,"stage4-previewOperation","update");
+  ui.get("editor-use").listeners.get("click")();
+  assert.equal(ui.get("editor-tracked_mode").value,"am");
+  assert.equal(ui.get("editor-depth_percent").value,"100");
+  assert.equal(ui.inspect().stage4Preview(),null); // Tracked Waveform
+  topology.data.channel_status["1"].tracking="off";
+  topology.data.channel_status["2"].tracking="off";
+  topology.data.voltage_coupling=true;
+  open(ui,8,"voltage-coupling");
+  change(ui,"stage4-previewOperation","update");
+  change(ui,"stage4-amplitude_vpp",1,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change(ui,"stage4-amplitude_vpp",.5,"input");
+  assert.ok(ui.inspect().stage4Preview());
+  topology.data.voltage_coupling=false;
+  open(ui,8,"combine");
+  change(ui,"stage4-combine","ch2");
+  change(ui,"preview-view","result");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  change(ui,"preview-view","receiver");
+  assert.equal(ui.inspect().stage4Preview().high,.5);
+  change(ui,"preview-view","result");
+  ui.context.readback["1:waveform"]=wave(.5);
+  ui.inspect().refresh();
+  assert.ok(ui.inspect().stage4Preview());
+  ui.context.readback["1:waveform"]=wave(1);
+  ui.context.readback["1:output"].state="stale";
+  ui.inspect().refresh();
+  assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,true);
+
+  // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
+  // compatible carrier while explicitly disclosing the retained draft mode.
+  open(ui,8,"tracking");
+  ui.get("editor-reset").listeners.get("click")();
+  for (const mode of ["LIST","SWEEP","CW"]) {
+    ui.context.readback["1:waveform"]=wave(.5);
+    ui.context.readback["1:waveform"].data.settings.frequency_hz=4000;
+    ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:mode,settings:{}}};
+    ui.inspect().refresh();
+    ui.get("editor-use").listeners.get("click")();
+    assert.equal(ui.get("editor-tracked_mode").value,"cw");
+    assert.equal(ui.get("editor-frequency_hz").value,"4000");
+    const note=ui.get("editor-copy-note").textContent;
+    assert.equal(note.includes(mode+" → Continuous"),mode!=="CW");
+  }
   for (const key of ["frequency-coupling","voltage-coupling"]) {
     open(ui,8,key);
     change(ui,"stage4-update_channel",2);

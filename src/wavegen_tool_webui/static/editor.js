@@ -524,6 +524,7 @@ const SettingsEditor = (() => {
         return {...readbackValues(trackedEntry(carrier,{tracked_mode:mode}),carrier,data,advanced,{observed,omitted}),
           tracked_mode:mode};
       }
+      if (omitted && advanced.advanced_mode != null) omitted.tracked_mode = rawMode;
     }
     if (!isAdvanced(entry) || !advanced) return values;
     const s = advanced.settings ?? {};

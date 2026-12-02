@@ -1894,6 +1894,15 @@ function s4BuildRequest(req,other) {
   // silently substitute that carrier for FSK/BPSK, burst or another mode.
   if(mod && other?.entry.category !== "waveform")return null;
   const model=WavegenPreview.build(req.action,req.args,"signal",mod?{...other.values,kind:other.kind}:null);
+  if (model && req.args.am && req.args.am.am_type !== "dssc") {
+    // The Trueform normal AM trace uses a half-carrier envelope. Joint
+    // preflight uses a wider conservative envelope; compare separately
+    // with known voltage limits without changing the theoretical trace.
+    const offset = s4Offset(req.args);
+    if (s4Finite(offset)) model.voltageComparisonBounds = [
+      offset + 2 * (model.low - offset), offset + 2 * (model.high - offset),
+    ];
+  }
   if (model && req.args.burst) {
     const burst=req.args.burst;
     model.timingUnknown=burst.mode==="gated" || burst.trigger_source!=="immediate"
@@ -1915,14 +1924,18 @@ function s4Polarity(channel,topology) {
   return ["norm","normal"].includes(normalized) ? "normal"
     : ["inv","inverted"].includes(normalized) ? "inverted" : null;
 }
+function s4VoltageBounds(model) {
+  return model.voltageComparisonBounds ?? [model.low,model.high];
+}
 function s4VoltageEvidence(model,channel,load) {
+  const [low,high]=s4VoltageBounds(model);
   const peak=currentModel()?.settings_metadata?.limits?.voltage_by_load?.[String(load)]?.peak_limit_v;
   const limits=s4OutputSettings(channel);
   const programmed=limits?.voltage_limits_enabled===true
     && s4Finite(limits.voltage_limit_low) && s4Finite(limits.voltage_limit_high);
   // Display-only comparison against current evidence, not instrument admission.
-  if ((s4Finite(peak) && (model.low < -peak-1e-9 || model.high > peak+1e-9))
-      || (programmed && (model.low < limits.voltage_limit_low || model.high > limits.voltage_limit_high))) {
+  if ((s4Finite(peak) && (low < -peak-1e-9 || high > peak+1e-9))
+      || (programmed && (low < limits.voltage_limit_low || high > limits.voltage_limit_high))) {
     return "exceeded";
   }
   return s4Finite(peak) && (programmed || limits?.voltage_limits_enabled===false) ? "known" : "unknown";
@@ -2034,7 +2047,15 @@ function s4DualPreview(entry,d,view) {
     // A nominal same-load envelope can be compared with Core capability
     // metadata. Mixed loads do not establish physical scaling or admission.
     m.combineLoadUncertain=!receiverLoad || receiverLoad!==sourceLoad || !s4Finite(envelope?.peak_limit_v);
-    if (!m.combineLoadUncertain && s4VoltageEvidence(m,receiver,receiverLoad)==="exceeded") return null;
+    if (!m.combineLoadUncertain) {
+      const [receiverLow,receiverHigh]=s4VoltageBounds(models[receiver-1]);
+      const [sourceLow,sourceHigh]=s4VoltageBounds(models[source-1]);
+      const offset=s4Offset(requests[source-1].args);
+      m.voltageComparisonBounds=[receiverLow+sourceLow-offset,receiverHigh+sourceHigh-offset];
+      const evidence=s4VoltageEvidence(m,receiver,receiverLoad);
+      if (evidence==="exceeded") return null;
+      m.voltageLimitsUncertain ||= evidence==="unknown";
+    }
     if(view==="result")return {...m,channel:receiver};
     models[receiver-1]=m;
   } else if(["source","receiver","result"].includes(view))return null;
@@ -2320,7 +2341,7 @@ function editorPayload(preview = false, values = editorDraft?.values) {
 }
 
 function editorReadAction(entry) {
-  if (!context || context.mode === "dry-run") return null;
+  if (!context || context.mode === "dry-run" || (entry.key === "tracking" && entryReason(entry))) return null;
   if (entry.key === "sync-output") return context.mode === "simulate" ? "readback-sync" : null;
   if (entry.key === "output-setup") return context.mode === "simulate" ? "readback-output" : "status";
   // A waveform preview also needs fresh active-mode evidence. Read both
@@ -2572,10 +2593,11 @@ function updateSettingsButtons() {
   const reason = actionReason(action, channel);
   applyReason($("apply"), reason || (!editorPayload() ? "draftInvalid" : ""));
   const read = editorReadAction(entry);
-  applyReason($("editor-read"), read ? actionReason(read, channel) : lockReason() || "unsupportedMode");
-  applyReason($("editor-use"), lockReason() || (!Object.keys(editorIncoming(entry)).length ? "noCompatible" : ""));
-  applyReason($("editor-reset"), lockReason());
-  const locked = Boolean(lockReason()) || !currentModel() || (entry.key === "tracking" && Boolean(entryReason(entry)));
+  const unavailable = entry.key === "tracking" ? entryReason(entry) : "";
+  applyReason($("editor-read"), lockReason() || unavailable || (read ? actionReason(read, channel) : "unsupportedMode"));
+  applyReason($("editor-use"), lockReason() || unavailable || (!Object.keys(editorIncoming(entry)).length ? "noCompatible" : ""));
+  applyReason($("editor-reset"), lockReason() || unavailable);
+  const locked = Boolean(lockReason() || unavailable) || !currentModel();
   $("editor-carrier").disabled = locked;
   for (const {input, unit} of editorControls) { input.disabled = locked; if (unit) unit.disabled = locked; }
   for (const [button, unavailable] of editorListButtons) button.disabled = locked || unavailable;
@@ -3107,7 +3129,9 @@ $("editor-read").addEventListener("click", () => {
 $("editor-use").addEventListener("click", () => {
   if (lockReason() || !editorDraft) return;
   const omitted = {};
-  const entry = commandByKey.get(selectedCommand), incoming = editorIncoming(entry, omitted);
+  const entry = commandByKey.get(selectedCommand);
+  if (entry.key === "tracking" && entryReason(entry)) return;
+  const incoming = editorIncoming(entry, omitted);
   if (!Object.keys(incoming).length) return;
   const previous = editorDraft.values;
   const next = SettingsEditor.mergeReadback(entry, editorCarrier, previous, incoming,
@@ -3122,7 +3146,8 @@ $("editor-use").addEventListener("click", () => {
     + ": " + retained.map(key => {
       const observed = omitted[key];
       if (observed === undefined) return editorLabel(key);
-      const draft = key === "load" ? (next.load === "50" ? "50 Ω" : editorOption(next.load))
+      const draft = key === "tracked_mode" ? editorOption(next.tracked_mode)
+        : key === "load" ? (next.load === "50" ? "50 Ω" : editorOption(next.load))
         : next.voltage_form === "levels" ? next.high_level_v + " / " + next.low_level_v + " V"
           : next.amplitude_vpp + " Vpp / " + next.offset_v + " V";
       return editorLabel(key) + " (" + observed + " → " + draft + ")";
@@ -3132,6 +3157,7 @@ $("editor-use").addEventListener("click", () => {
 $("editor-reset").addEventListener("click", () => {
   if (lockReason() || !editorDraft) return;
   const entry = commandByKey.get(selectedCommand);
+  if (entry.key === "tracking" && entryReason(entry)) return;
   editorDraft.values = SettingsEditor.defaults(entry, editorCarrier);
   editorDraft.units = {};
   editorDraft.preview.auto = true; editorDraft.preview.range = null;
