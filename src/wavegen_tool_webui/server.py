@@ -445,6 +445,9 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         try:
             result = await asyncio.to_thread(review_workflow, data.action, arguments, model, selection.mode)
         except WavegenError as exc:
+            # A delayed refusal belongs to the same generation as a successful plan.
+            check_epoch(request)
+            jobs.check_available(data.revision)
             return error(exc.code, 422, public_error_reason(getattr(exc, "cause", exc)),
                          workflow_error_details(data.action, exc))
         check_epoch(request)

@@ -3000,6 +3000,144 @@ def test_workflow_review_reports_document_positions():
     asyncio.run(scenario())
 
 
+
+def test_workflow_review_model_capability_reasons():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            wait = {"action": "wait", "arguments": {"seconds": 0}}
+            sine = {"action": "configure-sine", "arguments": {
+                "frequency_hz": 1000, "amplitude_vpp": 0.1,
+            }}
+
+            def waveform_cases(waveform):
+                return (
+                    ("run-timed-output", {"channel": 1, "waveform": waveform, "duration_s": 1},
+                     waveform, 1),
+                    ("run-waveform-sequence", {"channel": 1, "waveforms": [
+                        {"waveform": sine, "duration_s": 1}, {"waveform": waveform, "duration_s": 1},
+                    ]}, [{"waveform": sine, "duration_s": 1}, {"waveform": waveform, "duration_s": 1}], 2),
+                    sequence_case(waveform),
+                )
+
+            def sequence_case(step):
+                document = {"version": 1, "steps": [wait, step]}
+                return "run-software-sequence", {"document": document}, document, 2
+
+            async def check_cases(compatible, incompatible, reason, cases):
+                for action, arguments, document, position in cases:
+                    await select(client, mode="dry-run", planning_model=compatible)
+                    revision = (await context(client))["revision"]
+                    payload = {"revision": revision, "action": action, "arguments": arguments}
+                    accepted = await client.post("/api/workflows/review", json=payload)
+                    assert accepted.status_code == 200, accepted.text
+                    await select(client, planning_model=incompatible)
+                    revision = (await context(client))["revision"]
+                    imported = await client.post("/api/workflows/import", json={
+                        "revision": revision, "action": action, "channel": 1,
+                        "text": json.dumps(document),
+                    })
+                    assert imported.status_code == 200, imported.text
+                    assert imported.json()["warning"] == "workflow_context_mismatch"
+                    rejected = await client.post("/api/workflows/review", json={
+                        **payload, "revision": revision,
+                    })
+                    assert rejected.status_code == 422, rejected.text
+                    error = rejected.json()["error"]
+                    assert error["code"] == "waveform_parameter_error"
+                    assert error["reason"] == reason
+                    assert error["details"]["failed_step"]["step"] == position
+                    assert (await context(client))["active_job"] is None
+                    assert (await client.get("/api/jobs")).json() == []
+
+            cross = {"action": "configure-sine", "arguments": {
+                **sine["arguments"], "am": {"source": "ch2", "depth_percent": 50},
+            }}
+            await check_cases("keysight-33512b", "keysight-33521b", "workflow_two_channel",
+                              waveform_cases(cross))
+            fast = {"action": "configure-sine", "arguments": {
+                **sine["arguments"], "frequency_hz": 25e6,
+            }}
+            await check_cases("keysight-33521b", "keysight-33512b", "sine_frequency_range",
+                              waveform_cases(fast))
+
+            playback = {"action": "configure-arbitrary", "arguments": {
+                "channel": 1, "name": "EXP_RISE", "sample_rate_hz": 1e6, "amplitude_vpp": 0.1,
+            }}
+            native = {"action": "configure-arbitrary-sequence", "arguments": {
+                "channel": 1, "document": {"version": 1, "name": "TEST_SEQ", "sample_rate_hz": 1e6,
+                    "amplitude_vpp": 0.1, "trigger_source": "bus",
+                    "steps": [{"waveform": "WAVE_A", "play_control": "once"}]},
+            }}
+            await check_cases("keysight-33512b", "keysight-33510b", "arbitrary_unsupported", (
+                sequence_case({"action": "list-arbitrary-memory", "arguments": {"channel": 1}}),
+                sequence_case(playback), sequence_case(native),
+            ))
+            playback["arguments"]["sample_rate_hz"] = 200e6
+            native["arguments"]["document"]["sample_rate_hz"] = 200e6
+            await check_cases("keysight-33521b", "keysight-33512b", "arbitrary_sample_rate_limit",
+                              (sequence_case(playback), sequence_case(native)))
+            # Direct submission still preserves Core's terminal planning error.
+            job = await run(client, "run-software-sequence", document=sequence_case(playback)[2])
+            assert job["status"] == "failed", job
+            assert job["error"]["reason"] == "arbitrary_sample_rate_limit"
+            assert job["result"]["failed_step"]["step"] == 2
+            assert job["result"]["cleanup"] is None
+
+    asyncio.run(scenario())
+
+
+def test_workflow_review_fences_delayed_plans_and_refusals(monkeypatch):
+    from wavegen_tool_webui import server
+
+    original = server.review_workflow
+
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            for invalid in (False, True):
+                for fence in ("context", "epoch"):
+                    await select(client, mode="dry-run", planning_model="keysight-33512b")
+                    before = await context(client)
+                    entered, release = Event(), Event()
+
+                    def delayed(*args):
+                        entered.set()
+                        assert release.wait(5), "Review test gate timed out"
+                        return original(*args)
+
+                    monkeypatch.setattr(server, "review_workflow", delayed)
+                    waveform = {"action": "configure-sine", "arguments": {
+                        "frequency_hz": 25e6 if invalid else 1000, "amplitude_vpp": 0.1,
+                    }}
+                    request = {"revision": before["revision"], "action": "run-timed-output",
+                               "arguments": {"waveform": waveform, "duration_s": 1}}
+                    task = asyncio.create_task(client.post("/api/workflows/review", json=request))
+                    try:
+                        assert await asyncio.to_thread(entered.wait, 3)
+                        if fence == "context":
+                            await select(client, planning_model="keysight-33521b")
+                            expected = "stale_context"
+                        else:
+                            reply = await client.post("/api/reconcile", json={})
+                            assert reply.status_code == 200
+                            client.headers["X-Wavegen-Mutation-Epoch"] = str(reply.json()["mutation_epoch"])
+                            expected = "stale_mutation"
+                    finally:
+                        release.set()
+                        response = await asyncio.wait_for(task, 5)
+                    assert response.status_code == 409, response.text
+                    assert response.json()["error"] == {"code": expected}
+                    assert (await context(client))["active_job"] is None
+                    assert (await client.get("/api/jobs")).json() == []
+                    # A fresh request under the new generation is still usable.
+                    monkeypatch.setattr(server, "review_workflow", original)
+                    await select(client, planning_model="keysight-33521b")
+                    request["revision"] = (await context(client))["revision"]
+                    accepted = await client.post("/api/workflows/review", json=request)
+                    assert accepted.status_code == 200, accepted.text
+
+    asyncio.run(scenario())
+
+
 def test_workflow_csv_lost_response_receipt_is_discard_only():
     async def scenario():
         async with browser(never_open) as (client, app):

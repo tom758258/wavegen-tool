@@ -152,7 +152,7 @@ const WorkflowEditor = (() => {
       }
       // Project Core-accepted spellings into the editor's canonical choices.
       // Opening a card must not rewrite the portable document or invalidate Review.
-      for (const key of ["trigger_source", "trigger_slope", "spacing", "polarity"])
+      for (const key of ["trigger_source", "trigger_slope", "spacing", "polarity", "am_type"])
         if (typeof values[key] === "string") values[key] = values[key].trim().toLowerCase();
       if (typeof values.pattern === "string") values.pattern = values.pattern.trim().toUpperCase();
       if (raw.trigger_delay_s !== undefined || raw.burst?.trigger_delay_s !== undefined) values.delay_enabled = true;
@@ -554,8 +554,14 @@ const WorkflowEditor = (() => {
 
     function documentErrorText(error) {
       const index = error.details?.failed_step?.step;
+      // Display descriptive Core capability metadata, not a second validator.
+      const range = model()?.settings_metadata?.limits?.frequency_hz;
+      const rate = model()?.capabilities?.max_arbitrary_sample_rate_hz;
+      const limit = error.reason==="sine_frequency_range" && range?.length===2 && range.every(finite)
+        ? range[0]+" Hz – "+range[1]/1e6+" MHz"
+        : error.reason==="arbitrary_sample_rate_limit" && finite(rate) ? rate/1e6+" MSa/s" : "";
       return [error.reason==="product_live_feature"?"":h.t(error.message),
-        error.reason?h.t("reason_"+error.reason):"",
+        error.reason?h.t("reason_"+error.reason)+(limit?" ("+limit+")":""):"",
         Number.isInteger(index)&&index>0?tr("Step ","步驟 ")+index:""].filter(Boolean).join(" · ");
     }
     function documentForSave() {

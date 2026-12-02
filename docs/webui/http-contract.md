@@ -320,7 +320,11 @@ for a different registered model or mode may remain editable. The browser
 requires explicit confirmation before replacing a workflow draft, including
 a nested native sequence document. Imported paths
 are never opened. Both endpoints use the existing session and mutation fence
-checks and do not acquire the execution slot.
+checks and do not acquire the execution slot. Review rechecks the mutation
+epoch, context revision and availability after offline planning, before returning
+either a plan or a planning refusal. Known capability refusals retain their
+structured error code and safe reason; the browser may display applicable limits
+from Core capability metadata.
 
 `POST /api/arbitrary/files/workflow-csv/{channel}?revision={revision}`
 uses the same bounded raw CSV inspection as standalone file staging, but

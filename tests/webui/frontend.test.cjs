@@ -3555,12 +3555,15 @@ test("nested workflow native import preserves review until confirmed replacement
 
 
 test("workflow review rejection retains structured reason and translates on language change", async () => {
-  for(const [code,reason,english,chinese] of [
+  for(const [code,reason,english,chinese,limit] of [
     ["unsupported_instrument","product_live_feature","not admitted in Product Live","尚未開放實機操作"],
     ["waveform_parameter_error","workflow_channel","does not support this step's channel","不支援此步驟的通道"],
     ["waveform_parameter_error","workflow_two_channel","requires a two-channel model","需要雙通道型號"],
+    ["waveform_parameter_error","arbitrary_unsupported","does not support Arbitrary operations","不支援任意波形操作"],
+    ["waveform_parameter_error","arbitrary_sample_rate_limit","sample rate exceeds","取樣率超出","160 MSa/s"],
+    ["waveform_parameter_error","sine_frequency_range","Sine frequency is outside","正弦波頻率超出","20 MHz"],
   ]){
-    const ui=browser({confirmGroupOn:()=>true,lostPath:"/api/workflows/review",
+    const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,lostPath:"/api/workflows/review",
       rejectMutation:true,rejectCode:code,rejectReason:reason,rejectDetails:{failed_step:{step:2}}});
     await settled();
     ui.get("category-workflows").listeners.get("click")();
@@ -3574,12 +3577,14 @@ test("workflow review rejection retains structured reason and translates on lang
     const walk=n=>[n,...(n.children??[]).flatMap(walk)];
     const texts=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
     assert.ok(texts().includes(english));
+    if(limit)assert.ok(texts().includes(limit));
     assert.ok(texts().includes("Step 2"));
     assert.ok(!texts().includes("differs from the expected model"));
     assert.equal(ui.get("workflow-run").disabled,true);
     const count=ui.requests.length;
     ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
     assert.ok(texts().includes(chinese));
+    if(limit)assert.ok(texts().includes(limit));
     assert.ok(texts().includes("步驟 2"));
     assert.ok(!texts().includes("Step 2"));
     assert.ok(!ui.get("error").textContent.includes("型號與預期不符"));
@@ -3701,7 +3706,8 @@ test("workflow imports retain hidden verification through unrelated edits and sh
 test("workflow imports display Core-accepted choices and defaults without changing the reviewed document", async () => {
   const review={status:"planned",execution_units:6,step_count:6,loop_count:1,channels:[1,2],
     total_wait_seconds:0,writes:true,enables_output:false,steps:[]};
-  const sine={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,load:" HIGH-Z "}};
+  const sine={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,load:" HIGH-Z ",
+    am:{am_type:" DSSC ",modulation_frequency_hz:10,depth_percent:50}}};
   const software={version:1,steps:[
     sine,
     {action:"configure-output",arguments:{channel:1,load:"HIGH-Z",polarity:" NORMAL ",autorange_enabled:false}},
@@ -3717,7 +3723,9 @@ test("workflow imports display Core-accepted choices and defaults without changi
     ["waveform-sequence",[{waveform:sine,duration_s:1}]],
     ["software-sequence",software],
   ]){
-    const ui=browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},confirmGroupOn:()=>true,workflowReview:review});
+    const ui=browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
+      dualModelMetadata:{advanced_modes_by_waveform:{sine:["am","sweep"]}},
+      confirmGroupOn:()=>true,workflowReview:review});
     await settled();
     ui.get("category-workflows").listeners.get("click")();
     ui.get("command-"+entry).listeners.get("click")();
@@ -3744,6 +3752,7 @@ test("workflow imports display Core-accepted choices and defaults without changi
     }
     assert.deepEqual(await reviewDraft(),initial);
     assert.equal(get("1-load").value,"high-z");
+    assert.equal(get("1-am_type").value,"dssc");
     const setNumber=(key,value)=>{const el=get(key);el.value=value;el.listeners.get("input")();};
     setNumber("1-frequency_hz","2000");
     if(entry==="software-sequence"){
@@ -3760,6 +3769,7 @@ test("workflow imports display Core-accepted choices and defaults without changi
       assert.equal(get("5-native-slope").value,"positive");
       setNumber("5-native-amplitude_vpp","0.2");
       assert.equal(get("6-load").value,"high-z");
+      assert.equal(get("6-am_type").value,"dssc");
       setNumber("6-frequency_hz","3000");
     }
     const edited=await reviewDraft();
@@ -3767,6 +3777,9 @@ test("workflow imports display Core-accepted choices and defaults without changi
       entry==="waveform-sequence"?edited.waveforms[0].waveform.arguments:edited.document.steps[0].arguments;
     assert.equal(a.frequency_hz,2000);
     assert.equal(a.load,"high-z");
+    assert.equal(a.am.am_type,"dssc");
+    assert.equal(a.am.depth_percent,50);
+    assert.equal(a.am.modulation_frequency_hz,10);
     if(entry==="software-sequence"){
       const steps=edited.document.steps;
       assert.equal(steps[1].arguments.load,"high-z");
@@ -3779,6 +3792,8 @@ test("workflow imports display Core-accepted choices and defaults without changi
       assert.deepEqual(steps[4].arguments.document,{...software.steps[4].arguments.document,amplitude_vpp:.2});
       assert.equal(steps[5].arguments.arguments.frequency_hz,3000);
       assert.equal(steps[5].arguments.arguments.load,"high-z");
+      assert.equal(steps[5].arguments.arguments.am.am_type,"dssc");
+      assert.equal(steps[5].arguments.arguments.am.depth_percent,50);
     }
     assert.equal(ui.get("workflow-run").disabled,false);
     await ui.get("workflow-save").listeners.get("click")();await settled();
