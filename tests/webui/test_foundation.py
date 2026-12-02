@@ -2431,6 +2431,14 @@ def test_live_workflow_requires_write_authorization_even_for_off_only():
             await select(client, mode="live", resource=FAKE_RESOURCE)
             identified = await run(client, "identify")
             assert identified["status"] == "finished", identified
+            # Identification authorizes the existing Live context by default.
+            # Revoke it explicitly to exercise the unauthorized admission path.
+            current = await context(client)
+            revoked = await client.post("/api/authorization", json={
+                "revision": current["revision"], "authorized": False,
+            })
+            assert revoked.status_code == 200
+            assert not (await context(client))["authorized"]
             before = list(factory.writes)
             document = {"version": 1, "steps": [
                 {"action": "output", "arguments": {"channel": 1, "enabled": False}}
