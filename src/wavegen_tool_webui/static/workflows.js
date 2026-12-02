@@ -8,6 +8,8 @@ const WorkflowEditor = (() => {
   const quick = "apply-quick-output-preset";
   const staticWave = new Set(["sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"].map(x => "configure-" + x));
   const actions = new Set([quick, timed, "run-output-cycle", "run-amplitude-ramp", "run-frequency-step", waveSequence, software]);
+  const channelActions = new Set(["status","readback-advanced","list-arbitrary-memory","output","upload-arbitrary",
+    "configure-arbitrary","configure-arbitrary-sequence","update-coupled-frequency","update-coupled-voltage","configure-combine"]);
   const finite = n => typeof n === "number" && Number.isFinite(n);
   const clone = value => JSON.parse(JSON.stringify(value));
   const hz = [["Hz", 1], ["kHz", 1e3], ["MHz", 1e6], ["µHz", 1e-6]];
@@ -67,14 +69,15 @@ const WorkflowEditor = (() => {
       const el = node(spec.options ? "select" : "input");
       el.id = id;
       let factor = draft.units[id] ?? (spec.units?.find(([, n]) => n === 1)?.[1] ?? spec.units?.[0]?.[1] ?? 1);
-      const display = () => { el.value = owner[key] === "" || owner[key] == null ? "" :
-        spec.type === "number" ? String(SettingsEditor.scaleDecimal(owner[key], factor, true)) : String(owner[key]); };
+      const value = () => owner[key] ?? spec.defaultValue;
+      const display = () => { el.value = value() === "" || value() == null ? "" :
+        spec.type === "number" ? String(SettingsEditor.scaleDecimal(value(), factor, true)) : String(value()); };
       if (spec.options) {
         // Keep a context-incompatible imported choice visible; Core decides its admission.
         const choices = spec.options.map(v => [String(v), spec.labels?.[String(v)] ?? option(v)]);
-        if (!choices.some(([v]) => v === String(owner[key])) && owner[key] !== undefined)
-          choices.push([String(owner[key]), String(owner[key]) + " · " + tr("Unavailable", "不支援")]);
-        h.options(el, choices, String(owner[key]));
+        if (!choices.some(([v]) => v === String(value())) && value() !== undefined)
+          choices.push([String(value()), String(value()) + " · " + tr("Unavailable", "不支援")]);
+        h.options(el, choices, String(value()));
       } else if (spec.type === "check") {
         el.type = "checkbox"; el.checked = owner[key] === true;
       } else {
@@ -87,7 +90,7 @@ const WorkflowEditor = (() => {
       }
       el.addEventListener(spec.options || spec.type === "check" ? "change" : "input", () => {
         if (h.lock()) return;
-        const old = owner[key];
+        const old = value();
         owner[key] = spec.options ? spec.options.find(v => String(v) === el.value) ?? el.value :
           spec.type === "check" ? Boolean(el.checked) :
           spec.type === "number" ? (el.value === "" ? "" : SettingsEditor.scaleDecimal(el.value, factor)) : el.value;
@@ -112,7 +115,7 @@ const WorkflowEditor = (() => {
       return field(parent, id, text, owner, key, {type:"number", units, integer}, changed);
     }
     function channelField(parent, id, owner, all = false, changed = change) {
-      return field(parent,id,h.t("channel"),owner,"channel",{options:[...availableChannels(), ...(all ? ["all"] : [])],
+      return field(parent,id,h.t("channel"),owner,"channel",{defaultValue:1,options:[...availableChannels(), ...(all ? ["all"] : [])],
         labels:Object.fromEntries([...availableChannels().map(n=>[n,"CH"+n]),["all",tr("All","全部")]]),conditional:true},changed);
     }
 
@@ -206,7 +209,7 @@ const WorkflowEditor = (() => {
         : record.action === "wait" ? tr("Wait","等待")
           : record.action === "output" ? (a.enabled ? h.t("turnOn") : h.t("turnOff"))
             : h.t(record.action) !== record.action ? h.t(record.action) : direct ? h.localized(direct) + " · " + record.action : record.action;
-      const channel = a.channel ?? a.arguments?.channel;
+      const channel = a.channel ?? a.arguments?.channel ?? (channelActions.has(record.action) || item ? 1 : null);
       return title + (action === software && channel != null ? " · " + (channel === "all" ? tr("All","全部") : "CH"+channel) : "")
         + (action !== software ? " · " + record.duration_s + " s" : record.action === "wait" ? " · " + a.seconds + " s" : "");
     }
@@ -254,12 +257,12 @@ const WorkflowEditor = (() => {
       const a=record.arguments, op=record.action;
       const refresh = (focus) => { change(focus); const title=document.getElementById(prefix+"-summary"); if(title) title.textContent=(draft.steps.indexOf(record)+1)+" · "+stepTitle(record); };
       const text=(key,name)=>field(parent,prefix+"-"+key,name,a,key,{},refresh);
-      const number=(key,name,units,integer=false)=>num(parent,prefix+"-"+key,name,a,key,units,integer,refresh);
-      const select=(key,name,options,conditional=false)=>field(parent,prefix+"-"+key,name,a,key,{options,conditional},refresh);
-      if (["status","readback-advanced","list-arbitrary-memory","output","upload-arbitrary","configure-arbitrary",
-        "configure-arbitrary-sequence","update-coupled-frequency","update-coupled-voltage","configure-combine"].includes(op)) {
-        a.channel ??= 1;
-        channelField(parent,prefix+"-channel",a,op==="output",(focus)=>{
+      const number=(key,name,units,integer=false,defaultValue)=>field(parent,prefix+"-"+key,name,a,key,
+        {type:"number",units,integer,defaultValue},refresh);
+      const select=(key,name,options,conditional=false,defaultValue)=>field(parent,prefix+"-"+key,name,a,key,{options,conditional,defaultValue},refresh);
+      if (channelActions.has(op)) {
+        const groupAllowed=op==="output" && availableChannels().length===2 && mode()!=="live";
+        channelField(parent,prefix+"-channel",a,groupAllowed,(focus)=>{
           if(op==="upload-arbitrary" && record.file) {
             // A staged input is scoped to its original channel. The old
             // reference is discarded explicitly; it cannot authorize a new one.
@@ -271,7 +274,7 @@ const WorkflowEditor = (() => {
         });
       }
       if(op==="wait") number("seconds",tr("Wait seconds","等待秒數"),seconds);
-      else if(op==="read-errors") number("max_reads",tr("Maximum reads","最多讀取次數"),null,true);
+      else if(op==="read-errors") number("max_reads",tr("Maximum reads","最多讀取次數"),null,true,20);
       else if(op==="output") select("enabled",tr("Output state","輸出狀態"),[true,false]);
       else if(op==="configure-frequency-coupling" || op==="configure-voltage-coupling") {
         field(parent,prefix+"-state",tr("State","狀態"),a,"state",{options:["on","off"],conditional:true},focus=>{
@@ -280,8 +283,7 @@ const WorkflowEditor = (() => {
           refresh(focus);
         });
         if(op==="configure-frequency-coupling" && a.state==="on"){
-          a.reference_channel??=1; a.mode??="ratio";
-          select("reference_channel",tr("Reference channel","參考通道"),availableChannels());
+          select("reference_channel",tr("Reference channel","參考通道"),availableChannels(),false,1);
           field(parent,prefix+"-mode",tr("Mode","模式"),a,"mode",{options:["ratio","offset"],conditional:true},focus=>{
             if(a.mode==="ratio"){delete a.offset_hz;a.ratio=1;}else{delete a.ratio;a.offset_hz=0;}refresh(focus);
           });
@@ -289,13 +291,13 @@ const WorkflowEditor = (() => {
         }
       } else if(op==="update-coupled-frequency") number("frequency_hz",label("frequency_hz"),hz);
       else if(op==="update-coupled-voltage") {number("amplitude_vpp",label("amplitude_vpp"),vpp);number("offset_v",label("offset_v"),volts);}
-      else if(op==="configure-tracking") {select("mode",tr("Tracking","追蹤"),["off","on","invert"]);select("reference_channel",tr("Reference channel","參考通道"),availableChannels());}
+      else if(op==="configure-tracking") {select("mode",tr("Tracking","追蹤"),["off","on","invert"]);select("reference_channel",tr("Reference channel","參考通道"),availableChannels(),false,1);}
       else if(op==="configure-combine") select("source",tr("Source channel","來源通道"),["none",...availableChannels().filter(n=>n!==a.channel).map(n=>"ch"+n)]);
       else if(op==="upload-arbitrary") {
         text("name",tr("Segment name","波形名稱"));
         note(parent,tr("CSV reference: ","CSV 參照：")+(a.path||"—"));
         fileInput(parent,prefix+"-csv",tr("Select and inspect CSV","選擇並檢查 CSV"),".csv,text/csv",async (file,source)=>{
-          const previous=record.file, channel=a.channel;
+          const previous=record.file, channel=a.channel??1;
           const received=await h.api("/api/arbitrary/files/workflow-csv/"+channel+"?revision="+source.revision,file);
           record.file={token:received.file_token,revision:source.revision,channel,name:file.name,inspection:received.inspection};
           a.path=file.name;
@@ -320,8 +322,7 @@ const WorkflowEditor = (() => {
         {type:"number",units:sampleRates,range:maxRate == null ? undefined : [1e-6,maxRate]},refresh);
       for(const [key,units] of [["amplitude_vpp",vpp],["offset_v",volts]])
         num(parent,prefix+"-"+key,label(key),a,key,units,false,refresh);
-      a.load=String(a.load??"50");
-      field(parent,prefix+"-load",label("load"),a,"load",{options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}},refresh);
+      field(parent,prefix+"-load",label("load"),a,"load",{defaultValue:"50",options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}},refresh);
     }
     function native(parent,record,prefix,refresh) {
       const a=record.arguments, doc=a.document;
@@ -333,7 +334,7 @@ const WorkflowEditor = (() => {
       });
       if(doc.trigger_source==="external")field(part,prefix+"-native-slope",tr("Trigger slope","觸發邊緣"),doc,"trigger_slope",{options:["positive","negative"]},refresh);
       fileInput(part,prefix+"-native-load",tr("Load native JSON","載入原生 JSON"),".json,application/json",async (file,source)=>{
-        const result=await h.api("/api/arbitrary/files/sequence/"+a.channel+"?revision="+source.revision,file);
+        const result=await h.api("/api/arbitrary/files/sequence/"+(a.channel??1)+"?revision="+source.revision,file);
         a.document=result.document;
       });
       for(const [i,step] of doc.steps.entries()){
@@ -367,11 +368,12 @@ const WorkflowEditor = (() => {
       input.addEventListener("change",async()=>{
         const file=input.files?.[0];input.value="";
         if(!file||h.lock()||ctx()?.revision!==currentRevision)return;
+        const hadFocus=document.activeElement===input || document.activeElement===document.body;
         await h.perform(async()=>{
           const changed=await handler(file,source);
           if(changed!==false){currentDraft.review=null;currentDraft.reviewError=null;}
         },()=>{});
-        if(draft===currentDraft && ctx()?.revision===currentRevision) h.redraw(id);
+        if(draft===currentDraft && ctx()?.revision===currentRevision) h.redrawFile(input,hadFocus);
       });
     }
 

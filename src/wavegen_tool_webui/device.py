@@ -530,13 +530,15 @@ class Device:
         result = safe_workflow_result(result, private)
         if arguments.channel is not None:
             result["channel"] = arguments.channel
-        # No physical refresh for plans or a rejected preflight. Cleanup
-        # evidence is retained separately even if a following query fails.
+        # Core attaches failed_step to offline step-planning failures, before
+        # the instrument preflight. Those do not invalidate a verified identity.
+        # A failed actual preflight may contradict cached OFF evidence, even
+        # though no step executed. Invalidate affected observations without
+        # issuing any additional queries or writes on that rejection path.
         if selection.mode == "dry-run" or result.get("cleanup") is None:
+            unchanged = selection.mode == "dry-run" or cancelled or "failed_step" in result
             return Outcome(result=result, error=error, cancelled=cancelled,
-                           preflight_rejected=not (error and error["code"] in {
-                               "unsupported_instrument", "malformed_idn", "idn_query_error",
-                           }))
+                           preflight_rejected=unchanged)
         sources = {}
         if arguments.writes and not (error and error["code"] in {
             "unsupported_instrument", "malformed_idn", "idn_query_error",
@@ -565,6 +567,33 @@ class Device:
                 sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
             if simulate and any(step.action == "configure-tracking" for step in arguments.sequence.steps):
                 sources["sync"] = read_source(lambda: query_sync_settings(**connection))
+        elif not arguments.writes and not (error and error["code"] in {
+            "unsupported_instrument", "malformed_idn", "idn_query_error",
+        }):
+            # Read-only sequences refresh only the sources they explicitly
+            # request. Do not use the first 200 retained step results as a
+            # latest observation, and never repeat an error-queue drain.
+            connection = options
+            model = connection["expected_model_id"]
+            requested = {(step.action, step.arguments.get("channel"))
+                         for step in arguments.sequence.steps if step.action in {
+                             "status", "readback-advanced", "list-arbitrary-memory", "dual-channel-status",
+                         }}
+            for channel in arguments.affected_channels:
+                if ("status", channel) in requested:
+                    sources[f"{channel}:basic"] = read_source(
+                        lambda: query_status(channel=channel, **connection), channel=channel,
+                    )
+                if ("readback-advanced", channel) in requested:
+                    sources[f"{channel}:advanced"] = read_source(
+                        lambda: query_advanced_mode(channel=channel, **connection), channel=channel,
+                    )
+                if ("list-arbitrary-memory", channel) in requested:
+                    sources[f"{channel}:catalog"] = read_source(
+                        lambda: self.arbitrary_catalog(connection, model, channel), channel=channel,
+                    )
+            if ("dual-channel-status", None) in requested:
+                sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
         if sources:
             result["refresh"] = refresh_details(sources)
         return Outcome(result=result, error=error or readback_cleanup_error(sources),

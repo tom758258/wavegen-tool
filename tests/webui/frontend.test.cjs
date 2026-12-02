@@ -214,6 +214,10 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
           ...(csv ? {reason:"csv_number"} : {})}})};
       payload = csv ? stagedFile : {document:stagedSequence};
     }
+    else if (url === "/api/workflows/import") payload = {
+      host_id: context.host_id, revision: context.revision, mutation_epoch: context.mutation_epoch,
+      document: JSON.parse(JSON.parse(options.body).text),
+    };
     else if (url === "/api/workflows/review" && workflowReview) payload = {
       host_id: context.host_id, revision: context.revision, mutation_epoch: context.mutation_epoch,
       review: workflowReview,
@@ -3322,4 +3326,74 @@ test("workflow cleanup evidence displays only the confirmed output, not fresh wa
   ui.context.readback["1:basic"]={state:"available",data:{function:"SIN",output_state:"on"}};
   ui.peer.get("focus")(); await settled();
   assert.equal(ui.get("readback").children[0].dataset.state,"on");
+});
+
+
+test("workflow output channel choices respect model and Live policy", async () => {
+  for (const [selection, expected] of [
+    [{planning_model:"keysight-33521b"}, ["1"]],
+    [{planning_model:"keysight-33512b"}, ["1","2","all"]],
+    [{planning_model:"keysight-33512b",mode:"live",detected_model:"keysight-33512b",resource:"fixture",authorized:true}, ["1","2"]],
+  ]) {
+    const ui=browser({selection});
+    await settled();
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+    const category=ui.get("workflow-action-category");
+    category.value="output";category.listeners.get("change")();
+    ui.get("workflow-add-output:output").listeners.get("click")();
+    const card=ui.get("workflow-step-1");
+    card.open=true;card.listeners.get("toggle")();
+    assert.deepEqual(ui.get("workflow-step-1-channel").children.map(x=>x.value),expected);
+  }
+});
+
+test("workflow import and card expansion preserve reviewed document and external focus", async () => {
+  const document={version:1,steps:[{action:"status",arguments:{}}]};
+  const ui=browser({confirmGroupOn:()=>true,simulateFocusLoss:true,workflowReview:{
+    status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],
+    total_wait_seconds:0,writes:false,enables_output:false,steps:[],
+  }});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const input=ui.get("workflow-load");
+  let release;
+  const gate=new Promise(resolve=>release=resolve);
+  input.files=[{name:"portable.json",size:100,text:()=>gate}];
+  input.focus();
+  const importing=input.listeners.get("change")();
+  await settled();
+  ui.get("theme").focus();
+  release(JSON.stringify(document));
+  await importing;await settled();
+  assert.equal(ui.document.activeElement.id,"theme");
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  const first=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.document;
+  const card=ui.get("workflow-step-1");
+  card.open=true;card.listeners.get("toggle")();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  assert.equal(ui.get("workflow-step-1-channel").value,"1");
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const second=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.document;
+  assert.deepEqual(second,first);
+  assert.deepEqual(second.steps[0].arguments,{});
+
+  const rejected=browser({lostPath:"/api/workflows/import",rejectMutation:true,rejectCode:"invalid_request",simulateFocusLoss:true});
+  await settled();
+  rejected.get("category-workflows").listeners.get("click")();
+  rejected.get("command-timed-output").listeners.get("click")();
+  const bad=rejected.get("workflow-load");
+  let rejectRelease;
+  const rejectGate=new Promise(resolve=>rejectRelease=resolve);
+  bad.files=[{name:"invalid.json",size:10,text:()=>rejectGate}];
+  bad.focus();
+  const failing=bad.listeners.get("change")();
+  await settled();
+  rejected.get("theme").focus();
+  rejectRelease("{}");
+  await failing;await settled();
+  assert.equal(rejected.document.activeElement.id,"theme");
+  assert.ok(rejected.get("workflow-step-1-summary").textContent.includes("Sine"));
 });

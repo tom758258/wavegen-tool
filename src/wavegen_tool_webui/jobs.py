@@ -347,9 +347,9 @@ class Jobs:
 
     def update_readback(self, job: Job, outcome: Outcome) -> None:
         readback = outcome.readback or {}
-        # Feature-policy rejection occurs before opening an instrument session.
-        # Keep the existing identity and observations; the failed job still
-        # exposes the same structured Core error and any cleanup evidence.
+        # Offline plans and static planning/policy rejections do not observe
+        # instrument settings. Actual preflight failures may invalidate cached
+        # output evidence even when no step executed.
         if outcome.preflight_rejected:
             return
         # Queued cancellation (or a read stopped before its first source)

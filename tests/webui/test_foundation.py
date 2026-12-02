@@ -2507,10 +2507,108 @@ def test_workflow_cleanup_evidence_survives_failed_refresh(monkeypatch):
                 "output_state": "off", "source": "workflow_cleanup",
             }
             monkeypatch.setattr(device, "query_status", original_status)
+            simulator = _app.state.jobs.device.simulators["keysight-33521b"]
+            set_output(resource=simulator.resource_name, resource_manager_factory=simulator,
+                       expected_model_id="keysight-33521b", state="on")
+            rejected = await run(client, "apply-quick-output-preset", channel=1, preset="sine")
+            assert rejected["status"] == "failed"
+            assert rejected["error"]["reason"] == "workflow_output_off"
+            assert "1:output-evidence" not in (await context(client))["readback"]
+            assert (await run(client, "status", channel=1))["result"]["output_state"] == "on"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
             assert (await run(client, "output", channel=1, enabled=True, confirm_output=True))["status"] == "finished"
             sources = (await context(client))["readback"]
             assert "1:output-evidence" not in sources
             assert sources["1:basic"]["data"]["output_state"] == "on"
             assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+
+    asyncio.run(scenario())
+
+
+def test_workflow_preflight_rejection_invalidates_old_output_evidence():
+    async def scenario():
+        factory = FakeVisa()
+        async with browser(factory) as (client, _app):
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            external = {
+                "resource": factory.simulator.resource_name,
+                "resource_manager_factory": factory.simulator,
+                "expected_model_id": "keysight-33521b",
+            }
+            for fail_query in (False, True):
+                assert (await run(client, "status", channel=1))["status"] == "finished"
+                before = await context(client)
+                assert before["readback"]["1:basic"]["data"]["output_state"] == "off"
+                if fail_query:
+                    factory.fail_read = True
+                else:
+                    set_output(**external, state="on")
+                writes = list(factory.writes)
+                try:
+                    rejected = await run(client, "apply-quick-output-preset", channel=1, preset="sine")
+                    assert rejected["status"] == "failed"
+                    assert rejected["result"]["cleanup"] is None
+                    assert factory.writes == writes
+                    current = await context(client)
+                    assert current["detected_model"] == before["detected_model"]
+                    assert current["readback"]["1:basic"]["state"] == "stale"
+                    assert "1:output-evidence" not in current["readback"]
+                finally:
+                    factory.fail_read = False
+                    set_output(**external, state="off")
+
+    asyncio.run(scenario())
+
+
+def test_live_workflow_static_policy_failure_preserves_identity():
+    async def scenario():
+        factory = FakeVisa()
+        async with browser(factory) as (client, _app):
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            before = await context(client)
+            document = {"version": 1, "steps": [{"action": "configure-square", "arguments": {
+                "channel": 1, "frequency_hz": 1000, "amplitude_vpp": 0.1,
+                "am": {"shape": "square", "modulation_frequency_hz": 10, "depth_percent": 50},
+            }}]}
+            writes = list(factory.writes)
+            rejected = await run(client, "run-software-sequence", document=document)
+            assert rejected["status"] == "failed", rejected
+            assert rejected["error"]["code"] == "unsupported_instrument"
+            assert rejected["result"]["failed_step"]["step"] == 1
+            assert factory.writes == writes
+            current = await context(client)
+            for key in ("detected_model", "authorized", "revision", "readback"):
+                assert current[key] == before[key]
+            factory.idn = "Keysight Technologies,UNREGISTERED,fixture,1"
+            rejected = await run(client, "run-software-sequence", document=document)
+            assert rejected["status"] == "failed"
+            assert factory.writes == writes
+            assert (await context(client))["detected_model"] is None
+
+    asyncio.run(scenario())
+
+
+def test_read_only_workflow_refreshes_requested_sources():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33521b")
+            assert (await run(client, "read-status"))["status"] == "finished"
+            simulator = app.state.jobs.device.simulators["keysight-33521b"]
+            configure_sine(resource=simulator.resource_name, resource_manager_factory=simulator,
+                           expected_model_id="keysight-33521b", frequency_hz=2345, amplitude_vpp=0.1)
+            document = {"version": 1, "steps": [{"action": "status", "arguments": {"channel": 1}}]}
+            result = await run(client, "run-software-sequence", document=document)
+            assert result["status"] == "finished", result
+            assert set(result["result"]["refresh"]["sources"]) == {"1:basic"}
+            assert (await context(client))["readback"]["1:basic"]["data"]["frequency_hz"] == 2345
+            before = (await context(client))["readback"]
+            for action, arguments in (("wait", {"seconds": 0}), ("read-errors", {})):
+                document["steps"] = [{"action": action, "arguments": arguments}]
+                result = await run(client, "run-software-sequence", document=document)
+                assert result["status"] == "finished"
+                assert "refresh" not in result["result"]
+                assert (await context(client))["readback"] == before
 
     asyncio.run(scenario())

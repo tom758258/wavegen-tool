@@ -484,6 +484,17 @@ const workflowEditor = WorkflowEditor.create({
     return sourceCurrent(source,key)?source.data.function:null;
   },
   redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
+  redrawFile:(input,hadFocus)=>{
+    if(hostInvalid)return;
+    const pickerLostFocus=hadFocus && document.activeElement===document.body;
+    renderWorkbench({preserveFocus:true});
+    updateButtons();
+    if(pickerLostFocus && !lockReason() && document.activeElement===document.body){
+      const target=document.getElementById(input.id);
+      if(target && !target.disabled && $("workspace-info").contains(target))target.focus({preventScroll:true});
+      else focusWorkspace();
+    }
+  },
 });
 
 function t(key) {

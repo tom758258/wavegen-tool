@@ -334,7 +334,12 @@ is not cancellable. Final results retain Core counters, at most 200 step
 results, a failed step when supplied, and cleanup attempted/confirmed channels
 and structured errors. Failed cleanup is not successful cancellation. Offline
 plans have no cleanup or new readback. Readback is refreshed only through
-applicable queries; unconfirmed affected sources remain stale. If a workflow confirms a main output
+applicable queries; unconfirmed affected sources remain stale. Read-only
+sequences refresh only explicitly requested status, advanced, catalog or
+topology sources, without repeating error-queue drains. Offline step-planning
+rejections preserve the context and prior observations; a failed instrument
+preflight invalidates affected observations without extra writes or queries.
+If a workflow confirms a main output
 OFF but a subsequent Basic refresh fails, the separate `CH:output-evidence`
 source (numeric channel prefix) retains that output-only confirmation, not a
 synthesized Basic result. A newer successful Basic or topology observation takes
