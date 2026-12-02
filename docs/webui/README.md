@@ -77,8 +77,9 @@ uv run --locked --extra dev --extra webui pytest tests/webui tests/architecture
 Dual-channel models support frequency/voltage coupling, tracking (including
 joint waveform configuration), combine, and explicit group output in
 Simulate and Dry-run. Phase Sync preserves programmed phase values; it
-does not measure physical alignment. Group ON is explicit and is not a
-guarantee of simultaneous switching. Conflicting relationships must be
+does not measure physical alignment. Group ON requires a separate confirmation
+before submission in both modes; Group OFF needs no confirmation. Group ON
+does not guarantee simultaneous switching. Conflicting relationships must be
 released explicitly. No joint operation is admitted in Product Live.
 
 Arbitrary-capable models provide CSV, built-in and volatile-memory sources

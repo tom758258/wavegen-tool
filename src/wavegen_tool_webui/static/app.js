@@ -1297,11 +1297,12 @@ function s4Field(parent, owner, key, title, options = {}) {
   if (choices) replaceOptions(control,choices.map(([v,label]) => [String(v),label]),String(owner[key] ?? ""));
   else {
     control.type = numeric ? "number" : "text";
-    if (numeric) {
-      control.step = step ?? "any";
-      if (min != null) control.min = String(min);
-      if (max != null) control.max = String(max);
-    }
+    const updateConstraints = () => {
+      if (!numeric) return;
+      control.step = step == null || step === "any" ? "any" : String(SettingsEditor.scaleDecimal(step,factor,true));
+      if (min != null) control.min = String(SettingsEditor.scaleDecimal(min,factor,true));
+      if (max != null) control.max = String(SettingsEditor.scaleDecimal(max,factor,true));
+    };
     if (units) {
       unit = s4Node("select"); unit.setAttribute("aria-label", title + " " + t("unitLabel"));
       const unitKey = id + ":unit";
@@ -1310,10 +1311,12 @@ function s4Field(parent, owner, key, title, options = {}) {
       replaceOptions(unit,units.map(([name,f]) => [String(f),name]),String(factor));
       unit.addEventListener("change", () => {
         factor = Number(unit.value); stage4Draft.units[unitKey] = factor;
+        updateConstraints();
         control.value = s4Finite(owner[key]) ? String(SettingsEditor.scaleDecimal(owner[key],factor,true)) : "";
       });
       stage4Controls.push(unit);
     }
+    updateConstraints();
     control.value = owner[key] === undefined || owner[key] === "" ? "" :
       numeric ? String(SettingsEditor.scaleDecimal(owner[key],factor,true)) : String(owner[key]);
     control.addEventListener("wheel", preventNumericWheel, {passive:false});
@@ -1361,24 +1364,35 @@ function s4File(parent, labelText, kind, channel, complete, begin = null) {
   input.id = "stage4-file-" + kind;
   input.accept = kind === "csv" ? ".csv,text/csv" : ".json,application/json";
   const revision = context?.revision;
-  input.addEventListener("change", () => {
+  input.addEventListener("change", async () => {
     const file = input.files?.[0];
     if (!file || context?.revision !== revision || channel !== s4Channel()
         || lockReason() || entryReason(commandByKey.get(selectedCommand))) return;
-    return perform(async () => {
+    const workspace = selectedCommand;
+    const hadFocus = document.activeElement === input || document.activeElement === document.body;
+    await perform(async () => {
       begin?.();
       updateStage4Buttons();
       const result = await api("/api/arbitrary/files/" + kind + "/" + channel + "?revision=" + revision,file);
       if (context.revision === revision) complete(result,file.name,revision);
       renderWorkspace();
     });
+    // The picker may lose focus when its input is disabled or replaced.
+    // Restore it only in the original context, without stealing a new focus.
+    if (hadFocus && context?.revision === revision && selectedCommand === workspace
+        && channel === s4Channel() && !lockReason()
+        && (document.activeElement === input || document.activeElement === document.body)) {
+      const target = $(input.id);
+      if (target && !target.disabled) target.focus({preventScroll:true});
+    }
   });
   label.append(input); parent.append(label); stage4Controls.push(input);
 }
 function s4PlaybackFields(fields, doc, prefix, name = true) {
   if (name) s4Field(fields,doc,"name",s4("Name","名稱"),{id:prefix+"-name"});
   s4Field(fields,doc,"sample_rate_hz",s4("Sample rate","取樣率"),{numeric:true,id:prefix+"-sample-rate",
-    units:[["Sa/s",1],["kSa/s",1e3],["MSa/s",1e6],["µSa/s",1e-6]],min:1e-6});
+    units:[["Sa/s",1],["kSa/s",1e3],["MSa/s",1e6],["µSa/s",1e-6]],min:1e-6,
+    max:currentModel()?.capabilities.max_arbitrary_sample_rate_hz});
   s4Field(fields,doc,"amplitude_vpp",s4("Amplitude (Vpp)","振幅 (Vpp)"),{numeric:true,id:prefix+"-amplitude"});
   s4Field(fields,doc,"offset_v",s4("Offset (V)","偏移 (V)"),{numeric:true,id:prefix+"-offset"});
   s4Field(fields,doc,"load",s4("Load","負載"),{choices:[["50","50 Ω"],["high-z","High Z"]],id:prefix+"-load"});
@@ -1621,8 +1635,8 @@ function s4Native(panel,d,channel) {
     $("stage4-step-summary-"+(doc.steps.length-1))?.focus?.({preventScroll:true});
   });
   const control=s4Node("div",null,"row"); panel.append(control);
-  s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;rebuild();});
-  s4Button(control,s4("Timing","時間"),null,null,()=>true,"secondary",()=>{d.timing=true;rebuild();});
+  s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;s4SequencePreview();});
+  s4Button(control,s4("Timing","時間"),null,null,()=>true,"secondary",()=>{d.timing=true;s4SequencePreview();});
   const preview=s4Node("div",null,"stage4-section"); preview.id="stage4-sequence-preview"; panel.append(preview);
   s4SequencePreview();
   s4Button(panel,context.mode==="dry-run"?t("run"):t("apply"),"configure-arbitrary-sequence",
@@ -1745,7 +1759,13 @@ function renderStage4(entry) {
       "僅加入來源 AC 成分。DC、循環依賴及不合法合成電壓由 Core 拒絕。"); addRead();
   } else if (entry.key === "group-output") {
     const row=s4Node("div",null,"row");
-    s4Button(row,s4("Turn All ON","全部開啟"),"output",()=>({channel:"all",enabled:true,confirm_output:true}),()=>true,"danger");
+    const onArgs=()=>({channel:"all",enabled:true,confirm_output:true});
+    s4Button(row,s4("Turn All ON","全部開啟"),"output",onArgs,()=>true,"danger",()=>{
+      const message = context.mode === "dry-run"
+        ? s4("Plan turning ON both channels? No output will change.","確認規劃開啟兩個通道？不會變更輸出。")
+        : s4("Turn ON both simulated channel outputs?","確認開啟兩個模擬通道的輸出？");
+      if (window.confirm(message)) return submitCommand("output",onArgs());
+    });
     s4Button(row,s4("Turn All OFF","全部關閉"),"output",()=>({channel:"all",enabled:false,confirm_output:false}));
     panel.append(row); s4Note(panel,"Turn All ON requires both main outputs OFF and valid settings. Turn All OFF does not require outputs to be OFF first.",
       "全部開啟要求兩個主輸出 OFF 且設定有效。全部關閉不要求輸出事先為 OFF。");
@@ -1792,7 +1812,8 @@ function renderStage4(entry) {
         if (fileCurrent()) {
           const info=d.file.inspection;
           part.append(s4Node("p",d.file.name+" · "+s4("Samples","樣本")+" "+info.sample_count+
-            " · Min "+info.min_sample+" · Max "+info.max_sample+" · "+s4("Allocation","配置")+" "+info.allocation_points));
+            " · "+s4("Min","最小值")+" "+info.min_sample+" · "+s4("Max","最大值")+" "+info.max_sample+
+            " · "+s4("Allocation","配置")+" "+info.allocation_points));
           s4Note(part,"Valid file does not establish sufficient instrument memory.","檔案有效不代表儀器記憶體容量足夠。");
           if(d.file.file_token) s4Button(part,s4("Discard staged file","捨棄暫存檔"),null,null,()=>Boolean(d.file?.file_token),
             "secondary",()=>perform(async()=>{

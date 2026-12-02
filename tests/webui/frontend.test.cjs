@@ -18,7 +18,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   failRecovery = false, rejectMutation = false, lostResponse = "network", peerJob = false,
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
-  rejectCode = "invalid_request", dualModelMetadata = {} } = {}) {
+  rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -96,7 +96,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     emit(name, data) { this.listeners.get(name)({ data: JSON.stringify(data) }); }
   }
   const localStorage = { getItem: () => null, setItem() {} };
-  const window = { addEventListener: (name, fn) => peer.set(name, fn) };
+  const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
     postMessage(message) { posted.push(message); }
@@ -2270,8 +2270,11 @@ test("periodic preview preserves peaks at large absolute phase boundaries", () =
 
 
 test("joint workspaces retain explicit group and coupling payloads and keep Live gated", async () => {
+  let accept = false;
+  const prompts = [];
   const ui = browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
-    lostPath:"/api/jobs",rejectMutation:true});
+    lostPath:"/api/jobs",rejectMutation:true,
+    confirmGroupOn: message => { prompts.push(message); return accept; }});
   await settled();
   const open = (category,key) => {
     ui.get("categories").children[category].listeners.get("click")();
@@ -2293,12 +2296,39 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
     n.textContent?.includes("Turn All OFF does not require outputs to be OFF first")));
   assert.ok(!descendants(ui.get("workspace-info")).some(n=>
     n.textContent?.includes("Joint configuration requires both")));
+  const beforeOn = ui.requests.length;
   await button("Turn All ON").listeners.get("click")();
   await settled();
+  assert.equal(ui.requests.length,beforeOn);
+  assert.equal(prompts.length,1);
+  assert.ok(prompts[0].includes("No output will change"));
+  accept = true;
+  await button("Turn All ON").listeners.get("click")();
+  await settled();
+  assert.equal(prompts.length,2);
+  assert.equal(ui.requests.filter(x=>x.url==="/api/jobs" && x.method==="POST").length,3);
   assert.deepEqual(post().arguments,{channel:"all",enabled:true,confirm_output:true});
   await button("Turn All OFF").listeners.get("click")();
   await settled();
+  assert.equal(prompts.length,2);
   assert.deepEqual(post().arguments,{channel:"all",enabled:false,confirm_output:false});
+  const simulate=browser({selection:{planning_model:"keysight-33512b"},
+    lostPath:"/api/jobs",rejectMutation:true,
+    confirmGroupOn: message => { prompts.push(message); return accept; }});
+  await settled();
+  simulate.get("categories").children[8].listeners.get("click")();
+  simulate.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-group-output").listeners.get("click")();
+  const groupButton=label=>descendants(simulate.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  accept=false;
+  await groupButton("Turn All ON").listeners.get("click")();
+  assert.equal(simulate.requests.filter(x=>x.method==="POST").length,0);
+  assert.equal(prompts.length,3);
+  accept=true;
+  await groupButton("Turn All ON").listeners.get("click")();
+  await settled();
+  const groupPosts=simulate.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST");
+  assert.equal(groupPosts.length,1);
+  assert.deepEqual(JSON.parse(groupPosts[0].body).arguments,{channel:"all",enabled:true,confirm_output:true});
   open(8,"tracking");
   assert.equal(ui.get("sine-form").hidden,false);
   assert.equal(ui.get("editor-carrier").children.length,8);
@@ -2481,8 +2511,17 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="Free points: Unknown"));
   const input=ui.get("stage4-file-csv");
   input.files=[{name:"test.csv"}];
+  input.focus();
   await input.listeners.get("change")(); await settled();
+  assert.equal(ui.document.activeElement,ui.get("stage4-file-csv"));
+  assert.ok(ui.document.activeElement !== input);
   assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="Free points: Unknown"));
+  const requestCount=ui.requests.length;
+  change("language","zh-TW");
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent?.includes("最小值 -1 · 最大值 1")));
+  change("language","en");
+  assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent?.includes("Min -1 · Max 1")));
+  assert.equal(ui.requests.length,requestCount);
   ui.context.readback["1:catalog"]=catalog;
   ui.inspect().refresh();
   // A same-name segment from a different staged input is not proof.
@@ -2521,7 +2560,26 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.equal(button("Apply playback").disabled,true);
   assert.ok(ui.get("preview-note").textContent.includes("unavailable") ||
     ui.get("preview-note").textContent.includes("Unavailable"));
-  change("stage4-playback-sample-rate",1e6,"input");
+  const rateId="stage4-playback-sample-rate";
+  change(rateId,1e-6,"input");
+  for (const [factor,min,max] of [[1,1e-6,160e6],[1e3,1e-9,160e3],[1e6,1e-12,160],[1e-6,1,160e12]]) {
+    const unit=descendants(ui.get("workspace-info")).find(n=>n.attributes?.["aria-label"]==="Sample rate unit");
+    unit.value=String(factor); unit.listeners.get("change")();
+    assert.equal(Number(ui.get(rateId).min),min);
+    assert.equal(Number(ui.get(rateId).max),max);
+    assert.equal(Number(ui.get(rateId).value),min);
+    assert.equal(button("Apply playback").disabled,false);
+    change(rateId,min/2,"input");
+    assert.equal(button("Apply playback").disabled,true);
+    change(rateId,min,"input");
+    assert.equal(button("Apply playback").disabled,false);
+  }
+  open(8,"group-output"); open(7,"arbitrary-waveform");
+  assert.equal(Number(ui.get(rateId).min),1);
+  assert.equal(Number(ui.get(rateId).value),1);
+  const rateUnit=descendants(ui.get("workspace-info")).find(n=>n.attributes?.["aria-label"]==="Sample rate unit");
+  rateUnit.value="1"; rateUnit.listeners.get("change")();
+  change(rateId,1e6,"input");
   catalog.data.known_segments.WAVE_A={...inspection,source_id:"different-source"};
   ui.inspect().refresh();
   // A new workspace render re-evaluates the current catalog.
@@ -2538,7 +2596,11 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.equal(button("Apply playback").disabled,false);
   const replacement=ui.get("stage4-file-csv");
   replacement.files=[{name:"invalid.csv"}];
-  await replacement.listeners.get("change")(); await settled();
+  replacement.focus();
+  const rejected=replacement.listeners.get("change")();
+  ui.get("command-filter").focus();
+  await rejected; await settled();
+  assert.equal(ui.document.activeElement,ui.get("command-filter"));
   assert.equal(button("Upload CSV").disabled,true);
   assert.equal(button("Apply playback").disabled,true);
   assert.ok(!descendants(ui.get("workspace-info")).some(n=>n.textContent?.startsWith("test.csv ·")));
@@ -2717,8 +2779,15 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   const firstCard=ui.get("stage4-step-0");
   firstCard.open=true; firstCard.listeners.get("toggle")();
   change("stage4-step-wave-0","WAVE_A");
-  button("Timing").listeners.get("click")();
+  const timing=button("Timing");
+  timing.focus(); timing.listeners.get("click")();
+  assert.equal(ui.document.activeElement,button("Timing"));
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
+  const structure=button("Structure");
+  structure.focus(); structure.listeners.get("click")();
+  assert.equal(ui.document.activeElement,button("Structure"));
+  assert.ok(!ui.get("stage4-sequence-preview").children[0].textContent.includes("Total programmed duration"));
+  timing.focus(); timing.listeners.get("click")();
   const step=ui.get("stage4-step-wave-0");
   step.focus();
   catalog.data.names.push("NEW_WAVE");
@@ -2742,7 +2811,22 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   assert.equal(button("Apply").disabled,true);
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Check the draft values"));
   assert.ok(!ui.get("stage4-sequence-preview").children[1].textContent.includes("0.000008"));
-  change("stage4-sequence-sample-rate",1e6,"input");
+  const sequenceRate="stage4-sequence-sample-rate";
+  change(sequenceRate,1e-6,"input");
+  const sequenceUnit=descendants(ui.get("workspace-info")).find(n=>n.attributes?.["aria-label"]==="Sample rate unit");
+  sequenceUnit.value="1000000"; sequenceUnit.listeners.get("change")();
+  assert.equal(Number(ui.get(sequenceRate).min),1e-12);
+  assert.equal(Number(ui.get(sequenceRate).max),160);
+  assert.equal(Number(ui.get(sequenceRate).value),1e-12);
+  assert.equal(button("Apply").disabled,false);
+  change(sequenceRate,5e-13,"input");
+  assert.equal(button("Apply").disabled,true);
+  change(sequenceRate,160,"input");
+  assert.equal(button("Apply").disabled,false);
+  change(sequenceRate,160.000001,"input");
+  assert.equal(button("Apply").disabled,true);
+  sequenceUnit.value="1"; sequenceUnit.listeners.get("change")();
+  change(sequenceRate,1e6,"input");
   button("Add step").listeners.get("click")();
   assert.equal(ui.document.activeElement.id,"stage4-step-summary-1");
   button("Move down").listeners.get("click")();
@@ -2759,7 +2843,10 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   large.get("categories").children[7].listeners.get("click")();
   large.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
   const file=large.get("stage4-file-sequence"); file.files=[{name:"large.json"}];
+  file.focus();
   await file.listeners.get("change")(); await settled();
+  assert.equal(large.document.activeElement,large.get("stage4-file-sequence"));
+  assert.ok(large.document.activeElement !== file);
   const fields=()=>descendants(large.get("workspace-info")).filter(n=>n.id?.startsWith("stage4-step-wave-"));
   assert.equal(descendants(large.get("workspace-info")).filter(n=>n.className==="stage4-step").length,512);
   assert.equal(fields().length,0);
