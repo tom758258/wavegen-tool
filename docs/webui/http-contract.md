@@ -307,6 +307,8 @@ as submission. It returns host_id, revision, mutation_epoch and an offline
 `review` with Core plan counters, one-loop steps, affected channels, total
 scheduled wait seconds, writes, enables_output and contains_trigger. Review
 never accesses an instrument or executes a job and is not an authorization.
+The browser identifies planned error-queue drains, memory changes (including
+conditional built-in loading), and channel relationship effects from the reviewed steps.
 `POST /api/workflows/import` accepts revision, action (Timed Output, Waveform
 Sequence or Software Sequence), channel and JSON text bounded to 16 MiB of
 UTF-8 data. The browser uses the same bound for file selection and validates
@@ -325,7 +327,10 @@ inputs). A token is bound to its channel, revision and workflow scope. A
 sequence must bind every upload step to a distinct current token. Only after
 job admission are all referenced files transferred to that job; terminal
 cleanup, explicit discard, context change and shutdown release them under the
-existing file ownership rules. Standalone CSV replacement behavior is unchanged.
+existing file ownership rules. Replacing a workflow CSV revokes the previous step binding before receiving the
+new bytes, including on rejection. The browser retains current drafts owning
+staged CSV tokens until the input is released or the context changes.
+Standalone CSV replacement behavior is unchanged.
 Neither tokens nor temporary paths appear in snapshots, history or results.
 
 The existing SSE stream carries an optional `progress` object on workflow
@@ -335,7 +340,9 @@ latest snapshot, not a replay log. Stop uses the existing cancel endpoint and
 keeps the foreground slot until cleanup finishes. Running Quick Output Preset
 is not cancellable. Final results retain Core counters, at most 200 step
 results, a failed step when supplied, and cleanup attempted/confirmed channels
-and structured errors. Failed cleanup is not successful cancellation. Offline
+and structured errors. Verified simulator CSV provenance is retained for
+completed upload steps even beyond the public 200-result detail limit.
+Failed cleanup is not successful cancellation. Offline
 plans have no cleanup or new readback. Readback is refreshed only through
 applicable queries; unconfirmed affected sources remain stale. Read-only
 sequences refresh only explicitly requested status, advanced, catalog or

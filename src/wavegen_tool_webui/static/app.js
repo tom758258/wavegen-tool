@@ -248,6 +248,8 @@ Object.assign(en, {
   reason_workflow_step_action: "This step action is not supported.",
   reason_workflow_step_arguments: "Required step arguments are missing.",
   reason_workflow_waveforms: "Waveform Sequence requires 1 to 62 waveforms.",
+  reason_workflow_waveform_entry: "Each entry requires waveform and duration_s.",
+  reason_workflow_duration: "Duration must be a positive finite number.",
   reason_workflow_wait: "Wait must be non-negative and within the host timer range.",
   reason_workflow_step_size: "Step size is too small to produce distinct points.",
   workflowCleanupEvidence: "Confirmed by workflow cleanup",
@@ -301,6 +303,8 @@ Object.assign(zh, {
   reason_workflow_step_action: "此步驟操作不受支援。",
   reason_workflow_step_arguments: "缺少必要的步驟參數。",
   reason_workflow_waveforms: "波形序列須包含 1 至 62 個波形。",
+  reason_workflow_waveform_entry: "每個項目都須包含 waveform 與 duration_s。",
+  reason_workflow_duration: "持續時間須為正的有限數值。",
   reason_workflow_wait: "等待時間須為非負值且在主機計時範圍內。",
   reason_workflow_step_size: "步進值太小，無法產生不同的點。",
   workflowCleanupEvidence: "工作流程清理已確認",
@@ -481,11 +485,18 @@ const workflowEditor = WorkflowEditor.create({
   entries:()=>commandEntries, entry:key=>commandByKey.get(key),
   categoryLabel:id=>localized(categories.find(item=>item.id===id)),
   scope:(entry,software)=>{const scope=draftScope(entry);if(software)scope[scope.length-2]=null;return scope;},
-  drafts, draftLimit, options:replaceOptions, api, perform, start:startJob,
+  drafts, rememberDraft, options:replaceOptions, api, perform, start:startJob,
   preventWheel:preventNumericWheel,
   observedWaveform:channel=>{
-    const key=channel+":basic", source=context?.readback?.[key];
-    return sourceCurrent(source,key)?source.data.function:null;
+    const sources=context?.readback??{};
+    const candidates=["waveform","basic"].map(kind=>{
+      const key=channel+":"+kind, source=sources[key];
+      return sourceCurrent(source,key)?waveformEntry(source.data):null;
+    });
+    if(sourceCurrent(sources.topology,"topology"))
+      candidates.push(waveformEntry(sources.topology.data.channel_status?.[String(channel)]));
+    const known=[...new Set(candidates.filter(Boolean))];
+    return known.length===1?localized(commandByKey.get(known[0])):null;
   },
   redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
   redrawFile:(input,hadFocus)=>{
@@ -1370,13 +1381,23 @@ function s4Defaults(entry) {
       view: entry.key === "arbitrary-waveform" ? "normalized" : "stacked", auto: true, range: null},
   };
 }
+// Keep the current workflow draft reachable while it owns staged CSV tokens.
+function rememberDraft(key, value) {
+  drafts.delete(key); drafts.set(key,value);
+  if (drafts.size > draftLimit) {
+    const evict = [...drafts].find(([candidate, draft]) => candidate !== key &&
+      !(draft.action === "run-software-sequence" && draft.steps?.some(
+        step => step.file?.token && step.file.revision === context?.revision)));
+    if (evict) drafts.delete(evict[0]);
+  }
+}
+
 function s4Draft(entry) {
   const key = "stage4:" + JSON.stringify(draftScope(entry));
   let value = drafts.get(key);
   if (!value) value = s4Defaults(entry);
   if (context) {
-    drafts.delete(key); drafts.set(key,value);
-    if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
+    rememberDraft(key,value);
   }
   return value;
 }
@@ -2498,8 +2519,7 @@ function restoreDraft() {
   draftKey = key;
   editorDraft = drafts.get(key) ?? freshDraft(entry, editorCarrier);
   if (context) {
-    drafts.delete(key); drafts.set(key, editorDraft);
-    if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
+    rememberDraft(key,editorDraft);
   }
 }
 

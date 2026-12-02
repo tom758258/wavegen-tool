@@ -219,6 +219,8 @@ def public_error_reason(exc: WavegenError) -> str | None:
         (r"Software sequence step \d+ has an unsupported action\.", "workflow_step_action"),
         (r"Missing required argument field\(s\) for [a-z-]+: .+\.", "workflow_step_arguments"),
         (r"waveforms must be a list of 1 to 62 timed waveforms\.", "workflow_waveforms"),
+        (r"Each entry requires waveform and duration_s\.", "workflow_waveform_entry"),
+        (r"duration_s must be (?:positive|a finite number)\.", "workflow_duration"),
         (r"wait seconds must be non-negative and within the host timer range\.", "workflow_wait"),
         (r"The step is too small to represent distinct points\.", "workflow_step_size"),
         (r"Disable tracking or existing frequency coupling first\.", "frequency_coupling_conflict"),
@@ -493,11 +495,23 @@ class Device:
         private = (selection.resource, *(str(path) for path in arguments.file_paths))
         error = None
         cancelled = False
+        # Collect only verified upload completions, independently of the
+        # public result detail cap. Creation steps can execute only once.
+        completed_uploads: set[int] = set()
+
+        def observe(checkpoint: WorkflowProgress) -> None:
+            if (selection.mode == "simulate" and checkpoint.phase == "execution"
+                    and checkpoint.checkpoint == "completed"
+                    and checkpoint.current_action == "upload-arbitrary"
+                    and checkpoint.current_step is not None):
+                completed_uploads.add(checkpoint.current_step)
+            progress(checkpoint)
+
         try:
             if action == "run-software-sequence":
                 result = run_software_sequence(
                     arguments.values["document"], **options, cancel_event=stop,
-                    progress_callback=progress,
+                    progress_callback=observe,
                 )
             else:
                 result = run_basic_workflow(
@@ -516,13 +530,11 @@ class Device:
                 error["cleanup_failed"] = error["cleanup_failed"] or cleanup_failed
         if selection.mode == "simulate":
             staged = {str(item.path): item for item in arguments.staged}
-            for step_result in result.get("results", []):
-                if step_result.get("action") != "upload-arbitrary":
-                    continue
-                step = arguments.sequence.steps[step_result["step"] - 1]
+            for index in sorted(completed_uploads):
+                step = arguments.sequence.steps[index - 1]
                 item = staged.get(step.arguments["path"])
-                if item and step_result.get("name"):
-                    segment = (selection.planning_model, item.channel, step_result["name"])
+                if item:
+                    segment = (selection.planning_model, item.channel, step.arguments["name"])
                     self.segment_provenance[segment] = {
                         field: item.inspection[field] for field in ("source_id", "sample_count")
                     }

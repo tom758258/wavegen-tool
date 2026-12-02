@@ -193,6 +193,11 @@ const WorkflowEditor = (() => {
       if (!request) return;
       const args = clone(request.args);
       delete args.verify_waveform_readback;
+      // Dry-run hides execution-only verification controls. Keep an explicitly
+      // imported Core option when editing an unrelated advanced parameter.
+      if (mode() === "dry-run" && SettingsEditor.isAdvanced(form.entry)
+          && Object.hasOwn(record.arguments,"verify_readback"))
+        args.verify_readback = form.values.verify_readback;
       if (action !== software) delete args.channel;
       record.action = request.action;
       record.arguments = args;
@@ -267,15 +272,21 @@ const WorkflowEditor = (() => {
           if(op==="upload-arbitrary" && record.file) {
             // A staged input is scoped to its original channel. The old
             // reference is discarded explicitly; it cannot authorize a new one.
-            const old=record.file; record.file=null;
-            void h.perform(()=>discard(old),()=>{});
+            const current=draft;
+            void h.perform(async()=>{
+              await retireFile(record);
+              if(draft===current)h.redraw(focus);
+            },()=>{if(draft===current)h.redraw(focus);});
           }
           if(op==="configure-combine" && a.source==="ch"+a.channel) a.source="none";
           refresh(focus);
         });
       }
       if(op==="wait") number("seconds",tr("Wait seconds","等待秒數"),seconds);
-      else if(op==="read-errors") number("max_reads",tr("Maximum reads","最多讀取次數"),null,true,20);
+      else if(op==="read-errors") {
+        number("max_reads",tr("Maximum reads","最多讀取次數"),null,true,20);
+        note(parent,tr("Executing this step drains error queue entries (Dry-run only plans).","執行此步驟會消耗錯誤佇列項目（Dry-run 僅規劃）。"));
+      }
       else if(op==="output") select("enabled",tr("Output state","輸出狀態"),[true,false]);
       else if(op==="configure-frequency-coupling" || op==="configure-voltage-coupling") {
         field(parent,prefix+"-state",tr("State","狀態"),a,"state",{options:["on","off"],conditional:true},focus=>{
@@ -298,17 +309,22 @@ const WorkflowEditor = (() => {
         text("name",tr("Segment name","波形名稱"));
         note(parent,tr("CSV reference: ","CSV 參照：")+(a.path||"—"));
         fileInput(parent,prefix+"-csv",tr("Select and inspect CSV","選擇並檢查 CSV"),".csv,text/csv",async (file,source)=>{
-          const previous=record.file, channel=a.channel??1;
+          const channel=a.channel??1;
+          // Selection revokes the previous binding even if inspection fails.
+          // Release before receipt so replacement also works at the staging cap.
+          source.draft.review=null;
+          source.draft.reviewError=null;
+          a.path=file.name;
+          await retireFile(record);
           const received=await h.api("/api/arbitrary/files/workflow-csv/"+channel+"?revision="+source.revision,file);
           record.file={token:received.file_token,revision:source.revision,channel,name:file.name,inspection:received.inspection};
-          a.path=file.name;
-          if(previous) await discard(previous);
         });
         if(record.file?.revision===revision) {
-          note(parent,record.file.name+" · "+tr("Samples","樣本")+" "+record.file.inspection.sample_count);
+          if(record.file.retired)note(parent,tr("Previous CSV is not authorized. Retry discard or reselect.","先前的 CSV 已失去授權；請重試捨棄或重新選取。"));
+          else note(parent,record.file.name+" · "+tr("Samples","樣本")+" "+record.file.inspection.sample_count);
           button(parent,prefix+"-discard",tr("Discard staged file","捨棄暫存檔"),()=>h.perform(async()=>{
-            const current=draft, old=record.file;record.file=null;current.review=null;
-            await discard(old);if(draft===current)h.redraw(prefix+"-csv");
+            const current=draft;current.review=null;
+            await retireFile(record);if(draft===current)h.redraw(prefix+"-csv");
           },()=>h.redraw(prefix+"-csv")));
         } else note(parent,tr("Re-select the CSV before Run; imported paths are never opened.","執行前請重新選取 CSV；不會開啟匯入的路徑。"));
       } else if(op==="configure-arbitrary") {
@@ -356,9 +372,24 @@ const WorkflowEditor = (() => {
       note(part,tr("Native sequence creation requires one software loop; names may refer to an earlier upload step.","建立原生序列須使用一次軟體循環；名稱可參照前面的上傳步驟。"));
     }
 
-    async function discard(file) {
-      if(file?.revision===ctx()?.revision && file.token)
-        await h.api("/api/arbitrary/discard",{revision:file.revision,channel:file.channel,file_token:file.token});
+    async function retireFile(record) {
+      const file=record.file;
+      if(!file)return;
+      // Keep a cleanup reference after a refused/uncertain discard, but never
+      // use it to review or submit. A later explicit discard can retry.
+      file.retired=true;
+      try {
+        if(file.revision===ctx()?.revision && file.token)
+          await h.api("/api/arbitrary/discard",{revision:file.revision,channel:file.channel,file_token:file.token});
+      } catch(error) {
+        if(error.message==="invalid_file_token"){
+          record.file=null;
+          return;
+        }
+        if(["file_cleanup_error","stale_host"].includes(error.message))record.file=null;
+        throw error;
+      }
+      record.file=null;
     }
     function fileInput(parent,id,text,accept,handler) {
       const label=node("label"),input=node("input");
@@ -475,7 +506,7 @@ const WorkflowEditor = (() => {
           button(row,prefix+"-remove",tr("Remove step","刪除步驟"),()=>{
             const current=draft;
             const remove=()=>{current.steps.splice(index,1);current.review=null;current.reviewError=null;if(draft===current)change(current.steps.length?"workflow-step-"+current.steps[Math.min(index,current.steps.length-1)].id+"-summary":"workflow-action-filter");};
-            if(record.file)return h.perform(async()=>{const old=record.file;record.file=null;await discard(old);remove();},()=>{if(draft===current)h.redraw(prefix+"-summary");});
+            if(record.file)return h.perform(async()=>{current.review=null;await retireFile(record);remove();},()=>{if(draft===current)h.redraw(prefix+"-summary");});
             remove();
           });
           wrapper.append(card,row);
@@ -512,7 +543,7 @@ const WorkflowEditor = (() => {
       if(!Number.isInteger(document.loop_count)||document.loop_count<1||document.loop_count>10000||document.steps.length*document.loop_count>1000000)return null;
       const bindings={};
       for(const [i,s] of draft.steps.entries())if(s.action==="upload-arbitrary"){
-        if(s.file?.revision!==revision||!s.file?.token||s.file.channel!==(s.arguments.channel??1))return null;
+        if(s.file?.revision!==revision||!s.file?.token||s.file.retired||s.file.channel!==(s.arguments.channel??1))return null;
         bindings[String(i+1)]=s.file.token;
       }
       return {document,file_bindings:bindings};
@@ -559,8 +590,27 @@ const WorkflowEditor = (() => {
       reviewPanel.append(fields);
       if(review?.writes)note(reviewPanel,tr("Controlled outputs must already be OFF. Run may change waveform, output, topology or memory; no automatic restore.","受控輸出必須事先 OFF。執行可能變更波形、輸出、通道關係或記憶體；不自動還原。"));
       if(review?.enables_output)note(reviewPanel,tr("Output ON requires explicit confirmation at Run.","執行時須明確確認 Output ON。"));
+      if(review && action===software){
+        // This draft is exactly the one accepted by the current Core review.
+        for(const [i,step] of draft.steps.entries()){
+          const a=step.arguments, op=step.action;
+          let effect=null;
+          if(op==="read-errors")effect=tr("Drain error queue entries","消耗錯誤佇列項目");
+          else if(op==="upload-arbitrary")effect=tr("Upload CSV segment: ","上傳 CSV 波形：")+a.name;
+          else if(op==="configure-arbitrary-sequence")effect=tr("Create native sequence: ","建立原生序列：")+a.document.name;
+          else if(op==="configure-arbitrary")effect=(a.load_builtin?
+            tr("Load built-in waveform if needed, then select: ","必要時載入內建波形，再選取："):
+            tr("Select existing waveform: ","選取既有波形："))+a.name;
+          else if(["configure-frequency-coupling","configure-voltage-coupling","configure-tracking","configure-combine",
+            "configure-tracked-waveform","update-coupled-frequency","update-coupled-voltage"].includes(op))
+            effect=tr("Change channel relationship or coupled settings: ","變更通道關係或耦合設定：")+stepTitle(step);
+          else if(SettingsEditor.modulation.some(key=>["ch1","ch2"].includes(a[key]?.source)))
+            effect=tr("Configure other-channel modulation: ","設定其他通道調變：")+stepTitle(step);
+          if(effect)note(reviewPanel,tr("Step ","步驟 ")+(i+1)+" · "+(Number.isInteger(a.channel)?"CH"+a.channel+" · ":"")+effect);
+        }
+      }
       if(draft.reviewError)note(reviewPanel,draft.reviewError);
-      if(action===software && draft.steps.some(s=>s.action==="upload-arbitrary" && !s.file?.token))
+      if(action===software && draft.steps.some(s=>s.action==="upload-arbitrary" && (!s.file?.token||s.file.retired)))
         note(reviewPanel,tr("Select a CSV for every upload step before reviewing.","檢查前請為每個上傳步驟選取 CSV。"));
       if(action===software && loopCount()>1 && draft.steps.some(s=>["upload-arbitrary","configure-arbitrary-sequence"].includes(s.action)))
         note(reviewPanel,tr("Creation steps require one loop.","建立波形或序列須為一次循環。"));
@@ -633,10 +683,7 @@ const WorkflowEditor = (() => {
       let found=h.drafts.get(key);
       if(!found){found=defaults(action);}
       draft=found;
-      if(ctx()){
-        h.drafts.delete(key);h.drafts.set(key,draft);
-        if(h.drafts.size>h.draftLimit)h.drafts.delete(h.drafts.keys().next().value);
-      }
+      if(ctx())h.rememberDraft(key,draft);
       revision=ctx()?.revision;
       if(draft.revision!==revision){
         draft.review=null;draft.reviewError=null;draft.revision=revision;
@@ -693,7 +740,7 @@ const WorkflowEditor = (() => {
           }
           if(ctx()?.revision!==source.revision)return false;
           if(!window.confirm(tr("Replace the current draft with this document? Review compatibility before running.","以此文件取代目前草稿？執行前請檢查相容性。")+(reply.warning?"\n"+h.t(reply.warning):"")))return false;
-          for(const step of current.steps)if(step.file){await discard(step.file);step.file=null;}
+          for(const step of current.steps)if(step.file){current.review=null;await retireFile(step);}
           const doc=reply.document;
           current.steps=op===timed?[importStep(doc,current.steps[0]?.duration_s,current)]:
             op===waveSequence?doc.map(s=>importStep(s.waveform,s.duration_s,current)):doc.steps.map(s=>importStep(s,undefined,current));

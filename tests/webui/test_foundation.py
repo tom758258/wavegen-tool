@@ -2412,6 +2412,21 @@ def test_workflow_import_never_opens_csv_and_validates_document():
             assert "not-selected.csv" not in response.text
             assert (await context(client))["active_job"] is None
 
+            waveform = {"action": "configure-sine", "arguments": {
+                "frequency_hz": 1000, "amplitude_vpp": 0.1,
+            }}
+            entries = [{"waveform": waveform, "duration_s": 1}, {"waveform": waveform}]
+            response = await client.post("/api/workflows/import", json={
+                "revision": revision, "action": "run-waveform-sequence", "channel": 1,
+                "text": json.dumps(entries),
+            })
+            assert response.status_code == 422
+            assert response.json()["error"] == {
+                "code": "invalid_request", "reason": "workflow_waveform_entry",
+                "details": {"failed_step": {"step": 2}},
+            }
+            assert (await context(client))["active_job"] is None
+
     asyncio.run(scenario())
 
 
@@ -2459,17 +2474,20 @@ def test_workflow_multiple_csv_bindings_and_terminal_ownership():
                 tokens.append(token)
                 paths.append(files.resolve(token, revision, 1, workflow=True).path)
             document = {"version": 1, "steps": [
+                {"action": "wait", "arguments": {"seconds": 0}}
+            ] * 200 + [
                 {"action": "upload-arbitrary", "arguments": {"channel": 1, "name": name,
                     "path": "portable.csv"}} for name in ("WAVE_A", "WAVE_B")
             ]}
             invalid = await submit(client, "run-software-sequence", document=document,
-                                   file_bindings={"1": tokens[0], "2": tokens[0]})
+                                   file_bindings={"201": tokens[0], "202": tokens[0]})
             assert invalid.status_code == 400
             assert all(path.exists() for path in paths)
             job = await run(client, "run-software-sequence", document=document,
-                            file_bindings=dict(zip(("1", "2"), tokens)))
+                            file_bindings=dict(zip(("201", "202"), tokens)))
             assert job["status"] == "finished", job
-            assert job["result"]["completed_step_executions"] == 2
+            assert job["result"]["completed_step_executions"] == 202
+            assert len(job["result"]["results"]) == 200
             assert not any(path.exists() for path in paths)
             assert not files.workflow_staged
             assert not any(token in json.dumps(job) for token in tokens)

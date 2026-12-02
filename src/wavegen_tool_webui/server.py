@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from wavegen_tool_core.basic_workflows import WaveformSequenceEntryError
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.errors import WaveformParameterError, WavegenError
 from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles
@@ -387,8 +388,10 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             code = exc.code if isinstance(exc, WavegenError) else "invalid_request"
             cause = getattr(exc, "cause", exc)
             reason = public_error_reason(cause) if isinstance(cause, WavegenError) else None
-            raise Rejected(code, 422, reason=reason,
-                           details=safe_workflow_result(getattr(exc, "details", {}))) from exc
+            details = ({"failed_step": {"step": exc.waveform_index}}
+                       if isinstance(exc, WaveformSequenceEntryError)
+                       else safe_workflow_result(getattr(exc, "details", {})))
+            raise Rejected(code, 422, reason=reason, details=details) from exc
 
     @app.post("/api/workflows/import")
     async def load_workflow(data: WorkflowImportRequest, request: Request):
@@ -409,7 +412,9 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             # Only publish the document position and a known diagnostic code,
             # never caller-provided action identifiers or raw exception text.
             details = None
-            if type(index) is int and index > 0:
+            if isinstance(exc, WaveformSequenceEntryError):
+                details = {"failed_step": {"step": exc.waveform_index}}
+            elif type(index) is int and index > 0:
                 if data.action == "run-waveform-sequence":
                     index = (index - 1) // 4 + 1
                 elif data.action == "run-timed-output":

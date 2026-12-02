@@ -21,7 +21,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
-  rejectDetails = null } = {}) {
+  rejectDetails = null, workflowDiscardBusy = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -184,11 +184,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       model_id: "keysight-33521b", display_name: "33521B",
       capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
-        "configure-arbitrary-sequence", "wait", "output", "status"],
+        "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status"],
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
     }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
-        "configure-arbitrary-sequence", "wait", "output", "status"],
+        "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status"],
       settings_metadata: {limits:{frequency_hz:[1e-6,20e6],voltage_by_load:{
         "50":{amplitude_vpp:[.001,10],peak_limit_v:5},
         "high-z":{amplitude_vpp:[.001,20],peak_limit_v:10},
@@ -210,6 +210,18 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         afterObservation = null;
         callback();
       }
+    }
+    else if (url.startsWith("/api/arbitrary/files/workflow-csv/") && stagedFile) {
+      if (options.body?.name === rejectCsvName)
+        return {ok:false,status:422,json:async()=>({error:{code:"waveform_parameter_error",reason:"csv_number"}})};
+      payload = stagedFile;
+    }
+    else if (url === "/api/arbitrary/discard" && options.method === "POST") {
+      if (workflowDiscardBusy) {
+        workflowDiscardBusy=false;
+        return {ok:false,status:409,json:async()=>({error:{code:"busy"}})};
+      }
+      payload = {host_id:context.host_id,revision:context.revision,mutation_epoch:context.mutation_epoch};
     }
     else if ((url.startsWith("/api/arbitrary/files/csv/") && stagedFile)
       || (url.startsWith("/api/arbitrary/files/sequence/") && stagedSequence)) {
@@ -3491,4 +3503,122 @@ test("workflow large portable document saves the exact validated text and reload
   assert.equal(ui.requests.length,count);
   assert.ok(ui.get("workflow-document-error").textContent.includes("size"));
   assert.equal(ui.get("workflow-save").disabled,false);
+});
+
+
+test("workflow imports retain hidden verification through unrelated edits and show reviewed effects", async () => {
+  const ui=browser({selection:{mode:"dry-run"},confirmGroupOn:()=>true,workflowReview:{
+    status:"planned",execution_units:3,step_count:3,loop_count:1,channels:[1],
+    total_wait_seconds:0,writes:true,enables_output:false,steps:[],
+  }});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const doc={version:1,steps:[
+    {action:"configure-sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1,
+      am:{modulation_frequency_hz:10,depth_percent:50},verify_readback:true}},
+    {action:"read-errors",arguments:{max_reads:20}},
+    {action:"configure-arbitrary",arguments:{channel:1,name:"EXP_RISE",sample_rate_hz:1e6,amplitude_vpp:.1,load_builtin:true}},
+  ]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:1000,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  const frequency=ui.get("workflow-step-1-frequency_hz");
+  frequency.value="2000";frequency.listeners.get("input")();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const request=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
+  assert.equal(request.arguments.document.steps[0].arguments.frequency_hz,2000);
+  assert.equal(request.arguments.document.steps[0].arguments.verify_readback,true);
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const texts=walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+  assert.ok(texts.includes("Drain error queue"));
+  assert.ok(texts.includes("Load built-in waveform if needed"));
+  assert.ok(texts.includes("EXP_RISE"));
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
+test("workflow CSV replacement revokes previous review and token before failed receipt", async () => {
+  const ui=browser({stagedFile:{file_token:"old-token",inspection:{sample_count:8}},rejectCsvName:"bad.csv",workflowDiscardBusy:true,
+    confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,
+      channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const file=ui.get("workflow-load");
+  const doc={version:1,steps:[{action:"upload-arbitrary",arguments:{channel:1,name:"WAVE_A",path:"portable.csv"}}]};
+  file.files=[{size:200,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  const select=async name=>{
+    const input=ui.get("workflow-step-1-csv");input.files=[{name}];
+    await input.listeners.get("change")();await settled();
+  };
+  await select("good.csv");
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  // A rejected discard must also revoke Run, while keeping a cleanup reference.
+  await select("bad.csv");
+  assert.equal(ui.get("workflow-run").disabled,true);
+  assert.equal(ui.get("workflow-review").disabled,true);
+  assert.equal(ui.requests.filter(r=>r.url.includes("/workflow-csv/")).length,1);
+  await select("bad.csv");
+  const mutations=ui.requests.filter(r=>r.method==="POST");
+  assert.equal(mutations.at(-2).url,"/api/arbitrary/discard");
+  assert.equal(JSON.parse(mutations.at(-2).body).file_token,"old-token");
+  assert.ok(mutations.at(-1).url.includes("/workflow-csv/"));
+  assert.equal(ui.get("workflow-review").disabled,true);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  assert.equal(mutations.filter(r=>r.url==="/api/jobs").length,0);
+  await select("good.csv");
+  assert.equal(ui.get("workflow-review").disabled,false);
+  assert.equal(ui.get("workflow-run").disabled,true);
+});
+
+test("Output Cycle uses available waveform evidence without issuing a query", async () => {
+  const ui=browser({selection:{readback:{
+    "1:basic":{state:"stale",data:{function:"SIN"}},
+    "1:waveform":{state:"available",data:{function:"SQU",settings:{frequency_hz:2000}}},
+  }}});
+  await settled();
+  const count=ui.requests.length;
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-output-cycle").listeners.get("click")();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent==="Current waveform: Square"));
+  assert.equal(ui.requests.length,count);
+});
+
+
+test("workflow staged draft survives same-context cache pressure",async()=>{
+  const ui=browser({selection:{planning_model:"keysight-33512b"},stagedFile:{file_token:"pinned-token",inspection:{sample_count:8}},
+    confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();ui.get("category-workflows").listeners.get("click")();ui.get("command-software-sequence").listeners.get("click")();
+  const file=ui.get("workflow-load");file.files=[{size:200,text:async()=>JSON.stringify({version:1,steps:[{action:"upload-arbitrary",arguments:{channel:1,name:"WAVE_A",path:"portable.csv"}}]})}];
+  await file.listeners.get("change")();await settled();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  const input=ui.get("workflow-step-1-csv");input.files=[{name:"good.csv"}];await input.listeners.get("change")();await settled();
+  const before=ui.requests.length;
+  for(const channel of [1,2]){
+    ui.get("channel").value=String(channel);ui.get("channel").listeners.get("change")();
+    for(const cat of ["waveform","modulation","burst","sweep","arbitrary","output","dual-channel","workflows"]){
+      ui.get("category-"+cat).listeners.get("click")();
+      const buttons=ui.get("command-list").children.flatMap(p=>p.children).filter(b=>b.id?.startsWith("command-")).map(b=>b.id);
+      for(const id of buttons){
+        if(id==="command-software-sequence")continue;
+        ui.get(id).listeners.get("click")();
+        if(["modulation","burst","sweep"].includes(cat)){
+          const carriers=ui.get("editor-carrier").children.map(x=>x.value);
+          for(const carrier of carriers){ui.get("editor-carrier").value=carrier;ui.get("editor-carrier").listeners.get("change")();}
+        }
+      }
+    }
+  }
+  assert.equal(ui.inspect().draftCount,64);
+  ui.get("category-workflows").listeners.get("click")();ui.get("command-software-sequence").listeners.get("click")();
+  assert.equal(ui.get("workflow-review").disabled,false);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const req=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
+  assert.equal(req.arguments.file_bindings["1"],"pinned-token");
+  assert.equal(ui.requests.slice(before).filter(r=>r.method==="POST").length,1);
 });
