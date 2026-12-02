@@ -20,6 +20,9 @@ from wavegen_tool_core.software_sequence import (
 )
 from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles, StagedCsv
 
+# A compact maximum-size native sequence nested in each of 250 steps fits
+# within this portable-document bound. Keep the browser's byte limit aligned.
+MAX_WORKFLOW_JSON_BYTES = 16 * 1024 * 1024
 WORKFLOW_ACTIONS = BASIC_WORKFLOW_COMMANDS | {SOFTWARE_SEQUENCE_ACTION}
 STOPPABLE_WORKFLOWS = WORKFLOW_ACTIONS - {QUICK_OUTPUT_PRESET}
 
@@ -80,9 +83,14 @@ def import_document(action: str, text: str, channel: int, model: str, mode: str)
                         or not 1 <= step.arguments["channel"] <= caps.channel_count):
                     raise WaveformParameterError("Arbitrary upload is not supported in this context.")
             portable = deepcopy(document)
-            portable["steps"] = [step for step in portable["steps"] if step["action"] != "upload-arbitrary"]
-            if portable["steps"]:
-                plan_software_sequence(portable, candidate, product_live=live)
+            # A zero wait stands in for each already checked upload, retaining
+            # the original one-based document positions in planning errors.
+            portable["steps"] = [
+                {"action": "wait", "arguments": {"seconds": 0}}
+                if step["action"] == "upload-arbitrary" else step
+                for step in portable["steps"]
+            ]
+            plan_software_sequence(portable, candidate, product_live=live)
         else:
             values = ({"waveform": document, "duration_s": 1} if action == TIMED_OUTPUT
                       else {"waveforms": document})

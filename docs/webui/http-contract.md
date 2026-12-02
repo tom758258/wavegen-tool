@@ -308,12 +308,15 @@ as submission. It returns host_id, revision, mutation_epoch and an offline
 scheduled wait seconds, writes, enables_output and contains_trigger. Review
 never accesses an instrument or executes a job and is not an authorization.
 `POST /api/workflows/import` accepts revision, action (Timed Output, Waveform
-Sequence or Software Sequence), channel and bounded JSON text. It returns
+Sequence or Software Sequence), channel and JSON text bounded to 16 MiB of
+UTF-8 data. The browser uses the same bound for file selection and validates
+the exact exported document, using compact JSON when needed. It returns
 host_id, revision, mutation_epoch and document, with an optional
-workflow_context_mismatch warning. Invalid documents are rejected; a document
-valid for a different registered model or mode may remain editable. Imported
-paths are never opened. Both endpoints use the existing session and mutation
-fence checks and do not acquire the execution slot.
+workflow_context_mismatch warning. Invalid documents are rejected with a safe
+reason and one-based document step position when available; a document valid
+for a different registered model or mode may remain editable. Imported paths
+are never opened. Both endpoints use the existing session and mutation fence
+checks and do not acquire the execution slot.
 
 `POST /api/arbitrary/files/workflow-csv/{channel}?revision={revision}`
 uses the same bounded raw CSV inspection as standalone file staging, but
@@ -342,7 +345,9 @@ preflight invalidates affected observations without extra writes or queries.
 If a workflow confirms a main output
 OFF but a subsequent Basic refresh fails, the separate `CH:output-evidence`
 source (numeric channel prefix) retains that output-only confirmation, not a
-synthesized Basic result. A newer successful Basic or topology observation takes
-precedence; affected writes or later Basic attempts invalidate older evidence.
-Raw diagnostic
-text and host-local paths are not returned.
+synthesized Basic result. A newer successful Basic, topology, waveform or
+output settings observation takes precedence over conflicting older output
+evidence. Affected writes or later Basic attempts invalidate older evidence.
+A completed workflow remains eligible for latest successful operation results
+if only its subsequent refresh fails; an unsuccessful or cancelled sequence
+does not replace it. Raw diagnostic text and host-local paths are not returned.

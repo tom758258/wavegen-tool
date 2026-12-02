@@ -2382,6 +2382,62 @@ def test_workflow_import_never_opens_csv_and_validates_document():
             assert response.status_code == 422
             assert (await context(client))["active_job"] is None
 
+            document["steps"].insert(0, {"action": "wait", "arguments": {"seconds": 0}})
+            response = await client.post("/api/workflows/import", json={
+                "revision": revision, "action": "run-software-sequence", "channel": 1,
+                "text": json.dumps(document),
+            })
+            assert response.status_code == 422
+            error = response.json()["error"]
+            assert error["code"] == "invalid_request"
+            assert error["details"]["failed_step"]["step"] == 2
+            assert error["reason"] == "workflow_step_action"
+            assert (await context(client))["active_job"] is None
+
+            # Planning must report the original position after a portable upload.
+            document["steps"] = [
+                {"action": "upload-arbitrary", "arguments": {
+                    "channel": 1, "name": "WAVE_A", "path": "not-selected.csv",
+                }},
+                {"action": "configure-sine", "arguments": {
+                    "frequency_hz": -1, "amplitude_vpp": 0.1,
+                }},
+            ]
+            response = await client.post("/api/workflows/import", json={
+                "revision": revision, "action": "run-software-sequence", "channel": 1,
+                "text": json.dumps(document),
+            })
+            assert response.status_code == 422
+            assert response.json()["error"]["details"]["failed_step"]["step"] == 2
+            assert "not-selected.csv" not in response.text
+            assert (await context(client))["active_job"] is None
+
+    asyncio.run(scenario())
+
+
+def test_workflow_large_document_import_round_trip():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            await select(client, mode="dry-run")
+            revision = (await context(client))["revision"]
+            step = {"action": "configure-sine-list-sweep", "arguments": {
+                "channel": 1, "frequencies_hz": list(range(1000, 1128)),
+                "dwell_s": 0.001, "amplitude_vpp": 0.1, "offset_v": 0,
+                "load": "50", "trigger_source": "immediate",
+            }}
+            document = {"version": 1, "steps": [step] * 250}
+            for formatting in ({"separators": (",", ":")}, {"indent": 2}):
+                text = json.dumps(document, **formatting)
+                assert len(text.encode("utf-8")) > 128 * 1024
+                response = await client.post("/api/workflows/import", json={
+                    "revision": revision, "action": "run-software-sequence",
+                    "channel": 1, "text": text,
+                })
+                assert response.status_code == 200, response.text[:300]
+                assert response.json()["document"] == document
+                assert "warning" not in response.json()
+            assert (await context(client))["active_job"] is None
+
     asyncio.run(scenario())
 
 
@@ -2528,6 +2584,57 @@ def test_workflow_cleanup_evidence_survives_failed_refresh(monkeypatch):
             assert rejected["error"]["reason"] == "workflow_output_off"
             assert "1:output-evidence" not in (await context(client))["readback"]
             assert (await run(client, "status", channel=1))["result"]["output_state"] == "on"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+
+            for action, kind in (("readback-output", "output"), ("readback-waveform", "waveform")):
+                monkeypatch.setattr(device, "query_status", failed_status)
+                job = await run(client, "apply-quick-output-preset", channel=1, preset="sine")
+                assert job["status"] == "finished", job
+                assert (await context(client))["readback"]["1:output-evidence"]["data"]["output_state"] == "off"
+                monkeypatch.setattr(device, "query_status", original_status)
+                set_output(resource=simulator.resource_name, resource_manager_factory=simulator,
+                           expected_model_id="keysight-33521b", state="on")
+                observed = await run(client, action, channel=1)
+                assert observed["status"] == "finished", observed
+                sources = (await context(client))["readback"]
+                assert sources["1:basic"]["state"] == "stale"
+                assert sources[f"1:{kind}"]["data"]["settings"]["output_state"] == "on"
+                assert sources["1:output-evidence"]["data"] == {
+                    "output_state": "on", "source": kind,
+                }
+                assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+
+    asyncio.run(scenario())
+
+
+def test_workflow_latest_success_survives_refresh_cleanup_failure(monkeypatch):
+    from wavegen_tool_core.errors import VisaCleanupError
+    from wavegen_tool_webui import device
+
+    def failed_refresh(**kwargs):
+        raise VisaCleanupError("fixture readback cleanup")
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33521b")
+            original = await run(client, "apply-quick-output-preset", channel=1, preset="sine")
+            assert original["status"] == "finished"
+            with monkeypatch.context() as patch:
+                patch.setattr(device, "query_status", failed_refresh)
+                completed = await run(client, "apply-quick-output-preset", channel=1, preset="square")
+            assert completed["status"] == "failed", completed
+            assert completed["error"]["cleanup_failed"]
+            assert completed["result"]["status"] == "completed"
+            assert completed["result"]["executed"] is True
+            key = "apply-quick-output-preset:1"
+            assert (await context(client))["latest_results"][key] == completed["job_id"]
+
+            simulator = app.state.jobs.device.simulators["keysight-33521b"]
+            set_output(resource=simulator.resource_name, resource_manager_factory=simulator,
+                       expected_model_id="keysight-33521b", state="on")
+            rejected = await run(client, "apply-quick-output-preset", channel=1, preset="triangle")
+            assert rejected["status"] == "failed"
+            assert (await context(client))["latest_results"][key] == completed["job_id"]
             assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
 
     asyncio.run(scenario())

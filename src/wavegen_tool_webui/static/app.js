@@ -245,6 +245,8 @@ Object.assign(en, {
   reason_workflow_creation_loop: "Arbitrary creation requires exactly one loop.",
   reason_workflow_duplicate_name: "Arbitrary creation names must be unique on each channel.",
   reason_workflow_steps: "Software Sequence requires 1 to 250 steps.",
+  reason_workflow_step_action: "This step action is not supported.",
+  reason_workflow_step_arguments: "Required step arguments are missing.",
   reason_workflow_waveforms: "Waveform Sequence requires 1 to 62 waveforms.",
   reason_workflow_wait: "Wait must be non-negative and within the host timer range.",
   reason_workflow_step_size: "Step size is too small to produce distinct points.",
@@ -296,6 +298,8 @@ Object.assign(zh, {
   reason_workflow_creation_loop: "建立任意波形或原生序列須為一次循環。",
   reason_workflow_duplicate_name: "同一通道的任意波形建立名稱不得重複。",
   reason_workflow_steps: "自訂軟體序列須包含 1 至 250 個步驟。",
+  reason_workflow_step_action: "此步驟操作不受支援。",
+  reason_workflow_step_arguments: "缺少必要的步驟參數。",
   reason_workflow_waveforms: "波形序列須包含 1 至 62 個波形。",
   reason_workflow_wait: "等待時間須為非負值且在主機計時範圍內。",
   reason_workflow_step_size: "步進值太小，無法產生不同的點。",
@@ -999,8 +1003,15 @@ function renderReadback() {
     const waveform = waveformEntry(data);
     const outputEvidence = sources[ch + ":output-evidence"];
     const basicKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(data?.output_state);
+    const evidenceState = outputEvidence?.data?.output_state;
+    const conflictingSettings = ["waveform", "output"].some(kind => {
+      const key = ch + ":" + kind, source = sources[key];
+      const state = source?.data?.settings?.output_state;
+      return sourceCurrent(source, key) && ["on", "off"].includes(state) && state !== evidenceState;
+    });
     const evidenceKnown = !basicKnown && sourceCurrent(outputEvidence, ch + ":basic")
-      && active?.action !== "dual-channel-status" && ["on", "off"].includes(outputEvidence?.data?.output_state);
+      && active?.action !== "dual-channel-status" && ["on", "off"].includes(evidenceState)
+      && !conflictingSettings;
     const actualOutput = evidenceKnown ? outputEvidence.data.output_state : data?.output_state;
     const outputKnown = basicKnown || evidenceKnown;
     const state = outputKnown ? t(actualOutput) : t("unknown");
@@ -1010,8 +1021,10 @@ function renderReadback() {
       t("waveform") + ": " + (data?.function ?? "—") + " · " + sourceLabel(basic, ch + ":basic"),
       t("advancedMode") + ": " + (mode ?? "—") + " · " + sourceLabel(advanced, ch + ":advanced"),
     ];
-    if (evidenceKnown) summary.push(outputEvidence.data.source === "workflow_cleanup"
-      ? t("workflowCleanupEvidence") : t("topology"));
+    if (evidenceKnown) summary.push(t({
+      workflow_cleanup: "workflowCleanupEvidence", topology: "topology",
+      waveform: "waveform", output: "outputSetup",
+    }[outputEvidence.data.source] ?? "available"));
     if (!outputKnown && ["on", "off"].includes(actualOutput)) summary.push(t("stale") + ": " + t(actualOutput));
     if (data) {
       if (waveform === "dc") summary.push("DC: " + displayValue(data.offset_v, "V"));

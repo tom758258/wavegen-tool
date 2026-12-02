@@ -2,6 +2,7 @@
 import {SettingsEditor} from "./editor.js";
 
 const WorkflowEditor = (() => {
+  const maxDocumentBytes = 16 * 1024 * 1024;
   const software = "run-software-sequence";
   const timed = "run-timed-output";
   const waveSequence = "run-waveform-sequence";
@@ -483,6 +484,11 @@ const WorkflowEditor = (() => {
       }
     }
 
+    function documentErrorText(error) {
+      const index = error.details?.failed_step?.step;
+      return [h.t(error.message), error.reason?h.t("reason_"+error.reason):"",
+        Number.isInteger(index)&&index>0?tr("Step ","步驟 ")+index:""].filter(Boolean).join(" · ");
+    }
     function documentForSave() {
       if(!draft.steps.length || draft.steps.some(s=>!s.valid))return null;
       const wave = s => ({action:s.action,arguments:clone(s.arguments)});
@@ -586,8 +592,12 @@ const WorkflowEditor = (() => {
         let start=0;
         for(const step of steps){
           const selected=step.channel==="all"?channels:[step.channel];
-          if(step.action==="output")for(const c of selected){if(state.has(c))state.get(c).output=typeof step.enabled==="boolean"?(step.enabled?"ON":"OFF"):tr("Unknown","未知");}
-          else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
+          if(step.action==="output"){
+            const output = step.channel==="all" ? step.requested_output_state :
+              typeof step.enabled==="boolean" ? (step.enabled?"on":"off") : null;
+            for(const c of selected)if(state.has(c))
+              state.get(c).output=["on","off"].includes(output)?output.toUpperCase():tr("Unknown","未知");
+          } else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
             for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.action.replace("configure-","")});
           } else if(step.action==="update-sine-amplitude"){
             for(const c of selected)if(state.has(c))state.get(c).wave="sine · "+step.amplitude_vpp+" Vpp";
@@ -664,10 +674,23 @@ const WorkflowEditor = (() => {
       }else{
         if(!draft.steps.length && action===timed){const step=makeStep(h.entry("sine"),"configure-sine",ch());step.expanded=true;draft.steps.push(step);}
         const files=section(panel,tr("JSON document","JSON 文件"));
+        const documentError=node("p",null,"muted");
+        documentError.id="workflow-document-error";documentError.setAttribute("role","alert");
+        const showDocumentError=current=>{
+          documentError.hidden=!current.importError;
+          documentError.textContent=current.importError?documentErrorText(current.importError):"";
+        };
         fileInput(files,"workflow-load",tr("Load JSON","載入 JSON"),".json,application/json",async (file,source)=>{
           const current=source.draft, op=source.action;
-          if(file.size>128*1024)throw new Error("file_too_large");
-          const reply=await h.api("/api/workflows/import",{revision:source.revision,action:op,channel:source.channel,text:await file.text()});
+          let reply;
+          current.importError=null;
+          try {
+            if(file.size>maxDocumentBytes)throw new Error("file_too_large");
+            reply=await h.api("/api/workflows/import",{revision:source.revision,action:op,channel:source.channel,text:await file.text()});
+          } catch(error) {
+            current.importError=error;
+            throw error;
+          }
           if(ctx()?.revision!==source.revision)return false;
           if(!window.confirm(tr("Replace the current draft with this document? Review compatibility before running.","以此文件取代目前草稿？執行前請檢查相容性。")+(reply.warning?"\n"+h.t(reply.warning):"")))return false;
           for(const step of current.steps)if(step.file){await discard(step.file);step.file=null;}
@@ -679,11 +702,27 @@ const WorkflowEditor = (() => {
           current.review=null;
         });
         button(files,"workflow-save",tr("Save JSON","儲存 JSON"),()=>h.perform(async()=>{
-          const doc=documentForSave(), rev=revision, op=action, channel=ch();
-          await h.api("/api/workflows/import",{revision:rev,action:op,channel,text:JSON.stringify(doc)});
-          const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)+"\n"],{type:"application/json"}));
-          const a=node("a");a.href=url;a.download=entry.key+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);
+          const doc=documentForSave(), rev=revision, op=action, channel=ch(), current=draft;
+          current.importError=null;
+          try {
+            let text=JSON.stringify(doc,null,2)+"\n", blob=new Blob([text],{type:"application/json"});
+            if(blob.size>maxDocumentBytes){
+              text=JSON.stringify(doc);
+              blob=new Blob([text],{type:"application/json"});
+            }
+            if(blob.size>maxDocumentBytes)throw new Error("file_too_large");
+            // Validate the exact bytes that will be downloaded and reloaded.
+            await h.api("/api/workflows/import",{revision:rev,action:op,channel,text});
+            const url=URL.createObjectURL(blob);
+            const a=node("a");a.href=url;a.download=entry.key+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),0);
+          } catch(error) {
+            current.importError=error;
+            throw error;
+          } finally {
+            if(draft===current)showDocumentError(current);
+          }
         },()=>{}),()=>!documentForSave());
+        showDocumentError(draft);files.append(documentError);
         if(action===software){
           const loops=section(panel,tr("Loop","循環"));
           field(loops,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
@@ -711,7 +750,7 @@ const WorkflowEditor = (() => {
         try{
           const reply=await h.api("/api/workflows/review",{revision:rev,action:op,arguments:value});
           if(ctx()?.revision===rev)current.review={revision:rev,key:JSON.stringify(value),result:reply.review};
-        }catch(error){current.reviewError=[h.t(error.message),error.reason?h.t("reason_"+error.reason):"",error.details?.failed_step?tr("Step ","步驟 ")+error.details.failed_step.step:""].filter(Boolean).join(" · ");throw error;}
+        }catch(error){current.reviewError=documentErrorText(error);throw error;}
         finally{if(draft===current){renderReview();renderPreview();}}
       },()=>{}),()=>!inputPayload());
       button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>h.perform(async()=>{

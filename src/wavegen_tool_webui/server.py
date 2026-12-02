@@ -23,7 +23,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.errors import WaveformParameterError, WavegenError
 from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles
-from wavegen_tool_webui.workflows import (import_document, prepare_workflow, review_workflow, safe_workflow_result)
+from wavegen_tool_webui.workflows import (
+    MAX_WORKFLOW_JSON_BYTES, import_document, prepare_workflow, review_workflow, safe_workflow_result,
+)
 from wavegen_tool_webui.settings import prepare_arguments
 from wavegen_tool_webui.device import (
     Backend, ChannelSettings, Device, ErrorSettings, Mode, OutputSettings,
@@ -97,7 +99,7 @@ class WorkflowRequest(RevisionRequest):
 class WorkflowImportRequest(RevisionRequest):
     action: Literal["run-timed-output", "run-waveform-sequence", "run-software-sequence"]
     channel: int = Field(ge=1)
-    text: str = Field(max_length=128 * 1024)
+    text: str = Field(max_length=MAX_WORKFLOW_JSON_BYTES)
 
 
 class ReadRequest(RevisionRequest):
@@ -397,8 +399,24 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             model = jobs.context.detected_model if selection.mode == "live" else selection.planning_model
             if model is None:
                 raise Rejected("identify_required")
+            if len(data.text.encode("utf-8")) > MAX_WORKFLOW_JSON_BYTES:
+                raise Rejected("invalid_request", 422)
             document, mismatch = import_document(data.action, data.text, data.channel, model, selection.mode)
-        except (WavegenError, ValueError, OverflowError, TypeError, KeyError, RecursionError) as exc:
+        except WavegenError as exc:
+            cause = getattr(exc, "cause", exc)
+            failed = getattr(exc, "details", {}).get("failed_step", {})
+            index = failed.get("step")
+            # Only publish the document position and a known diagnostic code,
+            # never caller-provided action identifiers or raw exception text.
+            details = None
+            if type(index) is int and index > 0:
+                if data.action == "run-waveform-sequence":
+                    index = (index - 1) // 4 + 1
+                elif data.action == "run-timed-output":
+                    index = 1
+                details = {"failed_step": {"step": index}}
+            raise Rejected("invalid_request", 422, reason=public_error_reason(cause), details=details) from exc
+        except (ValueError, OverflowError, TypeError, KeyError, RecursionError) as exc:
             raise Rejected("invalid_request", 422) from exc
         return {"host_id": host_id, "revision": data.revision, "mutation_epoch": mutation_epoch,
                 "document": document, **({"warning": "workflow_context_mismatch"} if mismatch else {})}

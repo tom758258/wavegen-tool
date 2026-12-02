@@ -20,11 +20,20 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
-  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null } = {}) {
+  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
+  rejectDetails = null } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
   const clipboardWrites = [];
+  const downloads = [];
+  class Blob {
+    constructor(parts) {
+      this.text = parts.join("");
+      this.size = encodeURIComponent(this.text).replace(/%[0-9A-F]{2}/g,"x").length;
+    }
+  }
+  const URL = {createObjectURL: blob => {downloads.push(blob.text);return "blob:fixture";}, revokeObjectURL() {}};
   const navigator = { clipboard: { async writeText(value) {
     if (clipboardError) throw new Error("Fixture clipboard unavailable");
     clipboardWrites.push(value);
@@ -65,6 +74,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       addEventListener(name, callback) { this.listeners.set(name, callback); },
       setAttribute(name, value) { this.attributes[name] = value; },
       focus() { document.activeElement = this; },
+      click() {},
       scrollIntoView() { this.scrolledIntoView = true; },
       querySelectorAll() { return []; },
     };
@@ -136,7 +146,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       && url === "/api/observation") throw new Error("Fixture recovery unavailable");
     if (url === lostPath && options.method === "POST") {
       if (rejectMutation) return { ok: false, status: 422, json: async () => ({
-        error: { code: rejectCode, ...(rejectReason ? {reason: rejectReason} : {}) }
+        error: { code: rejectCode, ...(rejectReason ? {reason: rejectReason} : {}),
+          ...(rejectDetails ? {details: rejectDetails} : {}) }
       }) };
       const body = JSON.parse(options.body);
       if (lostResponse === "delayed") {
@@ -257,11 +268,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, watch });")(
-    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator
+    "window", "BroadcastChannel", "FormData", "navigator", "Blob", "URL", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, watch });")(
+    document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator, Blob, URL
   );
   return {
-    get: id => document.getElementById(id),
+    get: id => document.getElementById(id), downloads,
     document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
@@ -3323,6 +3334,16 @@ test("workflow cleanup evidence displays only the confirmed output, not fresh wa
   assert.ok(ui.get("readback").children[0].textContent.includes("Confirmed by workflow cleanup"));
   assert.ok(ui.get("readback").children[0].textContent.includes("Stale"));
   assert.equal(ui.get("readback").children[1].dataset.state,"unknown");
+  for(const kind of ["output","waveform"]){
+    ui.context.readback["1:"+kind]={state:"available",data:{settings:{output_state:"on"}}};
+    ui.peer.get("focus")(); await settled();
+    assert.equal(ui.get("readback").children[0].dataset.state,"unknown");
+    ui.context.readback["1:output-evidence"]={state:"available",data:{output_state:"on",source:kind}};
+    ui.peer.get("focus")(); await settled();
+    assert.equal(ui.get("readback").children[0].dataset.state,"on");
+    delete ui.context.readback["1:"+kind];
+    ui.context.readback["1:output-evidence"]={state:"available",data:{output_state:"off",source:"workflow_cleanup"}};
+  }
   ui.context.readback["1:basic"]={state:"available",data:{function:"SIN",output_state:"on"}};
   ui.peer.get("focus")(); await settled();
   assert.equal(ui.get("readback").children[0].dataset.state,"on");
@@ -3380,7 +3401,8 @@ test("workflow import and card expansion preserve reviewed document and external
   assert.deepEqual(second,first);
   assert.deepEqual(second.steps[0].arguments,{});
 
-  const rejected=browser({lostPath:"/api/workflows/import",rejectMutation:true,rejectCode:"invalid_request",simulateFocusLoss:true});
+  const rejected=browser({lostPath:"/api/workflows/import",rejectMutation:true,rejectCode:"invalid_request",
+    rejectDetails:{failed_step:{step:2}},simulateFocusLoss:true});
   await settled();
   rejected.get("category-workflows").listeners.get("click")();
   rejected.get("command-timed-output").listeners.get("click")();
@@ -3396,4 +3418,77 @@ test("workflow import and card expansion preserve reviewed document and external
   await failing;await settled();
   assert.equal(rejected.document.activeElement.id,"theme");
   assert.ok(rejected.get("workflow-step-1-summary").textContent.includes("Sine"));
+  assert.ok(rejected.get("workflow-document-error").textContent.includes("Step 2"));
+});
+
+
+test("workflow timeline shows selected and group output states from the Core plan", async () => {
+  const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,workflowReview:{
+    status:"planned",execution_units:6,step_count:6,loop_count:1,channels:[1,2],
+    total_wait_seconds:3,writes:true,enables_output:true,steps:[
+      {step:1,action:"output",channel:"all",requested_output_state:"on"},
+      {step:2,action:"wait",seconds:1},
+      {step:3,action:"output",channel:1,enabled:false},
+      {step:4,action:"wait",seconds:1},
+      {step:5,action:"output",channel:"all",requested_output_state:"off"},
+      {step:6,action:"wait",seconds:1},
+    ],
+  }});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const document={version:1,steps:[
+    {action:"output",arguments:{channel:"all",enabled:true}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"output",arguments:{channel:1,enabled:false}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"output",arguments:{channel:"all",enabled:false}},
+    {action:"wait",arguments:{seconds:1}},
+  ]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:400,text:async()=>JSON.stringify(document)}];
+  await file.listeners.get("change")();await settled();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const view=ui.get("workflow-preview-view");
+  view.value="timeline";view.listeners.get("change")();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
+  assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
+    ["CH1 · ON · —","CH2 · ON · —"],
+    ["CH1 · OFF · —","CH2 · ON · —"],
+    ["CH1 · OFF · —","CH2 · OFF · —"],
+  ]);
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
+test("workflow large portable document saves the exact validated text and reloads it", async () => {
+  const ui=browser({confirmGroupOn:()=>true});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const step={action:"configure-sine-list-sweep",arguments:{channel:1,
+    frequencies_hz:Array.from({length:128},(_,i)=>1000+i),dwell_s:.001,
+    amplitude_vpp:.1,offset_v:0,load:"50",trigger_source:"immediate"}};
+  const document={version:1,steps:Array.from({length:250},()=>step)};
+  const text=JSON.stringify(document);
+  assert.ok(text.length>128*1024);
+  async function load(text,size=text.length){
+    const file=ui.get("workflow-load");file.files=[{size,text:async()=>text}];
+    await file.listeners.get("change")();await settled();
+  }
+  await load(text);
+  assert.equal(ui.get("workflow-save").disabled,false);
+  await ui.get("workflow-save").listeners.get("click")();await settled();
+  assert.equal(ui.downloads.length,1);
+  const exported=ui.downloads[0];
+  const request=ui.requests.filter(r=>r.url==="/api/workflows/import").at(-1);
+  assert.equal(JSON.parse(request.body).text,exported);
+  assert.deepEqual(JSON.parse(exported),{...document,loop_count:1});
+  await load(exported);
+  assert.equal(ui.get("workflow-save").disabled,false);
+  const count=ui.requests.length;
+  await load("",16*1024*1024+1);
+  assert.equal(ui.requests.length,count);
+  assert.ok(ui.get("workflow-document-error").textContent.includes("size"));
+  assert.equal(ui.get("workflow-save").disabled,false);
 });

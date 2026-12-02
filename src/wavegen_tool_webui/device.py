@@ -216,6 +216,8 @@ def public_error_reason(exc: WavegenError) -> str | None:
         (r"Arbitrary creation requires loop_count=1\.", "workflow_creation_loop"),
         (r"Software sequence creates the same Arbitrary name twice on one channel\.", "workflow_duplicate_name"),
         (r"Software sequence must contain 1 to 250 steps\.", "workflow_steps"),
+        (r"Software sequence step \d+ has an unsupported action\.", "workflow_step_action"),
+        (r"Missing required argument field\(s\) for [a-z-]+: .+\.", "workflow_step_arguments"),
         (r"waveforms must be a list of 1 to 62 timed waveforms\.", "workflow_waveforms"),
         (r"wait seconds must be non-negative and within the host timer range\.", "workflow_wait"),
         (r"The step is too small to represent distinct points\.", "workflow_step_size"),

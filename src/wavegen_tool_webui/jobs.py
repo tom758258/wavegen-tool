@@ -552,6 +552,7 @@ class Jobs:
 
         # Install full settings in observation order. A later source must not
         # be invalidated by an earlier source in the same refresh batch.
+        output_observations = {}
         for source, entry in readback.items():
             if source.endswith(":basic"):
                 self.readback.pop(source.replace(":basic", ":output-evidence"), None)
@@ -568,6 +569,8 @@ class Jobs:
                 continue
             observed = entry["data"]
             fields = dict(observed["settings"])
+            if fields.get("output_state") in ("on", "off"):
+                output_observations[prefix] = (fields["output_state"], kind, entry["last_success_at"])
             if kind == "waveform":
                 fields["function"] = observed["function"]
                 _, changed = observe_carrier(prefix, fields)
@@ -608,6 +611,10 @@ class Jobs:
             if state in ("on", "off"):
                 evidence_source = "topology"
                 stamp = topology["last_success_at"]
+            elif affected in output_observations and (
+                affected not in confirmed or output_observations[affected][0] != "off"
+            ):
+                state, evidence_source, stamp = output_observations[affected]
             elif affected in confirmed:
                 state = "off"
                 evidence_source = "workflow_cleanup"
@@ -649,7 +656,9 @@ class Jobs:
             if model != self.context.detected_model:
                 continue
             # An operation can succeed before a subsequent refresh/cleanup fails.
-            if isinstance(job.arguments, WorkflowArguments) and job.status != "finished":
+            if isinstance(job.arguments, WorkflowArguments) and job.result.get("status") not in {
+                "planned", "completed",
+            }:
                 continue
             if job.status != "finished" and not (
                 job.result.get("executed") is True or job.action == "identify"
