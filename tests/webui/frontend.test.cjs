@@ -2927,6 +2927,67 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   ui.inspect().refresh();
   assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,true);
 
+  // Tracking Enable preserves its reference, whereas a tracked waveform
+  // update rewrites both channels. Exercise asymmetric limits in both directions.
+  for (const ref of [1,2]) {
+    const peer=3-ref;
+    const trackingTopology={state:"available",data:{
+      frequency_coupling:{enabled:false},voltage_coupling:false,
+      channel_status:{"1":{polarity:"NORM",tracking:"off",combine_source:"none"},
+        "2":{polarity:"NORM",tracking:"off",combine_source:"none"}}}};
+    const signals={"1:waveform":wave(1),"2:waveform":wave(1),
+      "1:advanced":cw,"2:advanced":cw,"1:output":output(),"2:output":output(),
+      topology:trackingTopology};
+    signals[ref+":waveform"].data.settings.offset_v=.25;
+    signals[ref+":advanced"]=normalAm;
+    const trackingUi=browser({dualModelMetadata:{advanced_modes_by_waveform:{sine:["am"]}},
+      selection:{planning_model:"keysight-33512b",readback:signals}});
+    await settled();
+    const before=trackingUi.requests.length;
+    open(trackingUi,8,"tracking");
+    change(trackingUi,"stage4-reference_channel",ref);
+    for (const mode of ["on","invert"]) {
+      change(trackingUi,"stage4-tracking",mode);
+      for (const [refLimited,peerLimited] of [[false,false],[true,false],[false,true],[true,true]]) {
+        signals[ref+":output"]=output("normal",refLimited,-.5,1);
+        signals[peer+":output"]=output("normal",peerLimited,-.5,1);
+        trackingUi.inspect().refresh();
+        const result=trackingUi.inspect().stage4Preview();
+        assert.equal(Boolean(result),!peerLimited,`Enable CH${ref} ${mode}: ref=${refLimited}, peer=${peerLimited}`);
+        if (result) {
+          assert.equal(result.traces[ref-1].low,-.25);
+          assert.equal(result.traces[ref-1].high,.75);
+          assert.equal(result.traces[peer-1].low,-.25);
+          assert.equal(result.traces[peer-1].high,.75);
+          assert.ok(Math.abs(result.traces[ref-1].value(.00025) -
+            (mode==="invert" ? .5-result.traces[peer-1].value(.00025) : result.traces[peer-1].value(.00025)))<1e-12);
+        }
+      }
+    }
+    signals[ref+":output"]=output("normal",true,-.5,1);
+    signals[peer+":output"]=output();
+    signals[peer+":output"].state="stale";
+    trackingUi.inspect().refresh();
+    assert.equal(trackingUi.inspect().stage4Preview().voltageLimitsUncertain,true);
+    signals[peer+":waveform"]=wave(1);
+    signals[peer+":waveform"].data.settings.offset_v=.25;
+    signals[peer+":advanced"]=normalAm;
+    trackingTopology.data.channel_status["1"].tracking="on";
+    trackingTopology.data.channel_status["2"].tracking="on";
+    change(trackingUi,"channel",ref);
+    change(trackingUi,"stage4-previewOperation","update");
+    trackingUi.get("editor-use").listeners.get("click")();
+    assert.equal(trackingUi.get("editor-tracked_mode").value,"am");
+    for (const [refLimited,peerLimited] of [[false,false],[true,false],[false,true],[true,true]]) {
+      signals[ref+":output"]=output("normal",refLimited,-.5,1);
+      signals[peer+":output"]=output("normal",peerLimited,-.5,1);
+      trackingUi.inspect().refresh();
+      assert.equal(Boolean(trackingUi.inspect().stage4Preview()),!refLimited&&!peerLimited,
+        `Update CH${ref}: ref=${refLimited}, peer=${peerLimited}`);
+    }
+    assert.equal(trackingUi.requests.length,before);
+  }
+
   // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
   // compatible carrier while explicitly disclosing the retained draft mode.
   open(ui,8,"tracking");

@@ -1979,7 +1979,10 @@ function s4DualPreview(entry,d,view) {
       if (confirmed?.frequency_coupling?.enabled || confirmed?.voltage_coupling || receiver!==null) return null;
       const peer=["inv","invert","inverted"].includes(tracking)?WavegenPreview.inverted(m,s4Offset(request.args)):m;
       const traces=ref===1?[m,peer]:[peer,m];
-      return WavegenPreview.dual(traces.map((trace,i)=>s4DraftVoltage(trace,i+1,request.args.load)));
+      // Enable preserves the reference settings; only the copied peer is
+      // subject to the new voltage comparison. Tracked Waveform updates both.
+      return WavegenPreview.dual(traces.map((trace,i)=>
+        d.previewOperation!=="update" && i+1===ref ? trace : s4DraftVoltage(trace,i+1,request.args.load)));
     }
     if(entry.key==="frequency-coupling") {
       if (!requests.every(Boolean) || requests.some(req=>req.entry.category==="sweep"
