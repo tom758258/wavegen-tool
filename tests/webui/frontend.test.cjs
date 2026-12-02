@@ -48,11 +48,14 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   function element() {
     const node = {
       value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      contains(target) {
+        const contains = child => child === target || child.children?.some(contains);
+        return Boolean(contains(this));
+      },
       replaceChildren(...children) {
-        if (simulateFocusLoss && this.id === "workspace-info") {
-          const containsFocus = node => node === document.activeElement
-            || node.children?.some(containsFocus);
-          if (this.children.some(containsFocus)) document.activeElement = document.body;
+        if (simulateFocusLoss && this.id === "workspace-info"
+            && this.children.some(child => child.contains?.(document.activeElement))) {
+          document.activeElement = document.body;
         }
         this.children = children;
         if (children[0]?.value !== undefined) this.value = children[0].value;
@@ -78,7 +81,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       if (!elements.has(id)) {
         const next = element();
         if (id === "max-reads") next.value = "20";
-        elements.set(id, next);
+        next.id = id;
       }
       return elements.get(id);
     },
@@ -192,17 +195,19 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         callback();
       }
     }
-    else if (url.startsWith("/api/arbitrary/files/csv/") && stagedFile) {
+    else if ((url.startsWith("/api/arbitrary/files/csv/") && stagedFile)
+      || (url.startsWith("/api/arbitrary/files/sequence/") && stagedSequence)) {
       if (fileGate) await fileGate;
-      if (options.body?.name === rejectCsvName) return { ok:false, status:422,
-        json:async()=>({error:{code:"waveform_parameter_error",reason:"csv_number"}}) };
-      payload = stagedFile;
-    }
-    else if (url.startsWith("/api/arbitrary/files/sequence/") && stagedSequence) {
-      if (fileGate) await fileGate;
-      if (options.body?.name === rejectSequenceName) return {ok:false,status:422,
-        json:async()=>({error:{code:"waveform_parameter_error"}})};
-      payload = {document:stagedSequence};
+      // As in file receipt, check admission again after the delayed bytes.
+      const conflict = epoch !== context.mutation_epoch ? "stale_mutation"
+        : context.active_job ? "busy"
+        : Number(url.split("revision=")[1]) !== context.revision ? "stale_context" : null;
+      if (conflict) return {ok:false,status:409,json:async()=>({error:{code:conflict}})};
+      const csv = url.includes("/csv/");
+      if (options.body?.name === (csv ? rejectCsvName : rejectSequenceName))
+        return {ok:false,status:422,json:async()=>({error:{code:"waveform_parameter_error",
+          ...(csv ? {reason:"csv_number"} : {})}})};
+      payload = csv ? stagedFile : {document:stagedSequence};
     }
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
@@ -2622,9 +2627,11 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   // the file request was pending, even when that control belongs to a new workspace.
   const sequence={version:1,name:"IMPORTED",sample_rate_hz:1e6,amplitude_vpp:.1,
     offset_v:0,load:"50",trigger_source:"bus",steps:[{waveform:"WAVE_A",play_control:"once"}]};
-  for (const [kind,reject,cross] of [
+  for (const [kind,reject,cross,conflict,externalFocus] of [
     ["csv",false,true],["csv",true,true],
     ["sequence",true,false],["sequence",false,false],
+    ["csv",true,true,"busy"],["sequence",true,false,"stale_mutation"],
+    ["sequence",true,false,"stale_context"],["csv",true,true,"busy",true],
   ]) {
     let release;
     const fileGate=new Promise(resolve=>{release=resolve;});
@@ -2644,13 +2651,34 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     const operation=chooser.listeners.get("change")();
     if (cross) go("native-sequence");
     const summary=delayed.get("stage4-step-summary-0");
-    summary.focus();
+    const focused=externalFocus ? delayed.get("command-filter") : summary;
+    focused.focus();
+    const peerJob={job_id:"file-peer",action:"read-status",mode:"simulate",context_revision:1,
+      status:"running",revision:1,cancellable:false};
+    if(conflict==="busy") {
+      delayed.context.active_job=peerJob; delayed.setJobs([peerJob]);
+    } else if(conflict==="stale_mutation") delayed.context.mutation_epoch++;
+    else if(conflict==="stale_context") delayed.context.revision++;
     release(); await operation; await settled();
-    assert.equal(delayed.document.activeElement,delayed.get("stage4-step-summary-0"));
-    if(cross||reject) assert.equal(delayed.document.activeElement,summary);
+    const expectedFocus=()=>externalFocus ? focused : delayed.get(
+      conflict==="stale_context" ? "workspace-title" : "stage4-step-summary-0");
+    assert.equal(delayed.document.activeElement,expectedFocus());
+    if(!conflict && (cross||reject)) assert.equal(delayed.document.activeElement,summary);
     assert.ok(delayed.get("stage4-step-summary-0").textContent.includes(
       kind==="sequence"&&!reject?"WAVE_A":"—"));
     assert.equal(delayed.requests.filter(x=>x.method==="POST").length,1);
+    if (conflict) assert.ok(delayed.requests.filter(x=>x.url==="/api/observation").length>=2);
+    if (conflict==="busy") {
+      const stream=delayed.sources.find(s=>s.url.includes("job_id=file-peer"));
+      assert.ok(stream);
+      const done={...peerJob,status:"finished",revision:2};
+      delayed.context.active_job=null; delayed.setJobs([done]);
+      delayed.setDetail(done.job_id,{...done,result:{executed:true}});
+      stream.emit("finished",done); await settled();
+      assert.equal(delayed.document.activeElement,expectedFocus());
+      assert.equal(delayed.requests.filter(x=>x.method==="POST").length,1);
+      assert.equal(stream.closed,true);
+    }
     if (cross) {
       go("arbitrary-waveform");
       const upload=descendants(delayed.get("workspace-info")).find(n=>n.textContent==="Upload CSV");

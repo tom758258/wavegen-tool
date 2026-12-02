@@ -2260,9 +2260,20 @@ function renderWorkspace() {
   renderLatest();
 }
 
-function renderWorkbench() {
+function renderWorkbench({preserveFocus = false, sameContext = true} = {}) {
+  // Capture the current control immediately before an authoritative redraw,
+  // not when an earlier request began or after its recovery has completed.
+  const workspace = $("workspace-info"), focused = document.activeElement;
+  const restore = preserveFocus && workspace.contains(focused);
+  const id = restore && sameContext ? focused.id : null;
   renderBrowser();
   renderWorkspace();
+  if (restore && document.activeElement === document.body) {
+    const target = id ? document.getElementById(id) : null;
+    if (target && workspace.contains(target) && !target.disabled) target.focus({preventScroll:true});
+    // Do not focus a disabled, removed or different-context operation.
+    if (document.activeElement === document.body) $("workspace-title").focus({preventScroll:true});
+  }
 }
 
 function renderModelOptions() {
@@ -2326,7 +2337,7 @@ function renderPreferences() {
 }
 
 function renderContext(next) {
-  const previous = context;
+  const previous = context, previousChannel = $("channel").value;
   context = next;
   mutationEpoch = Math.max(mutationEpoch, next.mutation_epoch ?? 0);
   if (previous && (previous.revision !== next.revision || previous.backend !== next.backend
@@ -2342,7 +2353,10 @@ function renderContext(next) {
   replaceOptions($("channel"), Array.from({ length: channels }, (_, i) => [String(i + 1), "CH" + (i + 1)]), $("channel").value);
   restoreDraft();
   renderReadback();
-  renderWorkbench();
+  renderWorkbench({preserveFocus: Boolean(previous), sameContext:
+    previous?.host_id === next.host_id && previous?.revision === next.revision
+    && previous?.mode === next.mode && previous?.planning_model === next.planning_model
+    && previous?.detected_model === next.detected_model && previousChannel === $("channel").value});
   updateButtons();
 }
 
@@ -2881,7 +2895,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
     if (ticket === syncRevision) {
       syncing = false;
       renderReadback();
-      renderWorkbench();
+      renderWorkbench({preserveFocus: true});
       updateButtons();
       if (syncRequested && !pending) requestSync();
     }
