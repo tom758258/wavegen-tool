@@ -3866,7 +3866,8 @@ test("Output Cycle uses available waveform evidence without issuing a query", as
   const ui=browser({selection:{readback:{
     "1:basic":{state:"stale",data:{function:"SIN"}},
     "1:waveform":{state:"available",data:{function:"SQU",settings:{frequency_hz:2000}}},
-  }}});
+  }},workflowReview:{status:"planned",execution_units:8,step_count:4,loop_count:2,
+    channels:[1],total_wait_seconds:4,writes:true,enables_output:true,steps:[]}});
   await settled();
   const count=ui.requests.length;
   ui.get("category-workflows").listeners.get("click")();
@@ -3874,6 +3875,21 @@ test("Output Cycle uses available waveform evidence without issuing a query", as
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent==="Current waveform: Square"));
   assert.equal(ui.requests.length,count);
+  const waveform=()=>walk(ui.get("workspace-info")).find(n=>n.textContent?.startsWith("Current waveform:"))?.textContent;
+  const review=ui.get("workflow-review").listeners.get("click")();
+  ui.get("theme").value="dark";ui.get("theme").listeners.get("change")();
+  assert.equal(waveform(),"Current waveform: Unknown");
+  await review;await settled();
+  assert.equal(waveform(),"Current waveform: Square");
+  assert.equal(ui.get("workflow-run").disabled,false);
+  // A genuine loss of evidence must not be mistaken for the transient lock.
+  ui.context.readback["1:waveform"].state="stale";
+  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent==="目前波形：未知"));
+  ui.get("language").value="en";ui.get("language").listeners.get("change")();
+  assert.equal(waveform(),"Current waveform: Unknown");
+  assert.equal(ui.get("workflow-run").disabled,false);
+  assert.deepEqual(ui.requests.slice(count).filter(r=>r.method==="POST").map(r=>r.url),["/api/workflows/review"]);
 });
 
 
@@ -4121,13 +4137,26 @@ test("workflow timeline retains independent output and carrier evidence across o
     {action:"wait",arguments:{seconds:1}},
     {action:"phase-sync",arguments:{}},
     {action:"wait",arguments:{seconds:1}},
+    {action:"configure-square",arguments:{channel:2,frequency_hz:1000,amplitude_vpp:.1}},
+    {action:"configure-combine",arguments:{channel:2,source:"ch1"}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"configure-combine",arguments:{channel:2,source:"none"}},
+    {action:"configure-square",arguments:{channel:2,frequency_hz:1000,amplitude_vpp:.1}},
+    {action:"configure-tracking",arguments:{mode:"on",reference_channel:2}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"configure-tracking",arguments:{mode:"off",reference_channel:2}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"configure-sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1}},
+    {action:"configure-tracking",arguments:{mode:"invert",reference_channel:1}},
+    {action:"wait",arguments:{seconds:1}},
   ];
   const planned=steps.map(({action,arguments:a},i)=>({step:i+1,action,...a,
-    ...(["configure-sine","configure-output","configure-arbitrary","phase-sync"].includes(action)?{output_state:"off"}:{}),
-    ...(action==="phase-sync"?{channels:[1,2]}:{})}));
+    ...(["configure-sine","configure-square","configure-output","configure-arbitrary","phase-sync","configure-combine","configure-tracking"].includes(action)?{output_state:"off"}:{}),
+    ...(["phase-sync","configure-combine","configure-tracking"].includes(action)?{channels:[1,2]}:{}),
+    ...(action==="configure-tracking"?{tracking:a.mode}:{})}));
   const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,
     workflowReview:{status:"planned",execution_units:steps.length,step_count:steps.length,loop_count:1,
-      channels:[1,2],total_wait_seconds:6,writes:true,enables_output:true,contains_trigger:true,steps:planned}});
+      channels:[1,2],total_wait_seconds:10,writes:true,enables_output:true,contains_trigger:true,steps:planned}});
   await settled();
   ui.get("category-workflows").listeners.get("click")();
   ui.get("command-software-sequence").listeners.get("click")();
@@ -4145,6 +4174,10 @@ test("workflow timeline retains independent output and carrier evidence across o
     ["CH1 · OFF · sine","CH2 · OFF · —"],
     ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
     ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
+    ["CH1 · OFF · sine","CH2 · OFF · —"],
+    ["CH1 · OFF · square","CH2 · OFF · square"],
+    ["CH1 · OFF · square","CH2 · OFF · square"],
+    ["CH1 · OFF · sine","CH2 · OFF · sine"],
   ]);
   assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="trigger · Communication / timing unknown"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);

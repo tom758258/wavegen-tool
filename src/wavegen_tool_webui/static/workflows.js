@@ -29,7 +29,7 @@ const WorkflowEditor = (() => {
 
   function create(h) {
     let draft = null, panel = null, controls = [], buttons = [], reviewPanel = null, previewPanel = null;
-    let action = null, revision = null, runButton = null, runMessage = null;
+    let action = null, revision = null, runButton = null, runMessage = null, cycleWaveform = null;
     const tr = (en, zh) => h.language() === "zh-TW" ? zh : en;
     const label = key => SettingsEditor.label(key, h.language() === "zh-TW");
     const option = val => SettingsEditor.option(val, h.language() === "zh-TW");
@@ -731,8 +731,14 @@ const WorkflowEditor = (() => {
               const info=state.get(c);
               info.output="OFF";
               if(step.action==="configure-tracked-waveform")info.wave=step.waveform??"—";
-              else if(step.action==="configure-tracking" && step.tracking!=="off")info.wave="—";
-              else if(step.action==="configure-combine")info.wave="—";
+              else if(step.action==="configure-combine" && step.source!=="none" && c===step.channel)info.wave="—";
+            }
+            // Tracking copies the reference carrier, including when inverted.
+            // Unknown reference evidence stays unknown; disabling tracking
+            // does not select another waveform.
+            if(step.action==="configure-tracking" && ["on","invert"].includes(step.tracking)){
+              const wave=state.get(step.reference_channel)?.wave??"—";
+              for(const c of step.channels)if(state.has(c) && c!==step.reference_channel)state.get(c).wave=wave;
             }
           }
           if(step.action==="wait" || step.action==="run-sine-list-sweep-once"){
@@ -759,6 +765,11 @@ const WorkflowEditor = (() => {
       if(!panel)return;
       const lock=h.lock(), locked=Boolean(lock);
       const reason=h.reason();
+      if(cycleWaveform){
+        const observed=h.observedWaveform(ch());
+        const description=tr("Current waveform: ","目前波形：")+(observed??tr("Unknown","未知"));
+        if(cycleWaveform.textContent!==description)cycleWaveform.textContent=description;
+      }
       for(const control of controls)control.disabled=locked||Boolean(reason);
       for(const {el,unavailable} of buttons)el.disabled=locked||Boolean(reason)||Boolean(unavailable());
       if(runMessage){
@@ -780,7 +791,7 @@ const WorkflowEditor = (() => {
         draft.review=null;draft.reviewError=null;draft.revision=revision;
         for(const step of draft.steps)if(step.file?.revision!==revision)step.file=null;
       }
-      controls=[];buttons=[];reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;
+      controls=[];buttons=[];reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;
       panel=node("div",null,"stage4-panel workflow-panel");parent.append(panel);
       if(!model()) {note(panel,h.t("identify_required"));return;}
       if(action===quick){
@@ -793,8 +804,7 @@ const WorkflowEditor = (() => {
         num(fields,"workflow-on_s",tr("ON duration","ON 時間"),draft,"on_s",seconds);
         num(fields,"workflow-off_s",tr("OFF duration","OFF 時間"),draft,"off_s",seconds);
         num(fields,"workflow-cycles",tr("Cycles","循環次數"),draft,"cycles",null,true);
-        const observed=h.observedWaveform(ch());
-        note(part,tr("Current waveform: ","目前波形：")+(observed??tr("Unknown","未知")));
+        cycleWaveform=node("p",null,"muted");part.append(cycleWaveform);
         note(part,tr("Uses the current waveform. The final OFF wait is included.","沿用目前波形，包含最後一次 OFF 等待。"));
       }else if(action==="run-amplitude-ramp"||action==="run-frequency-step"){
         const part=section(panel,tr("Parameters","參數")), fields=node("div",null,"fields");part.append(fields);
@@ -932,7 +942,7 @@ const WorkflowEditor = (() => {
       if(action!==quick)note(panel,tr("Stop is cooperative; wait for cleanup. It is not an emergency stop.","停止為合作式取消，須等候清理；不是緊急停止。"));
       renderReview();renderPreview();update();
     }
-    function clear(){panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;controls=[];buttons=[];draft=null;action=null;}
+    function clear(){panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;controls=[];buttons=[];draft=null;action=null;}
     return {render,update,clear,actions};
   }
   return {create,actions};
