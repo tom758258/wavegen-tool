@@ -2,17 +2,35 @@
 
 [English](README.md)
 
-WebUI 需要 Python 3.10 或更新版本。從專案 checkout 同步鎖定版本的 WebUI 依賴並啟動伺服器：
+操作及安全說明請見[使用指南](USER_GUIDE.zh-TW.md)。
+
+WebUI 需要 Python 3.10 或更新版本，Launcher 另須可使用 Tk。從 checkout 執行：
 
 ```sh
 uv sync --locked --extra webui
-uv run --locked --extra webui python -m wavegen_tool_webui.server
+uv run --locked --extra webui wavegen-tool-webui-launcher
 ```
 
-若從 checkout 使用 pip 安裝，執行 `python -m pip install ".[webui]"`，再以
-`python -m wavegen_tool_webui.server` 啟動。Python 發行套件包含瀏覽器資源。
+Launcher 預設從 Port 8030 啟動自己的 loopback Host，確認身分後開啟預設瀏覽器，
+並保留小型控制視窗。Auto Port 最多嘗試連續 100 個 Port，不超過 65535。
+固定 Port 被占用時不會接管原服務；啟動失敗後可調整 Port 並重試。選取 URL
+可重新開啟同一 Host。關閉瀏覽器不會關閉 Launcher。Quit 等待已接收的工作與清理，
+針對未確認的輸出發出警告，不會強制中斷硬體呼叫或自動重播操作。逾時或清理失敗時
+保留控制視窗；工作結束後可重試或返回控制。
 
-開啟 Uvicorn 顯示的 loopback URL。預設 Port 為 8030，可用 `--port` 選擇其他本機 Port。
+若使用 pip 安裝，執行 `python -m pip install ".[webui]"` 後使用
+`wavegen-tool-webui-launcher`。不使用 Tk 的直接伺服器模式可執行
+`wavegen-tool-webui --port 8030`（或 `python -m wavegen_tool_webui.server`），
+此模式不由 Launcher 管理。
+
+離線 Help 由兩份使用指南 Markdown 產生。修改指南、範本或資源後，於專案根目錄重新產生：
+
+```sh
+python scripts/generate_help.py --output-dir src/wavegen_tool_webui/static/help
+```
+
+發行套件包含產生的資源；產生流程不需額外依賴。Help 沿用 WebUI 目前的語言與主題。
+
 頁面初始為 Live 模式，未選取 Resource。無硬體操作請在 Device Options 選擇 Dry-run
 或 Simulate 及規劃型號。Channel Controls 顯示適用通道、已設定波形與目前模式、
 讀回有效性，以及所選通道的輸出控制。Read Status 為明確刷新操作，沒有背景儀器監控。

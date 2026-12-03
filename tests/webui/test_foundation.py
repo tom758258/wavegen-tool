@@ -18,6 +18,7 @@ from wavegen_tool_core.simulator import (  # noqa: E402
 )
 from wavegen_tool_webui.device import Context, Device, Selection  # noqa: E402
 from wavegen_tool_webui.server import ForegroundServer, create_app  # noqa: E402
+from wavegen_tool_webui.host import ShutdownController  # noqa: E402
 
 ORIGIN = "http://127.0.0.1:8030"
 FAKE_RESOURCE = "TCPIP::fixture::INSTR"
@@ -3539,5 +3540,111 @@ def test_read_only_workflow_stop_does_not_refresh_unexecuted_read(monkeypatch):
             assert "refresh" not in job["result"]
             assert calls == []
             assert (await context(client))["readback"] == before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("action", ["read-status", "identify"])
+def test_launcher_shutdown_fences_and_drains_live_job(action):
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            visa.block_read = action == "read-status"
+            visa.block_idn = action == "identify"
+            response = await submit(client, action)
+            assert response.status_code == 202
+            controller = ShutdownController(app, timeout_s=0.05)
+            try:
+                assert await asyncio.to_thread(visa.read_started.wait, 3)
+                writes = list(visa.writes)
+                assert await controller.prepare() == ("timeout", [])
+                assert (await context(client))["availability"] == "stopping"
+                assert not app.state.jobs.task.done()
+                assert controller.resume() == "still_stopping"
+                assert (await submit(client, "read-status")).json()["error"]["code"] == "stale_mutation"
+                health = (await client.get("/api/health")).json()
+                client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+                assert (await submit(client, "read-status")).json()["error"]["code"] == "stopping"
+            finally:
+                visa.release_read.set()
+            await asyncio.wait_for(asyncio.shield(app.state.jobs.task), 5)
+            assert visa.writes == writes
+            error, warnings = await controller.prepare()
+            assert error is None
+            assert isinstance(warnings, list)
+            assert controller.resume() is None
+            assert (await context(client))["availability"] == "ready"
+            assert (await submit(client, "read-status")).json()["error"]["code"] == "stale_mutation"
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+            assert (await run(client, "read-status"))["status"] == "finished"
+
+    asyncio.run(scenario())
+
+
+def test_launcher_retains_previous_live_output_warning_without_extra_io():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            await select(client, mode="dry-run")
+            controller = ShutdownController(app)
+            writes, queries = list(visa.writes), list(visa.queries)
+            assert await controller.prepare() == (None, ["live_output_unconfirmed"])
+            assert visa.writes == writes and visa.queries == queries
+            assert controller.resume() is None
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+
+    asyncio.run(scenario())
+
+
+def test_launcher_cleanup_error_retains_host_and_does_not_replay():
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            visa.fail_write_cleanup = True
+            result = await run(client, "configure-sine")
+            assert result["error"]["cleanup_failed"]
+            writes = list(visa.writes)
+            controller = ShutdownController(app)
+            assert await controller.prepare() == ("cleanup_error", [])
+            assert controller.finish() == "not_prepared"
+            assert controller.resume() is None
+            assert await controller.prepare() == ("cleanup_error", [])
+            assert visa.writes == writes
+
+    asyncio.run(scenario())
+
+
+def test_launcher_file_cleanup_can_retry_without_replaying(monkeypatch):
+    async def scenario():
+        async with browser(never_open) as (_client, app):
+            controller = ShutdownController(app)
+            assert await controller.prepare() == (None, [])
+
+            def fail():
+                raise OSError("fixture cleanup failure")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(app.state.files.directory, "cleanup", fail)
+                assert controller.finish() == "file_cleanup_error"
+                assert not app.state.files.closed
+                assert controller.resume() is None
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+            assert app.state.files.closed
 
     asyncio.run(scenario())

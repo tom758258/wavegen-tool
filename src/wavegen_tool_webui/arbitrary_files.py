@@ -215,8 +215,29 @@ class InputFiles:
             raise FileInputError("file_cleanup_error")
 
     def close(self) -> None:
-        self.closed = True
-        self.directory.cleanup()
+        if self.closed:
+            return
+        if self.receiving:
+            raise FileInputError("file_receive_busy")
+        # Revoke all tokens before deleting. A failed deletion must remain
+        # retryable and must not leave an authorizing token behind.
         self.staged.clear()
         self.workflow_staged.clear()
+        try:
+            self.directory.cleanup()
+        except OSError as exc:
+            raise FileInputError("file_cleanup_error") from exc
         self.pending_cleanup.clear()
+        self.closed = True
+
+    def retry_cleanup(self) -> None:
+        self._retry_cleanup()
+
+    def resume_after_failed_close(self) -> None:
+        if self.closed:
+            raise FileInputError("file_storage_error")
+        try:
+            if not Path(self.directory.name).exists():
+                self.directory = TemporaryDirectory(prefix="wavegen-input-")
+        except OSError as exc:
+            raise FileInputError("file_storage_error") from exc

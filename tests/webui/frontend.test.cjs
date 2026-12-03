@@ -120,7 +120,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     emit(name, data) { this.listeners.get(name)({ data: JSON.stringify(data) }); }
   }
   const localStorage = { getItem: () => null, setItem() {} };
-  const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn };
+  const openedPages = [];
+  const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
+    open: (...args) => openedPages.push(args) };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
     postMessage(message) { posted.push(message); }
@@ -294,7 +296,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     {randomUUID: (()=>{let n=0;return ()=>String(++n).padStart(32,"0");})()}
   );
   return {
-    get: id => document.getElementById(id), downloads,
+    get: id => document.getElementById(id), downloads, openedPages,
     document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
@@ -4384,4 +4386,27 @@ test("workflow direct incomplete fields identify the parameter in both languages
     assert.equal(ui.get("workflow-run").disabled,false);
     assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
   }
+});
+
+
+test("Launcher shutdown observation locks admission, while Help stays local", async () => {
+  const ui = browser({selection: {availability: "stopping"}});
+  await settled();
+  assert.equal(ui.get("tool-state").dataset.state, "cancel_requested");
+  assert.equal(ui.get("read-status").disabled, true);
+  const before = ui.requests.length;
+  ui.get("help").listeners.get("click")();
+  assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.html?theme=system", "_blank", "noopener"]);
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  ui.get("theme").value = "dark";
+  ui.get("theme").listeners.get("change")();
+  ui.get("help").listeners.get("click")();
+  assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.zh-TW.html?theme=dark", "_blank", "noopener"]);
+  assert.equal(ui.requests.length, before);
+  ui.context.availability = "ready";
+  ui.peer.get("focus")();
+  await settled();
+  assert.equal(ui.get("tool-state").dataset.state, "ready");
+  assert.equal(ui.get("read-status").disabled, false);
 });

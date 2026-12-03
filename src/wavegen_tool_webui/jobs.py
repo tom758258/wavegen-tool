@@ -131,6 +131,10 @@ class Jobs:
         self.active: Job | None = None
         self.task: asyncio.Task | None = None
         self.closing = False
+        # Private, session-local safety evidence. Never publish resource names
+        # or use this ledger to authorize a hardware operation.
+        self._unconfirmed_live_outputs: set[tuple[str, str, str | None]] = set()
+        self.core_cleanup_failed = False
         self.sequence = 0
         self.live_generation = 0
         self.scan_job_id: str | None = None
@@ -289,6 +293,15 @@ class Jobs:
                 )
             except Exception:
                 outcome = Outcome(error={"code": "internal_error"})
+                if job.context.selection.mode != "dry-run":
+                    # An unexpected failure cannot establish successful cleanup.
+                    self.core_cleanup_failed = True
+
+        if (outcome.error or {}).get("cleanup_failed") or any(
+            (entry.get("error") or {}).get("cleanup_failed")
+            for entry in (outcome.readback or {}).values()
+        ):
+            self.core_cleanup_failed = True
 
         paths = (job.arguments.file_paths if isinstance(job.arguments, WorkflowArguments)
                  else (Path(job.arguments.values["path"]),) if job.action == "upload-arbitrary" else ())
@@ -301,6 +314,7 @@ class Jobs:
         # A host-file cleanup error cannot imply an unstarted job touched Core.
         if not cancelled_before_execution:
             self.update_readback(job, outcome)
+            self._remember_output_risk(job, outcome)
         if self.context.revision != job.context.revision:
             self.clear_scan()
         if job.job_id == self.scan_job_id and not outcome.error:
@@ -688,6 +702,54 @@ class Jobs:
                 key += ":" + variant
             latest.setdefault(key, job.job_id)
         return latest
+
+    def _outputs_confirmed_off(self, model: str | None) -> bool:
+        caps = capabilities_for_model_id(model) if model else None
+        if caps is None:
+            return False
+        for channel in range(1, caps.channel_count + 1):
+            # Use the same fresh Basic / derived evidence as the channel
+            # summary. A stale/error source never establishes OFF.
+            entries = (
+                self.readback.get(f"{channel}:basic", {}),
+                self.readback.get(f"{channel}:output-evidence", {}),
+            )
+            states = {
+                entry.get("data", {}).get("output_state")
+                for entry in entries if entry.get("state") == "available"
+            }
+            if states != {"off"}:
+                return False
+        return True
+
+    def _remember_output_risk(self, job: Job, outcome: Outcome) -> None:
+        selection = job.context.selection
+        if (selection.mode != "live" or not selection.resource or job.action == "scan"
+                or outcome.preflight_rejected):
+            return
+        model = self.context.detected_model
+        previous_model = job.context.detected_model
+        key = (selection.backend, selection.resource, model or previous_model)
+        if self._outputs_confirmed_off(model):
+            # Only a new successful observation of all outputs can clear a
+            # previous context's risk. Do not clear on selection or dry-run.
+            self._unconfirmed_live_outputs.discard(key)
+            # A prior failed Identify may not have established the model.
+            self._unconfirmed_live_outputs.discard((selection.backend, selection.resource, None))
+        else:
+            self._unconfirmed_live_outputs.add(key)
+
+    def shutdown_warnings(self) -> list[str]:
+        selection = self.context.selection
+        warnings = []
+        if self._unconfirmed_live_outputs or (
+            selection.mode == "live" and selection.resource
+            and not self._outputs_confirmed_off(self.context.detected_model)
+        ):
+            warnings.append("live_output_unconfirmed")
+        if selection.mode == "simulate" and not self._outputs_confirmed_off(selection.planning_model):
+            warnings.append("simulated_output_unconfirmed")
+        return warnings
 
     def begin_shutdown(self) -> None:
         self.closing = True

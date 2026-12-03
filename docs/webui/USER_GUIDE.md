@@ -1,0 +1,57 @@
+# Wavegen Tool WebUI
+
+Use the local browser interface to plan, simulate, or operate an admitted waveform generator. This guide is available without internet access.
+
+## Start and close
+
+Start the Launcher. The default port is 8030. Auto Port tries up to 100 consecutive ports, without exceeding 65535. A fixed occupied port is rejected; change the port and retry. After the owned Host is ready, the default browser opens. Select the URL in the small Launcher window to reopen it. Closing a browser tab does not stop the Host. Use Quit to close it.
+
+Quit stops new work and requests cooperative cancellation where available. Wait for existing work and cleanup. If output is ON or cannot be confirmed OFF, including earlier Live contexts, the Launcher warns you. Verify the physical instrument before acknowledging. Quit does not send an extra OFF command, and is not an emergency stop. On timeout or cleanup failure, keep the Launcher open; retry or return to controls after work drains. A Core cleanup error is not evidence of safe closure.
+
+## Device and operating modes
+
+- Dry-run: choose a registered planning model; inspect a command plan without changing instrument or simulator state.
+- Simulate: choose a planning model and operate a virtual instrument.
+- Live: explicitly select the resource and backend, identify the device, and check admitted operations. Only registered, exactly identified Product Live devices and operations can execute. A planning-only model is not a Live device.
+
+Use Device Options to select mode and model. Scan lists resources; it does not authorize an arbitrary device. The page initially starts in Live with no selected resource. Write authorization is context-specific. Changing backend requires reauthorization. Do not infer physical state from a simulator or plan.
+
+## Channel controls and output
+
+Read Status refreshes the selected model's applicable channels. Readback is not a continuous monitor. Unknown, stale and failed readings do not establish OFF. Select the applicable channel before opening a workspace. Waveform and output configuration leave affected outputs OFF.
+
+Output ON requires an explicit action and confirmation, plus write authorization in Live. Output OFF still obeys the foreground reservation, identity and Core safety checks. A busy operation cannot be bypassed with another OFF command. Use physical safety controls if immediate action is required.
+
+## Command Workbench
+
+Browse categories and filter commands. Open an available workspace; unavailable entries explain their restrictions. Select the carrier and edit applicable fields and units. The workspace distinguishes drafts, readback and successful results. Read Settings refreshes admitted sources; Use Readback Values copies compatible values into a draft without writing. Apply submits the current draft. Output Setup writes only checked fields. Preview is theoretical, not an acquisition or measurement.
+
+Waveform, modulation, burst, sweep, output and Sync editors depend on the selected model and mode. Sync configuration and Sync ON are simulated, with Dry-run configuration planning; admitted Live allows explicit Sync OFF. Bus Trigger does not wait for playback completion. Diagnostics explicitly drains a bounded number of error entries.
+
+## Dual-channel and Arbitrary
+
+Joint coupling, tracking, combine and group output are available only in applicable Simulate and Dry-run contexts. Release conflicting relationships explicitly. Group ON requires confirmation and does not guarantee simultaneous switching. Phase Sync preserves programmed phases; it does not measure alignment.
+
+For supported Arbitrary models in Simulate and Dry-run, inspect a selected CSV before uploading it. Upload does not select or play the segment. Apply playback separately, then enable output explicitly if needed. Clear All requires confirmation. The memory catalog gives names and free points. Native Arbitrary Sequence uses ordered step cards, version-one JSON and Bus or External trigger. Loading does not execute; Dry-run does not verify memory references. Preview is bounded and schematic when samples are unavailable.
+
+## Workflows and Software Sequence
+
+- Quick Output Preset configures a fixed waveform and leaves output OFF.
+- Timed Output configures, enables, waits and disables output.
+- Output Cycle uses the existing waveform and includes the final OFF wait.
+- Amplitude Ramp changes amplitude while ON; only Simulate and Dry-run.
+- Frequency Step executes one native list, including final dwell.
+- Waveform Sequence runs up to 62 waveform-duration entries.
+- Software Sequence supports up to 250 steps, 10,000 loops and 1,000,000 total step executions. Arbitrary creation steps require one loop.
+
+Load or save portable JSON without executing a job. Reselect each upload CSV; paths in JSON do not grant file access. Review before Run. The offline plan describes affected channels, execution units, scheduled waits, and output/trigger intent, not measured timing or verified memory. Live requires admitted operations and explicit write authorization even for an OFF-only Software Sequence. Confirm workflows containing Output ON. Controlled outputs must already be OFF. Settings are not automatically restored.
+
+## Jobs, results and Stop
+
+The Host admits one foreground job at a time across tabs. Stop requests cooperative cancellation; Quick Output Preset cannot be stopped after execution starts. Wait for the terminal result and per-channel cleanup evidence. Disconnecting from the browser stream does not stop execution. Progress comes from Core checkpoints. Failed, cancelled and completed results are distinct; attempted OFF is not confirmed OFF.
+
+History and results are bounded and session-local. Selecting an older result does not change the active instrument or draft. After Host replacement, reload the page; previous authorization and results do not carry over.
+
+## Preferences and Help
+
+The browser supports English and Traditional Chinese, and System, Light and Dark themes. Help opens the local guide using the selected preferences. The Launcher provides its own language and appearance menu. Preferences do not modify the instrument. Use supported-model information and unavailable reasons to check which operations are admitted.

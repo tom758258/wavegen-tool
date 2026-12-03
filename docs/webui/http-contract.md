@@ -23,12 +23,33 @@ job nor changes context revision or instrument state. A delayed POST from a
 fenced epoch cannot subsequently be admitted. It also invalidates any other
 unadmitted requests from that epoch; affected tabs reconcile rather than replay.
 
+## Launcher-owned Host lifecycle
+
+The optional Launcher owns a separate loopback Host process. Its private
+control pipes carry lifecycle messages; no HTTP shutdown endpoint is exposed.
+Before shutdown preparation the Host fences delayed mutations by advancing
+the existing mutation epoch, closes admission, requests cooperative cancellation
+where supported, and waits for admitted work and file inspection to drain.
+A non-cancellable call is allowed to complete. Timeout does not cancel the
+underlying task or permit new work. Returning to controls is allowed only
+after drain and advances the epoch again. Clients reconcile rather than replay.
+
+Only successful cleanup and explicit acknowledgment of any unconfirmed output
+permit a normal Launcher shutdown. Unknown, stale or ON output, including
+unconfirmed Live output from earlier contexts, is not treated as OFF.
+Warnings derive from existing local observations, not extra instrument reads.
+Resource identities used to retain those warnings stay in process memory,
+not in lifecycle messages. A Core cleanup failure is not cleared merely by
+retrying shutdown. File cleanup can be retried without replaying a job.
+The Launcher reports successful closure only after its own Host exits.
+
 ## Device and job requests
 
 - `GET /api/health` reports application identity, version, and foreground
   availability.
 - `GET /api/models` returns registered model data projected from Core.
-- `GET /api/context` returns the current selection and latest readback.
+- `GET /api/context` returns the current selection, latest readback, and
+  foreground `availability` (`ready`, `busy`, or `stopping`).
   `POST /api/context` changes the selection. `POST /api/authorization` sets
   Live write authorization. Mutating requests include the current revision.
 - `POST /api/jobs` submits a supported foreground action and returns HTTP 202
