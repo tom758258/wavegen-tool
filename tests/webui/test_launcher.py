@@ -3,7 +3,9 @@ import errno
 from importlib.metadata import version
 from queue import Queue
 import socket
+from threading import Event
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,7 +14,7 @@ pytest.importorskip("tkinter")
 
 from wavegen_tool_webui import host  # noqa: E402
 from wavegen_tool_webui.launcher import (  # noqa: E402
-    OwnedHost, candidate_ports, source_host_command, verify_health,
+    LauncherApp, OwnedHost, candidate_ports, source_host_command, verify_health,
 )
 
 
@@ -45,8 +47,17 @@ def test_owned_host_port_conflict_identity_and_clean_exit():
             child.request("prepare_shutdown", 1)
             prepared = receive(events, "shutdown_ready")
             assert prepared["request_id"] == 1 and prepared["warnings"] == []
+            child.request("check_control", 1)
+            assert receive(events, "shutdown_ready") == prepared
             child.request("resume", 2)
-            assert receive(events, "resumed")["request_id"] == 2
+            resumed = receive(events, "resumed")
+            assert resumed["request_id"] == 2
+            child.request("check_control", 2)
+            assert receive(events, "resumed") == resumed
+            child.request("check_control", 1)
+            assert receive(events, "control_unknown")["request_id"] == 1
+            child.request("check_control", 3)
+            assert receive(events, "control_not_received")["request_id"] == 3
             child.request("prepare_shutdown", 3)
             assert receive(events, "shutdown_ready")["request_id"] == 3
             child.request("shutdown", 4)
@@ -92,3 +103,109 @@ def test_port_search_bound(monkeypatch):
             host.bind_listener(start, auto)
         assert tried == list(range(start, start + count))
         assert list(candidate_ports(start, auto)) == tried
+
+
+
+def launcher_fixture(*, ready=True):
+    """Exercise the actual Launcher controller without requiring a display."""
+    app = LauncherApp.__new__(LauncherApp)
+    requests, statuses, button = [], [], {}
+    app.host = SimpleNamespace(
+        alive=True, port=8030 if ready else None, host_id="fixture" if ready else None,
+        request=lambda command, request_id: requests.append((command, request_id)),
+        check_health=lambda: True,
+    )
+    app.events = Queue()
+    app.root = SimpleNamespace(after=lambda *_args: "alarm", after_cancel=lambda *_args: None,
+                               deiconify=lambda: None)
+    app.quit_button = SimpleNamespace(configure=lambda **kwargs: button.update(kwargs))
+    app.url = SimpleNamespace(set=lambda _url: None, get=lambda: "http://127.0.0.1:8030")
+    app.set_status = lambda key, **_values: statuses.append(key)
+    app.t = lambda key: key
+    app._show_running = lambda: None
+    app.phase = "running" if ready else "starting"
+    app.pending = None
+    app.request_id = 0
+    app._startup_alarm = app._control_alarm = None
+    app._ready_seen = ready
+    app._recover_to_controls = False
+    app._browser_cancel = None
+    app._stopped_ack = False
+    return app, requests, statuses, button
+
+
+def test_control_timeout_checks_previous_request_before_return():
+    app, requests, statuses, button = launcher_fixture()
+    app.quit()
+    app._control_timeout()
+    assert button["state"] == "normal"
+    assert statuses[-1] == "control_unconfirmed"
+    app.quit()
+    app.quit()  # Do not enqueue another check while a reply is pending.
+    assert requests == [("prepare_shutdown", 1), ("check_control", 1)]
+    app.resume()  # Return intent can change while the same check is in flight.
+    assert requests == [("prepare_shutdown", 1), ("check_control", 1)]
+    app.handle_event({"event": "shutdown_ready", "request_id": 1, "warnings": []})
+    assert requests[-1] == ("resume", 2)
+    app.handle_event({"event": "shutdown_ready", "request_id": 1, "warnings": []})
+    assert requests.count(("resume", 2)) == 1
+    app.handle_event({"event": "resumed", "request_id": 2})
+    assert app.phase == "running"
+    assert app.pending is None
+    assert button["state"] == "normal"
+
+
+def test_control_check_not_received_requires_explicit_retry():
+    app, requests, statuses, button = launcher_fixture()
+    app.quit()
+    app._control_timeout()
+    app.quit()
+    app.handle_event({"event": "control_not_received", "request_id": 1})
+    assert requests == [("prepare_shutdown", 1), ("check_control", 1)]
+    assert app.pending is None and button["state"] == "normal"
+    assert statuses[-1] == "control_not_received"
+    app.quit()
+    assert requests[-1] == ("prepare_shutdown", 2)
+
+
+def test_unverified_startup_cannot_resume_and_late_ready_recovers():
+    app, requests, statuses, _button = launcher_fixture(ready=False)
+    opened = []
+    app._launch_browser = lambda: opened.append(True)
+    app._startup_timeout()
+    app.resume()
+    app.open_browser()
+    assert requests == [] and opened == []
+    app.handle_event({"event": "identity_error"})
+    app.resume()
+    assert requests == []
+    assert app.phase == "startup_incomplete"
+    app.host.port, app.host.host_id = 8030, "fixture"
+    app.handle_event({"event": "ready"})
+    assert app.phase == "running" and statuses[-1] == "running"
+    assert opened == [True]
+
+
+def test_slow_browser_open_does_not_block_quit_or_overwrite_shutdown():
+    app, requests, statuses, _button = launcher_fixture()
+    entered, release = Event(), Event()
+
+    def slow_open(_url):
+        entered.set()
+        assert release.wait(5)
+        return False
+
+    app.browser_open = slow_open
+    try:
+        app.open_browser()
+        assert entered.wait(2)
+        app.quit()
+        assert requests == [("prepare_shutdown", 1)]
+        assert app.phase == "stopping"
+    finally:
+        release.set()
+    owner, event = app.events.get(timeout=3)
+    assert owner is app.host
+    app.handle_event(event)
+    assert statuses[-1] == "stopping"
+    assert app.pending == ("prepare_shutdown", 1)

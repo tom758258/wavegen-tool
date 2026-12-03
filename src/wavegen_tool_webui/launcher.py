@@ -174,11 +174,10 @@ class OwnedHost:
         self.process.stdin.write(message.encode("utf-8"))
         self.process.stdin.flush()
 
-    def recheck(self) -> None:
+    def check_health(self) -> bool:
         port, host_id = self.port, self.host_id
-        valid = bool(self.alive and port is not None and host_id is not None
-                     and self.health_checker(port, host_id, self.expected_version) and self.alive)
-        self._emit("browser_check", valid=valid)
+        return bool(self.alive and port is not None and host_id is not None
+                    and self.health_checker(port, host_id, self.expected_version) and self.alive)
 
 
 _STRINGS = {
@@ -195,7 +194,9 @@ _STRINGS = {
         "browser_failed": "Browser could not be opened. Select the URL to retry.",
         "checking": "Checking owned Host…", "stopping": "Stopping WebUI jobs…",
         "shutdown_incomplete": "Shutdown incomplete. The Host is retained. Retry Quit or return to controls.",
-        "cleanup_error": "Core cleanup could not be confirmed. Return to controls and check the instrument. Retry does not repeat the job.",
+        "control_unconfirmed": "Host reply unconfirmed. Retry checks the previous request; it does not repeat it. Return waits for confirmation.",
+        "control_not_received": "Host did not receive the previous request. Retry Quit or return to controls.",
+        "cleanup_error": "Core cleanup remains unconfirmed. Normal closure is blocked; returning to controls or retrying does not clear the failure.",
         "file_cleanup_error": "Temporary file cleanup failed. Retry Quit or return to controls.",
         "simulated_warning": "The simulated outputs are not confirmed OFF. Closing discards the virtual state. Close anyway?",
         "shutdown_ready": "Ready to close WebUI Host.",
@@ -218,7 +219,9 @@ _STRINGS = {
         "browser_failed": "無法開啟瀏覽器。選取網址即可重試。",
         "checking": "正在確認自有 Host…", "stopping": "正在停止 WebUI 工作…",
         "shutdown_incomplete": "關閉尚未完成，保留 Host。請重試關閉或返回操作。",
-        "cleanup_error": "無法確認 Core 清理完成。請返回操作並檢查儀器。重試不會重複執行工作。",
+        "control_unconfirmed": "尚未確認 Host 回覆。重試只查詢前一次請求，不會重送；返回操作須等待確認。",
+        "control_not_received": "Host 未接收前一次請求。請重試關閉或返回操作。",
+        "cleanup_error": "Core 清理仍未確認，無法正常關閉。返回操作或重試不會清除該失敗。",
         "file_cleanup_error": "暫存檔案清理失敗。請重試關閉或返回操作。",
         "simulated_warning": "模擬輸出尚未確認關閉。關閉會捨棄虛擬狀態。仍要關閉嗎？",
         "shutdown_ready": "WebUI Host 已可關閉。",
@@ -250,6 +253,8 @@ class LauncherApp:
         self.exit_code = 0
         self.request_id = 0
         self.pending: tuple[str, int] | None = None
+        self._recover_to_controls = False
+        self._browser_cancel: threading.Event | None = None
         self._startup_alarm = None
         self._control_alarm = None
         self._poll_alarm = None
@@ -319,7 +324,7 @@ class LauncherApp:
         self.root.title(self.t("title"))
         for widget, key in ((self.default_box, "default"), (self.port_label, "port"),
                             (self.url_label, "url"), (self.start_button, "start"),
-                            (self.quit_button, "retry" if self.phase == "incomplete" else "quit")):
+                            (self.quit_button, "retry" if self.phase in {"incomplete", "startup_incomplete"} else "quit")):
             widget.configure(text=self.t(key))
         self.set_status(self._status[0], **self._status[1])
         self.menu.delete(0, "end")
@@ -388,7 +393,7 @@ class LauncherApp:
     def _show_running(self) -> None:
         self.config.grid_remove()
         self.start_button.grid_remove()
-        self.url_link.configure(cursor="hand2")
+        self.url_link.configure(cursor="hand2" if self._ready_seen else "arrow")
         self.root.deiconify()
         self.root.update_idletasks()
 
@@ -413,6 +418,7 @@ class LauncherApp:
             self.set_status("invalid_port")
             return
         self.phase = "starting"
+        self._recover_to_controls = False
         self._ready_seen = False
         self._stopped_ack = False
         self._startup_failure = None
@@ -433,7 +439,7 @@ class LauncherApp:
     def _startup_timeout(self) -> None:
         self._startup_alarm = None
         if self.phase == "starting":
-            self.phase = "incomplete"
+            self.phase = "startup_incomplete"
             self.set_status("startup_timeout")
             self._show_running()
             self.quit_button.configure(state="normal", text=self.t("retry"))
@@ -447,6 +453,7 @@ class LauncherApp:
     def _send(self, command: str) -> None:
         if self.host is None or not self.host.alive or self.pending is not None:
             return
+        self._cancel_browser_open()
         self.request_id += 1
         self.pending = command, self.request_id
         self.quit_button.configure(state="disabled")
@@ -455,29 +462,51 @@ class LauncherApp:
         try:
             self.host.request(command, self.request_id)
         except OSError:
-            self._incomplete("protocol_error")
+            # A write failure can leave the outcome uncertain as well.
+            self._control_timeout()
             return
         self._control_alarm = self.root.after(CONTROL_TIMEOUT_MS, self._control_timeout)
 
     def _control_timeout(self) -> None:
-        self._control_alarm = None
-        # Keep the outstanding request: an uncertain command is not retried or
-        # superseded until the peer responds. Host-owned timeout is the normal
-        # recoverable case. No terminating the child from the launcher.
-        self.phase = "incomplete"
-        self.set_status("shutdown_incomplete")
+        self._clear_alarm("_control_alarm")
+        if self.pending is None:
+            return
+        # Preserve the request ID. Recovery queries its recorded outcome;
+        # it never repeats an unconfirmed mutation or terminates the child.
+        self.phase = "incomplete" if self._ready_seen else "startup_incomplete"
+        self.set_status("control_unconfirmed")
+        self.quit_button.configure(state="normal", text=self.t("retry"))
         self.root.deiconify()
+
+    def _check_pending(self, *, resume: bool = False) -> None:
+        if self.pending is None or self.host is None or not self.host.alive:
+            return
+        if resume and self._ready_seen and self.pending[0] != "shutdown":
+            self._recover_to_controls = True
+        if self._control_alarm is not None:
+            return
+        self.quit_button.configure(state="disabled")
+        self.set_status("checking")
+        try:
+            self.host.request("check_control", self.pending[1])
+        except OSError:
+            self._control_timeout()
+            return
+        self._control_alarm = self.root.after(CONTROL_TIMEOUT_MS, self._control_timeout)
 
     def _incomplete(self, status: str) -> None:
         self._clear_alarm("_control_alarm")
         self.pending = None
-        self.phase = "incomplete"
+        self._recover_to_controls = False
+        self.phase = "incomplete" if self._ready_seen else "startup_incomplete"
         self.set_status(status)
         self.root.deiconify()
         self.quit_button.configure(state="normal", text=self.t("retry"))
 
     def quit(self) -> None:
         if self.pending is not None:
+            if self.phase in {"incomplete", "startup_incomplete"}:
+                self._check_pending()
             return
         if self.host is None or not self.host.alive:
             if self._ready_seen and not self._stopped_ack:
@@ -489,27 +518,46 @@ class LauncherApp:
         self._send("prepare_shutdown")
 
     def resume(self) -> None:
-        if self.phase == "incomplete" and self.pending is None and self.host is not None and self.host.alive:
-            self._send("resume")
+        # Returning to browser controls is not startup or identity recovery.
+        if not self._ready_seen or self.host is None or not self.host.alive:
+            return
+        if self.phase == "incomplete":
+            if self.pending is not None:
+                self._check_pending(resume=True)
+            else:
+                self._send("resume")
 
     def open_browser(self) -> None:
-        if (self.phase not in {"running", "incomplete"} or self.pending is not None
-                or self.host is None or self.host.port is None or not self.host.alive):
+        if self.phase != "running" or self.pending is not None:
             return
-        self.set_status("checking")
-        threading.Thread(target=self.host.recheck, daemon=True).start()
+        self._launch_browser()
+
+    def _cancel_browser_open(self) -> None:
+        if self._browser_cancel is not None:
+            self._browser_cancel.set()
+            self._browser_cancel = None
 
     def _launch_browser(self) -> None:
-        assert self.host is not None and self.host.port is not None
-        if not self.host.alive:
-            self._incomplete("host_lost")
+        owner = self.host
+        if (not self._ready_seen or owner is None or owner.port is None
+                or not owner.alive or self._browser_cancel is not None):
             return
-        try:
-            opened = self.browser_open(local_url(self.host.port))
-        except (OSError, webbrowser.Error):
-            opened = False
-        if not opened:
-            self.set_status("browser_failed")
+        cancelled = threading.Event()
+        self._browser_cancel = cancelled
+        self.set_status("checking")
+
+        def open_owned_browser():
+            status = "identity_error"
+            try:
+                if owner.check_health() and not cancelled.is_set() and owner.alive:
+                    status = "running" if self.browser_open(local_url(owner.port)) else "browser_failed"
+            except (OSError, webbrowser.Error):
+                status = "browser_failed"
+            # Never touch Tk from the opener thread. Ignore late results when
+            # a shutdown or a different owner has superseded this operation.
+            self.events.put((owner, {"event": "browser_opened", "token": cancelled, "status": status}))
+
+        threading.Thread(target=open_owned_browser, daemon=True, name="wavegen-browser-open").start()
 
     def drain(self) -> None:
         self._poll_alarm = None
@@ -533,9 +581,10 @@ class LauncherApp:
             self.url.set(local_url(self.host.port))
             self._show_running()
             # A late readiness result does not override a shutdown request.
-            if self.phase == "starting":
+            if self.phase in {"starting", "startup_incomplete"} and self.pending is None:
                 self.phase = "running"
                 self.exit_code = 0
+                self.quit_button.configure(state="normal", text=self.t("quit"))
                 self.set_status("running", url=self.url.get())
                 self._launch_browser()
         elif kind == "startup_failed":
@@ -543,25 +592,23 @@ class LauncherApp:
             self.set_status(self._startup_failure)
         elif kind in {"identity_error", "protocol_error"}:
             self._clear_alarm("_startup_alarm")
-            self.set_status(kind)
-            if self.pending is None:
-                self.phase = "incomplete"
-                self.quit_button.configure(state="normal", text=self.t("retry"))
-            self.root.deiconify()
-        elif kind == "browser_check":
-            if self.phase not in {"running", "incomplete"} or self.pending is not None:
-                return
-            if event.get("valid") is True:
-                if self.phase == "running":
-                    self.set_status("running", url=self.url.get())
-                self._launch_browser()
+            if self.pending is not None:
+                self._control_timeout()
             else:
-                self.set_status("identity_error")
+                self._incomplete(kind)
+        elif kind == "browser_opened":
+            if event.get("token") is not self._browser_cancel:
+                return
+            self._browser_cancel = None
+            if self.phase == "running" and self.pending is None:
+                status = event["status"]
+                self.set_status(status, **({"url": self.url.get()} if status == "running" else {}))
         elif kind == "pipe_closed":
             # The process-exit event, not EOF, decides final closure.
             if not self._stopped_ack and self._startup_failure is None:
                 self.set_status("protocol_error")
         elif kind == "exited":
+            self._cancel_browser_open()
             self._clear_alarm("_startup_alarm")
             self._clear_alarm("_control_alarm")
             self.pending = None
@@ -576,9 +623,18 @@ class LauncherApp:
                 self._show_fallback()
         elif self.pending is not None and event.get("request_id") == self.pending[1]:
             command = self.pending[0]
-            if kind == "shutdown_incomplete":
+            if kind == "control_unknown":
+                self._control_timeout()
+            elif kind == "control_not_received":
+                # The ordered private pipe has confirmed that the command
+                # was not processed. Require a new explicit operator action.
+                self._incomplete("control_not_received")
+            elif kind == "shutdown_incomplete":
                 code = event.get("code")
+                return_requested = self._recover_to_controls and command == "prepare_shutdown"
                 self._incomplete(code if code in {"cleanup_error", "file_cleanup_error"} else "shutdown_incomplete")
+                if return_requested and self._ready_seen:
+                    self._send("resume")
             elif kind == "shutdown_ready" and command == "prepare_shutdown":
                 warnings = event.get("warnings")
                 if not isinstance(warnings, list) or any(
@@ -591,22 +647,31 @@ class LauncherApp:
                 self.pending = None
                 self.set_status("shutdown_ready")
                 warning = "output_warning" if "live_output_unconfirmed" in warnings else "simulated_warning"
-                if warnings and not messagebox.askyesno(self.t("confirm"), self.t(warning), parent=self.root):
+                return_requested = self._recover_to_controls
+                self._recover_to_controls = False
+                if return_requested or (warnings and not messagebox.askyesno(
+                    self.t("confirm"), self.t(warning), parent=self.root
+                )):
                     self._send("resume")
                 else:
                     self._send("shutdown")
             elif kind == "resumed" and command == "resume":
                 self._clear_alarm("_control_alarm")
                 self.pending = None
-                self.phase = "running"
-                self.quit_button.configure(state="normal", text=self.t("quit"))
-                self.set_status("running", url=self.url.get())
+                self._recover_to_controls = False
+                if self._ready_seen:
+                    self.phase = "running"
+                    self.quit_button.configure(state="normal", text=self.t("quit"))
+                    self.set_status("running", url=self.url.get())
+                else:
+                    self._incomplete("identity_error")
             elif kind == "stopped" and command == "shutdown":
                 self._stopped_ack = True
                 # Wait for real child exit, retaining the window on timeout.
 
     def _destroy(self) -> None:
         self._closed = True
+        self._cancel_browser_open()
         self._clear_alarm("_startup_alarm")
         self._clear_alarm("_control_alarm")
         self._clear_alarm("_poll_alarm")

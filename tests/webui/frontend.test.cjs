@@ -121,8 +121,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   }
   const localStorage = { getItem: () => null, setItem() {} };
   const openedPages = [];
+  let admissionTick;
   const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
-    open: (...args) => openedPages.push(args) };
+    open: (...args) => openedPages.push(args), setInterval: callback => { admissionTick = callback; } };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
     postMessage(message) { posted.push(message); }
@@ -298,6 +299,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   return {
     get: id => document.getElementById(id), downloads, openedPages,
     document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
+    pollAdmission: () => admissionTick(),
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     beforeObservation: callback => { beforeObservation = callback; },
@@ -4389,8 +4391,16 @@ test("workflow direct incomplete fields identify the parameter in both languages
 });
 
 
-test("Launcher shutdown observation locks admission, while Help stays local", async () => {
-  const ui = browser({selection: {availability: "stopping"}});
+test("Launcher idle shutdown and resume reconcile existing tabs without focus or instrument requests", async () => {
+  const ui = browser({selection: {availability: "ready"}});
+  await settled();
+  assert.equal(ui.get("read-status").disabled, false);
+  const initialRequests = ui.requests.length;
+  await ui.pollAdmission();
+  assert.deepEqual(ui.requests.slice(initialRequests).map(r=>r.url), ["/api/health"]);
+  ui.context.availability = "stopping";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();
   await settled();
   assert.equal(ui.get("tool-state").dataset.state, "cancel_requested");
   assert.equal(ui.get("read-status").disabled, true);
@@ -4405,8 +4415,11 @@ test("Launcher shutdown observation locks admission, while Help stays local", as
   assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.zh-TW.html?theme=dark", "_blank", "noopener"]);
   assert.equal(ui.requests.length, before);
   ui.context.availability = "ready";
-  ui.peer.get("focus")();
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();
   await settled();
   assert.equal(ui.get("tool-state").dataset.state, "ready");
   assert.equal(ui.get("read-status").disabled, false);
+  assert.deepEqual(ui.requests.slice(before).map(r=>r.url), ["/api/health", "/api/observation"]);
+  assert.ok(ui.requests.slice(initialRequests).every(r=>r.method === "GET"));
 });

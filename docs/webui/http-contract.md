@@ -32,7 +32,19 @@ the existing mutation epoch, closes admission, requests cooperative cancellation
 where supported, and waits for admitted work and file inspection to drain.
 A non-cancellable call is allowed to complete. Timeout does not cancel the
 underlying task or permit new work. Returning to controls is allowed only
-after drain and advances the epoch again. Clients reconcile rather than replay.
+after drain and advances the epoch again. Existing browser tabs periodically
+observe the local health epoch and reconcile from the authoritative observation
+when it changes, including idle Launcher transitions. These reads do not
+query the instrument. Clients reconcile rather than replay.
+
+If the Launcher has not received a private control acknowledgment, Retry
+checks the recorded outcome for that request ID without repeating the
+command. If the ordered control channel confirms that the request was not
+processed, a new explicit operator action is required. Return to controls
+must wait for a confirmed outcome and completed drain; it cannot undo a
+committed shutdown. An unresponsive Host remains
+unconfirmed, not force-terminated. Browser reopening requires verified owned
+Host identity and does not block the Launcher event loop.
 
 Only successful cleanup and explicit acknowledgment of any unconfirmed output
 permit a normal Launcher shutdown. Unknown, stale or ON output, including
@@ -40,7 +52,9 @@ unconfirmed Live output from earlier contexts, is not treated as OFF.
 Warnings derive from existing local observations, not extra instrument reads.
 Resource identities used to retain those warnings stay in process memory,
 not in lifecycle messages. A Core cleanup failure is not cleared merely by
-retrying shutdown. File cleanup can be retried without replaying a job.
+retrying shutdown or returning to controls; normal closure remains blocked
+while that failure is unconfirmed. File cleanup can be retried without
+replaying a job.
 The Launcher reports successful closure only after its own Host exits.
 
 ## Device and job requests

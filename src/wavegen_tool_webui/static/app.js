@@ -2971,6 +2971,33 @@ function requestSync() {
   }
 }
 
+// Launcher lifecycle transitions have no Job SSE event when the Host is idle.
+// Observe the existing local health generation, not instrument status. Only a
+// changed epoch or lost observation needs a full authoritative snapshot.
+let admissionPollInFlight = false;
+async function pollAdmission() {
+  if (hostInvalid || !context || pending || syncing || mutationUncertain || admissionPollInFlight) return;
+  admissionPollInFlight = true;
+  try {
+    const health = await api("/api/health");
+    if (hostInvalid) return;
+    if (health?.host_id !== hostId) {
+      invalidateHost();
+      return;
+    }
+    if (!Number.isSafeInteger(health.mutation_epoch)) throw new Error("requestFailed");
+    if (health.mutation_epoch > (context?.mutation_epoch ?? 0) || contextUncertain) requestSync();
+  } catch {
+    if (!hostInvalid) {
+      contextUncertain = true;
+      renderReadback();
+      updateButtons();
+    }
+  } finally {
+    admissionPollInFlight = false;
+  }
+}
+
 function releaseUnavailableJob(subscription) {
   if (activeStream !== subscription || terminal.has(active?.status)) return false;
   subscription.source.close();
@@ -3587,5 +3614,6 @@ api("/api/health")
     $("version").textContent = health.version;
     models = await api("/api/models");
     await refreshContext();
+    window.setInterval(pollAdmission, 1000);
   })
   .catch(showError);

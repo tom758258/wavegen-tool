@@ -179,6 +179,15 @@ async def run_host(listener: socket.socket) -> int:
         ).start()
         emit("ready", application="wavegen-tool-webui", version=app.state.application_version,
              port=port, host_id=app.state.host_id)
+        last_reply: dict[str, Any] | None = None
+
+        def reply(event: str, **fields: Any) -> None:
+            nonlocal last_reply
+            # Record only the latest mutation response before writing its
+            # acknowledgment. The private check never repeats the mutation.
+            last_reply = {"event": event, **fields}
+            emit(event, **fields)
+
         while True:
             command_task = asyncio.create_task(commands.get())
             done, _ = await asyncio.wait({server_task, command_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -214,34 +223,43 @@ async def run_host(listener: socket.socket) -> int:
                 emit("protocol_error")
                 continue
             try:
-                if command == "prepare_shutdown":
+                if command == "check_control":
+                    if last_reply is not None and last_reply["request_id"] == request_id:
+                        emit(**last_reply)
+                    elif last_reply is None or last_reply["request_id"] < request_id:
+                        # The ordered pipe has reached this check without
+                        # processing the requested mutation. No auto-replay.
+                        emit("control_not_received", request_id=request_id)
+                    else:
+                        emit("control_unknown", request_id=request_id)
+                elif command == "prepare_shutdown":
                     error, warnings = await controller.prepare()
                     if error is None:
-                        emit("shutdown_ready", request_id=request_id, warnings=warnings)
+                        reply("shutdown_ready", request_id=request_id, warnings=warnings)
                     else:
-                        emit("shutdown_incomplete", request_id=request_id, code=error)
+                        reply("shutdown_incomplete", request_id=request_id, code=error)
                 elif command == "resume":
                     error = controller.resume()
                     if error is None:
-                        emit("resumed", request_id=request_id)
+                        reply("resumed", request_id=request_id)
                     else:
-                        emit("shutdown_incomplete", request_id=request_id, code=error)
+                        reply("shutdown_incomplete", request_id=request_id, code=error)
                 elif command == "shutdown":
                     error = controller.finish()
                     if error is not None:
-                        emit("shutdown_incomplete", request_id=request_id, code=error)
+                        reply("shutdown_incomplete", request_id=request_id, code=error)
                         continue
                     server.should_exit = True
                     await server_task
-                    emit("stopped", request_id=request_id)
+                    reply("stopped", request_id=request_id)
                     return 0
                 else:
-                    emit("shutdown_incomplete", request_id=request_id, code="invalid_command")
+                    reply("shutdown_incomplete", request_id=request_id, code="invalid_command")
             except Exception:
                 if server.should_exit:
                     raise
                 controller.prepared = False
-                emit("shutdown_incomplete", request_id=request_id, code="cleanup_error")
+                reply("shutdown_incomplete", request_id=request_id, code="cleanup_error")
     finally:
         # Do not force-cancel the server task or an admitted instrument job.
         if not server_task.done():
