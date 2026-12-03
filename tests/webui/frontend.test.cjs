@@ -3379,6 +3379,37 @@ test("Live workflow Run shares explicit resource admission and explains authoriz
   }
 });
 
+test("workflow invalid local draft explains the blocked review and recovers without submitting", async () => {
+  const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+    workflowReview:{status:"planned",execution_units:4,step_count:4,loop_count:1,
+      channels:[1],total_wait_seconds:1,writes:true,enables_output:true,steps:[]}});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-timed-output").listeners.get("click")();
+  const frequency=ui.get("workflow-step-1-frequency_hz");
+  const reason=ui.get("workflow-run-reason");
+  assert.equal(ui.get("workflow-review").attributes["aria-describedby"],reason.id);
+  for(const value of ["-1","21000000",""]){
+    frequency.value=value;frequency.listeners.get("input")();
+    assert.equal(ui.get("workflow-review").disabled,true);
+    assert.equal(ui.get("workflow-run").disabled,true);
+    assert.ok(!reason.hidden && reason.textContent.includes("Step 1") && reason.textContent.includes("Frequency"));
+  }
+  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  assert.ok(ui.get("workflow-run-reason").textContent.includes("步驟 1"));
+  assert.ok(ui.get("workflow-run-reason").textContent.includes("頻率"));
+  const corrected=ui.get("workflow-step-1-frequency_hz");
+  corrected.value="1000";corrected.listeners.get("input")();
+  assert.equal(ui.get("workflow-review").disabled,false);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  assert.ok(ui.get("workflow-run-reason").textContent.includes("檢查"));
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  assert.equal(ui.get("workflow-run-reason").hidden,true);
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
 test("workflow nested editors retain shared Pulse duty, sample-rate units and local preview collapse", async () => {
   const ui = browser();
   await settled();
@@ -3990,7 +4021,7 @@ test("workflow Run recovery retains discard-only CSV handles without replay", as
     const invalidDiscardTokens=[];
     const count=missingSibling?2:1;
     const ui=browser({lostPath:"/api/jobs",...options,stagedFile,invalidDiscardTokens,
-      confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:count,
+      simulateFocusLoss:true,confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:count,
         step_count:count,loop_count:1,channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
     await settled();
     ui.get("category-workflows").listeners.get("click")();
@@ -4022,7 +4053,9 @@ test("workflow Run recovery retains discard-only CSV handles without replay", as
     assert.equal(ui.get("workflow-run").disabled,false);
     if(admitted)invalidDiscardTokens.push("old-1");
     if(missingSibling)invalidDiscardTokens.push("old-2");
+    ui.get("workflow-run").focus();
     await ui.get("workflow-run").listeners.get("click")();await settled();
+    if(missingSibling)assert.equal(ui.document.activeElement,ui.get("workspace-title"));
     assert.equal(posts("/api/jobs").length,1);
     assert.equal(ui.context.active_job,null);
     assert.equal(ui.get("history").children.length,admitted?1:0);
@@ -4067,7 +4100,7 @@ test("workflow Run recovery retains discard-only CSV handles without replay", as
 
 test("workflow Review invalid CSV binding retains cleanup handles and requires fresh selections", async () => {
   const stagedFile={file_token:"old-1",inspection:{sample_count:8}}, invalidDiscardTokens=[];
-  const ui=browser({stagedFile,invalidDiscardTokens,confirmGroupOn:()=>true,workflowReview:{
+  const ui=browser({stagedFile,invalidDiscardTokens,simulateFocusLoss:true,confirmGroupOn:()=>true,workflowReview:{
     status:"planned",execution_units:2,step_count:2,loop_count:1,channels:[1],
     total_wait_seconds:0,writes:true,enables_output:false,steps:[],
   }});
@@ -4094,7 +4127,9 @@ test("workflow Review invalid CSV binding retains cleanup handles and requires f
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(ui.get("workflow-run").disabled,false);
   invalidDiscardTokens.push("old-2");
+  ui.get("workflow-review").focus();
   await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.document.activeElement,ui.get("workspace-title"));
   assert.equal(ui.get("workflow-review").disabled,true);
   assert.equal(ui.get("workflow-run").disabled,true);
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
@@ -4119,6 +4154,13 @@ test("workflow Review invalid CSV binding retains cleanup handles and requires f
   assert.deepEqual(JSON.parse(posts("/api/workflows/review").at(-1).body).arguments.file_bindings,
     {"1":"new-1","2":"new-2"});
   assert.equal(ui.get("workflow-run").disabled,false);
+  assert.equal(posts("/api/jobs").length,0);
+  // A response must not steal focus if it is already outside the workspace.
+  invalidDiscardTokens.push("new-2");
+  ui.get("language").focus();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.document.activeElement,ui.get("language"));
+  assert.equal(ui.get("workflow-run").disabled,true);
   assert.equal(posts("/api/jobs").length,0);
 });
 

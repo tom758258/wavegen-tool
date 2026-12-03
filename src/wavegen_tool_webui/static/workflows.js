@@ -606,11 +606,37 @@ const WorkflowEditor = (() => {
       if(value&&typeof value==="object")return Object.values(value).every(validNumbers);
       return value!=="";
     }
-    function inputPayload(){
+    function inputState(){
       const value=payload();
-      if(!value||!validNumbers(value))return null;
-      return value;
+      if(value && validNumbers(value))return {value,reason:""};
+      const problem=reason=>({value:null,reason});
+      if(!draft)return problem("");
+      const stepReason=(index,reason)=>problem(tr("Step ","步驟 ")+(index+1)+" · "+reason);
+      if([timed,waveSequence,software].includes(action) && !draft.steps.length)
+        return problem(tr("Add at least one step before Review.","檢查前請至少新增一個步驟。"));
+      for(const [index,step] of draft.steps.entries()){
+        if(!step.valid){
+          const f=step.form;
+          const invalid=f ? SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),
+            action===software?f.channel:ch()).filter(spec=>!SettingsEditor.valid(spec,f.values[spec.key]))
+            .map(spec=>label(spec.key)) : [];
+          return stepReason(index,invalid.length
+            ? tr("Correct invalid or missing fields: ","請修正無效或缺漏的欄位：")+invalid.join(", ")
+            : tr("Correct incompatible waveform or output settings.","請修正不相容的波形或輸出設定。"));
+        }
+        if(action===software && step.action==="upload-arbitrary" &&
+            (step.file?.revision!==revision||!step.file?.token||step.file.retired||step.file.channel!==(step.arguments.channel??1)))
+          return stepReason(index,tr("Select a valid CSV before Review.","檢查前請選取有效的 CSV。"));
+        if(!validNumbers(step.arguments) || (action!==software && !validNumbers(step.duration_s)))
+          return stepReason(index,tr("Complete the required parameters before Review.","檢查前請填妥必要參數。"));
+      }
+      if(action===software && (!Number.isInteger(loopCount())||loopCount()<1||loopCount()>10000))
+        return problem(h.t("reason_workflow_loops"));
+      if(action===software && draft.steps.length*loopCount()>1000000)
+        return problem(h.t("reason_workflow_units"));
+      return problem(tr("Complete the required parameters before Review.","檢查前請填妥必要參數。"));
     }
+    function inputPayload(){return inputState().value;}
     function reviewCurrent(){
       const value=inputPayload();
       return value && draft.review?.revision===revision && draft.review?.key===JSON.stringify(value)?draft.review.result:null;
@@ -622,6 +648,8 @@ const WorkflowEditor = (() => {
         const resourceReason=h.liveResourceReason();
         if(resourceReason)return h.t(resourceReason)+" "+tr("Submit and identify the resource before running.","執行前請提交並識別資源。");
       }
+      const input=inputState();
+      if(!input.value)return input.reason;
       const result=reviewCurrent();
       if(!result)return tr("Review the current draft before running.","執行前請先檢查目前草稿。");
       if(mode()==="live" && result.writes && !ctx()?.authorized)return h.t("live_write_not_authorized");
@@ -898,51 +926,58 @@ const WorkflowEditor = (() => {
       field(preview,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
       previewPanel=node("div");preview.append(previewPanel);
       const row=node("div",null,"row actions");panel.append(row);
-      button(row,"workflow-review",tr("Review","檢查"),()=>h.perform(async()=>{
-        const value=inputPayload(), current=draft, rev=revision, op=action;
-        current.review=null;current.reviewError=null;
-        try{
-          const reply=await h.api("/api/workflows/review",{revision:rev,action:op,arguments:value});
-          if(ctx()?.revision===rev)current.review={revision:rev,key:JSON.stringify(value),result:reply.review};
-        }catch(error){
-          current.reviewError=error;
-          if(error.message==="invalid_file_token"){
-            // The host does not identify which binding failed. Retain every
-            // cleanup handle, but do not review or run with uncertain tokens.
-            for(const step of current.steps)if(step.file)step.file.retired=true;
-            if(draft===current)h.redraw();
+      const reviewButton=button(row,"workflow-review",tr("Review","檢查"),()=>{
+        const wasFocused=h.workspaceFocused();
+        return h.perform(async()=>{
+          const value=inputPayload(), current=draft, rev=revision, op=action;
+          current.review=null;current.reviewError=null;
+          try{
+            const reply=await h.api("/api/workflows/review",{revision:rev,action:op,arguments:value});
+            if(ctx()?.revision===rev)current.review={revision:rev,key:JSON.stringify(value),result:reply.review};
+          }catch(error){
+            current.reviewError=error;
+            if(error.message==="invalid_file_token"){
+              // The host does not identify which binding failed. Retain every
+              // cleanup handle, but do not review or run with uncertain tokens.
+              for(const step of current.steps)if(step.file)step.file.retired=true;
+              if(draft===current)h.redrawRejected(wasFocused);
+            }
+            throw error;
           }
-          throw error;
-        }
-        finally{if(draft===current){renderReview();renderPreview();}}
-      },()=>{}),()=>!inputPayload());
-      runButton=button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>h.perform(async()=>{
-        const result=reviewCurrent(),value=inputPayload(),current=draft,op=action;
-        if(!result||!value||executionReason())return;
-        if(result.enables_output&&!window.confirm(tr("Confirm Output ON in this workflow?","確認此工作流程允許開啟輸出？")))return;
-        value.confirm_output=Boolean(result.enables_output);
-        const staged=current.steps.filter(s=>s.file);
-        try {
-          await h.start(op,value);
-          for(const s of staged)s.file=null;
-          current.review=null;
-        }catch(error){
-          if(error.ambiguous||error.message==="invalid_file_token"){
-            // Admission may not have transferred ownership, or only one
-            // binding may be invalid. Keep every cleanup handle, but never
-            // authorize another Review/Run with these uncertain bindings.
-            for(const s of staged)if(s.file)s.file.retired=true;
-            current.review=null;
-            if(draft===current && staged.length)h.redraw();
-          }else if(error.message==="stale_host"){
+          finally{if(draft===current){renderReview();renderPreview();}}
+        },()=>{});
+      },()=>!inputPayload());
+      runButton=button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>{
+        const wasFocused=h.workspaceFocused();
+        return h.perform(async()=>{
+          const result=reviewCurrent(),value=inputPayload(),current=draft,op=action;
+          if(!result||!value||executionReason())return;
+          if(result.enables_output&&!window.confirm(tr("Confirm Output ON in this workflow?","確認此工作流程允許開啟輸出？")))return;
+          value.confirm_output=Boolean(result.enables_output);
+          const staged=current.steps.filter(s=>s.file);
+          try {
+            await h.start(op,value);
             for(const s of staged)s.file=null;
             current.review=null;
+          }catch(error){
+            if(error.ambiguous||error.message==="invalid_file_token"){
+              // Admission may not have transferred ownership, or only one
+              // binding may be invalid. Keep every cleanup handle, but never
+              // authorize another Review/Run with these uncertain bindings.
+              for(const s of staged)if(s.file)s.file.retired=true;
+              current.review=null;
+              if(draft===current && staged.length)h.redrawRejected(wasFocused);
+            }else if(error.message==="stale_host"){
+              for(const s of staged)s.file=null;
+              current.review=null;
+            }
+            throw error;
           }
-          throw error;
-        }
-      },()=>{}),()=>Boolean(executionReason()),"primary");
+        },()=>{});
+      },()=>Boolean(executionReason()),"primary");
       runMessage=node("p","","muted");
       runMessage.id="workflow-run-reason";runMessage.setAttribute("role","status");
+      reviewButton.setAttribute("aria-describedby",runMessage.id);
       runButton.setAttribute("aria-describedby",runMessage.id);
       panel.append(runMessage);
       if(action!==quick)note(panel,tr("Stop is cooperative; wait for cleanup. It is not an emergency stop.","停止為合作式取消，須等候清理；不是緊急停止。"));

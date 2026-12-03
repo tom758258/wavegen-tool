@@ -527,6 +527,17 @@ const workflowEditor = WorkflowEditor.create({
     return known.length===1?localized(commandByKey.get(known[0])):null;
   },
   redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
+  workspaceFocused:()=> $("workspace-info").contains(document.activeElement),
+  redrawRejected:wasFocused=>{
+    if(hostInvalid)return;
+    const workspace=$("workspace-info"), focused=document.activeElement;
+    // Disabling the initiating button may already have moved focus to body.
+    // Do not steal focus from another control while an HTTP request is pending.
+    const restore=workspace.contains(focused) || (wasFocused && focused===document.body);
+    renderWorkspace();
+    updateButtons();
+    if(restore && document.activeElement===document.body)focusWorkspace();
+  },
   redrawFile:(input,hadFocus)=>{
     if(hostInvalid)return;
     const focused=document.activeElement, workspace=$("workspace-info");
