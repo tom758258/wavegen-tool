@@ -20,9 +20,13 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from wavegen_tool_core.basic_workflows import WaveformSequenceEntryError
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.errors import WaveformParameterError, WavegenError
 from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles
+from wavegen_tool_webui.workflows import (
+    MAX_WORKFLOW_JSON_BYTES, import_document, prepare_workflow, review_workflow, safe_workflow_result,
+)
 from wavegen_tool_webui.settings import prepare_arguments
 from wavegen_tool_webui.device import (
     Backend, ChannelSettings, Device, ErrorSettings, Mode, OutputSettings,
@@ -85,6 +89,20 @@ class ConfigureRequest(RevisionRequest):
     arguments: dict
 
 
+class WorkflowRequest(RevisionRequest):
+    action: Literal[
+        "apply-quick-output-preset", "run-timed-output", "run-output-cycle",
+        "run-amplitude-ramp", "run-frequency-step", "run-waveform-sequence", "run-software-sequence",
+    ]
+    arguments: dict
+
+
+class WorkflowImportRequest(RevisionRequest):
+    action: Literal["run-timed-output", "run-waveform-sequence", "run-software-sequence"]
+    channel: int = Field(ge=1)
+    text: str = Field(max_length=MAX_WORKFLOW_JSON_BYTES)
+
+
 class ReadRequest(RevisionRequest):
     action: Literal["scan", "identify", "read-status", "trigger", "dual-channel-status"]
 
@@ -121,13 +139,14 @@ class DiagnosticsRequest(RevisionRequest):
 
 
 JobRequest = Annotated[
-    ConfigureRequest | ReadRequest | SelectedReadRequest | OutputRequest | DiagnosticsRequest,
+    ConfigureRequest | ReadRequest | SelectedReadRequest | OutputRequest | DiagnosticsRequest | WorkflowRequest,
     Field(discriminator="action"),
 ]
 
 
-def error(code: str, status: int, reason: str | None = None) -> JSONResponse:
-    return JSONResponse({"error": {"code": code, **({"reason": reason} if reason else {})}},
+def error(code: str, status: int, reason: str | None = None, details: dict | None = None) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, **({"reason": reason} if reason else {}),
+                                   **({"details": details} if details else {})}},
                         status_code=status)
 
 
@@ -199,7 +218,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
 
     @app.exception_handler(Rejected)
     async def rejected(_request: Request, exc: Rejected):
-        return error(exc.code, exc.status)
+        return error(exc.code, exc.status, exc.reason, exc.details)
 
     @app.exception_handler(FileInputError)
     async def file_error(_request: Request, exc: FileInputError):
@@ -325,8 +344,8 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         return recent_jobs()
 
     @app.post("/api/arbitrary/files/{kind}/{channel}")
-    async def receive_file(kind: Literal["csv", "sequence"], channel: int,
-                           revision: int, request: Request):
+    async def receive_file(kind: Literal["csv", "sequence", "workflow-csv"], channel: int,
+                           revision: int, request: Request, receipt: str | None = None):
         def check_current():
             check_epoch(request)
             jobs.check_available(revision)
@@ -334,15 +353,16 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             caps = capabilities_for_model_id(selection.planning_model)
             if selection.mode == "live":
                 raise Rejected("operation_not_admitted", 400)
-            if (caps is None or caps.max_arbitrary_sample_rate_hz is None
-                    or not 1 <= channel <= caps.channel_count):
+            if caps is None or not 1 <= channel <= caps.channel_count:
                 raise Rejected("unsupported_channel", 400)
+            if caps.max_arbitrary_sample_rate_hz is None:
+                raise Rejected("operation_not_admitted", 400, reason="arbitrary_unsupported")
 
         try:
             return await files.receive(
                 request.stream(), revision=revision, channel=channel,
                 check_current=check_current, model=jobs.context.selection.planning_model,
-                sequence=kind == "sequence",
+                sequence=kind == "sequence", workflow=kind == "workflow-csv", receipt=receipt,
             )
         except WavegenError as exc:
             return error(exc.code, 422, public_error_reason(exc))
@@ -355,12 +375,101 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         return {"host_id": host_id, "revision": jobs.context.revision,
                 "mutation_epoch": mutation_epoch}
 
+    def workflow_error_details(action: str, exc: Exception) -> dict:
+        if isinstance(exc, WaveformSequenceEntryError):
+            return {"failed_step": {"step": exc.waveform_index}}
+        details = safe_workflow_result(getattr(exc, "details", {}))
+        failed = details.get("failed_step", {})
+        index = failed.get("step")
+        if type(index) is int and index > 0:
+            if action == "run-waveform-sequence":
+                failed["step"] = (index - 1) // 4 + 1
+            elif action == "run-timed-output":
+                failed["step"] = 1
+        return details
+
+    def workflow_arguments(data: WorkflowRequest, request: Request):
+        check_epoch(request)
+        jobs.check_available(data.revision)
+        selection = jobs.context.selection
+        model = jobs.context.detected_model if selection.mode == "live" else selection.planning_model
+        if model is None:
+            raise Rejected("identify_required")
+        try:
+            return prepare_workflow(data.action, data.arguments, model=model, mode=selection.mode,
+                                    revision=data.revision, files=files)
+        except (WavegenError, ValueError, OverflowError, TypeError, KeyError, RecursionError) as exc:
+            code = exc.code if isinstance(exc, WavegenError) else "invalid_request"
+            cause = getattr(exc, "cause", exc)
+            reason = public_error_reason(cause) if isinstance(cause, WavegenError) else None
+            details = workflow_error_details(data.action, exc)
+            raise Rejected(code, 422, reason=reason, details=details) from exc
+
+    @app.post("/api/workflows/import")
+    async def load_workflow(data: WorkflowImportRequest, request: Request):
+        check_epoch(request)
+        jobs.check_available(data.revision)
+        try:
+            selection = jobs.context.selection
+            model = jobs.context.detected_model if selection.mode == "live" else selection.planning_model
+            if model is None:
+                raise Rejected("identify_required")
+            if len(data.text.encode("utf-8")) > MAX_WORKFLOW_JSON_BYTES:
+                raise Rejected("invalid_request", 422)
+            document, mismatch = import_document(data.action, data.text, data.channel, model, selection.mode)
+        except WavegenError as exc:
+            cause = getattr(exc, "cause", exc)
+            failed = getattr(exc, "details", {}).get("failed_step", {})
+            index = failed.get("step")
+            # Only publish the document position and a known diagnostic code,
+            # never caller-provided action identifiers or raw exception text.
+            details = None
+            if isinstance(exc, WaveformSequenceEntryError):
+                details = {"failed_step": {"step": exc.waveform_index}}
+            elif type(index) is int and index > 0:
+                if data.action == "run-waveform-sequence":
+                    index = (index - 1) // 4 + 1
+                elif data.action == "run-timed-output":
+                    index = 1
+                details = {"failed_step": {"step": index}}
+            raise Rejected("invalid_request", 422, reason=public_error_reason(cause), details=details) from exc
+        except (ValueError, OverflowError, TypeError, KeyError, RecursionError) as exc:
+            raise Rejected("invalid_request", 422) from exc
+        return {"host_id": host_id, "revision": data.revision, "mutation_epoch": mutation_epoch,
+                "document": document, **({"warning": "workflow_context_mismatch"} if mismatch else {})}
+
+    @app.post("/api/workflows/review")
+    async def review(data: WorkflowRequest, request: Request):
+        arguments = workflow_arguments(data, request)
+        selection = jobs.context.selection
+        model = jobs.context.detected_model if selection.mode == "live" else selection.planning_model
+        def check_review_current():
+            check_epoch(request)
+            jobs.check_available(data.revision)
+            # Discard can revoke a binding without changing context or epoch.
+            # Review owns no file token and never transfers file ownership.
+            for item in arguments.staged:
+                files.resolve(item.token, data.revision, item.channel, workflow=True)
+
+        try:
+            result = await asyncio.to_thread(review_workflow, data.action, arguments, model, selection.mode)
+        except WavegenError as exc:
+            # A delayed refusal belongs to the same generation as a successful plan.
+            check_review_current()
+            return error(exc.code, 422, public_error_reason(getattr(exc, "cause", exc)),
+                         workflow_error_details(data.action, exc))
+        check_review_current()
+        return {"host_id": host_id, "revision": data.revision, "mutation_epoch": mutation_epoch,
+                "review": result}
+
     @app.post("/api/jobs", status_code=202)
     async def submit(data: JobRequest, request: Request):
         check_epoch(request)
         arguments = None
         staged = None
-        if isinstance(data, ConfigureRequest):
+        if isinstance(data, WorkflowRequest):
+            arguments = workflow_arguments(data, request)
+        elif isinstance(data, ConfigureRequest):
             try:
                 if (data.action == "configure-sine"
                         and data.arguments.keys() <= SineRequest.model_fields.keys()):
@@ -395,6 +504,9 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         job = jobs.submit(data.action, data.revision, arguments)
         if staged is not None:
             files.take(staged)
+        if isinstance(data, WorkflowRequest):
+            for item in arguments.staged:
+                files.take(item)
         return job.snapshot()
 
     @app.get("/api/jobs/{job_id}")

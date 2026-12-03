@@ -1,0 +1,92 @@
+# Wavegen WebUI
+
+[English](README.md)
+
+WebUI 需要 Python 3.10 或更新版本。從專案 checkout 同步鎖定版本的 WebUI 依賴並啟動伺服器：
+
+```sh
+uv sync --locked --extra webui
+uv run --locked --extra webui python -m wavegen_tool_webui.server
+```
+
+若從 checkout 使用 pip 安裝，執行 `python -m pip install ".[webui]"`，再以
+`python -m wavegen_tool_webui.server` 啟動。Python 發行套件包含瀏覽器資源。
+
+開啟 Uvicorn 顯示的 loopback URL。預設 Port 為 8030，可用 `--port` 選擇其他本機 Port。
+頁面初始為 Live 模式，未選取 Resource。無硬體操作請在 Device Options 選擇 Dry-run
+或 Simulate 及規劃型號。Channel Controls 顯示適用通道、已設定波形與目前模式、
+讀回有效性，以及所選通道的輸出控制。Read Status 為明確刷新操作，沒有背景儀器監控。
+雙通道關係僅在 Simulate 觀察，不適用 Product Live。
+
+展開 Command Workbench，可依分類瀏覽及篩選指令並開啟工作區。支援系統資訊與能力、
+所選通道的 Basic／Advanced 讀回、基本波形（Sine、Square、Ramp、Triangle、Pulse、DC、
+Noise、PRBS）、調變、Counted／Gated Burst、Frequency／List Sweep、所選通道的 Output
+Setup 與 ON／OFF、全儀器 Sync、Bus Trigger、有界限的 Diagnostics，以及適用模式的
+雙通道狀態。沒有可執行編輯器的項目顯示不可用原因。Dry-run 顯示支援的指令計畫，
+不變更模擬器或實體狀態。Live 需要明確選取 Resource、精確識別及 Core Product Live 接收。
+
+波形與輸出設定使受影響輸出保持 OFF。Output ON 必須明確執行，Live 模式亦須取得
+Live 寫入授權；Bus Trigger 同樣需要授權。Output OFF 仍須遵守身分、安全與 Busy
+檢查。未知或過期讀回不代表已確認 OFF。Bus Trigger 不等待播放完成。
+Diagnostics 僅在明確要求時消耗錯誤佇列，保留有界限的錯誤代碼，不保留任意儀器原始文字。
+
+工作區分開顯示可編輯草稿、讀回及最近成功結果。草稿依 Context、通道、指令及載波保留。
+共用編輯器提供所選型號及模式的適用參數與單位。Read Settings 明確刷新適用來源；
+Use Readback Values 將相容值複製至草稿，不寫入儀器。Simulate 支援完整波形、輸出及
+Sync 設定讀回；Live 使用已接收的 Basic 與 Advanced 讀回。Output Setup 只寫入勾選欄位。
+Sync 設定及 Sync ON 可在 Simulate 使用，Dry-run 可規劃 Sync 設定；明確 Sync OFF
+仍可在已接收的 Live Context 使用。設定不會隱含啟用主輸出或 Sync。
+
+Canvas 預覽是草稿或目前讀回設定的本機理論或示意表示，不是擷取或量測。未知或不完整
+讀回不以草稿值代替。預覽互動不發送儀器指令。縮放、平移、範圍及 Auto Fit 只影響
+本機顯示。唯讀結果是讀回，不是已套用設定。Live 最近結果限定於目前成功識別；
+重新識別或離開連線後，舊結果僅保留於 History。History 與選取的詳情在工作階段內
+有界限地保留；選擇舊結果不變更目前儀器狀態或草稿。
+
+瀏覽器透過 [Server-Sent Events](http-contract.md#server-sent-events) 觀察 Job。
+完成通知與詳細結果來自同一 Job 紀錄。串流中斷不會停止操作。
+
+從專案根目錄使用 `dev` 及 `webui` extras 執行重點測試：
+
+```sh
+uv run --locked --extra dev --extra webui pytest tests/webui tests/architecture
+```
+
+雙通道型號在 Simulate 與 Dry-run 支援頻率／電壓耦合、Tracking（含聯合波形設定）、
+Combine 及明確群組輸出。Phase Sync 保留已設定相位值，不量測實體相位對齊。
+兩種模式的 Group ON 皆須另行確認；Group OFF 不須確認。Group ON 不保證同時切換。
+衝突關係必須明確解除。Product Live 不接收聯合操作。
+
+支援 Arbitrary 的型號在 Simulate 與 Dry-run 提供 CSV、內建波形及揮發性記憶體來源。
+上傳前選擇並檢查 CSV；上傳不會選取或播放波形。另行 Apply 播放設定，再視需要明確
+啟用輸出。所選通道的目錄顯示名稱與可用點數，不代表總記憶體使用量或下載的樣本。
+Clear All 必須確認。Native Arbitrary Sequence 使用 version 1 JSON、有順序的 Step Cards，
+以及 Bus 或 External Trigger。載入 JSON 不會執行序列。Dry-run 不驗證記憶體容量
+或波形參照。預覽有界限且為理論表示；內建波形為示意，不推算遺失的樣本或未知觸發等待。
+
+## Workflows
+
+Quick Output Preset（快速輸出預設）套用固定 Sine、Square 或 Triangle 設定並保持輸出 OFF。
+Timed Output（定時輸出）設定一種波形、啟用輸出、等待並關閉輸出。
+Output Cycle（輸出循環）沿用目前波形，包含最後一次 OFF 等待。
+Amplitude Ramp（振幅步進）在輸出 ON 時改變振幅，僅適用 Simulate 與 Dry-run。
+Frequency Step（頻率步進）執行一次原生頻率清單，包含最後停留時間。
+Waveform Sequence（波形序列）依序設定並執行最多 62 組波形及持續時間。
+
+Software Sequence（軟體序列）使用有順序的 Step Cards、操作選擇器及選用的有限循環次數。
+支援最多 250 步、10,000 次循環，及 1,000,000 次總步驟執行。建立 Arbitrary 波形或原生
+序列須使用一次循環。JSON 載入／儲存採 Core 文件格式；載入不執行 Job，也不授予權限。
+每個 CSV 上傳步驟均須明確重新選取 CSV；可攜式 JSON 中的路徑不授予主機檔案存取權。
+
+Run 前先 Review。離線 Core 計畫顯示受影響通道、執行單位、排程等待及輸出／觸發意圖。
+排程時間不包含通訊與未知觸發等待。序列結構與時間軸不是量測結果。離線 Review 不驗證
+Arbitrary 波形參照或可用記憶體，Software Sequence 內的操作亦同。Live 需要已接收的
+型號與操作、精確識別，以及明確的寫入授權（包含僅 OFF 的軟體序列）。包含 Output ON
+的工作流程須在 Run 時明確確認。受控輸出必須事先 OFF。不會自動還原設定或隱含解除
+通道關係。
+
+整份工作流程的 Run 占用同一前景 Job 槽位。Stop 提出合作式取消要求，須等待終態結果
+及清理證據；不是緊急停止。Quick Output Preset 開始執行後不可停止。進度來自 Core
+最新檢查點，不是經過時間的估算。完成、取消與失敗為不同結果。逐通道清理分別回報
+嘗試 OFF 及已確認 OFF 的通道；未確認 OFF 不得視為安全關閉。Dry-run 只規劃，
+不變更儀器或模擬器狀態。

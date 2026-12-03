@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+import re
 import secrets
 import stat
 from tempfile import TemporaryDirectory
@@ -27,14 +28,16 @@ class StagedCsv:
     channel: int
     path: Path
     inspection: dict
+    receipt: str | None = None
 
 
 class InputFiles:
-    """One staged CSV per channel, one incoming request, no caller paths."""
+    """Standalone and sequence-owned staged CSVs; no caller paths."""
 
     def __init__(self):
         self.directory = TemporaryDirectory(prefix="wavegen-input-")
         self.staged: dict[int, StagedCsv] = {}
+        self.workflow_staged: dict[str, StagedCsv] = {}
         self.pending_cleanup: set[Path] = set()
         self.receiving = False
         self.closed = False
@@ -42,9 +45,17 @@ class InputFiles:
     async def receive(
         self, chunks: AsyncIterable[bytes], *, revision: int, channel: int,
         check_current: Callable[[], None], model: str, sequence: bool = False,
+        workflow: bool = False, receipt: str | None = None,
     ) -> dict:
         check_current()
         if self.closed or self.receiving:
+            raise FileInputError("file_receive_busy")
+        if receipt is not None and (
+            not workflow or not re.fullmatch(r"receipt-[0-9a-f]{32}", receipt)
+            or any(item.receipt == receipt for item in self.workflow_staged.values())
+        ):
+            raise FileInputError("invalid_file_token")
+        if workflow and len(self.workflow_staged) >= 250:
             raise FileInputError("file_receive_busy")
         self.receiving = True
         token = secrets.token_urlsafe(32)
@@ -54,7 +65,7 @@ class InputFiles:
         try:
             # A new CSV selection supersedes the previous staged input even
             # if the new bytes fail validation. Sequence import is independent.
-            if not sequence:
+            if not sequence and not workflow:
                 self._discard(channel)
             # Never allocate another input while a previous deletion is unresolved.
             self._retry_cleanup()
@@ -105,8 +116,11 @@ class InputFiles:
                 raise FileInputError("file_receive_busy")
             if sequence:
                 return {"document": result}
-            staged = StagedCsv(token, revision, channel, path, result)
-            self.staged[channel] = staged
+            staged = StagedCsv(token, revision, channel, path, result, receipt)
+            if workflow:
+                self.workflow_staged[token] = staged
+            else:
+                self.staged[channel] = staged
             keep = True
             return {"file_token": token, "inspection": result}
         except OSError as exc:
@@ -135,10 +149,12 @@ class InputFiles:
         if failed:
             raise FileInputError("file_cleanup_error")
 
-    def resolve(self, token: str, revision: int, channel: int) -> StagedCsv:
-        staged = self.staged.get(channel)
-        if (not staged or staged.revision != revision or not isinstance(token, str)
-                or not token.isascii() or not secrets.compare_digest(token, staged.token)):
+    def resolve(self, token: str, revision: int, channel: int, *, workflow: bool = False) -> StagedCsv:
+        if not isinstance(token, str) or not token.isascii():
+            raise FileInputError("invalid_file_token")
+        staged = self.workflow_staged.get(token) if workflow else self.staged.get(channel)
+        if (not staged or staged.channel != channel or staged.revision != revision
+                or not secrets.compare_digest(token, staged.token)):
             raise FileInputError("invalid_file_token")
         try:
             if not stat.S_ISREG(staged.path.lstat().st_mode):
@@ -148,12 +164,27 @@ class InputFiles:
         return staged
 
     def release(self, token: str, revision: int, channel: int) -> None:
-        self.resolve(token, revision, channel)
-        self._discard(channel)
+        # A receipt is only a discard handle, never an admission token.
+        if isinstance(token, str) and re.fullmatch(r"receipt-[0-9a-f]{32}", token):
+            item = next((item for item in self.workflow_staged.values()
+                         if item.receipt == token), None)
+            if item is None or item.revision != revision or item.channel != channel:
+                raise FileInputError("invalid_file_token")
+            token = item.token
+        if isinstance(token, str) and token in self.workflow_staged:
+            staged = self.resolve(token, revision, channel, workflow=True)
+            del self.workflow_staged[token]
+            self.cleanup_path(staged.path)
+        else:
+            self.resolve(token, revision, channel)
+            self._discard(channel)
 
     def take(self, staged: StagedCsv) -> None:
         # Called synchronously after Job admission. The Job now owns cleanup.
-        del self.staged[staged.channel]
+        if staged.token in self.workflow_staged:
+            del self.workflow_staged[staged.token]
+        else:
+            del self.staged[staged.channel]
 
     def _discard(self, channel: int) -> None:
         staged = self.staged.pop(channel, None)
@@ -173,6 +204,13 @@ class InputFiles:
                     self._discard(channel)
                 except FileInputError:
                     failed = True
+        for token, staged in tuple(self.workflow_staged.items()):
+            if staged.revision != revision:
+                del self.workflow_staged[token]
+                try:
+                    self.cleanup_path(staged.path)
+                except FileInputError:
+                    failed = True
         if failed:
             raise FileInputError("file_cleanup_error")
 
@@ -180,4 +218,5 @@ class InputFiles:
         self.closed = True
         self.directory.cleanup()
         self.staged.clear()
+        self.workflow_staged.clear()
         self.pending_cleanup.clear()

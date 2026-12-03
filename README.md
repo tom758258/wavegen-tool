@@ -32,7 +32,7 @@ is a separate, bounded reset exception described below.
 - Human-readable and JSON Direct CLI output; loopback-only Worker lifecycle
   and instrument commands
 - Local browser channel controls, command workbench, status, explicit output and
-  trigger controls, and session-local results through the optional WebUI
+  trigger controls, finite workflows and software sequences, and session-local results through the optional WebUI
 - Hardware-free preflight and separately approved real-instrument validation
 
 See the [CLI guide](docs/cli/README.md) for exact commands, parameters, safety

@@ -37,6 +37,7 @@ const SettingsEditor = (() => {
     bits: [["bps", 1], ["kbps", 1e3], ["Mbps", 1e6]],
   };
   const text = {
+    sample_rate_hz: ["Sample rate", "取樣率"],
     frequency_hz: ["Frequency", "頻率"], amplitude_vpp: ["Amplitude", "振幅"],
     offset_v: ["Offset", "偏移"], phase_deg: ["Phase (°)", "相位 (°)"],
     voltage_form: ["Voltage form", "電壓表示"], high_level_v: ["High level", "高電位"],
@@ -645,7 +646,13 @@ const SettingsEditor = (() => {
     return [...new Set([...Object.keys(incoming).filter(key =>
       JSON.stringify(incoming[key]) !== JSON.stringify(next[key])), ...Object.keys(omitted)])];
   }
-  return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload, retainedReadbackFields,
+  function pulseDuty(values) {
+    const {frequency_hz, pulse_width_s} = values;
+    const duty = Number.isFinite(frequency_hz) && Number.isFinite(pulse_width_s)
+      ? frequency_hz * pulse_width_s * 100 : NaN;
+    return Number.isFinite(duty) ? String(duty) : "—";
+  }
+  return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload, retainedReadbackFields, pulseDuty,
     convertForm, readbackValues, mergeReadback, scaleDecimal, label, option, modulation, outputFields};
 })();
 export {SettingsEditor};

@@ -79,10 +79,14 @@ Raw instrument error text is excluded from generic browser results.
   for initialization and reconciliation instead of combining separate reads.
 - `GET /api/jobs` lists recent job snapshots.
 - `GET /api/jobs/{job_id}` returns the current snapshot and result.
-  `POST /api/jobs/{job_id}/cancel` requests cancellation for queued jobs
-  and running Read Status or Read Settings batches. A running Core call completes before
-  cancellation is observed. The final result distinguishes completion,
-  cancellation, and failure.
+  `POST /api/jobs/{job_id}/cancel` requests cancellation for queued jobs,
+  running Read Status or Read Settings batches, and running workflows other
+  than Quick Output Preset (see [Workflow operations](#workflow-operations)).
+  Read batches observe cancellation between Core calls. Workflows observe
+  cooperative cancellation at Core checkpoints, including interruptible
+  scheduled waits; an in-flight instrument call is not forcibly interrupted.
+  The foreground slot remains reserved through cleanup and readback. The final
+  result distinguishes completion, cancellation, and failure.
 
 Live authorization belongs to the current context. Live with a nonempty
 resource defaults to authorized on selection. Changing the backend requires
@@ -260,6 +264,10 @@ contains the authoritative new context plus `warning: {"code":"file_cleanup_erro
 The token is not a job history or SSE field. A lost mutation response is reconciled without
 replaying an upload. The maximum CSV transport size follows the Core row
 and sample limits. File validation is Core-owned, with no instrument I/O.
+The shared file admission gate distinguishes an unsupported channel
+(`unsupported_channel`) from a registered model lacking Arbitrary capability
+(`operation_not_admitted` with reason `arbitrary_unsupported`); both remain
+HTTP 400, and Live file reception remains disallowed.
 
 `POST /api/arbitrary/files/sequence/{channel}?revision={revision}`
 accepts bounded version-one JSON bytes using the same gates. Core parses
@@ -285,3 +293,110 @@ not retained job history; a missing or different source identifier is not
 proof of the staged input. Successful operations refresh affected sources within the
 same job; uncertain state is invalidated rather than synthesized. Dry-run
 returns plans only and does not change simulator, readback or catalog.
+
+## Workflow operations
+
+The existing job endpoint accepts `apply-quick-output-preset`,
+`run-timed-output`, `run-output-cycle`, `run-amplitude-ramp`,
+`run-frequency-step`, `run-waveform-sequence`, and `run-software-sequence`.
+Basic workflow arguments follow Core, with an outer channel. Software Sequence
+uses `arguments.document` (version 1, steps, optional loop_count) and an optional
+`arguments.file_bindings` object mapping one-based upload step indices to
+opaque tokens. An outer `arguments.confirm_output: true` is required whenever
+any step enables output; confirmation is not part of exported documents.
+Core validates the complete sequence, model and policy before instrument writes.
+Live requires write authorization for every sequence containing a write,
+including OFF-only sequences. Amplitude Ramp is not admitted in Product Live.
+The existing foreground admission, identity, context, epoch and session rules
+apply to the entire job; direct output operations cannot bypass the busy slot.
+
+`POST /api/workflows/review` accepts the same action, revision and arguments
+as submission. It returns host_id, revision, mutation_epoch and an offline
+`review` with Core plan counters, one-loop steps, affected channels, total
+scheduled wait seconds, writes, enables_output and contains_trigger. Review
+never accesses an instrument or executes a job and is not an authorization.
+The browser identifies planned error-queue drains, memory changes (including
+conditional built-in loading), and channel relationship effects from the reviewed steps.
+`POST /api/workflows/import` accepts revision, action (Timed Output, Waveform
+Sequence or Software Sequence), channel and JSON text bounded to 16 MiB of
+UTF-8 data. The browser uses the same bound for file selection and validates
+the exact exported document, using compact JSON when needed. It returns
+host_id, revision, mutation_epoch and document, with an optional
+workflow_context_mismatch warning. Invalid documents are rejected with a safe
+reason and one-based document step position when available; a document valid
+for a different registered model or mode may remain editable. The browser
+requires explicit confirmation before replacing a workflow draft, including
+a nested native sequence document. Imported paths
+are never opened. Both endpoints use the existing session and mutation fence
+checks and do not acquire the execution slot. Review rechecks the mutation
+epoch, context revision and availability after offline planning, before returning
+either a plan or a planning refusal. Review also rechecks the original staged
+CSV bindings; a discarded binding returns the existing `invalid_file_token`
+error even if the context and mutation epoch have not changed. Review does
+not transfer file ownership. Known capability refusals retain their
+structured error code and safe reason; the browser may display applicable limits
+from Core capability metadata. Frequency and bandwidth refusals distinguish
+carrier, sweep, list, noise, internal modulation, FSK hop and FM deviation
+constraints. Model-wide limits are not presented as shape-dependent or
+carrier-dependent limits. Ramp and Triangle frequency refusals (including
+Sweep and List Sweep) use the separate Core waveform limit rather than the
+model-wide carrier limit.
+
+`POST /api/arbitrary/files/workflow-csv/{channel}?revision={revision}`
+uses the same bounded raw CSV inspection as standalone file staging, but
+allows separate tokens for multiple upload steps (at most 250 staged workflow
+inputs). A token is bound to its channel, revision and workflow scope. A
+sequence must bind every upload step to a distinct current token. Only after
+job admission are all referenced files transferred to that job; terminal
+cleanup, explicit discard, context change and shutdown release them under the
+existing file ownership rules. Replacing a workflow CSV revokes the previous step binding before receiving the
+new bytes, including on rejection. The browser retains current drafts owning
+staged CSV tokens until the input is released or the context changes.
+A workflow CSV receipt may also include a client-generated discard-only
+`receipt` query parameter (`receipt-` followed by 32 lowercase hexadecimal
+digits). It is scoped to the same channel and revision, and can be supplied
+as `file_token` to the existing discard endpoint after a lost response.
+It never authorizes review or execution; only the host-issued token does.
+Reconciliation fences late receipt; the browser retains the discard handle
+without replaying the upload. Standalone CSV replacement behavior is unchanged.
+Neither tokens, receipts nor temporary paths appear in snapshots, history or results.
+
+The existing SSE stream carries an optional `progress` object on workflow
+snapshots (phase, checkpoint, loop, step, action, completed step executions,
+execution units and completed loops, as supplied by Core). It is a bounded
+latest snapshot, not a replay log. Stop uses the existing cancel endpoint and
+keeps the foreground slot until cleanup finishes. Running Quick Output Preset
+is not cancellable. Final results retain Core counters, at most 200 step
+results, a failed step when supplied, and cleanup attempted/confirmed channels
+and structured errors. Verified simulator CSV provenance is retained for
+completed upload steps even beyond the public 200-result detail limit.
+Failed cleanup is not successful cancellation. Offline
+plans have no cleanup or new readback. Readback is refreshed only through
+applicable queries; unconfirmed affected sources remain stale. Workflow refresh
+and invalidation follow completed steps, potentially state-changing failed
+steps and actual output cleanup attempts, not the whole submitted document.
+CSV upload refreshes its channel catalog only; independent Output refreshes
+Basic and invalidates overlapping output settings, waveform and topology
+observations. Explicit status, advanced, catalog or topology reads refresh
+only completed read sources, including in mixed sequences, without repeating
+error-queue drains or querying unexecuted steps after cancellation or failure. An
+attempted read that fails records an error for its source, retaining previous
+successful data only as stale; the failed read is not retried for refresh,
+even if an earlier step read the same source. Offline step-planning
+rejections preserve the context and prior observations; a failed instrument
+preflight invalidates affected observations without extra writes or queries.
+A channel-specific initial OFF guard failure invalidates that channel's
+overlapping output observations and topology, not other channels' untouched
+settings or unexecuted catalog changes.
+If a workflow confirms a main output
+OFF but a subsequent Basic refresh fails, the separate `CH:output-evidence`
+source (numeric channel prefix) retains that output-only confirmation, not a
+synthesized Basic result. A newer successful Basic, topology, waveform or
+output settings observation takes precedence over conflicting older output
+evidence. Evidence derived from topology, waveform or output settings becomes
+stale when its source becomes stale; an unrelated failed read does not revoke
+an independent cleanup confirmation. Affected writes or later Basic attempts
+invalidate older evidence.
+A completed workflow remains eligible for latest successful operation results
+if only its subsequent refresh fails; an unsuccessful or cancelled sequence
+does not replace it. Raw diagnostic text and host-local paths are not returned.

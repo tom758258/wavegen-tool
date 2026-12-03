@@ -1,5 +1,7 @@
 # Wavegen WebUI
 
+[繁體中文](README.zh-TW.md)
+
 The WebUI requires Python 3.10 or later. From a repository checkout, sync
 the locked WebUI dependencies and start the server:
 
@@ -92,3 +94,40 @@ ordered step cards and Bus or External trigger. Loading JSON does not
 execute the sequence. Dry-run does not establish memory availability or
 verify references. Preview data is bounded and theoretical; built-in shapes
 are schematic, and missing samples and unknown trigger waits are not inferred.
+
+## Workflows
+
+Quick Output Preset applies a fixed Sine, Square or Triangle configuration and
+leaves output OFF. Timed Output configures one waveform, enables output,
+waits and disables output. Output Cycle uses the existing waveform and includes
+the final OFF wait. Amplitude Ramp changes amplitude while output is ON and is
+available only in Simulate and Dry-run. Frequency Step uses one native list
+execution, including its final dwell. Waveform Sequence configures and runs up
+to 62 ordered waveform-duration entries.
+
+Software Sequence uses ordered step cards, an action chooser and an optional
+finite loop count. It supports up to 250 steps, 10,000 loops and 1,000,000 total
+step executions. Creation of Arbitrary segments or native sequences requires
+one loop. JSON load/save uses the Core document formats; loading does not run
+or authorize a job. For CSV upload steps, explicitly select each CSV again;
+portable JSON paths never grant host filesystem access.
+
+Review a workflow before Run. The offline Core plan reports affected channels,
+execution units, scheduled waits and output/trigger intent. Scheduled timing
+excludes communication and unknown trigger waits. The structure and timeline
+are not measurements. Offline Review does not verify Arbitrary waveform
+references or available memory, including within Software Sequence.
+Live requires an admitted model and operation, exact
+identification and explicit authorization for writes, including OFF-only
+software sequences. A workflow containing Output ON requires explicit Run
+confirmation. Controlled outputs must already be OFF. There is no automatic
+restore or implicit release of topology.
+
+Run occupies the same foreground slot for the entire workflow. Stop requests
+cooperative cancellation; wait for the terminal result and cleanup evidence.
+It is not an emergency stop. Quick Output Preset cannot be stopped once
+running. Progress is the latest Core checkpoint, not elapsed-time estimation.
+Completion, cancellation and failure are distinct. Per-channel cleanup reports
+attempted and confirmed OFF channels separately. Failure to confirm OFF must
+not be treated as safe-off. Dry-run only plans and changes no instrument or
+simulator state.

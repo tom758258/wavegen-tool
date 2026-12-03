@@ -268,3 +268,16 @@ button.icon { min-width: 34px; font-size: 17px; }
 .stage4-table th:nth-child(2) { color: var(--accent); }
 .stage4-table th:nth-child(3) { color: var(--channel-two); }
 .stage4-catalog { max-height: 260px; overflow: auto; }
+
+/* Workflow cards use the existing workspace and Scopes-compatible controls. */
+.workflow-action-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.workflow-review-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.workflow-review-grid > div { display:flex; flex-direction:column; gap:3px; overflow-wrap:anywhere; }
+.workflow-preview > summary { cursor: pointer; font-weight: 600; }
+.workflow-preview-step,.workflow-timeline-row { padding:6px 8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.workflow-timeline-row { display:flex; flex-wrap:wrap; gap:8px; }
+.workflow-step > .fields { margin:8px 0; }
+@media (max-width:700px) { .workflow-review-grid { grid-template-columns:1fr; } }
+
+.workflow-step-wrap { display: grid; gap: .25rem; }
+.workflow-step-wrap > .row { justify-content: flex-end; margin-bottom: .4rem; }

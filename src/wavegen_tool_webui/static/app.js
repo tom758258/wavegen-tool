@@ -1,5 +1,6 @@
 import {SettingsEditor} from "./editor.js";
 import {WavegenPreview} from "./preview.js";
+import {WorkflowEditor} from "./workflows.js";
 
 const en = {
   theme: "Theme", systemTheme: "System", light: "Light", dark: "Dark", language: "Language",
@@ -235,6 +236,38 @@ Object.assign(en, {
   reason_arbitrary_capacity: "Insufficient volatile memory for this upload. Read the catalog and review available points.",
   reason_arbitrary_rate_coupling: "Arbitrary sample rate coupling must be confirmed OFF before configuring playback.",
   reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
+  reason_workflow_output_off: "Every affected output must be confirmed OFF before running.",
+  reason_product_live_feature: "This feature is not admitted in Product Live.",
+  reason_workflow_channel: "The selected model does not support this step's channel.",
+  reason_workflow_two_channel: "This operation requires a two-channel model.",
+  reason_arbitrary_unsupported: "The selected model does not support Arbitrary operations.",
+  reason_arbitrary_sample_rate_limit: "Arbitrary sample rate exceeds the selected model's maximum.",
+  reason_sine_frequency_range: "Sine frequency is outside the selected model's supported range.",
+  reason_carrier_frequency_range: "Carrier frequency is outside the selected model's supported range.",
+  reason_ramp_triangle_frequency_range: "Ramp or Triangle frequency is outside its supported range.",
+  reason_noise_bandwidth_range: "Noise bandwidth is outside the selected model's supported range.",
+  reason_sweep_frequency_range: "Sweep frequency is outside the selected model's supported range.",
+  reason_list_frequency_range: "List frequency is outside the selected model's supported range.",
+  reason_modulation_frequency_range: "Internal modulation frequency is outside the range for the selected model and modulation shape.",
+  reason_fsk_hop_frequency_range: "FSK hop frequency is outside the range for the selected model and carrier.",
+  reason_fm_deviation_range: "FM deviation is outside the permitted range for the selected model and carrier frequency.",
+  reason_workflow_ramp_dwell: "Amplitude Ramp total dwell must not exceed 600 seconds.",
+  reason_workflow_ramp_points: "Amplitude Ramp allows at most 124 points.",
+  reason_workflow_frequency_points: "Frequency Step allows at most 128 points.",
+  reason_workflow_loops: "Loop count must be an integer from 1 to 10,000.",
+  reason_workflow_units: "Total step executions must not exceed 1,000,000.",
+  reason_workflow_creation_loop: "Arbitrary creation requires exactly one loop.",
+  reason_workflow_duplicate_name: "Arbitrary creation names must be unique on each channel.",
+  reason_workflow_steps: "Software Sequence requires 1 to 250 steps.",
+  reason_workflow_step_action: "This step action is not supported.",
+  reason_workflow_step_arguments: "Required step arguments are missing.",
+  reason_workflow_waveforms: "Waveform Sequence requires 1 to 62 waveforms.",
+  reason_workflow_waveform_entry: "Each entry requires waveform and duration_s.",
+  reason_workflow_duration: "Duration must be a positive finite number.",
+  reason_workflow_wait: "Wait must be non-negative and within the host timer range.",
+  reason_workflow_step_size: "Step size is too small to produce distinct points.",
+  workflowCleanupEvidence: "Confirmed by workflow cleanup",
+  workflow_context_mismatch: "This document is not compatible with the current model or mode.",
   reason_frequency_coupling_conflict: "Explicitly disable tracking or existing frequency coupling first.",
   reason_frequency_coupling_required: "Frequency coupling must be active and tracking must be OFF.",
   reason_voltage_coupling_required: "Voltage coupling must be active and tracking must be OFF.",
@@ -272,6 +305,38 @@ Object.assign(zh, {
   reason_arbitrary_capacity: "揮發性記憶體容量不足，請讀取目錄並確認可用點數。",
   reason_arbitrary_rate_coupling: "設定播放前，須確認任意波形取樣率耦合已關閉。",
   reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
+  reason_workflow_output_off: "執行前所有受影響的輸出必須確認為 OFF。",
+  reason_product_live_feature: "此功能尚未開放實機操作（Product Live）。",
+  reason_workflow_channel: "所選型號不支援此步驟的通道。",
+  reason_workflow_two_channel: "此操作需要雙通道型號。",
+  reason_arbitrary_unsupported: "所選型號不支援任意波形操作。",
+  reason_arbitrary_sample_rate_limit: "任意波形取樣率超出所選型號的上限。",
+  reason_sine_frequency_range: "正弦波頻率超出所選型號的支援範圍。",
+  reason_carrier_frequency_range: "載波頻率超出所選型號的支援範圍。",
+  reason_ramp_triangle_frequency_range: "斜波或三角波頻率超出其支援範圍。",
+  reason_noise_bandwidth_range: "雜訊頻寬超出所選型號的支援範圍。",
+  reason_sweep_frequency_range: "掃頻頻率超出所選型號的支援範圍。",
+  reason_list_frequency_range: "頻率清單超出所選型號的支援範圍。",
+  reason_modulation_frequency_range: "內部調變頻率超出所選型號與調變波形的支援範圍。",
+  reason_fsk_hop_frequency_range: "FSK 跳頻頻率超出所選型號與載波的支援範圍。",
+  reason_fm_deviation_range: "FM 頻率偏移超出所選型號與載波頻率允許的範圍。",
+  reason_workflow_ramp_dwell: "振幅漸變的總停留時間不得超過 600 秒。",
+  reason_workflow_ramp_points: "振幅漸變最多 124 點。",
+  reason_workflow_frequency_points: "頻率階梯最多 128 點。",
+  reason_workflow_loops: "循環次數須為 1 至 10,000 的整數。",
+  reason_workflow_units: "總步驟執行次數不得超過 1,000,000。",
+  reason_workflow_creation_loop: "建立任意波形或原生序列須為一次循環。",
+  reason_workflow_duplicate_name: "同一通道的任意波形建立名稱不得重複。",
+  reason_workflow_steps: "自訂軟體序列須包含 1 至 250 個步驟。",
+  reason_workflow_step_action: "此步驟操作不受支援。",
+  reason_workflow_step_arguments: "缺少必要的步驟參數。",
+  reason_workflow_waveforms: "波形序列須包含 1 至 62 個波形。",
+  reason_workflow_waveform_entry: "每個項目都須包含 waveform 與 duration_s。",
+  reason_workflow_duration: "持續時間須為正的有限數值。",
+  reason_workflow_wait: "等待時間須為非負值且在主機計時範圍內。",
+  reason_workflow_step_size: "步進值太小，無法產生不同的點。",
+  workflowCleanupEvidence: "工作流程清理已確認",
+  workflow_context_mismatch: "此文件與目前型號或模式不相容。",
   reason_frequency_coupling_conflict: "請先明確停用追蹤或既有頻率耦合。",
   reason_frequency_coupling_required: "頻率耦合必須啟用且追蹤必須為 OFF。",
   reason_voltage_coupling_required: "電壓耦合必須啟用且追蹤必須為 OFF。",
@@ -377,7 +442,7 @@ const categories = [
   id, label, translated,
   entries: items.map(([key, title, titleZh, actions, editor, group, advanced]) => ({
     key, title, titleZh, actions,
-    editor: editor ?? (stage4Keys.has(key) ? "stage4" : SettingsEditor.isEditor({key, category: id}) ? "settings" : undefined),
+    editor: editor ?? (id === "workflows" ? "workflow" : stage4Keys.has(key) ? "stage4" : SettingsEditor.isEditor({key, category: id}) ? "settings" : undefined),
     group, advanced, category: id,
   })),
 }));
@@ -441,6 +506,52 @@ let syncRequested = false;
 let syncRevision = 0;
 let contextUncertain = false;
 const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
+const workflowEditor = WorkflowEditor.create({
+  language:()=>language, channel:()=>Number($("channel").value||1),
+  model:currentModel, context:()=>context, lock:lockReason, t, localized,
+  reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
+  entries:()=>commandEntries, entry:key=>commandByKey.get(key),
+  categoryLabel:id=>localized(categories.find(item=>item.id===id)),
+  scope:(entry,software)=>{const scope=draftScope(entry);if(software)scope[scope.length-2]=null;return scope;},
+  drafts, rememberDraft, options:replaceOptions, api, perform, start:startJob,
+  preventWheel:preventNumericWheel,
+  observedWaveform:channel=>{
+    const sources=context?.readback??{};
+    const candidates=["waveform","basic"].map(kind=>{
+      const key=channel+":"+kind, source=sources[key];
+      return sourceCurrent(source,key)?waveformEntry(source.data):null;
+    });
+    if(sourceCurrent(sources.topology,"topology"))
+      candidates.push(waveformEntry(sources.topology.data.channel_status?.[String(channel)]));
+    const known=[...new Set(candidates.filter(Boolean))];
+    return known.length===1?localized(commandByKey.get(known[0])):null;
+  },
+  redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
+  workspaceFocused:()=> $("workspace-info").contains(document.activeElement),
+  redrawRejected:wasFocused=>{
+    if(hostInvalid)return;
+    const workspace=$("workspace-info"), focused=document.activeElement;
+    // Disabling the initiating button may already have moved focus to body.
+    // Do not steal focus from another control while an HTTP request is pending.
+    const restore=workspace.contains(focused) || (wasFocused && focused===document.body);
+    renderWorkspace();
+    updateButtons();
+    if(restore && document.activeElement===document.body)focusWorkspace();
+  },
+  redrawFile:(input,hadFocus,targetId=input.id)=>{
+    if(hostInvalid)return;
+    const focused=document.activeElement, workspace=$("workspace-info");
+    const restoreTarget=focused===input || (hadFocus && focused===document.body);
+    const focusId=restoreTarget?targetId:workspace.contains(focused)?focused.id:null;
+    renderWorkspace();
+    updateButtons();
+    if(focusId && !lockReason() && (document.activeElement===focused || document.activeElement===document.body)){
+      const target=document.getElementById(focusId);
+      if(target && !target.disabled && workspace.contains(target))target.focus({preventScroll:true});
+      else if(document.activeElement===document.body)focusWorkspace();
+    }
+  },
+});
 
 function t(key) {
   return (language === "zh-TW" ? zh : en)[key] ?? key;
@@ -522,11 +633,12 @@ async function api(path, body, epoch = mutationEpoch) {
     if (mutation && (response.status >= 500 || !code)) throw uncertainMutation(epoch);
     const error = new Error(code ?? "requestFailed");
     error.status = response.status;
+    error.details = payload?.error?.details;
     error.reason = payload?.error?.reason;
     throw error;
   }
   if (mutation) {
-    const contextReply = path === "/api/context" || path === "/api/authorization" || path === "/api/arbitrary/discard";
+    const contextReply = path === "/api/context" || path === "/api/authorization" || path === "/api/arbitrary/discard" || path.startsWith("/api/workflows/");
     const valid = fileInput
       ? (path.includes("/sequence/") ? payload?.document && typeof payload.document === "object"
         : typeof payload?.file_token === "string" && Number.isInteger(payload?.inspection?.sample_count))
@@ -536,6 +648,8 @@ async function api(path, body, epoch = mutationEpoch) {
       : contextReply
         ? payload?.host_id === hostId && Number.isInteger(payload.revision)
           && Number.isSafeInteger(payload.mutation_epoch)
+          && (path !== "/api/workflows/review" || typeof payload.review?.execution_units === "number")
+          && (path !== "/api/workflows/import" || payload.document != null)
         : typeof payload?.job_id === "string" && Number.isInteger(payload.revision)
         && ["queued", "running", "cancel_requested", ...terminal].includes(payload.status);
     if (!valid) throw uncertainMutation(epoch);
@@ -572,8 +686,26 @@ function renderStatus() {
   const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
   const reason = Object.hasOwn(en, errorReasonKey) && errorReasonKey.startsWith("reason_")
     ? " " + t(errorReasonKey) : "";
-  $("error").textContent = errorKey ? message + reason : "";
+  $("error").textContent = errorKey
+    ? (errorReasonKey === "reason_product_live_feature" ? reason.trim() : message + reason) : "";
   $("error").hidden = !errorKey;
+  const workflowProgress = $("workflow-progress");
+  const isWorkflow = active && WorkflowEditor.actions.has(active.action);
+  workflowProgress.hidden = !isWorkflow;
+  if (isWorkflow) {
+    const progress = active.progress;
+    const parts = [t(active.status)];
+    if (progress) {
+      const phase={preflight:s4("Preflight","前置檢查"),execution:s4("Execution","執行"),cleanup:s4("Cleanup","清理")}[progress.phase]??progress.phase;
+      const checkpoint={started:s4("Started","開始"),completed:s4("Completed","完成")}[progress.checkpoint]??progress.checkpoint;
+      parts.push(s4("Phase","階段")+": "+phase, checkpoint);
+      if (progress.current_loop != null) parts.push(s4("Loop","循環")+" "+progress.current_loop);
+      if (progress.current_step != null) parts.push(s4("Step","步驟")+" "+progress.current_step);
+      if (progress.current_action != null) parts.push(progress.current_action);
+      parts.push(progress.completed_step_executions+" / "+progress.execution_units+" "+s4("execution units","執行單位"));
+    } else parts.push(s4("Waiting for Core checkpoint","等待 Core 檢查點"));
+    workflowProgress.textContent = parts.join(" · ");
+  } else workflowProgress.textContent="";
 }
 
 function showError(error) {
@@ -594,9 +726,12 @@ function localized(entry) {
 function entryReason(entry) {
   if (!entry) return "notImplemented";
   if (entry.editor === "offline") return "";
-  // Workflow admission depends on the complete workflow, not static action metadata.
-  if (entry.category === "workflows") return "notImplemented";
   const model = currentModel();
+  if (entry.category === "workflows") {
+    if (!model) return "identify_required";
+    if (context.mode === "live" && (model.product_live === false || entry.key === "amplitude-ramp")) return "notAdmitted";
+    return "";
+  }
   if (entry.category === "dual-channel" && model && model.capabilities.channel_count !== 2) return "unsupportedModel";
   if (entry.category === "arbitrary" && model?.capabilities.max_arbitrary_sample_rate_hz === null) return "unsupportedModel";
   if (!model) return entry.editor ? "identify_required" : "notImplemented";
@@ -633,14 +768,18 @@ function lockReason() {
   return "";
 }
 
+function liveResourceReason() {
+  return !context?.resource || $("resource").value.trim() !== context.resource
+    ? "live_resource_required" : "";
+}
+
 function actionReason(action, channel = null, enabled = false) {
   const lock = lockReason();
   if (lock) return lock;
   const live = context.mode === "live";
   const model = currentModel();
   if (action === "identify") {
-    return !live || !context.resource || $("resource").value.trim() !== context.resource
-      ? "live_resource_required" : "";
+    return !live ? "live_resource_required" : liveResourceReason();
   }
   if (!model) return "identify_required";
   const group = action === "output" && channel === "all";
@@ -655,7 +794,8 @@ function actionReason(action, channel = null, enabled = false) {
   if (!group && channel !== null && (!Number.isInteger(channel) || channel < 1
       || channel > model.capabilities.channel_count)) return "unsupported_channel";
   if (live) {
-    if (!context.resource || $("resource").value.trim() !== context.resource) return "live_resource_required";
+    const resourceReason = liveResourceReason();
+    if (resourceReason) return resourceReason;
     if (!context.detected_model || model.product_live === false) return "notAdmitted";
     const scope = model.settings_metadata?.operations?.[action]?.product_live;
     if (scope === "not_admitted" || ["dual-channel-status", "configure-sync", "readback-waveform",
@@ -700,6 +840,7 @@ function updateButtons() {
   applyReason($("read-status"), actionReason("read-status"));
   updateSettingsButtons();
   updateStage4Buttons();
+  workflowEditor.update();
   applyReason($("main-trigger"), actionReason("trigger"));
   for (const {button, channel, enabled} of channelButtons) {
     applyReason(button, actionReason("output", channel, enabled));
@@ -731,6 +872,7 @@ function updateButtons() {
   $("tool-state").textContent = t(toolState);
   $("tool-state").dataset.state = toolState;
   // Editor controls use the same foreground lock; preview remains local.
+  $("cancel").textContent = active && WorkflowEditor.actions.has(active.action) ? s4("Stop","停止") : t("cancel");
   $("cancel").hidden = !active?.cancellable;
   $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
 }
@@ -740,6 +882,8 @@ function sourceAffected(key) {
   if (active.action === "identify") return true;
   if (active.action === "read-status") return key === "topology" || /:(basic|advanced)$/.test(key);
   if (active.action === "dual-channel-status") return key === "topology";
+  if (WorkflowEditor.actions.has(active.action)) return key === "topology" || key === "sync"
+    || (active.affected_channels ?? []).some(ch => key.startsWith(ch+":"));
   const channel = active.channel;
   if (arbitraryActions.has(active.action)) {
     if (active.action === "list-arbitrary-memory" || active.action === "upload-arbitrary")
@@ -913,8 +1057,24 @@ function renderReadback() {
     const row = document.createElement("div");
     row.className = "channel-card ch" + ch;
     const waveform = waveformEntry(data);
-    const actualOutput = data?.output_state;
-    const outputKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(actualOutput);
+    const outputEvidence = sources[ch + ":output-evidence"];
+    const basicKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(data?.output_state);
+    const evidenceState = outputEvidence?.data?.output_state;
+    const conflictingSettings = ["waveform", "output"].some(kind => {
+      const key = ch + ":" + kind, source = sources[key];
+      const state = source?.data?.settings?.output_state;
+      return sourceCurrent(source, key) && ["on", "off"].includes(state) && state !== evidenceState;
+    });
+    const evidenceSource = outputEvidence?.data?.source;
+    const originKey = evidenceSource === "topology" ? "topology" :
+      ["waveform", "output"].includes(evidenceSource) ? ch + ":" + evidenceSource : null;
+    const originCurrent = evidenceSource === "workflow_cleanup" ||
+      (originKey && sourceCurrent(sources[originKey], originKey));
+    const evidenceKnown = !basicKnown && sourceCurrent(outputEvidence, ch + ":basic")
+      && active?.action !== "dual-channel-status" && ["on", "off"].includes(evidenceState)
+      && originCurrent && !conflictingSettings;
+    const actualOutput = evidenceKnown ? outputEvidence.data.output_state : data?.output_state;
+    const outputKnown = basicKnown || evidenceKnown;
     const state = outputKnown ? t(actualOutput) : t("unknown");
     row.dataset.state = outputKnown ? actualOutput : "unknown";
     const summary = [
@@ -922,6 +1082,10 @@ function renderReadback() {
       t("waveform") + ": " + (data?.function ?? "—") + " · " + sourceLabel(basic, ch + ":basic"),
       t("advancedMode") + ": " + (mode ?? "—") + " · " + sourceLabel(advanced, ch + ":advanced"),
     ];
+    if (evidenceKnown) summary.push(t({
+      workflow_cleanup: "workflowCleanupEvidence", topology: "topology",
+      waveform: "waveform", output: "outputSetup",
+    }[outputEvidence.data.source] ?? "available"));
     if (!outputKnown && ["on", "off"].includes(actualOutput)) summary.push(t("stale") + ": " + t(actualOutput));
     if (data) {
       if (waveform === "dc") summary.push("DC: " + displayValue(data.offset_v, "V"));
@@ -1126,12 +1290,13 @@ function latestJobId() {
     return context?.latest_results?.[action + ":" + $("channel").value + variant];
   }
   const action = entry.actions[0];
-  const selected = ["read", "output"].includes(entry.editor);
+  const selected = ["read", "output"].includes(entry.editor) || (entry.editor === "workflow" && entry.key !== "software-sequence");
   return context?.latest_results?.[selected ? action + ":" + $("channel").value : action];
 }
 
 function resultKind(job) {
   if (!job?.result) return null;
+  if (WorkflowEditor.actions.has(job.action)) return job.result.status === "planned" ? "planned" : job.result.status === "completed" ? "executed" : null;
   if (job.result.executed === false) return "planned";
   if ((editorConfigureActions.has(job.action) || (stage4Actions.has(job.action)
       && !["list-arbitrary-memory", "phase-sync"].includes(job.action))
@@ -1266,13 +1431,23 @@ function s4Defaults(entry) {
       view: entry.key === "arbitrary-waveform" ? "normalized" : "stacked", auto: true, range: null},
   };
 }
+// Keep the current workflow draft reachable while it owns staged CSV tokens.
+function rememberDraft(key, value) {
+  drafts.delete(key); drafts.set(key,value);
+  if (drafts.size > draftLimit) {
+    const evict = [...drafts].find(([candidate, draft]) => candidate !== key &&
+      !(draft.action === "run-software-sequence" && draft.steps?.some(
+        step => step.file?.token && step.file.revision === context?.revision)));
+    if (evict) drafts.delete(evict[0]);
+  }
+}
+
 function s4Draft(entry) {
   const key = "stage4:" + JSON.stringify(draftScope(entry));
   let value = drafts.get(key);
   if (!value) value = s4Defaults(entry);
   if (context) {
-    drafts.delete(key); drafts.set(key,value);
-    if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
+    rememberDraft(key,value);
   }
   return value;
 }
@@ -2185,6 +2360,7 @@ function drawStage4Preview(entry) {
 
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  workflowEditor.clear();
   stage4Draft = null; stage4Controls = []; stage4Buttons = [];
   stage4ReadbackPanel = null; stage4MemoryControl = null; stage4SequenceControls = [];
   secondaryPreviewGeometry = null;
@@ -2217,7 +2393,8 @@ function renderWorkspace() {
   $("workspace-title").textContent = localized(entry);
   const selectedChannel = ["sine", "read", "output"].includes(entry.editor)
     || ["waveform", "modulation", "burst", "sweep"].includes(entry.category)
-    || entry.category === "arbitrary" || ["output-setup", "tracking"].includes(entry.key);
+    || entry.category === "arbitrary" || ["output-setup", "tracking"].includes(entry.key)
+    || (entry.category === "workflows" && entry.key !== "software-sequence");
   $("workspace-channel").hidden = !selectedChannel;
   sine.hidden = !SettingsEditor.isEditor(entry);
   $("editor-readback").hidden = sine.hidden;
@@ -2250,8 +2427,9 @@ function renderWorkspace() {
   else data = workspaceSource(entry);
   renderWorkspaceReadbackState();
   if (stage4Keys.has(entry.key)) renderStage4(entry);
+  if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
-  if (data && !stage4Keys.has(entry.key)) {
+  if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(data, null, 2);
     $("workspace-info").append(pre);
@@ -2391,8 +2569,7 @@ function restoreDraft() {
   draftKey = key;
   editorDraft = drafts.get(key) ?? freshDraft(entry, editorCarrier);
   if (context) {
-    drafts.delete(key); drafts.set(key, editorDraft);
-    if (drafts.size > draftLimit) drafts.delete(drafts.keys().next().value);
+    rememberDraft(key,editorDraft);
   }
 }
 
@@ -2608,11 +2785,8 @@ function renderSettingsEditor(entry) {
 
 function renderDerivedDuty() {
   if (editorCarrier !== "pulse" || !editorDraft) return;
-  const {frequency_hz, pulse_width_s} = editorDraft.values;
-  const duty = typeof frequency_hz === "number" && typeof pulse_width_s === "number"
-    ? frequency_hz * pulse_width_s * 100 : NaN;
   const element = $("editor-duty");
-  if (element) element.textContent = t("dutyDerived") + ": " + (Number.isFinite(duty) ? String(duty) : "—");
+  if (element) element.textContent = t("dutyDerived") + ": " + SettingsEditor.pulseDuty(editorDraft.values);
 }
 
 function storeEditorFields(event) {

@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import re
 from threading import Event
-from typing import Literal
+from typing import Callable, Literal
 
 from wavegen_tool_core import (
     CANONICAL_MODEL_ID,
@@ -30,7 +30,12 @@ from wavegen_tool_core import (
 from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.capabilities import capabilities_for_model_id
-from wavegen_tool_core.errors import WaveformParameterError, WavegenError
+from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
+from wavegen_tool_core.errors import SoftwareSequenceCancelled, WaveformParameterError, WavegenError
+from wavegen_tool_core.software_sequence import (
+    SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
+)
+from wavegen_tool_core.basic_workflows import run_basic_workflow
 from wavegen_tool_core.identity import (
     model_info_for_model_id,
     product_live_model_supported,
@@ -42,6 +47,8 @@ from wavegen_tool_webui.settings import (
     SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, joint_action,
     other_channel_source,
 )
+
+from wavegen_tool_webui.workflows import WorkflowArguments, safe_workflow_result
 
 Mode = Literal["live", "simulate", "dry-run"]
 Backend = Literal["system", "@py"]
@@ -60,6 +67,8 @@ Action = Literal[
     "configure-tracked-waveform", "configure-combine",
     "upload-arbitrary", "configure-arbitrary", "list-arbitrary-memory",
     "clear-arbitrary-memory", "configure-arbitrary-sequence",
+    "apply-quick-output-preset", "run-timed-output", "run-output-cycle",
+    "run-amplitude-ramp", "run-frequency-step", "run-waveform-sequence", "run-software-sequence",
 ]
 
 
@@ -138,11 +147,11 @@ class ErrorSettings:
     max_reads: int = 20
 
 
-JobArguments = SineSettings | ChannelSettings | OutputSettings | ErrorSettings | SettingsArguments | None
+JobArguments = SineSettings | ChannelSettings | OutputSettings | ErrorSettings | SettingsArguments | WorkflowArguments | None
 
 
 def selected_channel(arguments: JobArguments) -> int | None:
-    return arguments.channel if isinstance(arguments, (SineSettings, ChannelSettings, SettingsArguments)) else None
+    return arguments.channel if isinstance(arguments, (SineSettings, ChannelSettings, SettingsArguments, WorkflowArguments)) else None
 
 
 @dataclass
@@ -154,6 +163,8 @@ class Outcome:
     cancelled: bool = False
     scan_resources: list[dict] | None = None
     preflight_rejected: bool = False
+    # None retains conservative invalidation for an unclassified failure.
+    workflow_invalidations: set[str] | None = None
 
 
 def models() -> list[dict]:
@@ -162,6 +173,7 @@ def models() -> list[dict]:
             **asdict(model_info_for_model_id(model_id)),
             "capabilities": asdict(capabilities_for_model_id(model_id)),
             "settings_metadata": settings_capability_metadata(model_id),
+            "software_sequence_actions": sorted(SOFTWARE_SEQUENCE_ACTIONS),
             "product_live": product_live_model_supported(model_id),
         }
         for model_id in registered_model_ids()
@@ -174,6 +186,14 @@ def public_error_reason(exc: WavegenError) -> str | None:
     This is diagnostic presentation only. Unknown or changed messages retain
     the original structured error code; no validation decision is made here.
     """
+    if exc.code == "unsupported_instrument" and re.fullmatch(
+        r"(?:(?:Dual channel operations|Arbitrary operations) are|"
+        r"(?:Amplitude Ramp|Other channel modulation|Trigger Delay|Nonzero Burst start phase|"
+        r"Non-sine modulation shapes|External trigger for ordinary sweeps) is)"
+        r" outside Product Live feature scope\.",
+        str(exc),
+    ):
+        return "product_live_feature"
     if exc.code not in {"waveform_parameter_error", "waveform_verification_error"}:
         return None
     name = r"[A-Za-z][A-Za-z0-9_]{0,11}"
@@ -198,6 +218,48 @@ def public_error_reason(exc: WavegenError) -> str | None:
         (r"Sequence waveform " + name + r" is missing from the selected channel\.", "arbitrary_missing"),
         (r"Sequence waveform " + name + r" has too few samples\.", "arbitrary_short_segment"),
         (r"All affected main outputs must be confirmed OFF\.", "joint_outputs_off"),
+        (r"Channel \d+ output must be confirmed OFF\.", "workflow_output_off"),
+        (r"Unsupported channel\.", "workflow_channel"),
+        (r"(?:This operation|Other channel modulation) requires a two-channel model\.", "workflow_two_channel"),
+        (r"Keysight [A-Za-z0-9-]+ does not support standard Arbitrary operations\.", "arbitrary_unsupported"),
+        (r"Arbitrary sample rate exceeds [A-Za-z0-9-]+'s \d+(?:\.\d+)?(?:e[+-]?\d+)? Sa/s limit\.",
+         "arbitrary_sample_rate_limit"),
+        (r"Sine frequency must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
+         "sine_frequency_range"),
+        (r"(?:Square|Pulse) frequency must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
+         "carrier_frequency_range"),
+        (r"Noise bandwidth must be between 0\.001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
+         "noise_bandwidth_range"),
+        (r"(?:Sine|Square) sweep (?:start|stop) frequency must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
+         "sweep_frequency_range"),
+        (r"(?:Sine|Square) List Sweep frequencies must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
+         "list_frequency_range"),
+        (r"(?:Ramp|Triangle)(?: sweep (?:start|stop))? frequency must be between 0\.000001 Hz and 200000 Hz\.",
+         "ramp_triangle_frequency_range"),
+        (r"(?:Ramp|Triangle) List Sweep frequencies must be between 0\.000001 Hz and 200000 Hz\.",
+         "ramp_triangle_frequency_range"),
+        (r"(?:AM|FM|PM|PWM|Sum) modulation frequency must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
+         "modulation_frequency_range"),
+        (r"FSK hop frequency must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
+         "fsk_hop_frequency_range"),
+        (r"FM deviation must be at least 0\.000001 Hz and no more than the minimum of "
+         r"15000000 Hz, the carrier frequency, and the selected function maximum plus "
+         r"100000 Hz minus the carrier frequency\.", "fm_deviation_range"),
+        (r"Amplitude Ramp total dwell may not exceed 600 seconds\.", "workflow_ramp_dwell"),
+        (r"The stepped range may contain at most 124 points\.", "workflow_ramp_points"),
+        (r"The stepped range may contain at most 128 points\.", "workflow_frequency_points"),
+        (r"Software sequence loop_count must be an integer from 1 to 10000\.", "workflow_loops"),
+        (r"Software sequence exceeds 1000000 total step executions\.", "workflow_units"),
+        (r"Arbitrary creation requires loop_count=1\.", "workflow_creation_loop"),
+        (r"Software sequence creates the same Arbitrary name twice on one channel\.", "workflow_duplicate_name"),
+        (r"Software sequence must contain 1 to 250 steps\.", "workflow_steps"),
+        (r"Software sequence step \d+ has an unsupported action\.", "workflow_step_action"),
+        (r"Missing required argument field\(s\) for [a-z-]+: .+\.", "workflow_step_arguments"),
+        (r"waveforms must be a list of 1 to 62 timed waveforms\.", "workflow_waveforms"),
+        (r"Each entry requires waveform and duration_s\.", "workflow_waveform_entry"),
+        (r"duration_s must be (?:positive|a finite number)\.", "workflow_duration"),
+        (r"wait seconds must be non-negative and within the host timer range\.", "workflow_wait"),
+        (r"The step is too small to represent distinct points\.", "workflow_step_size"),
         (r"Disable tracking or existing frequency coupling first\.", "frequency_coupling_conflict"),
         (r"Frequency coupling must be active without tracking\.", "frequency_coupling_required"),
         (r"Voltage coupling must be active without tracking\.", "voltage_coupling_required"),
@@ -460,6 +522,240 @@ class Device:
             error=readback_cleanup_error(readback),
         )
 
+    def execute_workflow(
+        self, action: Action, context: Context, arguments: WorkflowArguments, stop: Event,
+        progress: Callable[[WorkflowProgress], None],
+    ) -> Outcome:
+        selection = context.selection
+        options = ({"model": selection.planning_model} if selection.mode == "dry-run"
+                   else self.connection(context))
+        private = (selection.resource, *(str(path) for path in arguments.file_paths))
+        error = None
+        cancelled = False
+        read_failure = None
+        # Collect only verified upload completions, independently of the
+        # public result detail cap. Creation steps can execute only once.
+        completed_uploads: set[int] = set()
+        started_step: int | None = None
+
+        def observe(checkpoint: WorkflowProgress) -> None:
+            nonlocal started_step
+            if checkpoint.phase == "execution" and checkpoint.checkpoint == "started":
+                started_step = checkpoint.current_step
+            if (selection.mode == "simulate" and checkpoint.phase == "execution"
+                    and checkpoint.checkpoint == "completed"
+                    and checkpoint.current_action == "upload-arbitrary"
+                    and checkpoint.current_step is not None):
+                completed_uploads.add(checkpoint.current_step)
+            progress(checkpoint)
+
+        try:
+            if action == "run-software-sequence":
+                result = run_software_sequence(
+                    arguments.values["document"], **options, cancel_event=stop,
+                    progress_callback=observe,
+                )
+            else:
+                result = run_basic_workflow(
+                    action, arguments.values, **options, cancel_event=stop,
+                    progress_callback=observe,
+                )
+        except SoftwareSequenceError as exc:
+            result = dict(exc.details)
+            cleanup = result.get("cleanup") or {}
+            cleanup_failed = bool(cleanup.get("errors") or exc.cleanup_errors)
+            cancelled = isinstance(exc.cause, SoftwareSequenceCancelled) and not cleanup_failed
+            result.update(status="cancelled" if cancelled else "failed",
+                          executed=result.get("cleanup") is not None)
+            if not cancelled:
+                error = public_error(exc.cause, channel=arguments.channel)
+                error["cleanup_failed"] = error["cleanup_failed"] or cleanup_failed
+            if not isinstance(exc.cause, SoftwareSequenceCancelled):
+                read_failure = exc.cause
+        if selection.mode == "simulate":
+            staged = {str(item.path): item for item in arguments.staged}
+            for index in sorted(completed_uploads):
+                step = arguments.sequence.steps[index - 1]
+                item = staged.get(step.arguments["path"])
+                if item:
+                    segment = (selection.planning_model, item.channel, step.arguments["name"])
+                    self.segment_provenance[segment] = {
+                        field: item.inspection[field] for field in ("source_id", "sample_count")
+                    }
+                    self.segment_previews[segment] = item.inspection
+                    if len(self.segment_previews) > 16:
+                        del self.segment_previews[next(iter(self.segment_previews))]
+        result = safe_workflow_result(result, private)
+        if arguments.channel is not None:
+            result["channel"] = arguments.channel
+        # Core attaches failed_step to offline step-planning failures, before
+        # the instrument preflight. Those do not invalidate a verified identity.
+        # A failed actual preflight may contradict cached OFF evidence, even
+        # though no step executed. Invalidate affected observations without
+        # issuing any additional queries or writes on that rejection path.
+        if selection.mode == "dry-run" or result.get("cleanup") is None:
+            unchanged = selection.mode == "dry-run" or cancelled or "failed_step" in result
+            invalidations = None
+            if not unchanged and read_failure is not None:
+                # Only a known channel-specific OFF guard failure identifies
+                # which observation is contradicted. Use the same bounded
+                # Core diagnostics as public_error_reason, not caller text.
+                match = None
+                if read_failure.code == "waveform_verification_error":
+                    match = re.fullmatch(r"Channel ([1-9][0-9]*) output must be confirmed OFF\.",
+                                         str(read_failure))
+                elif read_failure.code == "status_query_error":
+                    match = re.fullmatch(r"Could not read Channel ([1-9][0-9]*) output state\.",
+                                         str(read_failure))
+                if match and int(match[1]) in arguments.affected_channels:
+                    channel = int(match[1])
+                    invalidations = {"topology", *(f"{channel}:{kind}" for kind in
+                                                   ("basic", "waveform", "output"))}
+                elif arguments.writes:
+                    # Unknown preflight failures still invalidate potentially
+                    # affected settings conservatively, but no memory creation
+                    # or playback step has run. Keep untouched catalogs.
+                    invalidations = {"topology", *(f"{channel}:{kind}"
+                                                   for channel in arguments.affected_channels
+                                                   for kind in ("basic", "advanced", "waveform", "output"))}
+                    if any(step.action == "configure-tracking" for step in arguments.sequence.steps):
+                        invalidations.add("sync")
+            return Outcome(result=result, error=error, cancelled=cancelled,
+                           preflight_rejected=unchanged, workflow_invalidations=invalidations)
+        sources = {}
+        invalidations: set[str] = set()
+        if not (error and error["code"] in {
+            "unsupported_instrument", "malformed_idn", "idn_query_error",
+        }):
+            connection = options
+            model = connection["expected_model_id"]
+            simulate = selection.mode == "simulate"
+            all_channels = range(1, capabilities_for_model_id(model).channel_count + 1)
+            refresh: set[str] = set()
+            read_kinds = {
+                "status": "basic", "readback-advanced": "advanced",
+                "list-arbitrary-memory": "catalog", "dual-channel-status": "topology",
+            }
+
+            def source_key(kind, channel):
+                return kind if channel is None else f"{channel}:{kind}"
+
+            def affect(channel, *, stale, read):
+                invalidations.update(source_key(kind, channel) for kind in stale)
+                refresh.update(source_key(kind, channel) for kind in read)
+
+            def output_effect(channel):
+                affect(channel, stale=("basic", "waveform", "output"), read=("basic",))
+                invalidations.add("topology")
+
+            def write_effect(step, *, failed=False):
+                op, values = step.action, step.arguments
+                channel = values.get("channel")
+                if op == "output":
+                    for selected in all_channels if channel == "all" else (channel,):
+                        output_effect(selected)
+                        if channel == "all" and simulate:
+                            refresh.add(source_key("output", selected))
+                    if channel == "all" and simulate:
+                        refresh.add("topology")
+                elif op == "upload-arbitrary":
+                    affect(channel, stale=("catalog",), read=("catalog",) if simulate else ())
+                elif op in {"configure-arbitrary", "configure-arbitrary-sequence"}:
+                    affect(channel, stale=("basic", "advanced", "waveform", "output"),
+                           read=("basic", "advanced", "output") if simulate else ("basic", "advanced"))
+                    invalidations.add("topology")
+                    if op == "configure-arbitrary-sequence" or values.get("load_builtin"):
+                        affect(channel, stale=("catalog",), read=("catalog",) if simulate else ())
+                elif op == "configure-output":
+                    affect(channel, stale=("basic", "waveform", "output"),
+                           read=("basic", "waveform", "output") if simulate else ("basic",))
+                    invalidations.add("topology")
+                elif op in WAVEFORM_ACTIONS or op in {"update-sine-amplitude", "run-sine-list-sweep-once"}:
+                    channels = all_channels if uses_other_channel_modulation(values) else (channel,)
+                    for selected in channels:
+                        affect(selected, stale=("basic", "advanced", "waveform", "output"),
+                               read=("basic", "advanced", "waveform") if simulate else ("basic", "advanced"))
+                    invalidations.add("topology")
+                elif is_dual_action(op, values) and op != "dual-channel-status":
+                    # Joint configuration affects both channels. Phase Sync
+                    # verifies preservation on success; failure is uncertain.
+                    if op == "phase-sync" and not failed:
+                        return
+                    for selected in all_channels:
+                        affect(selected, stale=("basic", "advanced", "waveform", "output"),
+                               read=("basic", "advanced", "waveform", "output") if simulate else ())
+                    invalidations.add("topology")
+                    if simulate:
+                        refresh.add("topology")
+                    if op == "configure-tracking":
+                        invalidations.add("sync")
+                        if simulate:
+                            refresh.add("sync")
+
+            # A completed prefix (at most one loop) covers every distinct
+            # executed step, even beyond the public 200-result detail cap.
+            # A failed in-flight write can have changed state; cancellation
+            # before an unexecuted step cannot. Native List may cancel inside
+            # its own dwell, after configuring the waveform.
+            steps = arguments.sequence.steps
+            completed = result["completed_step_executions"]
+            for step in steps[:completed]:
+                if step.action in read_kinds:
+                    refresh.add(source_key(read_kinds[step.action], step.arguments.get("channel")))
+                else:
+                    write_effect(step)
+            failed_source = None
+            index = result.get("failed_step", {}).get("step")
+            if type(index) is int and 1 <= index <= len(steps):
+                step = steps[index - 1]
+                if read_failure is not None:
+                    kind = read_kinds.get(step.action)
+                    if kind is not None:
+                        channel = step.arguments.get("channel")
+                        key = source_key(kind, channel)
+                        failed_source = (key, {
+                            "state": "error",
+                            "error": public_error(read_failure, channel=channel, stage="readback"),
+                            "attempted_at": datetime.now(timezone.utc).isoformat(),
+                        })
+                    else:
+                        write_effect(step, failed=True)
+                elif step.action == "run-sine-list-sweep-once" and started_step == index:
+                    write_effect(step, failed=True)
+            # Core owns actual OFF cleanup, including attempts after failed
+            # writes or cancellation. Only its attempted channels affect output.
+            for channel in result["cleanup"]["attempted_channels"]:
+                output_effect(channel)
+            if failed_source is not None:
+                refresh.discard(failed_source[0])
+
+            for channel in all_channels:
+                for kind, query in (
+                    ("basic", query_status), ("advanced", query_advanced_mode),
+                    ("waveform", query_waveform_settings), ("output", query_output_settings),
+                    ("catalog", lambda **kwargs: self.arbitrary_catalog(connection, model, kwargs["channel"])),
+                ):
+                    key = source_key(kind, channel)
+                    if key in refresh:
+                        # Joint and Arbitrary configurations may leave an Arb
+                        # carrier that has no static waveform settings readback.
+                        if kind == "waveform" and sources.get(source_key("basic", channel), {}).get(
+                            "data", {}
+                        ).get("function") in {"ARB", "ARBITRARY"}:
+                            continue
+                        sources[key] = read_source(lambda: query(channel=channel, **connection), channel=channel)
+            if "topology" in refresh:
+                sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
+            if "sync" in refresh:
+                sources["sync"] = read_source(lambda: query_sync_settings(**connection))
+            if failed_source is not None:
+                key, entry = failed_source
+                sources[key] = entry
+        if sources:
+            result["refresh"] = refresh_details(sources)
+        return Outcome(result=result, error=error or readback_cleanup_error(sources),
+                       readback=sources, cancelled=cancelled, workflow_invalidations=invalidations)
+
     def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
         selection = context.selection
         if selection.mode == "dry-run":
@@ -516,6 +812,28 @@ class Device:
             readback=sources, error=readback_cleanup_error(sources),
         )
 
+    def arbitrary_catalog(self, connection: dict, model: str, channel: int) -> dict:
+        scope = (model, channel)
+        data = public_result(run_arbitrary("list-arbitrary-memory", {
+            "channel": channel,
+        }, **connection))
+        names = data["names"]
+        # Core verifies uploads by name and point count. Only this host
+        # owns the simulator; Clear (including uncertain Clear) discards
+        # that provenance. A truncated list cannot disprove an upload.
+        # A complete list can, so remove absent records in that case.
+        truncated = data["catalog_truncated"]
+        for segment in tuple(self.segment_provenance):
+            if segment[:2] == scope and not truncated and segment[2] not in names:
+                del self.segment_provenance[segment]
+                self.segment_previews.pop(segment, None)
+        data["known_segments"] = {
+            segment[2]: {**evidence, **self.segment_previews.get(segment, {})}
+            for segment, evidence in self.segment_provenance.items()
+            if segment[:2] == scope and (truncated or segment[2] in names)
+        }
+        return data
+
     def execute_arbitrary(self, action: Action, context: Context,
                           arguments: SettingsArguments) -> Outcome:
         selection = context.selection
@@ -535,25 +853,7 @@ class Device:
                     self.segment_previews.pop(key, None)
 
         def catalog():
-            data = public_result(run_arbitrary("list-arbitrary-memory", {
-                "channel": channel,
-            }, **connection))
-            names = data["names"]
-            # Core verifies uploads by name and point count. Only this host
-            # owns the simulator; Clear (including uncertain Clear) discards
-            # that provenance. A truncated list cannot disprove an upload.
-            # A complete list can, so remove absent records in that case.
-            truncated = data["catalog_truncated"]
-            for segment in tuple(self.segment_provenance):
-                if segment[:2] == scope and not truncated and segment[2] not in names:
-                    del self.segment_provenance[segment]
-                    self.segment_previews.pop(segment, None)
-            data["known_segments"] = {
-                segment[2]: {**evidence, **self.segment_previews.get(segment, {})}
-                for segment, evidence in self.segment_provenance.items()
-                if segment[:2] == scope and (truncated or segment[2] in names)
-            }
-            return data
+            return self.arbitrary_catalog(connection, model, channel)
 
         key = f"{channel}:catalog"
         if action == "list-arbitrary-memory":

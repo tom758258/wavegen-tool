@@ -101,6 +101,14 @@ def _waveform_step(waveform: object, channel: int) -> dict[str, object]:
     return {"action": action, "arguments": dict(arguments, channel=channel)}
 
 
+class WaveformSequenceEntryError(WaveformParameterError):
+    """A pre-expansion error with the one-based waveform document position."""
+
+    def __init__(self, cause: WaveformParameterError, waveform_index: int) -> None:
+        super().__init__(str(cause))
+        self.waveform_index = waveform_index
+
+
 def basic_workflow_document(action: str, arguments: Mapping[str, object]) -> dict[str, object]:
     """Expand the named workflow into a validated sequence document's shape."""
     if action not in BASIC_WORKFLOW_COMMANDS:
@@ -126,11 +134,14 @@ def basic_workflow_document(action: str, arguments: Mapping[str, object]) -> dic
         if not isinstance(waveforms, list) or not 1 <= len(waveforms) <= 62:
             raise WaveformParameterError("waveforms must be a list of 1 to 62 timed waveforms.")
         steps = []
-        for entry in waveforms:
-            if not isinstance(entry, Mapping) or entry.keys() != {"waveform", "duration_s"}:
-                raise WaveformParameterError("Each entry requires waveform and duration_s.")
-            duration = _positive(entry["duration_s"], "duration_s")
-            steps.extend([_waveform_step(entry["waveform"], channel), on, _step("wait", seconds=duration), off])
+        for index, entry in enumerate(waveforms, 1):
+            try:
+                if not isinstance(entry, Mapping) or entry.keys() != {"waveform", "duration_s"}:
+                    raise WaveformParameterError("Each entry requires waveform and duration_s.")
+                duration = _positive(entry["duration_s"], "duration_s")
+                steps.extend([_waveform_step(entry["waveform"], channel), on, _step("wait", seconds=duration), off])
+            except WaveformParameterError as exc:
+                raise WaveformSequenceEntryError(exc, index) from exc
     elif action == AMPLITUDE_RAMP:
         points = _points(
             _number(arguments["start_vpp"], "start_vpp"),
@@ -212,3 +223,13 @@ def run_basic_workflow(
         cancel_event=cancel_event, progress_callback=progress_callback, _workflow_action=action,
     )
     return dict(result, channel=arguments.get("channel", 1))
+
+
+def plan_basic_workflow(action: str, arguments: Mapping[str, object], model: str,
+                        *, product_live: bool = False) -> dict[str, object]:
+    """Plan a named workflow without accessing an instrument."""
+    validate_basic_workflow(action, arguments, product_live=product_live)
+    return run_software_sequence(
+        basic_workflow_document(action, arguments), model=model,
+        _workflow_action=action, _product_live_plan=product_live,
+    )
