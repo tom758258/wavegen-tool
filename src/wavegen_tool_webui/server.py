@@ -443,16 +443,22 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         arguments = workflow_arguments(data, request)
         selection = jobs.context.selection
         model = jobs.context.detected_model if selection.mode == "live" else selection.planning_model
+        def check_review_current():
+            check_epoch(request)
+            jobs.check_available(data.revision)
+            # Discard can revoke a binding without changing context or epoch.
+            # Review owns no file token and never transfers file ownership.
+            for item in arguments.staged:
+                files.resolve(item.token, data.revision, item.channel, workflow=True)
+
         try:
             result = await asyncio.to_thread(review_workflow, data.action, arguments, model, selection.mode)
         except WavegenError as exc:
             # A delayed refusal belongs to the same generation as a successful plan.
-            check_epoch(request)
-            jobs.check_available(data.revision)
+            check_review_current()
             return error(exc.code, 422, public_error_reason(getattr(exc, "cause", exc)),
                          workflow_error_details(data.action, exc))
-        check_epoch(request)
-        jobs.check_available(data.revision)
+        check_review_current()
         return {"host_id": host_id, "revision": data.revision, "mutation_epoch": mutation_epoch,
                 "review": result}
 

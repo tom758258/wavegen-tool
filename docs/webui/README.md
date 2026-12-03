@@ -1,5 +1,7 @@
 # Wavegen WebUI
 
+[繁體中文](README.zh-TW.md)
+
 The WebUI requires Python 3.10 or later. From a repository checkout, sync
 the locked WebUI dependencies and start the server:
 
@@ -113,7 +115,9 @@ portable JSON paths never grant host filesystem access.
 Review a workflow before Run. The offline Core plan reports affected channels,
 execution units, scheduled waits and output/trigger intent. Scheduled timing
 excludes communication and unknown trigger waits. The structure and timeline
-are not measurements. Live requires an admitted model and operation, exact
+are not measurements. Offline Review does not verify Arbitrary waveform
+references or available memory, including within Software Sequence.
+Live requires an admitted model and operation, exact
 identification and explicit authorization for writes, including OFF-only
 software sequences. A workflow containing Output ON requires explicit Run
 confirmation. Controlled outputs must already be OFF. There is no automatic

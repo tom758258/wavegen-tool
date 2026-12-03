@@ -3519,7 +3519,7 @@ test("nested workflow native import preserves review until confirmed replacement
   let accept=false, prompts=0;
   const document={version:1,name:"REPLACEMENT",sample_rate_hz:1e6,amplitude_vpp:.1,
     offset_v:0,load:"50",trigger_source:"bus",steps:[{waveform:"WAVE_B",play_control:"once"}]};
-  const ui=browser({stagedSequence:document,rejectSequenceName:"invalid.json",
+  const ui=browser({selection:{mode:"dry-run"},stagedSequence:document,rejectSequenceName:"invalid.json",
     confirmGroupOn:()=>{prompts++;return accept;},workflowReview:{
       status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],
       total_wait_seconds:0,writes:true,enables_output:false,steps:[],
@@ -3533,6 +3533,15 @@ test("nested workflow native import preserves review until confirmed replacement
   const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(ui.get("workflow-run").disabled,false);
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const text=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+  assert.ok(text().includes("Arbitrary waveform references and available memory are not verified"));
+  const requests=ui.requests.length;
+  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  assert.ok(text().includes("尚未驗證任意波形參照及可用記憶體容量"));
+  assert.equal(ui.get("workflow-run").disabled,false);
+  ui.get("language").value="en";ui.get("language").listeners.get("change")();
+  assert.equal(ui.requests.length,requests);
   async function load(name){
     const file=ui.get("workflow-step-1-native-load");
     file.files=[{name,size:100,text:async()=>JSON.stringify(document)}];

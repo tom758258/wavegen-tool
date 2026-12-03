@@ -674,6 +674,10 @@ const WorkflowEditor = (() => {
         note(reviewPanel,tr("Select a CSV for every upload step before reviewing.","檢查前請為每個上傳步驟選取 CSV。"));
       if(action===software && loopCount()>1 && draft.steps.some(s=>["upload-arbitrary","configure-arbitrary-sequence"].includes(s.action)))
         note(reviewPanel,tr("Creation steps require one loop.","建立波形或序列須為一次循環。"));
+      if(review && draft.steps.some(s=>["configure-arbitrary","configure-arbitrary-sequence"].includes(s.action)))
+        note(reviewPanel,tr("Arbitrary waveform references and available memory are not verified by Review.","Review 尚未驗證任意波形參照及可用記憶體容量。"));
+      else if(review && draft.steps.some(s=>s.action==="upload-arbitrary"))
+        note(reviewPanel,tr("Available Arbitrary memory is not verified by Review.","Review 尚未驗證任意波形可用記憶體容量。"));
       if(mode()==="dry-run")note(reviewPanel,tr("Plan only. No output or simulator state changes.","僅規劃，不變更輸出或模擬器狀態。"));
     }
     function renderPreview(){

@@ -595,8 +595,33 @@ class Device:
         # issuing any additional queries or writes on that rejection path.
         if selection.mode == "dry-run" or result.get("cleanup") is None:
             unchanged = selection.mode == "dry-run" or cancelled or "failed_step" in result
+            invalidations = None
+            if not unchanged and read_failure is not None:
+                # Only a known channel-specific OFF guard failure identifies
+                # which observation is contradicted. Use the same bounded
+                # Core diagnostics as public_error_reason, not caller text.
+                match = None
+                if read_failure.code == "waveform_verification_error":
+                    match = re.fullmatch(r"Channel ([1-9][0-9]*) output must be confirmed OFF\.",
+                                         str(read_failure))
+                elif read_failure.code == "status_query_error":
+                    match = re.fullmatch(r"Could not read Channel ([1-9][0-9]*) output state\.",
+                                         str(read_failure))
+                if match and int(match[1]) in arguments.affected_channels:
+                    channel = int(match[1])
+                    invalidations = {"topology", *(f"{channel}:{kind}" for kind in
+                                                   ("basic", "waveform", "output"))}
+                elif arguments.writes:
+                    # Unknown preflight failures still invalidate potentially
+                    # affected settings conservatively, but no memory creation
+                    # or playback step has run. Keep untouched catalogs.
+                    invalidations = {"topology", *(f"{channel}:{kind}"
+                                                   for channel in arguments.affected_channels
+                                                   for kind in ("basic", "advanced", "waveform", "output"))}
+                    if any(step.action == "configure-tracking" for step in arguments.sequence.steps):
+                        invalidations.add("sync")
             return Outcome(result=result, error=error, cancelled=cancelled,
-                           preflight_rejected=unchanged)
+                           preflight_rejected=unchanged, workflow_invalidations=invalidations)
         sources = {}
         invalidations: set[str] = set()
         if not (error and error["code"] in {

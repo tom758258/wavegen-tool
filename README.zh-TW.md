@@ -2,7 +2,7 @@
 
 # Wavegen Tool
 
-Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控制明確選擇的波形產生器。單一發行套件提供可重複使用的 Core 套件、Direct CLI 與本機 Worker 控制介面。[本機 WebUI](docs/webui/README.md) 可透過選用的 `webui` extra 使用。
+Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控制明確選擇的波形產生器。單一發行套件提供可重複使用的 Core 套件、Direct CLI 與本機 Worker 控制介面。[本機 WebUI](docs/webui/README.zh-TW.md) 可透過選用的 `webui` extra 使用。
 
 實機操作採 fail-closed（預設拒絕）：Core 檢查偵測到的儀器身分、所選 Resource、Backend、型號支援、通道及請求的操作。設定完成後所選輸出保持 OFF；啟用輸出一律需要明確命令。一般儀器控制不會重設儀器或自動選擇 VISA Resource。另有明確啟動的 Real Live Full 驗證 Suite，屬於下文說明的有界限重設例外。
 

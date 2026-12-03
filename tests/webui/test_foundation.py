@@ -3256,6 +3256,52 @@ def test_workflow_review_fences_delayed_plans_and_refusals(monkeypatch):
                     accepted = await client.post("/api/workflows/review", json=request)
                     assert accepted.status_code == 200, accepted.text
 
+            # Same-generation discard after the worker has finished planning.
+            before = await context(client)
+            revision = before["revision"]
+            headers = {"content-type": "application/octet-stream"}
+            staged = await client.post(f"/api/arbitrary/files/workflow-csv/1?revision={revision}",
+                                       content=b"0\n" * 8, headers=headers)
+            standalone = await client.post(f"/api/arbitrary/files/csv/1?revision={revision}",
+                                           content=b"0\n" * 8, headers=headers)
+            assert staged.status_code == standalone.status_code == 200
+            token = staged.json()["file_token"]
+            standalone_token = standalone.json()["file_token"]
+            request = {"revision": revision, "action": "run-software-sequence", "arguments": {
+                "document": {"version": 1, "steps": [{"action": "upload-arbitrary",
+                    "arguments": {"channel": 1, "name": "WAVE_A", "path": "portable.csv"}}]},
+                "file_bindings": {"1": token},
+            }}
+            assert (await client.post("/api/workflows/review", json=request)).status_code == 200
+            entered, release = Event(), Event()
+
+            def delayed_completed(*args):
+                result = original(*args)
+                entered.set()
+                assert release.wait(5), "Review test gate timed out"
+                return result
+
+            monkeypatch.setattr(server, "review_workflow", delayed_completed)
+            task = asyncio.create_task(client.post("/api/workflows/review", json=request))
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                discarded = await client.post("/api/arbitrary/discard", json={
+                    "revision": revision, "channel": 1, "file_token": token,
+                })
+                assert discarded.status_code == 200
+                assert (await context(client))["revision"] == revision
+                assert (await context(client))["mutation_epoch"] == before["mutation_epoch"]
+            finally:
+                release.set()
+                response = await asyncio.wait_for(task, 5)
+            assert response.status_code == 400, response.text
+            assert response.json()["error"] == {"code": "invalid_file_token"}
+            assert (await client.post("/api/jobs", json=request)).status_code == 400
+            assert (await client.get("/api/jobs")).json() == []
+            assert (await client.post("/api/arbitrary/discard", json={
+                "revision": revision, "channel": 1, "file_token": standalone_token,
+            })).status_code == 200
+
     asyncio.run(scenario())
 
 
@@ -3399,6 +3445,52 @@ def test_workflow_write_refresh_uses_executed_steps_and_actual_sources():
             current = (await context(client))["readback"]
             assert current["1:basic"]["data"]["output_state"] == "off"
             assert current["1:advanced"] == after["1:advanced"]
+
+            # An initial CH1 OFF guard rejection must not invalidate a later,
+            # unexecuted CH2 upload or its existing readback/catalog.
+            assert (await run(client, "read-status"))["status"] == "finished"
+            for channel in (1, 2):
+                for action in ("readback-waveform", "readback-output", "list-arbitrary-memory"):
+                    assert (await run(client, action, channel=channel))["status"] == "finished"
+            before = (await context(client))["readback"]
+            assert all(before[f"2:{kind}"]["state"] == "available"
+                       for kind in ("basic", "advanced", "waveform", "output", "catalog"))
+            response = await client.post(f"/api/arbitrary/files/workflow-csv/2?revision={revision}",
+                                         content=b"0\n" * 8,
+                                         headers={"content-type": "application/octet-stream"})
+            assert response.status_code == 200
+            token = response.json()["file_token"]
+            path = files.resolve(token, revision, 2, workflow=True).path
+            simulator = app.state.jobs.device.simulators["keysight-33512b"]
+            external = {"resource": simulator.resource_name, "resource_manager_factory": simulator,
+                        "expected_model_id": "keysight-33512b", "channel": 1}
+            set_output(**external, state="on")
+            try:
+                rejected = await run(client, "run-software-sequence", document={
+                    "version": 1, "steps": [off, {"action": "upload-arbitrary", "arguments": {
+                        "channel": 2, "name": "UNEXECUTED", "path": "portable.csv",
+                    }}],
+                }, file_bindings={"2": token})
+                assert rejected["status"] == "failed"
+                assert rejected["error"]["reason"] == "workflow_output_off"
+                assert rejected["result"]["completed_step_executions"] == 0
+                assert rejected["result"]["cleanup"] is None
+                assert "refresh" not in rejected["result"]
+                current = (await context(client))["readback"]
+                assert current["1:basic"]["state"] == "stale"
+                assert current["1:catalog"] == before["1:catalog"]
+                assert {key: value for key, value in current.items() if key.startswith("2:")} == {
+                    key: value for key, value in before.items() if key.startswith("2:")
+                }
+                assert not path.exists()
+                assert not files.workflow_staged
+                assert (await run(client, "status", channel=1))["status"] == "finished"
+                assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "on"
+                assert (await run(client, "list-arbitrary-memory", channel=2))["status"] == "finished"
+                catalog = (await context(client))["readback"]["2:catalog"]["data"]
+                assert "UNEXECUTED" not in catalog["names"]
+            finally:
+                set_output(**external, state="off")
 
     asyncio.run(scenario())
 

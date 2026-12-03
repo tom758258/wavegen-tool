@@ -326,7 +326,10 @@ a nested native sequence document. Imported paths
 are never opened. Both endpoints use the existing session and mutation fence
 checks and do not acquire the execution slot. Review rechecks the mutation
 epoch, context revision and availability after offline planning, before returning
-either a plan or a planning refusal. Known capability refusals retain their
+either a plan or a planning refusal. Review also rechecks the original staged
+CSV bindings; a discarded binding returns the existing `invalid_file_token`
+error even if the context and mutation epoch have not changed. Review does
+not transfer file ownership. Known capability refusals retain their
 structured error code and safe reason; the browser may display applicable limits
 from Core capability metadata. Frequency and bandwidth refusals distinguish
 carrier, sweep, list, noise, internal modulation, FSK hop and FM deviation
@@ -378,6 +381,9 @@ successful data only as stale; the failed read is not retried for refresh,
 even if an earlier step read the same source. Offline step-planning
 rejections preserve the context and prior observations; a failed instrument
 preflight invalidates affected observations without extra writes or queries.
+A channel-specific initial OFF guard failure invalidates that channel's
+overlapping output observations and topology, not other channels' untouched
+settings or unexecuted catalog changes.
 If a workflow confirms a main output
 OFF but a subsequent Basic refresh fails, the separate `CH:output-evidence`
 source (numeric channel prefix) retains that output-only confirmation, not a
