@@ -30,6 +30,7 @@ from wavegen_tool_core import (
 from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.capabilities import capabilities_for_model_id
+from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
 from wavegen_tool_core.errors import SoftwareSequenceCancelled, WaveformParameterError, WavegenError
 from wavegen_tool_core.software_sequence import (
     SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
@@ -162,6 +163,8 @@ class Outcome:
     cancelled: bool = False
     scan_resources: list[dict] | None = None
     preflight_rejected: bool = False
+    # None retains conservative invalidation for an unclassified failure.
+    workflow_invalidations: set[str] | None = None
 
 
 def models() -> list[dict]:
@@ -231,6 +234,10 @@ def public_error_reason(exc: WavegenError) -> str | None:
          "sweep_frequency_range"),
         (r"(?:Sine|Square) List Sweep frequencies must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
          "list_frequency_range"),
+        (r"(?:Ramp|Triangle)(?: sweep (?:start|stop))? frequency must be between 0\.000001 Hz and 200000 Hz\.",
+         "ramp_triangle_frequency_range"),
+        (r"(?:Ramp|Triangle) List Sweep frequencies must be between 0\.000001 Hz and 200000 Hz\.",
+         "ramp_triangle_frequency_range"),
         (r"(?:AM|FM|PM|PWM|Sum) modulation frequency must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
          "modulation_frequency_range"),
         (r"FSK hop frequency must be between 0\.000001 Hz and \d+(?:\.\d+)?(?:e[+-]?\d+)? Hz\.",
@@ -529,8 +536,12 @@ class Device:
         # Collect only verified upload completions, independently of the
         # public result detail cap. Creation steps can execute only once.
         completed_uploads: set[int] = set()
+        started_step: int | None = None
 
         def observe(checkpoint: WorkflowProgress) -> None:
+            nonlocal started_step
+            if checkpoint.phase == "execution" and checkpoint.checkpoint == "started":
+                started_step = checkpoint.current_step
             if (selection.mode == "simulate" and checkpoint.phase == "execution"
                     and checkpoint.checkpoint == "completed"
                     and checkpoint.current_action == "upload-arbitrary"
@@ -547,7 +558,7 @@ class Device:
             else:
                 result = run_basic_workflow(
                     action, arguments.values, **options, cancel_event=stop,
-                    progress_callback=progress,
+                    progress_callback=observe,
                 )
         except SoftwareSequenceError as exc:
             result = dict(exc.details)
@@ -587,86 +598,138 @@ class Device:
             return Outcome(result=result, error=error, cancelled=cancelled,
                            preflight_rejected=unchanged)
         sources = {}
-        if arguments.writes and not (error and error["code"] in {
+        invalidations: set[str] = set()
+        if not (error and error["code"] in {
             "unsupported_instrument", "malformed_idn", "idn_query_error",
         }):
             connection = options
             model = connection["expected_model_id"]
             simulate = selection.mode == "simulate"
-            for channel in arguments.affected_channels:
-                current, _ = read_status(connection, model, channel=channel)
-                sources.update(current)
-                if simulate:
-                    for kind, query in (("waveform", query_waveform_settings), ("output", query_output_settings)):
-                        sources[f"{channel}:{kind}"] = read_source(
-                            lambda: query(channel=channel, **connection), channel=channel,
-                        )
-                memory_changed = any(step.action in {
-                    "upload-arbitrary", "configure-arbitrary-sequence",
-                } or (step.action == "configure-arbitrary" and step.arguments.get("load_builtin"))
-                for step in arguments.sequence.steps if step.arguments.get("channel") == channel)
-                if simulate and memory_changed:
-                    sources[f"{channel}:catalog"] = read_source(
-                        lambda: self.arbitrary_catalog(connection, model, channel),
-                        channel=channel,
-                    )
-            if simulate and capabilities_for_model_id(model).channel_count == 2:
-                sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
-            if simulate and any(step.action == "configure-tracking" for step in arguments.sequence.steps):
-                sources["sync"] = read_source(lambda: query_sync_settings(**connection))
-        elif not arguments.writes and not (error and error["code"] in {
-            "unsupported_instrument", "malformed_idn", "idn_query_error",
-        }):
-            # Refresh only completed reads, independently of the capped results.
-            # An attempted read that failed must invalidate its source without
-            # retrying it, even if an earlier step read that same source.
-            # Cancellation before a read and error-queue drains are not reads
-            # to repeat or invalidate here.
-            connection = options
+            all_channels = range(1, capabilities_for_model_id(model).channel_count + 1)
+            refresh: set[str] = set()
             read_kinds = {
                 "status": "basic", "readback-advanced": "advanced",
                 "list-arbitrary-memory": "catalog", "dual-channel-status": "topology",
             }
+
+            def source_key(kind, channel):
+                return kind if channel is None else f"{channel}:{kind}"
+
+            def affect(channel, *, stale, read):
+                invalidations.update(source_key(kind, channel) for kind in stale)
+                refresh.update(source_key(kind, channel) for kind in read)
+
+            def output_effect(channel):
+                affect(channel, stale=("basic", "waveform", "output"), read=("basic",))
+                invalidations.add("topology")
+
+            def write_effect(step, *, failed=False):
+                op, values = step.action, step.arguments
+                channel = values.get("channel")
+                if op == "output":
+                    for selected in all_channels if channel == "all" else (channel,):
+                        output_effect(selected)
+                        if channel == "all" and simulate:
+                            refresh.add(source_key("output", selected))
+                    if channel == "all" and simulate:
+                        refresh.add("topology")
+                elif op == "upload-arbitrary":
+                    affect(channel, stale=("catalog",), read=("catalog",) if simulate else ())
+                elif op in {"configure-arbitrary", "configure-arbitrary-sequence"}:
+                    affect(channel, stale=("basic", "advanced", "waveform", "output"),
+                           read=("basic", "advanced", "output") if simulate else ("basic", "advanced"))
+                    invalidations.add("topology")
+                    if op == "configure-arbitrary-sequence" or values.get("load_builtin"):
+                        affect(channel, stale=("catalog",), read=("catalog",) if simulate else ())
+                elif op == "configure-output":
+                    affect(channel, stale=("basic", "waveform", "output"),
+                           read=("basic", "waveform", "output") if simulate else ("basic",))
+                    invalidations.add("topology")
+                elif op in WAVEFORM_ACTIONS or op in {"update-sine-amplitude", "run-sine-list-sweep-once"}:
+                    channels = all_channels if uses_other_channel_modulation(values) else (channel,)
+                    for selected in channels:
+                        affect(selected, stale=("basic", "advanced", "waveform", "output"),
+                               read=("basic", "advanced", "waveform") if simulate else ("basic", "advanced"))
+                    invalidations.add("topology")
+                elif is_dual_action(op, values) and op != "dual-channel-status":
+                    # Joint configuration affects both channels. Phase Sync
+                    # verifies preservation on success; failure is uncertain.
+                    if op == "phase-sync" and not failed:
+                        return
+                    for selected in all_channels:
+                        affect(selected, stale=("basic", "advanced", "waveform", "output"),
+                               read=("basic", "advanced", "waveform", "output") if simulate else ())
+                    invalidations.add("topology")
+                    if simulate:
+                        refresh.add("topology")
+                    if op == "configure-tracking":
+                        invalidations.add("sync")
+                        if simulate:
+                            refresh.add("sync")
+
+            # A completed prefix (at most one loop) covers every distinct
+            # executed step, even beyond the public 200-result detail cap.
+            # A failed in-flight write can have changed state; cancellation
+            # before an unexecuted step cannot. Native List may cancel inside
+            # its own dwell, after configuring the waveform.
+            steps = arguments.sequence.steps
             completed = result["completed_step_executions"]
-            requested = {(step.action, step.arguments.get("channel"))
-                         for step in arguments.sequence.steps[:completed] if step.action in read_kinds}
+            for step in steps[:completed]:
+                if step.action in read_kinds:
+                    refresh.add(source_key(read_kinds[step.action], step.arguments.get("channel")))
+                else:
+                    write_effect(step)
             failed_source = None
             index = result.get("failed_step", {}).get("step")
-            if read_failure is not None and type(index) is int and 1 <= index <= len(arguments.sequence.steps):
-                step = arguments.sequence.steps[index - 1]
-                kind = read_kinds.get(step.action)
-                if kind is not None:
-                    channel = step.arguments.get("channel")
-                    requested.discard((step.action, channel))
-                    key = kind if channel is None else f"{channel}:{kind}"
-                    failed_source = (key, {
-                        "state": "error",
-                        "error": public_error(read_failure, channel=channel, stage="readback"),
-                        "attempted_at": datetime.now(timezone.utc).isoformat(),
-                    })
-            model = connection["expected_model_id"]
-            for channel in arguments.affected_channels:
-                if ("status", channel) in requested:
-                    sources[f"{channel}:basic"] = read_source(
-                        lambda: query_status(channel=channel, **connection), channel=channel,
-                    )
-                if ("readback-advanced", channel) in requested:
-                    sources[f"{channel}:advanced"] = read_source(
-                        lambda: query_advanced_mode(channel=channel, **connection), channel=channel,
-                    )
-                if ("list-arbitrary-memory", channel) in requested:
-                    sources[f"{channel}:catalog"] = read_source(
-                        lambda: self.arbitrary_catalog(connection, model, channel), channel=channel,
-                    )
-            if ("dual-channel-status", None) in requested:
+            if type(index) is int and 1 <= index <= len(steps):
+                step = steps[index - 1]
+                if read_failure is not None:
+                    kind = read_kinds.get(step.action)
+                    if kind is not None:
+                        channel = step.arguments.get("channel")
+                        key = source_key(kind, channel)
+                        failed_source = (key, {
+                            "state": "error",
+                            "error": public_error(read_failure, channel=channel, stage="readback"),
+                            "attempted_at": datetime.now(timezone.utc).isoformat(),
+                        })
+                    else:
+                        write_effect(step, failed=True)
+                elif step.action == "run-sine-list-sweep-once" and started_step == index:
+                    write_effect(step, failed=True)
+            # Core owns actual OFF cleanup, including attempts after failed
+            # writes or cancellation. Only its attempted channels affect output.
+            for channel in result["cleanup"]["attempted_channels"]:
+                output_effect(channel)
+            if failed_source is not None:
+                refresh.discard(failed_source[0])
+
+            for channel in all_channels:
+                for kind, query in (
+                    ("basic", query_status), ("advanced", query_advanced_mode),
+                    ("waveform", query_waveform_settings), ("output", query_output_settings),
+                    ("catalog", lambda **kwargs: self.arbitrary_catalog(connection, model, kwargs["channel"])),
+                ):
+                    key = source_key(kind, channel)
+                    if key in refresh:
+                        # Joint and Arbitrary configurations may leave an Arb
+                        # carrier that has no static waveform settings readback.
+                        if kind == "waveform" and sources.get(source_key("basic", channel), {}).get(
+                            "data", {}
+                        ).get("function") in {"ARB", "ARBITRARY"}:
+                            continue
+                        sources[key] = read_source(lambda: query(channel=channel, **connection), channel=channel)
+            if "topology" in refresh:
                 sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
+            if "sync" in refresh:
+                sources["sync"] = read_source(lambda: query_sync_settings(**connection))
             if failed_source is not None:
                 key, entry = failed_source
                 sources[key] = entry
         if sources:
             result["refresh"] = refresh_details(sources)
         return Outcome(result=result, error=error or readback_cleanup_error(sources),
-                       readback=sources, cancelled=cancelled)
+                       readback=sources, cancelled=cancelled, workflow_invalidations=invalidations)
 
     def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
         selection = context.selection

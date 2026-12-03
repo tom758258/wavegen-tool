@@ -331,7 +331,9 @@ structured error code and safe reason; the browser may display applicable limits
 from Core capability metadata. Frequency and bandwidth refusals distinguish
 carrier, sweep, list, noise, internal modulation, FSK hop and FM deviation
 constraints. Model-wide limits are not presented as shape-dependent or
-carrier-dependent limits.
+carrier-dependent limits. Ramp and Triangle frequency refusals (including
+Sweep and List Sweep) use the separate Core waveform limit rather than the
+model-wide carrier limit.
 
 `POST /api/arbitrary/files/workflow-csv/{channel}?revision={revision}`
 uses the same bounded raw CSV inspection as standalone file staging, but
@@ -363,10 +365,14 @@ and structured errors. Verified simulator CSV provenance is retained for
 completed upload steps even beyond the public 200-result detail limit.
 Failed cleanup is not successful cancellation. Offline
 plans have no cleanup or new readback. Readback is refreshed only through
-applicable queries; unconfirmed affected sources remain stale. Read-only
-sequences refresh only explicitly requested status, advanced, catalog or
-topology sources whose read steps completed, without repeating error-queue
-drains or querying unexecuted read steps after cancellation or failure. An
+applicable queries; unconfirmed affected sources remain stale. Workflow refresh
+and invalidation follow completed steps, potentially state-changing failed
+steps and actual output cleanup attempts, not the whole submitted document.
+CSV upload refreshes its channel catalog only; independent Output refreshes
+Basic and invalidates overlapping output settings, waveform and topology
+observations. Explicit status, advanced, catalog or topology reads refresh
+only completed read sources, including in mixed sequences, without repeating
+error-queue drains or querying unexecuted steps after cancellation or failure. An
 attempted read that fails records an error for its source, retaining previous
 successful data only as stale; the failed read is not retried for refresh,
 even if an earlier step read the same source. Offline step-planning

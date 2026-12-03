@@ -457,7 +457,12 @@ class Jobs:
 
         channel = selected_channel(job.arguments)
         if job.context.selection.mode != "dry-run":
-            if isinstance(job.arguments, WorkflowArguments) and job.arguments.writes:
+            if isinstance(job.arguments, WorkflowArguments) and outcome.workflow_invalidations is not None:
+                for source in outcome.workflow_invalidations:
+                    stale(source)
+            elif isinstance(job.arguments, WorkflowArguments) and job.arguments.writes:
+                # Actual preflight failures and unclassified errors have no
+                # execution scope; keep the conservative existing invalidation.
                 stale("topology")
                 for affected in job.arguments.affected_channels:
                     self._observed_carriers.pop(str(affected), None)

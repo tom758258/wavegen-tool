@@ -557,6 +557,7 @@ const WorkflowEditor = (() => {
       // Display descriptive Core capability metadata, not a second validator.
       const range = model()?.settings_metadata?.limits?.frequency_hz;
       const rate = model()?.capabilities?.max_arbitrary_sample_rate_hz;
+      const rampMax = model()?.settings_metadata?.limits?.ramp_triangle_max_frequency_hz;
       // Only show the shared model range for operations using that range.
       // Modulation shape, FSK carrier and FM deviation have additional Core limits.
       const sharedRange=["sine_frequency_range","carrier_frequency_range","sweep_frequency_range",
@@ -564,7 +565,9 @@ const WorkflowEditor = (() => {
       const minimum=error.reason==="noise_bandwidth_range" ? 0.001 : range?.[0];
       const limit = sharedRange && range?.length===2 && range.every(finite)
         ? minimum+" Hz – "+range[1]/1e6+" MHz"
-        : error.reason==="arbitrary_sample_rate_limit" && finite(rate) ? rate/1e6+" MSa/s" : "";
+        : error.reason==="ramp_triangle_frequency_range" && finite(range?.[0]) && finite(rampMax)
+          ? range[0]+" Hz – "+rampMax/1e3+" kHz"
+          : error.reason==="arbitrary_sample_rate_limit" && finite(rate) ? rate/1e6+" MSa/s" : "";
       return [error.reason==="product_live_feature"?"":h.t(error.message),
         error.reason?h.t("reason_"+error.reason)+(limit?" ("+limit+")":""):"",
         Number.isInteger(index)&&index>0?tr("Step ","步驟 ")+index:""].filter(Boolean).join(" · ");

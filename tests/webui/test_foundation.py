@@ -3130,6 +3130,43 @@ def test_workflow_review_model_capability_reasons():
                 await check_cases("keysight-33521b", "keysight-33512b", "list_frequency_range",
                                   (sequence_case(step),))
 
+            # Ramp and Triangle share a fixed waveform ceiling rather than
+            # the model-wide Sine/Square ceiling. Invalid portable documents
+            # cannot be imported on any model, but retain the step diagnosis.
+            await select(client, planning_model="keysight-33512b")
+            revision = (await context(client))["revision"]
+            for carrier in ("ramp", "triangle"):
+                for frequency, expected in ((200e3, 200), (201e3, 422)):
+                    waveform = {"action": f"configure-{carrier}", "arguments": {
+                        "frequency_hz": frequency, "amplitude_vpp": 0.1,
+                    }}
+                    sweep = {"action": f"configure-{carrier}-sweep", "arguments": {
+                        "start_frequency_hz": 1000, "stop_frequency_hz": frequency,
+                        "spacing": "linear", "sweep_time_s": 1, "amplitude_vpp": 0.1,
+                    }}
+                    native_list = {"action": f"configure-{carrier}-list-sweep", "arguments": {
+                        "frequencies_hz": [1000, frequency], "dwell_s": 0.01, "amplitude_vpp": 0.1,
+                    }}
+                    for action, arguments, document, position in (
+                        *waveform_cases(waveform), sequence_case(sweep), sequence_case(native_list),
+                    ):
+                        response = await client.post("/api/workflows/review", json={
+                            "revision": revision, "action": action, "arguments": arguments,
+                        })
+                        assert response.status_code == expected, response.text
+                        imported = await client.post("/api/workflows/import", json={
+                            "revision": revision, "action": action, "channel": 1,
+                            "text": json.dumps(document),
+                        })
+                        assert imported.status_code == expected, imported.text
+                        if expected == 422:
+                            for reply in (response, imported):
+                                error = reply.json()["error"]
+                                assert error["reason"] == "ramp_triangle_frequency_range"
+                                assert error["details"]["failed_step"]["step"] == position
+                        assert (await context(client))["active_job"] is None
+                        assert (await client.get("/api/jobs")).json() == []
+
             frequency_step = {"channel": 1, "start_frequency_hz": 23e6, "stop_frequency_hz": 25e6,
                               "frequency_step_hz": 1e6, "dwell_s": 0.01}
             for model, status in (("keysight-33521b", 200), ("keysight-33512b", 422)):
@@ -3269,6 +3306,99 @@ def test_workflow_csv_lost_response_receipt_is_discard_only():
             replacement = await client.post(base + "&receipt=receipt-" + "b" * 32,
                                             content="0\n" * 8, headers=headers)
             assert replacement.status_code == 200
+
+    asyncio.run(scenario())
+
+
+def test_workflow_write_refresh_uses_executed_steps_and_actual_sources():
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            assert (await run(client, "read-status"))["status"] == "finished"
+            for channel in (1, 2):
+                for action in ("readback-waveform", "readback-output", "list-arbitrary-memory"):
+                    assert (await run(client, action, channel=channel))["status"] == "finished"
+            revision = (await context(client))["revision"]
+            files = app.state.jobs.files
+
+            async def stage():
+                response = await client.post(
+                    f"/api/arbitrary/files/workflow-csv/1?revision={revision}",
+                    content=b"0\n" * 8, headers={"content-type": "application/octet-stream"},
+                )
+                assert response.status_code == 200, response.text
+                token = response.json()["file_token"]
+                return token, files.resolve(token, revision, 1, workflow=True).path
+
+            upload = {"action": "upload-arbitrary", "arguments": {
+                "channel": 1, "name": "WAVE_A", "path": "portable.csv",
+            }}
+            wait = {"action": "wait", "arguments": {"seconds": 20}}
+            before = (await context(client))["readback"]
+            token, path = await stage()
+            accepted = await submit(client, "run-software-sequence", document={
+                "version": 1, "steps": [wait, upload],
+            }, file_bindings={"2": token})
+            assert accepted.status_code == 202
+            job_id = accepted.json()["job_id"]
+            for _ in range(250):
+                current = (await client.get("/api/jobs/" + job_id)).json()
+                if (current.get("progress") or {}).get("current_action") == "wait":
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("No workflow wait checkpoint")
+            assert (await client.post("/api/jobs/" + job_id + "/cancel")).status_code == 202
+            job = await detail(client, job_id)
+            assert job["status"] == "cancelled", job
+            assert job["result"]["completed_step_executions"] == 0
+            assert job["result"]["cleanup"]["attempted_channels"] == []
+            assert "refresh" not in job["result"]
+            assert (await context(client))["readback"] == before
+            assert not path.exists()
+            assert not files.workflow_staged
+
+            token, path = await stage()
+            job = await run(client, "run-software-sequence", document={
+                "version": 1, "steps": [upload],
+            }, file_bindings={"1": token})
+            assert job["status"] == "finished", job
+            assert set(job["result"]["refresh"]["sources"]) == {"1:catalog"}
+            after = (await context(client))["readback"]
+            assert {key: value for key, value in after.items() if key != "1:catalog"} == {
+                key: value for key, value in before.items() if key != "1:catalog"
+            }
+            assert "WAVE_A" in after["1:catalog"]["data"]["known_segments"]
+            assert not path.exists()
+            assert not files.workflow_staged
+
+            # Output OFF follows the standalone Basic-only refresh contract.
+            off = {"action": "output", "arguments": {"channel": 1, "enabled": False}}
+            job = await run(client, "run-software-sequence", document={
+                "version": 1, "steps": [off],
+            })
+            assert job["status"] == "finished", job
+            assert set(job["result"]["refresh"]["sources"]) == {"1:basic"}
+            current = (await context(client))["readback"]
+            for key in ("1:advanced", "1:catalog", "2:basic", "2:advanced", "2:waveform", "2:output", "2:catalog"):
+                assert current[key] == after[key]
+            for key in ("1:waveform", "1:output", "topology"):
+                assert current[key]["state"] == "stale"
+                assert current[key]["last_success_at"] == after[key]["last_success_at"]
+
+            # Explicit read in a mixed sequence is not lost, and actual
+            # cleanup after ON still refreshes the affected output.
+            on = {"action": "output", "arguments": {"channel": 1, "enabled": True}}
+            read = {"action": "readback-advanced", "arguments": {"channel": 2}}
+            job = await run(client, "run-software-sequence", document={
+                "version": 1, "steps": [read, on, off],
+            }, confirm_output=True)
+            assert job["status"] == "finished", job
+            assert job["result"]["cleanup"]["confirmed_off_channels"] == [1]
+            assert set(job["result"]["refresh"]["sources"]) == {"1:basic", "2:advanced"}
+            current = (await context(client))["readback"]
+            assert current["1:basic"]["data"]["output_state"] == "off"
+            assert current["1:advanced"] == after["1:advanced"]
 
     asyncio.run(scenario())
 

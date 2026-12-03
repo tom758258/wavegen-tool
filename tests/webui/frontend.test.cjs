@@ -190,7 +190,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status"],
-      settings_metadata: {limits:{frequency_hz:[1e-6,20e6],voltage_by_load:{
+      settings_metadata: {limits:{frequency_hz:[1e-6,20e6],ramp_triangle_max_frequency_hz:200e3,voltage_by_load:{
         "50":{amplitude_vpp:[.001,10],peak_limit_v:5},
         "high-z":{amplitude_vpp:[.001,20],peak_limit_v:10},
       }},modulation_sources: {configurable_by_channel: {
@@ -3563,6 +3563,7 @@ test("workflow review rejection retains structured reason and translates on lang
     ["waveform_parameter_error","arbitrary_sample_rate_limit","sample rate exceeds","取樣率超出","160 MSa/s"],
     ["waveform_parameter_error","sine_frequency_range","Sine frequency is outside","正弦波頻率超出","20 MHz"],
     ["waveform_parameter_error","carrier_frequency_range","Carrier frequency","載波頻率超出","20 MHz"],
+    ["waveform_parameter_error","ramp_triangle_frequency_range","Ramp or Triangle frequency","斜波或三角波頻率超出","200 kHz"],
     ["waveform_parameter_error","noise_bandwidth_range","Noise bandwidth","雜訊頻寬超出","0.001 Hz – 20 MHz"],
     ["waveform_parameter_error","sweep_frequency_range","Sweep frequency","掃頻頻率超出","20 MHz"],
     ["waveform_parameter_error","list_frequency_range","List frequency","頻率清單超出","20 MHz"],
@@ -3585,7 +3586,7 @@ test("workflow review rejection retains structured reason and translates on lang
     const texts=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
     assert.ok(texts().includes(english));
     if(limit)assert.ok(texts().includes(limit));
-    if(["modulation_frequency_range","fsk_hop_frequency_range","fm_deviation_range"].includes(reason))
+    if(["modulation_frequency_range","fsk_hop_frequency_range","fm_deviation_range","ramp_triangle_frequency_range"].includes(reason))
       assert.ok(!texts().includes("20 MHz"));
     assert.ok(texts().includes("Step 2"));
     assert.ok(!texts().includes("differs from the expected model"));
