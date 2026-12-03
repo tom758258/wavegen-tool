@@ -53,7 +53,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   let lateEpoch = null;
   let fenceLost = false;
   let heldDetail = null;
-  let heldHealth = null;
+  let heldRead = null;
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
@@ -122,15 +122,16 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   }
   const localStorage = { getItem: () => null, setItem() {} };
   const openedPages = [];
-  let admissionTick, admissionTimeout;
+  let admissionTick;
+  const readTimeouts = new Set();
   const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
     open: (...args) => openedPages.push(args), setInterval: callback => { admissionTick = callback; },
     AbortController: class {
       constructor() { this.signal = {aborted: false}; }
       abort() { this.signal.aborted = true; }
     },
-    setTimeout: callback => { admissionTimeout = callback; return callback; },
-    clearTimeout: callback => { if (admissionTimeout === callback) admissionTimeout = null; },
+    setTimeout: callback => { readTimeouts.add(callback); return callback; },
+    clearTimeout: callback => { readTimeouts.delete(callback); },
   };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
@@ -290,10 +291,14 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       const resources = payload.result.resources;
       payload = { ...payload, scan_resources: resources, result: { resource_count: resources.length } };
     }
-    if (heldHealth && url === "/api/health") {
-      const gate = heldHealth;
-      heldHealth = null;
-      await gate;
+    if (heldRead?.url === url) {
+      const gate = heldRead;
+      heldRead = null;
+      if (gate.body) return {ok: true, json: async () => {
+        await gate.promise;
+        return payload;
+      }};
+      await gate.promise;
     }
     if (heldDetail?.url === url) {
       const gate = heldDetail;
@@ -313,10 +318,14 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     get: id => document.getElementById(id), downloads, openedPages,
     document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
     pollAdmission: () => admissionTick(),
-    expireAdmission: () => admissionTimeout(),
-    holdHealth: () => {
+    expireAdmission: () => {
+      assert.equal(readTimeouts.size, 1);
+      [...readTimeouts][0]();
+    },
+    holdRead: (url, body = false) => {
       let release;
-      heldHealth = new Promise(resolve => { release = resolve; });
+      const promise = new Promise(resolve => { release = resolve; });
+      heldRead = {url, body, promise};
       return release;
     },
     setJobs: jobs => { currentJobs = jobs; },
@@ -436,6 +445,26 @@ test("terminal detail recovery retains history and never resubmits", async () =>
     assert.deepEqual(JSON.parse(ui.get("result").textContent), { executed: true });
     assert.ok(ui.requests.every(r => r.method === "GET"));
   }
+});
+
+test("stalled terminal detail releases controls after bounded read-only recovery", async () => {
+  const ui = browser({job:running, complete:completed});
+  await settled();
+  ui.context.active_job = null;
+  ui.setJobs([finished]);
+  const release = ui.holdDetail(running.job_id);
+  ui.sources[0].emit("finished",finished);
+  await settled();
+  assert.equal(ui.get("apply").disabled,true);
+  ui.expireAdmission();
+  await settled();
+  assert.equal(ui.get("apply").disabled,false);
+  assert.equal(ui.get("history").children.length,1);
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),{executed:true});
+  release();
+  await settled();
+  assert.equal(ui.get("history").children.length,1);
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
 });
 
 test("same revision reconnect and completion during initialization", async () => {
@@ -698,6 +727,39 @@ test("latest terminal Scan reconciles peer and reload choices without stale reso
     assert.equal(ui.get("resources").disabled, true);
     assert.ok(ui.requests.every(r => r.method === "GET"));
   }
+});
+
+test("stalled Scan detail cannot retain old choices or block Launcher resume", async () => {
+  const scan = {...finished,action:"scan",mode:"live"};
+  const oldResource = "TCPIP::fixture-old::INSTR";
+  const newResource = "TCPIP::fixture-new::INSTR";
+  const ui = browser({job:scan,activeJob:null,selection:{mode:"live",availability:"ready"},
+    complete:{...scan,result:{resources:[{resource:oldResource}]}}});
+  const choices = () => ui.get("resources").children.map(option=>option.value);
+  await settled();
+  assert.deepEqual(choices(),["",oldResource]);
+  const newer = {...scan,job_id:"newer-scan"};
+  ui.setJobs([newer,scan]);
+  ui.setDetail(newer.job_id,{...newer,result:{resources:[{resource:newResource}]}});
+  ui.context.availability="stopping";
+  ui.context.mutation_epoch++;
+  const release=ui.holdDetail(newer.job_id);
+  await ui.pollAdmission();
+  await settled();
+  ui.expireAdmission();
+  await settled();
+  assert.deepEqual(choices(),[""]);
+  assert.equal(ui.get("resources").disabled,true);
+  ui.context.availability="ready";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();
+  await settled();
+  assert.deepEqual(choices(),["",newResource]);
+  assert.equal(ui.get("resources").disabled,false);
+  release();
+  await settled();
+  assert.deepEqual(choices(),["",newResource]);
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
 });
 
 test("ambiguous Job admission reconciles all actions without replay, including fast completion", async () => {
@@ -4443,30 +4505,57 @@ test("Launcher idle shutdown and resume reconcile existing tabs without focus or
   assert.ok(ui.requests.slice(initialRequests).every(r=>r.method === "GET"));
 });
 
-test("stalled Launcher health observation locks controls and allows later recovery", async () => {
-  const ui = browser({selection:{availability:"ready"}});
+test("stalled Launcher health or observation read locks controls and allows later recovery", async () => {
+  for (const path of ["/api/health", "/api/observation"]) {
+    for (const body of [false, true]) {
+      const ui = browser({selection:{availability:"ready"}});
+      await settled();
+      assert.equal(ui.get("read-status").disabled,false);
+      ui.context.availability = "stopping";
+      ui.context.mutation_epoch++;
+      const release = ui.holdRead(path, body);
+      const stalled = ui.pollAdmission();
+      await settled();
+      ui.expireAdmission();
+      await stalled;
+      await settled();
+      assert.equal(ui.get("read-status").disabled,true);
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
+      ui.context.availability = "ready";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("read-status").disabled,false);
+      release(); // The abandoned response must not undo the newer snapshot.
+      await settled();
+      assert.equal(ui.get("read-status").disabled,false);
+      assert.ok(ui.requests.every(r=>r.method==="GET"));
+    }
+  }
+});
+
+
+test("Launcher reconciliation retries the read after a confirmed mutation fence without replay", async () => {
+  const ui = browser({lostPath:"/api/jobs"});
   await settled();
-  assert.equal(ui.get("read-status").disabled,false);
-  const release = ui.holdHealth();
-  const stalled = ui.pollAdmission();
+  const release = ui.holdRead("/api/observation", true);
+  ui.get("read-status").listeners.get("click")();
   await settled();
-  ui.context.availability = "stopping";
-  ui.context.mutation_epoch++;
   ui.expireAdmission();
-  await stalled;
+  await settled();
   assert.equal(ui.get("read-status").disabled,true);
+  assert.equal(ui.sources.length,0);
   await ui.pollAdmission();
   await settled();
-  assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
-  ui.context.availability = "ready";
-  ui.context.mutation_epoch++;
-  await ui.pollAdmission();
+  assert.equal(ui.sources.length,1);
+  assert.equal(ui.get("read-status").disabled,true);
+  release();
   await settled();
-  assert.equal(ui.get("read-status").disabled,false);
-  release(); // A stale abandoned response cannot undo the newer observation.
-  await settled();
-  assert.equal(ui.get("read-status").disabled,false);
-  assert.ok(ui.requests.every(r=>r.method==="GET"));
+  assert.equal(ui.sources.length,1);
+  assert.equal(ui.requests.filter(r=>r.method==="POST" && r.url==="/api/jobs").length,1);
+  assert.equal(ui.requests.filter(r=>r.method==="POST" && r.url==="/api/reconcile").length,1);
 });
 
 
@@ -4509,10 +4598,14 @@ test("Launcher failed close invalidates CSV bindings and Review without replacin
   ui.context.availability="stopping";
   ui.context.mutation_epoch++;
   ui.context.file_generation++;
+  const releaseObservation=ui.holdRead("/api/observation",true);
   await ui.pollAdmission();await settled();
+  ui.expireAdmission();await settled();
+  assert.equal(ui.get("workflow-run").disabled,true);
   ui.context.availability="ready";
   ui.context.mutation_epoch++;
   await ui.pollAdmission();await settled();
+  releaseObservation();await settled();
   assert.equal(ui.get("workflow-review").disabled,true);
   assert.equal(ui.get("workflow-run").disabled,true);
   openArbitrary();

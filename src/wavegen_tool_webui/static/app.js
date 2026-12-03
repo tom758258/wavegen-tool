@@ -599,7 +599,31 @@ function uncertainMutation(epoch) {
   return error;
 }
 
-async function api(path, body, epoch = mutationEpoch, signal = undefined) {
+// Bound the complete local GET, including body decoding. A timed-out read
+// cannot publish a late result or invalidate a newer Host observation.
+async function readReply(path, request) {
+  const controller = new window.AbortController();
+  let timeout;
+  try {
+    return await Promise.race([
+      (async () => {
+        const response = await fetch(path, {...request, signal: controller.signal});
+        const payload = await response.json();
+        return {response, payload};
+      })(),
+      new Promise((_, reject) => {
+        timeout = window.setTimeout(() => {
+          controller.abort();
+          reject(new Error("requestFailed"));
+        }, 2000);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+async function api(path, body, epoch = mutationEpoch) {
   if (hostInvalid) throw new Error("stale_host");
   const mutation = body !== undefined;
   const headers = hostId ? { "X-Wavegen-Host": hostId } : {};
@@ -608,12 +632,15 @@ async function api(path, body, epoch = mutationEpoch, signal = undefined) {
     method: "POST", headers: { ...headers, "Content-Type": fileInput ? "application/octet-stream" : "application/json",
       "X-Wavegen-Mutation-Epoch": String(epoch) },
     body: fileInput ? body : JSON.stringify(body),
-  } : { headers, ...(signal ? {signal} : {}) };
+  } : { headers };
   let response, payload;
   try {
-    response = await fetch(path, request);
-    payload = await response.json();
-    if (signal?.aborted) throw new Error("requestFailed");
+    if (mutation) {
+      response = await fetch(path, request);
+      payload = await response.json();
+    } else {
+      ({response, payload} = await readReply(path, request));
+    }
   } catch (error) {
     if (mutation) throw uncertainMutation(epoch);
     throw error;
@@ -3006,22 +3033,12 @@ function requestSync() {
 // changed epoch or lost observation needs a full authoritative snapshot.
 let admissionPollInFlight = false;
 async function pollAdmission() {
-  if (hostInvalid || !context || pending || syncing || mutationUncertain || admissionPollInFlight) return;
+  // If a mutation fence is still unconfirmed, keep the existing explicit
+  // reconciliation path. Once fenced, retry only the lost read.
+  if (hostInvalid || !context || pending || syncing || uncertainEpoch !== null || admissionPollInFlight) return;
   admissionPollInFlight = true;
-  const controller = new window.AbortController();
-  let timeout;
   try {
-    // A stalled observation must not indefinitely leave an apparently ready
-    // tab or prevent later polls. Bound the read including JSON decoding.
-    const health = await Promise.race([
-      api("/api/health", undefined, mutationEpoch, controller.signal),
-      new Promise((_, reject) => {
-        timeout = window.setTimeout(() => {
-          controller.abort();
-          reject(new Error("requestFailed"));
-        }, 2000);
-      }),
-    ]);
+    const health = await api("/api/health");
     if (hostInvalid) return;
     if (health?.host_id !== hostId) {
       invalidateHost();
@@ -3036,7 +3053,6 @@ async function pollAdmission() {
       updateButtons();
     }
   } finally {
-    window.clearTimeout(timeout);
     admissionPollInFlight = false;
   }
 }

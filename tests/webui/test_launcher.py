@@ -1,10 +1,12 @@
 """Real owned Host lifecycle over local pipes; no instrument access."""
 import errno
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
+import json
 from queue import Queue
 import socket
 import sys
-from threading import Event
+from threading import Event, Thread
 import time
 from types import SimpleNamespace
 
@@ -213,38 +215,115 @@ def test_slow_browser_open_does_not_block_quit_or_overwrite_shutdown():
     assert app.pending == ("prepare_shutdown", 1)
 
 
+@pytest.fixture
+def health_server():
+    """Real HTTP transport failures, with no instrument or production Host."""
+    state = SimpleNamespace(modes=["valid"], attempts=0, host_id="fixture-host",
+                            version=version("wavegen-tool"))
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/":
+                self.send_response(200)
+                self.end_headers()
+                return
+            assert self.path == "/api/health"
+            state.attempts += 1
+            mode = state.modes.pop(0) if len(state.modes) > 1 else state.modes[0]
+            data = json.dumps(dict(application="wavegen-tool-webui",
+                                   host_id=state.host_id, version=state.version,
+                                   status="ready")).encode()
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            if mode == "chunked":
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"5\r\n")
+            else:
+                self.send_header("Content-Length", str(len(data) + (5 if mode == "length" else 0)))
+                self.end_headers()
+                self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        state.port = server.server_port
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield state
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
 @pytest.mark.parametrize("recovers", [True, False])
-def test_owned_host_retries_single_ready_health_verification(recovers):
+@pytest.mark.parametrize("malformed", ["chunked", "length"])
+def test_owned_host_retries_single_ready_health_verification(health_server, recovers, malformed):
     events = Queue()
-    attempts = []
-    expected = version("wavegen-tool")
-
-    def check(port, host_id, actual_version):
-        attempts.append((port, host_id, actual_version))
-        return recovers and len(attempts) >= 2
-
+    server = health_server
+    server.modes = [malformed, "valid"] if recovers else [malformed]
     script = (
-        "import json, sys; "
+        "import json, sys\n"
         "print(json.dumps(dict(event='ready', application='wavegen-tool-webui', "
-        f"version={expected!r}, port=8030, host_id='fixture-host')), flush=True); "
-        "sys.stdin.read()"
+        f"version={server.version!r}, port={server.port}, host_id={server.host_id!r})), flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req['command'] == 'prepare_shutdown':\n"
+        "        print(json.dumps(dict(event='shutdown_ready', request_id=req['request_id'], warnings=[])), flush=True)\n"
+        "    elif req['command'] == 'shutdown':\n"
+        "        print(json.dumps(dict(event='stopped', request_id=req['request_id'])), flush=True)\n"
+        "        break\n"
     )
-    child = OwnedHost([sys.executable, "-c", script], range(8030, 8031), expected, events, check)
+    child = OwnedHost([sys.executable, "-c", script], range(server.port, server.port + 1),
+                      server.version, events)
     try:
         if recovers:
-            assert receive(events, "ready")["host_id"] == "fixture-host"
-            assert child.port == 8030 and child.alive
-            assert len(attempts) == 2
+            assert receive(events, "ready")["host_id"] == server.host_id
+            assert child.port == server.port and child.alive
+            assert server.attempts == 2
         else:
             _, event = events.get(timeout=10)
             assert event["event"] == "identity_error"
             assert child.port is None and child.alive
-            assert len(attempts) == 3
+            assert server.attempts == 3
             assert not child.check_health()
+        # Even an unverified child must retain its private shutdown channel.
+        child.request("prepare_shutdown", 1)
+        assert receive(events, "shutdown_ready")["request_id"] == 1
+        child.request("shutdown", 2)
+        assert receive(events, "stopped")["request_id"] == 2
+        assert child.process.wait(timeout=10) == 0
     finally:
         if child.alive:
             child.process.terminate()  # Hardware-free fixture only.
             child.process.wait(timeout=10)
+
+
+@pytest.mark.parametrize("malformed", ["chunked", "length"])
+def test_browser_health_failure_allows_reopen(health_server, malformed):
+    server = health_server
+    server.modes = [malformed, "valid"]
+    app, _requests, statuses, _button = launcher_fixture()
+    app.host.port = server.port
+    app.host.host_id = server.host_id
+    app.host.check_health = lambda: verify_health(server.port, server.host_id, server.version)
+    opened = []
+    app.browser_open = lambda url: opened.append(url) or True
+
+    app.open_browser()
+    owner, event = app.events.get(timeout=5)
+    assert owner is app.host
+    app.handle_event(event)
+    assert statuses[-1] == "identity_error"
+    assert opened == []
+    app.open_browser()
+    owner, event = app.events.get(timeout=5)
+    assert owner is app.host
+    app.handle_event(event)
+    assert statuses[-1] == "running"
+    assert opened == [f"http://127.0.0.1:{server.port}"]
 
 
 def test_late_verified_ready_preserves_return_after_control_timeout():

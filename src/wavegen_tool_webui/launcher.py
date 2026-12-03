@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+from http.client import HTTPException
 from http.cookiejar import CookieJar
 from importlib.metadata import version
 import json
@@ -70,7 +71,9 @@ def verify_health(port: int, host_id: str, expected_version: str) -> bool:
             if response.status != 200:
                 return False
             data = response.read(MAX_EVENT_BYTES + 1)
-            if len(data) > MAX_EVENT_BYTES:
+            # A bounded read can return a short non-chunked body without
+            # raising IncompleteRead. Do not accept a truncated JSON response.
+            if len(data) > MAX_EVENT_BYTES or response.length not in (None, 0):
                 return False
             payload = json.loads(data)
         return isinstance(payload, dict) and (
@@ -79,7 +82,7 @@ def verify_health(port: int, host_id: str, expected_version: str) -> bool:
             and payload.get("version") == expected_version
             and payload.get("status") in {"ready", "busy", "stopping"}
         )
-    except (OSError, ValueError, TypeError):
+    except (OSError, HTTPException, ValueError, TypeError):
         return False
 
 
@@ -568,12 +571,15 @@ class LauncherApp:
             status = "identity_error"
             try:
                 if owner.check_health() and not cancelled.is_set() and owner.alive:
-                    status = "running" if self.browser_open(local_url(owner.port)) else "browser_failed"
-            except (OSError, webbrowser.Error):
-                status = "browser_failed"
-            # Never touch Tk from the opener thread. Ignore late results when
-            # a shutdown or a different owner has superseded this operation.
-            self.events.put((owner, {"event": "browser_opened", "token": cancelled, "status": status}))
+                    status = "browser_failed"
+                    if self.browser_open(local_url(owner.port)):
+                        status = "running"
+            except (OSError, HTTPException, webbrowser.Error):
+                pass
+            finally:
+                # Always release the opener token, even if an unexpected
+                # exception escapes. Tk ignores results from superseded owners.
+                self.events.put((owner, {"event": "browser_opened", "token": cancelled, "status": status}))
 
         threading.Thread(target=open_owned_browser, daemon=True, name="wavegen-browser-open").start()
 

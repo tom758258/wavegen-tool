@@ -36,9 +36,12 @@ A non-cancellable call is allowed to complete. Timeout does not cancel the
 underlying task or permit new work. Returning to controls is allowed only
 after drain and advances the epoch again. Existing browser tabs periodically
 observe the local health epoch and reconcile from the authoritative observation
-when it changes, including idle Launcher transitions. A stalled health read
-is bounded; the tab marks its observation uncertain and retries the read.
-These reads do not query the instrument. Clients reconcile rather than replay.
+when it changes, including idle Launcher transitions. Local GET requests,
+including response decoding and the observation/job-detail reads needed for
+reconciliation, have a bounded deadline. A failed observation leaves controls
+uncertain until a later successful reconciliation. Once an ambiguous mutation
+has a confirmed fence, the tab may retry the remaining reads without replaying
+the mutation. These reads do not query the instrument.
 Context also includes the non-secret monotonic file generation
 (`file_generation`). A failed shutdown that revokes staged inputs advances
 this generation; tabs invalidate affected CSV bindings and their Reviews
