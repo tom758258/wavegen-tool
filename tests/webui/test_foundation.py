@@ -2355,7 +2355,14 @@ def test_workflow_review_and_dry_run(action, arguments):
     asyncio.run(scenario())
 
 
-def test_workflow_foreground_stop_and_initial_off_guard():
+@pytest.mark.parametrize(("action", "arguments"), [
+    ("run-output-cycle", {"on_s": 20, "off_s": 1, "cycles": 2}),
+    ("run-timed-output", {"waveform": {"action": "configure-sine",
+        "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1}}, "duration_s": 20}),
+    ("run-waveform-sequence", {"waveforms": [{"waveform": {"action": "configure-sine",
+        "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1}}, "duration_s": 20}]}),
+])
+def test_workflow_foreground_stop_and_initial_off_guard(action, arguments):
     async def scenario():
         async with browser(never_open) as (client, _app):
             await select(client, mode="simulate")
@@ -2368,8 +2375,7 @@ def test_workflow_foreground_stop_and_initial_off_guard():
             assert refused["error"]["reason"] == "workflow_output_off"
             assert refused["result"]["cleanup"] is None
             assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
-            accepted = await submit(client, "run-output-cycle", channel=1, on_s=20, off_s=1,
-                                    cycles=2, confirm_output=True)
+            accepted = await submit(client, action, channel=1, confirm_output=True, **arguments)
             assert accepted.status_code == 202
             job_id = accepted.json()["job_id"]
             for _ in range(250):

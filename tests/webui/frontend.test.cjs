@@ -4141,12 +4141,16 @@ test("workflow timeline retains independent output and carrier evidence across o
     {action:"configure-combine",arguments:{channel:2,source:"ch1"}},
     {action:"wait",arguments:{seconds:1}},
     {action:"configure-combine",arguments:{channel:2,source:"none"}},
-    {action:"configure-square",arguments:{channel:2,frequency_hz:1000,amplitude_vpp:.1}},
+    {action:"wait",arguments:{seconds:1}},
     {action:"configure-tracking",arguments:{mode:"on",reference_channel:2}},
     {action:"wait",arguments:{seconds:1}},
     {action:"configure-tracking",arguments:{mode:"off",reference_channel:2}},
     {action:"wait",arguments:{seconds:1}},
     {action:"configure-sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1}},
+    {action:"configure-combine",arguments:{channel:1,source:"ch2"}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"configure-combine",arguments:{channel:1,source:"none"}},
+    {action:"wait",arguments:{seconds:1}},
     {action:"configure-tracking",arguments:{mode:"invert",reference_channel:1}},
     {action:"wait",arguments:{seconds:1}},
   ];
@@ -4156,7 +4160,7 @@ test("workflow timeline retains independent output and carrier evidence across o
     ...(action==="configure-tracking"?{tracking:a.mode}:{})}));
   const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,
     workflowReview:{status:"planned",execution_units:steps.length,step_count:steps.length,loop_count:1,
-      channels:[1,2],total_wait_seconds:10,writes:true,enables_output:true,contains_trigger:true,steps:planned}});
+      channels:[1,2],total_wait_seconds:13,writes:true,enables_output:true,contains_trigger:true,steps:planned}});
   await settled();
   ui.get("category-workflows").listeners.get("click")();
   ui.get("command-software-sequence").listeners.get("click")();
@@ -4175,8 +4179,11 @@ test("workflow timeline retains independent output and carrier evidence across o
     ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
     ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
     ["CH1 · OFF · sine","CH2 · OFF · —"],
+    ["CH1 · OFF · sine","CH2 · OFF · square"],
     ["CH1 · OFF · square","CH2 · OFF · square"],
     ["CH1 · OFF · square","CH2 · OFF · square"],
+    ["CH1 · OFF · —","CH2 · OFF · square"],
+    ["CH1 · OFF · sine","CH2 · OFF · square"],
     ["CH1 · OFF · sine","CH2 · OFF · sine"],
   ]);
   assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="trigger · Communication / timing unknown"));

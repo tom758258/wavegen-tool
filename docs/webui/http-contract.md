@@ -79,10 +79,14 @@ Raw instrument error text is excluded from generic browser results.
   for initialization and reconciliation instead of combining separate reads.
 - `GET /api/jobs` lists recent job snapshots.
 - `GET /api/jobs/{job_id}` returns the current snapshot and result.
-  `POST /api/jobs/{job_id}/cancel` requests cancellation for queued jobs
-  and running Read Status or Read Settings batches. A running Core call completes before
-  cancellation is observed. The final result distinguishes completion,
-  cancellation, and failure.
+  `POST /api/jobs/{job_id}/cancel` requests cancellation for queued jobs,
+  running Read Status or Read Settings batches, and running workflows other
+  than Quick Output Preset (see [Workflow operations](#workflow-operations)).
+  Read batches observe cancellation between Core calls. Workflows observe
+  cooperative cancellation at Core checkpoints, including interruptible
+  scheduled waits; an in-flight instrument call is not forcibly interrupted.
+  The foreground slot remains reserved through cleanup and readback. The final
+  result distinguishes completion, cancellation, and failure.
 
 Live authorization belongs to the current context. Live with a nonempty
 resource defaults to authorized on selection. Changing the backend requires

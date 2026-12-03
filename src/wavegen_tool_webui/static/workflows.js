@@ -706,6 +706,9 @@ const WorkflowEditor = (() => {
       } else {
         const channels=review.channels??[];
         const state=new Map(channels.map(c=>[c,{output:tr("Unknown","未知"),wave:"—"}]));
+        // A combined signal has unknown composite geometry, not an unknown carrier.
+        // Keep the underlying carrier so explicit release restores its display.
+        const combined=new Set();
         let start=0;
         for(const step of steps){
           const selected=step.channel==="all"?channels:[step.channel];
@@ -731,7 +734,10 @@ const WorkflowEditor = (() => {
               const info=state.get(c);
               info.output="OFF";
               if(step.action==="configure-tracked-waveform")info.wave=step.waveform??"—";
-              else if(step.action==="configure-combine" && step.source!=="none" && c===step.channel)info.wave="—";
+              else if(step.action==="configure-combine" && c===step.channel){
+                if(step.source==="none")combined.delete(c);
+                else combined.add(c);
+              }
             }
             // Tracking copies the reference carrier, including when inverted.
             // Unknown reference evidence stays unknown; disabling tracking
@@ -748,7 +754,7 @@ const WorkflowEditor = (() => {
             for(const c of channels){
               const info=state.get(c);
               row.append(node("span","CH"+c+" · "+(step.action==="run-sine-list-sweep-once"&&step.channel===c
-                ?tr("Native list, one pass","原生清單，單次執行"):info.output+" · "+info.wave)));
+                ?tr("Native list, one pass","原生清單，單次執行"):info.output+" · "+(combined.has(c)?"—":info.wave))));
             }
             previewPanel.append(row);start+=duration;
           }else if(step.action==="trigger"||step.action.startsWith("configure-")||step.action==="output"
