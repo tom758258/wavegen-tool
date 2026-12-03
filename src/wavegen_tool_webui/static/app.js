@@ -538,11 +538,11 @@ const workflowEditor = WorkflowEditor.create({
     updateButtons();
     if(restore && document.activeElement===document.body)focusWorkspace();
   },
-  redrawFile:(input,hadFocus)=>{
+  redrawFile:(input,hadFocus,targetId=input.id)=>{
     if(hostInvalid)return;
     const focused=document.activeElement, workspace=$("workspace-info");
-    const pickerLostFocus=hadFocus && focused===document.body;
-    const focusId=workspace.contains(focused)?focused.id:pickerLostFocus?input.id:null;
+    const restoreTarget=focused===input || (hadFocus && focused===document.body);
+    const focusId=restoreTarget?targetId:workspace.contains(focused)?focused.id:null;
     renderWorkspace();
     updateButtons();
     if(focusId && !lockReason() && (document.activeElement===focused || document.activeElement===document.body)){

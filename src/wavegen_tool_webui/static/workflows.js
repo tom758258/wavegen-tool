@@ -76,6 +76,10 @@ const WorkflowEditor = (() => {
       };
       const display = () => { el.value = value() === "" || value() == null ? "" :
         spec.type === "number" ? String(SettingsEditor.scaleDecimal(value(), factor, true)) : String(value()); };
+      const markInvalid = () => {
+        if(!spec.options && spec.type!=="check")
+          el.setAttribute("aria-invalid",String(!validNumbers(value())));
+      };
       if (spec.options) {
         // Keep a context-incompatible imported choice visible; Core decides its admission.
         const choices = spec.options.map(v => [String(v), spec.labels?.[String(v)] ?? option(v)]);
@@ -98,8 +102,10 @@ const WorkflowEditor = (() => {
         owner[key] = spec.options ? spec.options.find(v => String(v) === el.value) ?? el.value :
           spec.type === "check" ? Boolean(el.checked) :
           spec.type === "number" ? (el.value === "" ? "" : SettingsEditor.scaleDecimal(el.value, factor)) : el.value;
+        markInvalid();
         changed(spec.conditional ? id : null, key, old);
       });
+      markInvalid();
       if (spec.type === "check") { wrap.className = "editor-check"; wrap.append(el, title); }
       else if (spec.units) {
         const row = node("div", null, "editor-number"), units = node("select");
@@ -295,11 +301,7 @@ const WorkflowEditor = (() => {
           if(op==="upload-arbitrary" && record.file) {
             // A staged input is scoped to its original channel. The old
             // reference is discarded explicitly; it cannot authorize a new one.
-            const current=draft;
-            void h.perform(async()=>{
-              await retireFile(record);
-              if(draft===current)h.redraw(focus);
-            },()=>{if(draft===current)h.redraw(focus);});
+            return retireAndRedraw(record,focus,focus);
           }
           if(op==="configure-combine" && a.source==="ch"+a.channel) a.source="none";
           refresh(focus);
@@ -355,10 +357,8 @@ const WorkflowEditor = (() => {
         if(record.file?.revision===revision) {
           if(record.file.retired)note(parent,tr("Previous CSV is not authorized. Retry discard or reselect.","先前的 CSV 已失去授權；請重試捨棄或重新選取。"));
           else note(parent,record.file.name+" · "+tr("Samples","樣本")+" "+record.file.inspection.sample_count);
-          button(parent,prefix+"-discard",tr("Discard staged file","捨棄暫存檔"),()=>h.perform(async()=>{
-            const current=draft;current.review=null;
-            await retireFile(record);if(draft===current)h.redraw(prefix+"-csv");
-          },()=>h.redraw(prefix+"-csv")));
+          button(parent,prefix+"-discard",tr("Discard staged file","捨棄暫存檔"),()=>
+            retireAndRedraw(record,prefix+"-discard",prefix+"-csv"));
         } else note(parent,tr("Re-select the CSV before Run; imported paths are never opened.","執行前請重新選取 CSV；不會開啟匯入的路徑。"));
       } else if(op==="configure-arbitrary") {
         text("name",tr("Segment or built-in name","波形或內建名稱"));
@@ -427,6 +427,17 @@ const WorkflowEditor = (() => {
         throw error;
       }
       record.file=null;
+    }
+    async function retireAndRedraw(record,originId,targetId) {
+      const current=draft, currentRevision=revision;
+      const origin=document.getElementById(originId);
+      const hadFocus=document.activeElement===origin || document.activeElement===document.body;
+      change();
+      await h.perform(()=>retireFile(record),()=>{});
+      // perform releases its pending lock in finally. Restore focus only
+      // afterwards, and only in the same draft/context, without stealing it.
+      if(draft===current && ctx()?.revision===currentRevision)
+        h.redrawFile(origin,hadFocus,targetId);
     }
     function fileInput(parent,id,text,accept,handler) {
       const label=node("label"),input=node("input");
@@ -606,6 +617,39 @@ const WorkflowEditor = (() => {
       if(value&&typeof value==="object")return Object.values(value).every(validNumbers);
       return value!=="";
     }
+    // Locate the first locally incomplete value, even in a collapsed card.
+    // This is presentation only; Core still validates all parameter ranges.
+    function invalidField(value){
+      if(value && typeof value==="object"){
+        for(const [key,item] of Object.entries(value)){
+          if(!validNumbers(item))return [key,...invalidField(item)];
+        }
+      }
+      return [];
+    }
+    function fieldName(key,op){
+      const names={
+        duration_s:tr("Duration","持續時間"),on_s:tr("ON duration","ON 時間"),
+        off_s:tr("OFF duration","OFF 時間"),cycles:tr("Cycles","循環次數"),
+        start_vpp:tr("Start amplitude","起始振幅"),stop_vpp:tr("Stop amplitude","結束振幅"),
+        step_vpp:tr("Amplitude step","振幅步進"),frequency_step_hz:tr("Frequency step","頻率步進"),
+        seconds:tr("Wait seconds","等待秒數"),max_reads:tr("Maximum reads","最多讀取次數"),
+        ratio:tr("Ratio","比例"),offset_hz:tr("Offset","差值"),
+        name:op==="upload-arbitrary"?tr("Segment name","波形名稱"):
+          op==="configure-arbitrary"?tr("Segment or built-in name","波形或內建名稱"):tr("Name","名稱"),
+        waveform:tr("Waveform name","波形名稱"),repeat_count:tr("Repeat count","重複次數"),
+        path:tr("CSV reference","CSV 參照"),
+      };
+      return names[key]??label(key);
+    }
+    function incompleteReason(value,op){
+      const path=invalidField(value);
+      const key=path.at(-1);
+      const field=key===undefined?"":fieldName(key,op);
+      const nativeIndex=path[0]==="document" && path[1]==="steps" ? Number(path[2])+1:null;
+      return tr("Correct invalid or missing fields: ","請修正無效或缺漏的欄位：")+
+        (nativeIndex?tr("Native step ","原生步驟 ")+nativeIndex+" · ":"")+field;
+    }
     function inputState(){
       const value=payload();
       if(value && validNumbers(value))return {value,reason:""};
@@ -627,13 +671,16 @@ const WorkflowEditor = (() => {
         if(action===software && step.action==="upload-arbitrary" &&
             (step.file?.revision!==revision||!step.file?.token||step.file.retired||step.file.channel!==(step.arguments.channel??1)))
           return stepReason(index,tr("Select a valid CSV before Review.","檢查前請選取有效的 CSV。"));
-        if(!validNumbers(step.arguments) || (action!==software && !validNumbers(step.duration_s)))
-          return stepReason(index,tr("Complete the required parameters before Review.","檢查前請填妥必要參數。"));
+        if(!validNumbers(step.arguments))
+          return stepReason(index,incompleteReason(step.arguments,step.action));
+        if(action!==software && !validNumbers(step.duration_s))
+          return stepReason(index,incompleteReason({duration_s:step.duration_s},step.action));
       }
       if(action===software && (!Number.isInteger(loopCount())||loopCount()<1||loopCount()>10000))
         return problem(h.t("reason_workflow_loops"));
       if(action===software && draft.steps.length*loopCount()>1000000)
         return problem(h.t("reason_workflow_units"));
+      if(value && !validNumbers(value))return problem(incompleteReason(value,action));
       return problem(tr("Complete the required parameters before Review.","檢查前請填妥必要參數。"));
     }
     function inputPayload(){return inputState().value;}
