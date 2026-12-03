@@ -3562,6 +3562,13 @@ test("workflow review rejection retains structured reason and translates on lang
     ["waveform_parameter_error","arbitrary_unsupported","does not support Arbitrary operations","不支援任意波形操作"],
     ["waveform_parameter_error","arbitrary_sample_rate_limit","sample rate exceeds","取樣率超出","160 MSa/s"],
     ["waveform_parameter_error","sine_frequency_range","Sine frequency is outside","正弦波頻率超出","20 MHz"],
+    ["waveform_parameter_error","carrier_frequency_range","Carrier frequency","載波頻率超出","20 MHz"],
+    ["waveform_parameter_error","noise_bandwidth_range","Noise bandwidth","雜訊頻寬超出","0.001 Hz – 20 MHz"],
+    ["waveform_parameter_error","sweep_frequency_range","Sweep frequency","掃頻頻率超出","20 MHz"],
+    ["waveform_parameter_error","list_frequency_range","List frequency","頻率清單超出","20 MHz"],
+    ["waveform_parameter_error","modulation_frequency_range","Internal modulation frequency","內部調變頻率超出",null],
+    ["waveform_parameter_error","fsk_hop_frequency_range","FSK hop frequency","FSK 跳頻頻率超出",null],
+    ["waveform_parameter_error","fm_deviation_range","FM deviation","FM 頻率偏移超出",null],
   ]){
     const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,lostPath:"/api/workflows/review",
       rejectMutation:true,rejectCode:code,rejectReason:reason,rejectDetails:{failed_step:{step:2}}});
@@ -3578,6 +3585,8 @@ test("workflow review rejection retains structured reason and translates on lang
     const texts=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
     assert.ok(texts().includes(english));
     if(limit)assert.ok(texts().includes(limit));
+    if(["modulation_frequency_range","fsk_hop_frequency_range","fm_deviation_range"].includes(reason))
+      assert.ok(!texts().includes("20 MHz"));
     assert.ok(texts().includes("Step 2"));
     assert.ok(!texts().includes("differs from the expected model"));
     assert.equal(ui.get("workflow-run").disabled,true);

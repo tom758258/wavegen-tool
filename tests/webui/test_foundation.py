@@ -1846,6 +1846,34 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
                 )
 
             csv = b"0\n-1\n1\n0.5\n0\n-0.5\n1\n0\n"
+            native_json = json.dumps({
+                "version": 1, "name": "TEST_SEQ", "sample_rate_hz": 1e6,
+                "amplitude_vpp": 0.1, "trigger_source": "bus",
+                "steps": [{"waveform": "WAVE_A", "play_control": "once"}],
+            }).encode()
+            # The shared file route must distinguish capability from channel
+            # admission before reception, for standalone and workflow inputs.
+            for model, channel, expected in (
+                ("keysight-33510b", 1, {"code": "operation_not_admitted", "reason": "arbitrary_unsupported"}),
+                ("keysight-33521b", 2, {"code": "unsupported_channel"}),
+            ):
+                await select(client, planning_model=model)
+                for kind, data in (("csv", csv), ("workflow-csv", csv), ("sequence", native_json)):
+                    refused = await stage(data, channel=channel, kind=kind)
+                    assert refused.status_code == 400, refused.text
+                    assert refused.json()["error"] == expected
+                    assert (await context(client))["active_job"] is None
+                assert (await client.get("/api/jobs")).json() == []
+            await select(client, planning_model="keysight-33512b")
+            for kind, data in (("csv", csv), ("workflow-csv", csv), ("sequence", native_json)):
+                accepted = await stage(data, kind=kind)
+                assert accepted.status_code == 200, accepted.text
+                if kind != "sequence":
+                    discarded = await client.post("/api/arbitrary/discard", json={
+                        "revision": (await context(client))["revision"], "channel": 1,
+                        "file_token": accepted.json()["file_token"],
+                    })
+                    assert discarded.status_code == 200, discarded.text
             monkeypatch.setattr("wavegen_tool_webui.arbitrary_files.MAX_CSV_BYTES", 64)
             assert (await stage(b"0" * 65)).status_code == 400
             invalid = await stage(b"header\n")
@@ -3059,6 +3087,62 @@ def test_workflow_review_model_capability_reasons():
             }}
             await check_cases("keysight-33521b", "keysight-33512b", "sine_frequency_range",
                               waveform_cases(fast))
+
+            # The same model-dependent ceiling is used by the neighboring
+            # waveform, modulation and native List planners. Keep their
+            # diagnostic coverage here, not a duplicate Core limits matrix.
+            pulse = {"frequency_hz": 1000, "pulse_width_s": 100e-6, "edge_time_s": 8.4e-9}
+            for carrier, fields, reason in (
+                ("square", {"frequency_hz": 25e6}, "carrier_frequency_range"),
+                ("pulse", {"frequency_hz": 22e6, "pulse_width_s": 22e-9,
+                           "edge_time_s": 8.4e-9}, "carrier_frequency_range"),
+                ("noise", {"bandwidth_hz": 25e6}, "noise_bandwidth_range"),
+                ("sine", {"frequency_hz": 1000, "am": {
+                    "modulation_frequency_hz": 25e6, "depth_percent": 50}}, "modulation_frequency_range"),
+                ("sine", {"frequency_hz": 1000, "fm": {
+                    "modulation_frequency_hz": 25e6, "deviation_hz": 100}}, "modulation_frequency_range"),
+                ("sine", {"frequency_hz": 1000, "sum": {
+                    "modulation_frequency_hz": 25e6, "amplitude_percent": 10}}, "modulation_frequency_range"),
+                ("pulse", {**pulse, "pwm": {
+                    "modulation_frequency_hz": 25e6, "deviation_s": 10e-6}}, "modulation_frequency_range"),
+                ("sine", {"frequency_hz": 1000, "fsk": {
+                    "rate_hz": 10, "hop_frequency_hz": 25e6}}, "fsk_hop_frequency_range"),
+                ("sine", {"frequency_hz": 18e6, "fm": {
+                    "modulation_frequency_hz": 1000, "deviation_hz": 5e6}}, "fm_deviation_range"),
+            ):
+                waveform = {"action": "configure-" + carrier, "arguments": {"amplitude_vpp": 0.1, **fields}}
+                await check_cases("keysight-33521b", "keysight-33512b", reason, waveform_cases(waveform))
+
+            for carrier, start, stop in (
+                ("sine", 1000, 25e6), ("square", 25e6, 1000), ("square", 1000, 25e6),
+            ):
+                step = {"action": f"configure-{carrier}-sweep", "arguments": {
+                    "channel": 1, "start_frequency_hz": start, "stop_frequency_hz": stop,
+                    "spacing": "linear", "sweep_time_s": 1, "amplitude_vpp": 0.1,
+                }}
+                await check_cases("keysight-33521b", "keysight-33512b", "sweep_frequency_range",
+                                  (sequence_case(step),))
+            for carrier in ("sine", "square"):
+                step = {"action": f"configure-{carrier}-list-sweep", "arguments": {
+                    "channel": 1, "frequencies_hz": [1000, 25e6], "dwell_s": 0.01,
+                    "amplitude_vpp": 0.1,
+                }}
+                await check_cases("keysight-33521b", "keysight-33512b", "list_frequency_range",
+                                  (sequence_case(step),))
+
+            frequency_step = {"channel": 1, "start_frequency_hz": 23e6, "stop_frequency_hz": 25e6,
+                              "frequency_step_hz": 1e6, "dwell_s": 0.01}
+            for model, status in (("keysight-33521b", 200), ("keysight-33512b", 422)):
+                await select(client, planning_model=model)
+                revision = (await context(client))["revision"]
+                response = await client.post("/api/workflows/review", json={
+                    "revision": revision, "action": "run-frequency-step", "arguments": frequency_step,
+                })
+                assert response.status_code == status, response.text
+                if status == 422:
+                    assert response.json()["error"]["reason"] == "list_frequency_range"
+                assert (await context(client))["active_job"] is None
+                assert (await client.get("/api/jobs")).json() == []
 
             playback = {"action": "configure-arbitrary", "arguments": {
                 "channel": 1, "name": "EXP_RISE", "sample_rate_hz": 1e6, "amplitude_vpp": 0.1,

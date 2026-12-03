@@ -353,9 +353,10 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             caps = capabilities_for_model_id(selection.planning_model)
             if selection.mode == "live":
                 raise Rejected("operation_not_admitted", 400)
-            if (caps is None or caps.max_arbitrary_sample_rate_hz is None
-                    or not 1 <= channel <= caps.channel_count):
+            if caps is None or not 1 <= channel <= caps.channel_count:
                 raise Rejected("unsupported_channel", 400)
+            if caps.max_arbitrary_sample_rate_hz is None:
+                raise Rejected("operation_not_admitted", 400, reason="arbitrary_unsupported")
 
         try:
             return await files.receive(

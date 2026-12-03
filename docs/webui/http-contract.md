@@ -260,6 +260,10 @@ contains the authoritative new context plus `warning: {"code":"file_cleanup_erro
 The token is not a job history or SSE field. A lost mutation response is reconciled without
 replaying an upload. The maximum CSV transport size follows the Core row
 and sample limits. File validation is Core-owned, with no instrument I/O.
+The shared file admission gate distinguishes an unsupported channel
+(`unsupported_channel`) from a registered model lacking Arbitrary capability
+(`operation_not_admitted` with reason `arbitrary_unsupported`); both remain
+HTTP 400, and Live file reception remains disallowed.
 
 `POST /api/arbitrary/files/sequence/{channel}?revision={revision}`
 accepts bounded version-one JSON bytes using the same gates. Core parses
@@ -324,7 +328,10 @@ checks and do not acquire the execution slot. Review rechecks the mutation
 epoch, context revision and availability after offline planning, before returning
 either a plan or a planning refusal. Known capability refusals retain their
 structured error code and safe reason; the browser may display applicable limits
-from Core capability metadata.
+from Core capability metadata. Frequency and bandwidth refusals distinguish
+carrier, sweep, list, noise, internal modulation, FSK hop and FM deviation
+constraints. Model-wide limits are not presented as shape-dependent or
+carrier-dependent limits.
 
 `POST /api/arbitrary/files/workflow-csv/{channel}?revision={revision}`
 uses the same bounded raw CSV inspection as standalone file staging, but
