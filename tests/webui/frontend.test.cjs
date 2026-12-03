@@ -245,10 +245,13 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       host_id: context.host_id, revision: context.revision, mutation_epoch: context.mutation_epoch,
       document: JSON.parse(JSON.parse(options.body).text),
     };
-    else if (url === "/api/workflows/review" && workflowReview) payload = {
-      host_id: context.host_id, revision: context.revision, mutation_epoch: context.mutation_epoch,
-      review: workflowReview,
-    };
+    else if (url === "/api/workflows/review" && workflowReview) {
+      const bindings = JSON.parse(options.body).arguments.file_bindings ?? {};
+      if (Object.values(bindings).some(token => invalidDiscardTokens.includes(token)))
+        return {ok:false,status:400,json:async()=>({error:{code:"invalid_file_token"}})};
+      payload = {host_id: context.host_id, revision: context.revision, mutation_epoch: context.mutation_epoch,
+        review: workflowReview};
+    }
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
@@ -4044,4 +4047,148 @@ test("workflow Run recovery retains discard-only CSV handles without replay", as
     assert.equal(ui.get("workflow-run").disabled,false);
     assert.equal(posts("/api/jobs").length,1);
   }
+});
+
+test("workflow Review invalid CSV binding retains cleanup handles and requires fresh selections", async () => {
+  const stagedFile={file_token:"old-1",inspection:{sample_count:8}}, invalidDiscardTokens=[];
+  const ui=browser({stagedFile,invalidDiscardTokens,confirmGroupOn:()=>true,workflowReview:{
+    status:"planned",execution_units:2,step_count:2,loop_count:1,channels:[1],
+    total_wait_seconds:0,writes:true,enables_output:false,steps:[],
+  }});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const doc={version:1,steps:[1,2].map(i=>({action:"upload-arbitrary",
+    arguments:{channel:1,name:"WAVE_"+i,path:"portable.csv"}}))};
+  const file=ui.get("workflow-load");
+  file.files=[{size:400,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  async function select(i,token){
+    stagedFile.file_token=token;
+    const input=ui.get("workflow-step-"+i+"-csv");
+    input.files=[{name:token+".csv"}];
+    await input.listeners.get("change")();await settled();
+  }
+  for(const i of [1,2]){
+    const card=ui.get("workflow-step-"+i);
+    card.open=true;card.listeners.get("toggle")();
+    await select(i,"old-"+i);
+  }
+  const posts=path=>ui.requests.filter(r=>r.url===path&&r.method==="POST");
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  invalidDiscardTokens.push("old-2");
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-review").disabled,true);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  for(const i of [1,2]){
+    const card=walk(ui.get("workspace-info")).find(n=>n.id==="workflow-step-"+i);
+    const texts=walk(card).map(n=>n.textContent).join(" ");
+    assert.ok(texts.includes("not authorized"));
+    assert.ok(!texts.includes("Samples 8"));
+    assert.equal(ui.get("workflow-step-"+i+"-discard").disabled,false);
+  }
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(posts("/api/workflows/review").length,2);
+  assert.equal(posts("/api/jobs").length,0);
+  assert.equal(posts("/api/arbitrary/discard").length,0);
+  await select(2,"new-2");
+  assert.equal(ui.get("workflow-review").disabled,true);
+  await select(1,"new-1");
+  assert.equal(ui.get("workflow-review").disabled,false);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  assert.deepEqual(posts("/api/arbitrary/discard").map(r=>JSON.parse(r.body).file_token),["old-2","old-1"]);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.deepEqual(JSON.parse(posts("/api/workflows/review").at(-1).body).arguments.file_bindings,
+    {"1":"new-1","2":"new-2"});
+  assert.equal(ui.get("workflow-run").disabled,false);
+  assert.equal(posts("/api/jobs").length,0);
+});
+
+test("workflow timeline retains independent output and carrier evidence across other operations", async () => {
+  const steps=[
+    {action:"configure-sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1}},
+    {action:"output",arguments:{channel:1,enabled:true}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"configure-output",arguments:{channel:2,load:50}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"trigger",arguments:{}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"output",arguments:{channel:1,enabled:false}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"configure-arbitrary",arguments:{channel:2,name:"EXP_RISE",sample_rate_hz:1e6,amplitude_vpp:.1}},
+    {action:"wait",arguments:{seconds:1}},
+    {action:"phase-sync",arguments:{}},
+    {action:"wait",arguments:{seconds:1}},
+  ];
+  const planned=steps.map(({action,arguments:a},i)=>({step:i+1,action,...a,
+    ...(["configure-sine","configure-output","configure-arbitrary","phase-sync"].includes(action)?{output_state:"off"}:{}),
+    ...(action==="phase-sync"?{channels:[1,2]}:{})}));
+  const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,
+    workflowReview:{status:"planned",execution_units:steps.length,step_count:steps.length,loop_count:1,
+      channels:[1,2],total_wait_seconds:6,writes:true,enables_output:true,contains_trigger:true,steps:planned}});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const file=ui.get("workflow-load");
+  file.files=[{size:1000,text:async()=>JSON.stringify({version:1,steps})}];
+  await file.listeners.get("change")();await settled();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const view=ui.get("workflow-preview-view");view.value="timeline";view.listeners.get("change")();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
+  assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
+    ["CH1 · ON · sine","CH2 · Unknown · —"],
+    ["CH1 · ON · sine","CH2 · OFF · —"],
+    ["CH1 · ON · sine","CH2 · OFF · —"],
+    ["CH1 · OFF · sine","CH2 · OFF · —"],
+    ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
+    ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
+  ]);
+  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="trigger · Communication / timing unknown"));
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
+test("workflow custom frequency units include mHz and preserve physical values", async () => {
+  const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,
+    workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1,2],
+      total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();
+  ui.get("category-workflows").listeners.get("click")();
+  function checkUnits(id){
+    const field=ui.get(id), units=ui.get(id+"-unit");
+    assert.deepEqual(units.children.map(n=>n.label),["µHz","mHz","Hz","kHz","MHz"]);
+    units.value="0.001";units.listeners.get("change")();
+    field.value="1";field.listeners.get("input")();
+    units.value="1";units.listeners.get("change")();
+    assert.equal(field.value,"0.001");
+  }
+  ui.get("command-amplitude-ramp").listeners.get("click")();
+  checkUnits("workflow-frequency_hz");
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const last=()=>JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments;
+  assert.equal(last().frequency_hz,.001);
+  ui.get("command-frequency-step").listeners.get("click")();
+  for(const key of ["start_frequency_hz","stop_frequency_hz","frequency_step_hz"])checkUnits("workflow-"+key);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  for(const key of ["start_frequency_hz","stop_frequency_hz","frequency_step_hz"])assert.equal(last()[key],.001);
+  ui.get("command-software-sequence").listeners.get("click")();
+  const doc={version:1,steps:[
+    {action:"configure-frequency-coupling",arguments:{state:"on",mode:"offset",reference_channel:1,offset_hz:1000}},
+    {action:"update-coupled-frequency",arguments:{channel:1,frequency_hz:1000}},
+  ]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:400,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  for(const i of [1,2]){
+    const card=ui.get("workflow-step-"+i);
+    card.open=true;card.listeners.get("toggle")();
+  }
+  checkUnits("workflow-step-1-offset_hz");
+  checkUnits("workflow-step-2-frequency_hz");
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(last().document.steps[0].arguments.offset_hz,.001);
+  assert.equal(last().document.steps[1].arguments.frequency_hz,.001);
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });

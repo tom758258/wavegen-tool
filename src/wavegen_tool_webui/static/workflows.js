@@ -13,7 +13,7 @@ const WorkflowEditor = (() => {
     "configure-arbitrary","configure-arbitrary-sequence","update-coupled-frequency","update-coupled-voltage","configure-combine"]);
   const finite = n => typeof n === "number" && Number.isFinite(n);
   const clone = value => JSON.parse(JSON.stringify(value));
-  const hz = [["Hz", 1], ["kHz", 1e3], ["MHz", 1e6], ["µHz", 1e-6]];
+  const hz = [["µHz", 1e-6], ["mHz", 1e-3], ["Hz", 1], ["kHz", 1e3], ["MHz", 1e6]];
   const seconds = [["s", 1], ["ms", 1e-3], ["µs", 1e-6], ["ns", 1e-9]];
   const sampleRates = [["Sa/s",1],["kSa/s",1e3],["MSa/s",1e6],["µSa/s",1e-6]];
   const volts = [["V", 1], ["mV", .001]];
@@ -718,6 +718,22 @@ const WorkflowEditor = (() => {
             for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.action.replace("configure-","")});
           } else if(step.action==="update-sine-amplitude"){
             for(const c of selected)if(state.has(c))state.get(c).wave="sine · "+step.amplitude_vpp+" Vpp";
+          } else if(step.action==="configure-output" || step.action==="upload-arbitrary"){
+            // Output settings and memory upload do not select another waveform.
+            // Successful upload requires the selected output to be OFF.
+            for(const c of selected)if(state.has(c))state.get(c).output="OFF";
+          } else if(["configure-arbitrary","configure-arbitrary-sequence"].includes(step.action)){
+            for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.name??"—"});
+          } else if(step.output_state==="off" && Array.isArray(step.channels)){
+            // Joint Core plans require OFF on their declared channels. Tracking
+            // can copy a carrier; coupling changes settings, not its function.
+            for(const c of step.channels)if(state.has(c)){
+              const info=state.get(c);
+              info.output="OFF";
+              if(step.action==="configure-tracked-waveform")info.wave=step.waveform??"—";
+              else if(step.action==="configure-tracking" && step.tracking!=="off")info.wave="—";
+              else if(step.action==="configure-combine")info.wave="—";
+            }
           }
           if(step.action==="wait" || step.action==="run-sine-list-sweep-once"){
             const duration=step.seconds??0;
@@ -729,8 +745,10 @@ const WorkflowEditor = (() => {
                 ?tr("Native list, one pass","原生清單，單次執行"):info.output+" · "+info.wave)));
             }
             previewPanel.append(row);start+=duration;
-          }else if(step.action==="trigger"||step.action.startsWith("configure-")||step.action==="output"){
-            if(!staticWave.has(step.action)&&!step.action.endsWith("-sweep")&&step.action!=="output")for(const c of channels)state.set(c,{output:tr("Unknown","未知"),wave:"—"});
+          }else if(step.action==="trigger"||step.action.startsWith("configure-")||step.action==="output"
+              ||step.action==="upload-arbitrary"||step.action==="phase-sync"||step.action.startsWith("update-coupled-")){
+            // Trigger/communication timing is unknown, not the programmed
+            // main-output state or previously selected carrier.
             previewPanel.append(node("div",step.action+" · "+tr("Communication / timing unknown","通訊／時間未知"),"muted workflow-preview-step"));
           }
         }
@@ -870,7 +888,16 @@ const WorkflowEditor = (() => {
         try{
           const reply=await h.api("/api/workflows/review",{revision:rev,action:op,arguments:value});
           if(ctx()?.revision===rev)current.review={revision:rev,key:JSON.stringify(value),result:reply.review};
-        }catch(error){current.reviewError=error;throw error;}
+        }catch(error){
+          current.reviewError=error;
+          if(error.message==="invalid_file_token"){
+            // The host does not identify which binding failed. Retain every
+            // cleanup handle, but do not review or run with uncertain tokens.
+            for(const step of current.steps)if(step.file)step.file.retired=true;
+            if(draft===current)h.redraw();
+          }
+          throw error;
+        }
         finally{if(draft===current){renderReview();renderPreview();}}
       },()=>{}),()=>!inputPayload());
       runButton=button(row,"workflow-run",action===quick?tr("Apply preset","套用預設"):h.t("run"),()=>h.perform(async()=>{
