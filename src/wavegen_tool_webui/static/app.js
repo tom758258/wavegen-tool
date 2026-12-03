@@ -599,7 +599,7 @@ function uncertainMutation(epoch) {
   return error;
 }
 
-async function api(path, body, epoch = mutationEpoch) {
+async function api(path, body, epoch = mutationEpoch, signal = undefined) {
   if (hostInvalid) throw new Error("stale_host");
   const mutation = body !== undefined;
   const headers = hostId ? { "X-Wavegen-Host": hostId } : {};
@@ -608,11 +608,12 @@ async function api(path, body, epoch = mutationEpoch) {
     method: "POST", headers: { ...headers, "Content-Type": fileInput ? "application/octet-stream" : "application/json",
       "X-Wavegen-Mutation-Epoch": String(epoch) },
     body: fileInput ? body : JSON.stringify(body),
-  } : { headers };
+  } : { headers, ...(signal ? {signal} : {}) };
   let response, payload;
   try {
     response = await fetch(path, request);
     payload = await response.json();
+    if (signal?.aborted) throw new Error("requestFailed");
   } catch (error) {
     if (mutation) throw uncertainMutation(epoch);
     throw error;
@@ -2512,6 +2513,35 @@ function renderContext(next) {
   const previous = context, previousChannel = $("channel").value;
   context = next;
   mutationEpoch = Math.max(mutationEpoch, next.mutation_epoch ?? 0);
+  if (previous && (previous.file_generation ?? 0) !== (next.file_generation ?? 0)) {
+    let revoked = false;
+    // Shutdown may revoke staged paths without changing the device context.
+    // Preserve parameter drafts and non-file reviews across the transition.
+    for (const [key, draft] of drafts) {
+      if (key.startsWith("stage4:") && draft.file?.file_token) {
+        draft.file = null;
+        revoked = true;
+      } else if (key.startsWith("workflow:")) {
+        let changed = false;
+        for (const step of draft.steps ?? []) {
+          if (step.file) {
+            step.file = null;
+            changed = true;
+          }
+        }
+        if (changed) {
+          draft.review = null;
+          draft.reviewError = null;
+          revoked = true;
+        }
+      }
+    }
+    if (revoked) {
+      errorKey = "invalid_file_token";
+      errorReasonKey = "";
+      renderStatus();
+    }
+  }
   if (previous && (previous.revision !== next.revision || previous.backend !== next.backend
     || previous.mode !== next.mode)) selectScan(null);
   $("mode").value = next.mode;
@@ -2978,8 +3008,20 @@ let admissionPollInFlight = false;
 async function pollAdmission() {
   if (hostInvalid || !context || pending || syncing || mutationUncertain || admissionPollInFlight) return;
   admissionPollInFlight = true;
+  const controller = new window.AbortController();
+  let timeout;
   try {
-    const health = await api("/api/health");
+    // A stalled observation must not indefinitely leave an apparently ready
+    // tab or prevent later polls. Bound the read including JSON decoding.
+    const health = await Promise.race([
+      api("/api/health", undefined, mutationEpoch, controller.signal),
+      new Promise((_, reject) => {
+        timeout = window.setTimeout(() => {
+          controller.abort();
+          reject(new Error("requestFailed"));
+        }, 2000);
+      }),
+    ]);
     if (hostInvalid) return;
     if (health?.host_id !== hostId) {
       invalidateHost();
@@ -2994,6 +3036,7 @@ async function pollAdmission() {
       updateButtons();
     }
   } finally {
+    window.clearTimeout(timeout);
     admissionPollInFlight = false;
   }
 }

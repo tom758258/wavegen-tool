@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import re
 from threading import Event
@@ -165,6 +166,44 @@ class Outcome:
     preflight_rejected: bool = False
     # None retains conservative invalidation for an unclassified failure.
     workflow_invalidations: set[str] | None = None
+    # Private per-operation evidence. Never place this in result/readback.
+    output_observations: tuple[tuple[str, str, int | None, str | None], ...] = field(
+        default=(), repr=False,
+    )
+
+
+_output_observations: ContextVar[list[tuple[str, str, int | None, str | None]] | None] = (
+    ContextVar("output_observations", default=None)
+)
+
+
+def capture_output_observations(operation, *args) -> Outcome:
+    """Collect existing Core identity evidence inside one foreground worker."""
+    observations: list[tuple[str, str, int | None, str | None]] = []
+    token = _output_observations.set(observations)
+    try:
+        outcome = operation(*args)
+        outcome.output_observations = tuple(observations)
+        return outcome
+    finally:
+        _output_observations.reset(token)
+
+
+def record_output_observation(result, *, readback: bool = False, identify: bool = False) -> None:
+    observations = _output_observations.get()
+    identity = getattr(result, "identity", None)
+    model = getattr(identity, "canonical_model_id", None)
+    serial = getattr(identity, "serial", None)
+    state = getattr(result, "output_state", None)
+    channel = getattr(result, "channel", None)
+    if observations is None or not model or not serial:
+        return
+    if identify:
+        observations.append((model, serial, None, None))
+    elif type(channel) is int and state in {"on", "off", "unknown"}:
+        # A write identifies the actual device it reached, but only fresh
+        # readback can discharge that device's previously unresolved risk.
+        observations.append((model, serial, channel, state if readback or state != "off" else None))
 
 
 def models() -> list[dict]:
@@ -312,7 +351,9 @@ def public_result(value) -> dict:
 def read_source(query, *, channel: int | None = None) -> dict:
     stamp = datetime.now(timezone.utc).isoformat()
     try:
-        data = public_result(query())
+        result = query()
+        record_output_observation(result, readback=True)
+        data = public_result(result)
     except WavegenError as exc:
         return {
             "state": "error",
@@ -420,6 +461,7 @@ class Device:
             connection = self.connection(context)
             connection["expected_model_id"] = selection.expected_model
             result = identify_instrument(**connection)
+            record_output_observation(result, identify=True)
             model = result.identity.canonical_model_id
             connection["expected_model_id"] = model
             readback, _ = read_status(connection, model)
@@ -504,6 +546,7 @@ class Device:
             configured = configure_sine(**connection, **asdict(arguments))
         else:
             raise ValueError("Unsupported action")
+        record_output_observation(configured)
         readback, _ = read_status(
             connection, model, channel=arguments.channel, basic_only=action == "output",
         )
@@ -949,6 +992,7 @@ class Device:
             result = set_sync_output(**connection, state=values["state"])
         else:
             result = configure(action, values, connection=connection)
+        record_output_observation(result)
         if action in WAVEFORM_ACTIONS:
             read("basic", query_status)
             read("advanced", query_advanced_mode)

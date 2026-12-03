@@ -53,6 +53,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   let lateEpoch = null;
   let fenceLost = false;
   let heldDetail = null;
+  let heldHealth = null;
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
@@ -121,9 +122,16 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   }
   const localStorage = { getItem: () => null, setItem() {} };
   const openedPages = [];
-  let admissionTick;
+  let admissionTick, admissionTimeout;
   const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
-    open: (...args) => openedPages.push(args), setInterval: callback => { admissionTick = callback; } };
+    open: (...args) => openedPages.push(args), setInterval: callback => { admissionTick = callback; },
+    AbortController: class {
+      constructor() { this.signal = {aborted: false}; }
+      abort() { this.signal.aborted = true; }
+    },
+    setTimeout: callback => { admissionTimeout = callback; return callback; },
+    clearTimeout: callback => { if (admissionTimeout === callback) admissionTimeout = null; },
+  };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
     postMessage(message) { posted.push(message); }
@@ -282,6 +290,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       const resources = payload.result.resources;
       payload = { ...payload, scan_resources: resources, result: { resource_count: resources.length } };
     }
+    if (heldHealth && url === "/api/health") {
+      const gate = heldHealth;
+      heldHealth = null;
+      await gate;
+    }
     if (heldDetail?.url === url) {
       const gate = heldDetail;
       heldDetail = null;
@@ -300,6 +313,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     get: id => document.getElementById(id), downloads, openedPages,
     document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
     pollAdmission: () => admissionTick(),
+    expireAdmission: () => admissionTimeout(),
+    holdHealth: () => {
+      let release;
+      heldHealth = new Promise(resolve => { release = resolve; });
+      return release;
+    },
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     beforeObservation: callback => { beforeObservation = callback; },
@@ -4422,4 +4441,89 @@ test("Launcher idle shutdown and resume reconcile existing tabs without focus or
   assert.equal(ui.get("read-status").disabled, false);
   assert.deepEqual(ui.requests.slice(before).map(r=>r.url), ["/api/health", "/api/observation"]);
   assert.ok(ui.requests.slice(initialRequests).every(r=>r.method === "GET"));
+});
+
+test("stalled Launcher health observation locks controls and allows later recovery", async () => {
+  const ui = browser({selection:{availability:"ready"}});
+  await settled();
+  assert.equal(ui.get("read-status").disabled,false);
+  const release = ui.holdHealth();
+  const stalled = ui.pollAdmission();
+  await settled();
+  ui.context.availability = "stopping";
+  ui.context.mutation_epoch++;
+  ui.expireAdmission();
+  await stalled;
+  assert.equal(ui.get("read-status").disabled,true);
+  await ui.pollAdmission();
+  await settled();
+  assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
+  ui.context.availability = "ready";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();
+  await settled();
+  assert.equal(ui.get("read-status").disabled,false);
+  release(); // A stale abandoned response cannot undo the newer observation.
+  await settled();
+  assert.equal(ui.get("read-status").disabled,false);
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
+});
+
+
+test("Launcher failed close invalidates CSV bindings and Review without replacing drafts", async () => {
+  const stagedFile={file_token:"standalone-token",inspection:{sample_count:8,min_sample:-1,max_sample:1,
+    allocation_points:128,source_id:"fixture-source",preview_representation:"samples",preview:[[0,-1],[7,1]]}};
+  const ui=browser({selection:{availability:"ready",file_generation:0},stagedFile,confirmGroupOn:()=>true,
+    workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,
+      channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const button=label=>walk(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const openArbitrary=()=>{
+    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("command-arbitrary-waveform").listeners.get("click")();
+  };
+  const openWorkflow=()=>{
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+  };
+  openArbitrary();
+  const csv=ui.get("stage4-file-csv");
+  csv.files=[{name:"standalone.csv"}];
+  await csv.listeners.get("change")();await settled();
+  const name=ui.get("stage4-csv-name");name.value="KEEP_NAME";name.listeners.get("input")();
+  assert.equal(button("Upload CSV").disabled,false);
+  openWorkflow();
+  const doc={version:1,steps:[{action:"upload-arbitrary",arguments:{channel:1,name:"WAVE_A",path:"portable.csv"}}]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:200,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  stagedFile.file_token="workflow-token";
+  const select=async()=>{const input=ui.get("workflow-step-1-csv");input.files=[{name:"workflow.csv"}];
+    await input.listeners.get("change")();await settled();};
+  await select();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  const before=ui.requests.length;
+  ui.context.availability="stopping";
+  ui.context.mutation_epoch++;
+  ui.context.file_generation++;
+  await ui.pollAdmission();await settled();
+  ui.context.availability="ready";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();await settled();
+  assert.equal(ui.get("workflow-review").disabled,true);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  openArbitrary();
+  assert.equal(ui.get("stage4-csv-name").value,"KEEP_NAME");
+  assert.equal(button("Upload CSV").disabled,true);
+  assert.ok(ui.requests.slice(before).every(r=>r.method==="GET"));
+  openWorkflow();
+  stagedFile.file_token="fresh-workflow-token";
+  await select();
+  assert.equal(ui.get("workflow-review").disabled,false);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
 });

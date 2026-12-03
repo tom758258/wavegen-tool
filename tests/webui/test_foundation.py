@@ -3648,3 +3648,144 @@ def test_launcher_file_cleanup_can_retry_without_replaying(monkeypatch):
             assert app.state.files.closed
 
     asyncio.run(scenario())
+
+
+def test_launcher_different_physical_identity_on_same_resource_keeps_prior_warning():
+    async def scenario():
+        visa = FakeVisa()
+        original, original_idn = visa.simulator, visa.idn
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "output", channel=1, enabled=True,
+                              confirm_output=True))["status"] == "finished"
+            # A different simulated device uses the very same resource alias.
+            # Even without explicit re-identification, Core status contains
+            # the real identity that answered its readback.
+            visa.simulator = SimulatedResourceManagerFactory(Simulated33521BState())
+            visa.idn = "Keysight Technologies,33521B,fixture-replacement,1"
+            assert (await run(client, "read-status"))["status"] == "finished"
+            assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+            await select(client, mode="dry-run")
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            replacement = await run(client, "identify")
+            assert replacement["status"] == "finished"
+            assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+            assert "fixture-replacement" not in json.dumps(replacement)
+            assert "fixture-replacement" not in json.dumps(await context(client))
+            controller = ShutdownController(app)
+            writes, queries = list(visa.writes), list(visa.queries)
+            assert await controller.prepare() == (None, ["live_output_unconfirmed"])
+            assert visa.writes == writes and visa.queries == queries
+            assert controller.resume() is None
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+            visa.simulator, visa.idn = original, original_idn
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+
+    asyncio.run(scenario())
+
+
+def test_launcher_failed_close_retains_paths_and_revokes_file_generation(monkeypatch):
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            before = await select(client, mode="dry-run")
+            revision = before["revision"]
+            headers = {"content-type": "application/octet-stream"}
+
+            async def stage(kind):
+                return await client.post(f"/api/arbitrary/files/{kind}/1?revision={revision}",
+                                         content=b"0\n" * 8, headers=headers)
+
+            assert (await stage("csv")).status_code == 200
+            assert (await stage("workflow-csv")).status_code == 200
+            files = app.state.files
+            paths = {item.path for item in (*files.staged.values(), *files.workflow_staged.values())}
+            assert len(paths) == 2 and all(path.exists() for path in paths)
+            controller = ShutdownController(app)
+            assert await controller.prepare() == (None, [])
+
+            def fail():
+                raise PermissionError("fixture directory cleanup failure")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(files.directory, "cleanup", fail)
+                assert controller.finish() == "file_cleanup_error"
+                assert files.pending_cleanup == paths
+                assert not files.staged and not files.workflow_staged
+                assert controller.resume() is None
+                snapshot = await context(client)
+                assert snapshot["revision"] == revision
+                assert snapshot["file_generation"] == before["file_generation"] + 1
+                health = (await client.get("/api/health")).json()
+                client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+                refused = await stage("csv")
+                assert refused.json()["error"]["code"] == "file_cleanup_error"
+                assert all(path.exists() for path in paths)
+            assert (await stage("csv")).status_code == 200
+            assert not any(path.exists() for path in paths)
+            assert not files.pending_cleanup
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_launcher_waits_for_offline_review_file_reader(monkeypatch, disconnect):
+    from wavegen_tool_webui import server
+
+    original = server.review_workflow
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            before = await select(client, mode="dry-run")
+            revision = before["revision"]
+            staged = await client.post(f"/api/arbitrary/files/workflow-csv/1?revision={revision}",
+                                       content=b"0\n" * 8, headers={"content-type": "application/octet-stream"})
+            assert staged.status_code == 200
+            token = staged.json()["file_token"]
+            path = app.state.files.workflow_staged[token].path
+            request = {"revision": revision, "action": "run-software-sequence", "arguments": {
+                "document": {"version": 1, "steps": [{"action": "upload-arbitrary",
+                    "arguments": {"channel": 1, "name": "WAVE_A", "path": "portable.csv"}}]},
+                "file_bindings": {"1": token},
+            }}
+            entered, release = Event(), Event()
+
+            def delayed(*args):
+                entered.set()
+                assert release.wait(5)
+                assert path.exists()
+                return original(*args)
+
+            monkeypatch.setattr(server, "review_workflow", delayed)
+            task = asyncio.create_task(client.post("/api/workflows/review", json=request))
+            controller = ShutdownController(app, timeout_s=0.05)
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                if disconnect:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                assert await controller.prepare() == ("timeout", [])
+                assert controller.finish() == "not_prepared"
+                assert controller.resume() == "still_stopping"
+                assert path.exists()
+            finally:
+                release.set()
+                if not disconnect:
+                    response = await asyncio.wait_for(task, 5)
+                else:
+                    await asyncio.wait_for(app.state.files.wait_reviews(), 5)
+            if not disconnect:
+                assert response.status_code == 409
+                assert response.json()["error"]["code"] == "stale_mutation"
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+            assert not path.exists()
+
+    asyncio.run(scenario())

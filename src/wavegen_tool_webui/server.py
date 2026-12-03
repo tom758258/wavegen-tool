@@ -184,6 +184,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             try:
                 await jobs.close()
             finally:
+                await files.wait_reviews()
                 files.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -273,6 +274,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             "latest_results": jobs.latest_results(),
             "active_job": jobs.active.snapshot() if jobs.active else None,
             "availability": jobs.availability,
+            "file_generation": files.generation,
         }
 
     @app.get("/")
@@ -469,7 +471,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
                 files.resolve(item.token, data.revision, item.channel, workflow=True)
 
         try:
-            result = await asyncio.to_thread(review_workflow, data.action, arguments, model, selection.mode)
+            result = await files.review(review_workflow, data.action, arguments, model, selection.mode)
         except WavegenError as exc:
             # A delayed refusal belongs to the same generation as a successful plan.
             check_review_current()

@@ -3,6 +3,7 @@ import errno
 from importlib.metadata import version
 from queue import Queue
 import socket
+import sys
 from threading import Event
 import time
 from types import SimpleNamespace
@@ -128,6 +129,7 @@ def launcher_fixture(*, ready=True):
     app.request_id = 0
     app._startup_alarm = app._control_alarm = None
     app._ready_seen = ready
+    app._retry_startup = False
     app._recover_to_controls = False
     app._browser_cancel = None
     app._stopped_ack = False
@@ -209,3 +211,70 @@ def test_slow_browser_open_does_not_block_quit_or_overwrite_shutdown():
     app.handle_event(event)
     assert statuses[-1] == "stopping"
     assert app.pending == ("prepare_shutdown", 1)
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_owned_host_retries_single_ready_health_verification(recovers):
+    events = Queue()
+    attempts = []
+    expected = version("wavegen-tool")
+
+    def check(port, host_id, actual_version):
+        attempts.append((port, host_id, actual_version))
+        return recovers and len(attempts) >= 2
+
+    script = (
+        "import json, sys; "
+        "print(json.dumps(dict(event='ready', application='wavegen-tool-webui', "
+        f"version={expected!r}, port=8030, host_id='fixture-host')), flush=True); "
+        "sys.stdin.read()"
+    )
+    child = OwnedHost([sys.executable, "-c", script], range(8030, 8031), expected, events, check)
+    try:
+        if recovers:
+            assert receive(events, "ready")["host_id"] == "fixture-host"
+            assert child.port == 8030 and child.alive
+            assert len(attempts) == 2
+        else:
+            _, event = events.get(timeout=10)
+            assert event["event"] == "identity_error"
+            assert child.port is None and child.alive
+            assert len(attempts) == 3
+            assert not child.check_health()
+    finally:
+        if child.alive:
+            child.process.terminate()  # Hardware-free fixture only.
+            child.process.wait(timeout=10)
+
+
+def test_late_verified_ready_preserves_return_after_control_timeout():
+    app, requests, statuses, _button = launcher_fixture(ready=False)
+    app._launch_browser = lambda: pytest.fail("Do not open a browser while stopping")
+    app._startup_timeout()
+    app.quit()
+    app._control_timeout()
+    app.host.port, app.host.host_id = 8030, "fixture"
+    app.handle_event({"event": "ready"})
+    app.resume()
+    assert requests == [("prepare_shutdown", 1), ("check_control", 1)]
+    app.handle_event({"event": "shutdown_ready", "request_id": 1, "warnings": []})
+    assert requests[-1] == ("resume", 2)
+    assert not any(command == "shutdown" for command, _ in requests)
+    app.handle_event({"event": "resumed", "request_id": 2})
+    assert app.phase == "running" and statuses[-1] == "running"
+
+
+def test_failed_startup_retry_returns_to_port_controls_after_owned_exit():
+    app, requests, statuses, _button = launcher_fixture(ready=False)
+    actions = []
+    app._startup_failure = None
+    app._show_fallback = lambda: actions.append("fallback")
+    app._destroy = lambda: actions.append("destroy")
+    app._startup_timeout()
+    app.quit()
+    app.handle_event({"event": "shutdown_ready", "request_id": 1, "warnings": []})
+    assert requests[-1] == ("shutdown", 2)
+    app.handle_event({"event": "stopped", "request_id": 2})
+    app.handle_event({"event": "exited", "returncode": 0})
+    assert actions == ["fallback"]
+    assert statuses[-1] == "startup_failed"

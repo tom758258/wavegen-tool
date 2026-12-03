@@ -54,9 +54,9 @@ class ShutdownController:
         try:
             if self.jobs.task is not None:
                 await asyncio.wait_for(asyncio.shield(self.jobs.task), self.timeout_s)
-            # In-flight CSV inspection owns its file until its thread finishes.
-            # The admission fence prevents a late receipt from being staged.
-            while self.files.receiving:
+            # CSV inspection and Offline Review own their input until their
+            # background readers finish, even if the HTTP client disconnects.
+            while self.files.receiving or self.files.reviewing:
                 if loop.time() >= deadline:
                     return "timeout", []
                 await asyncio.sleep(0.02)
@@ -74,7 +74,7 @@ class ShutdownController:
         return None, self.jobs.shutdown_warnings()
 
     def resume(self) -> str | None:
-        if self.jobs.active is not None or self.files.receiving or (
+        if self.jobs.active is not None or self.files.receiving or self.files.reviewing or (
             self.jobs.task is not None and not self.jobs.task.done()
         ):
             return "still_stopping"
@@ -87,7 +87,8 @@ class ShutdownController:
         return None
 
     def finish(self) -> str | None:
-        if not self.prepared or not self.jobs.closing or self.jobs.active is not None or self.files.receiving:
+        if (not self.prepared or not self.jobs.closing or self.jobs.active is not None
+                or self.files.receiving or self.files.reviewing):
             return "not_prepared"
         if self.jobs.core_cleanup_failed:
             return "cleanup_error"
@@ -212,7 +213,7 @@ async def run_host(listener: socket.socket) -> int:
                         await asyncio.shield(controller.jobs.task)
                     except Exception:
                         pass
-                while controller.files.receiving and not server_task.done():
+                while (controller.files.receiving or controller.files.reviewing) and not server_task.done():
                     await asyncio.sleep(0.05)
                 controller.resume()
                 await server_task

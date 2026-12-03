@@ -11,6 +11,7 @@ from queue import Empty, Queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox
 from urllib.request import (
@@ -23,6 +24,7 @@ DEFAULT_PORT = 8030
 AUTO_PORT_ATTEMPTS = 100
 APPLICATION = "wavegen-tool-webui"
 STARTUP_TIMEOUT_MS = 12000
+STARTUP_HEALTH_ATTEMPTS = 3
 CONTROL_TIMEOUT_MS = 15000
 MAX_EVENT_BYTES = 8192
 
@@ -149,12 +151,22 @@ class OwnedHost:
                             or payload.get("application") != APPLICATION
                             or payload.get("version") != self.expected_version
                             or not isinstance(host_id, str) or not host_id
-                            or not self.alive
-                            or not self.health_checker(port, host_id, self.expected_version)
                             or not self.alive):
                         self._emit("identity_error")
                         continue
-                    self.port, self.host_id = port, host_id
+                    # The child emits ready only once. Retry a transient local
+                    # health failure without accepting an unverified identity.
+                    for attempt in range(STARTUP_HEALTH_ATTEMPTS):
+                        if not self.alive:
+                            break
+                        if self.health_checker(port, host_id, self.expected_version) and self.alive:
+                            self.port, self.host_id = port, host_id
+                            break
+                        if attempt + 1 < STARTUP_HEALTH_ATTEMPTS:
+                            time.sleep(0.1)
+                    if self.port is None:
+                        self._emit("identity_error")
+                        continue
                 self.events.put((self, payload))
         except OSError:
             self._emit("protocol_error")
@@ -259,6 +271,7 @@ class LauncherApp:
         self._control_alarm = None
         self._poll_alarm = None
         self._ready_seen = False
+        self._retry_startup = False
         self._stopped_ack = False
         self._startup_failure: str | None = None
         self._status = ("ready", {})
@@ -420,6 +433,7 @@ class LauncherApp:
         self.phase = "starting"
         self._recover_to_controls = False
         self._ready_seen = False
+        self._retry_startup = False
         self._stopped_ack = False
         self._startup_failure = None
         self.default_box.configure(state="disabled")
@@ -514,6 +528,10 @@ class LauncherApp:
                     return
             self._destroy()
             return
+        if self.phase == "startup_incomplete" and not self._ready_seen:
+            # Retry the failed startup only after our own child has safely
+            # stopped. A normal Quit during startup still closes the window.
+            self._retry_startup = True
         self._clear_alarm("_startup_alarm")
         self._send("prepare_shutdown")
 
@@ -578,6 +596,10 @@ class LauncherApp:
             if self.host is None or self.host.port is None:
                 return
             self._ready_seen = True
+            if self.phase == "startup_incomplete" and self.pending is not None:
+                # A verified late ready does not erase the pending command,
+                # but Return can now reconcile its outcome.
+                self.phase = "incomplete"
             self.url.set(local_url(self.host.port))
             self._show_running()
             # A late readiness result does not override a shutdown request.
@@ -613,7 +635,12 @@ class LauncherApp:
             self._clear_alarm("_control_alarm")
             self.pending = None
             if self._stopped_ack and event.get("returncode") == 0:
-                self._destroy()
+                if self._retry_startup and not self._ready_seen:
+                    self.exit_code = 1
+                    self.set_status(self._startup_failure or "startup_failed")
+                    self._show_fallback()
+                else:
+                    self._destroy()
             elif self._ready_seen:
                 self.exit_code = 1
                 self._incomplete("host_lost")

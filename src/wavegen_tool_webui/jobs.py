@@ -22,6 +22,7 @@ from wavegen_tool_webui.device import (
     Outcome,
     OutputSettings,
     Selection,
+    capture_output_observations,
     public_error,
     selected_channel,
 )
@@ -133,7 +134,7 @@ class Jobs:
         self.closing = False
         # Private, session-local safety evidence. Never publish resource names
         # or use this ledger to authorize a hardware operation.
-        self._unconfirmed_live_outputs: set[tuple[str, str, str | None]] = set()
+        self._unconfirmed_live_outputs: dict[tuple[str, str, str | None, str | None], set[int]] = {}
         self.core_cleanup_failed = False
         self.sequence = 0
         self.live_generation = 0
@@ -284,7 +285,8 @@ class Jobs:
                     outcome = await self.run_workflow(job)
                 else:
                     outcome = await asyncio.to_thread(
-                        self.device.execute, job.action, job.context, job.arguments, job.stop
+                        capture_output_observations, self.device.execute,
+                        job.action, job.context, job.arguments, job.stop
                     )
             except WavegenError as exc:
                 outcome = Outcome(
@@ -353,7 +355,7 @@ class Jobs:
 
         try:
             return await asyncio.to_thread(
-                self.device.execute_workflow, job.action, job.context,
+                capture_output_observations, self.device.execute_workflow, job.action, job.context,
                 job.arguments, job.stop, observe,
             )
         finally:
@@ -703,46 +705,70 @@ class Jobs:
             latest.setdefault(key, job.job_id)
         return latest
 
+    def _channel_confirmed_off(self, channel: int) -> bool:
+        entries = (
+            self.readback.get(f"{channel}:basic", {}),
+            self.readback.get(f"{channel}:output-evidence", {}),
+        )
+        states = {
+            entry.get("data", {}).get("output_state")
+            for entry in entries if entry.get("state") == "available"
+        }
+        return states == {"off"}
+
     def _outputs_confirmed_off(self, model: str | None) -> bool:
         caps = capabilities_for_model_id(model) if model else None
-        if caps is None:
-            return False
-        for channel in range(1, caps.channel_count + 1):
-            # Use the same fresh Basic / derived evidence as the channel
-            # summary. A stale/error source never establishes OFF.
-            entries = (
-                self.readback.get(f"{channel}:basic", {}),
-                self.readback.get(f"{channel}:output-evidence", {}),
-            )
-            states = {
-                entry.get("data", {}).get("output_state")
-                for entry in entries if entry.get("state") == "available"
-            }
-            if states != {"off"}:
-                return False
-        return True
+        return caps is not None and all(
+            self._channel_confirmed_off(channel) for channel in range(1, caps.channel_count + 1)
+        )
 
     def _remember_output_risk(self, job: Job, outcome: Outcome) -> None:
         selection = job.context.selection
         if (selection.mode != "live" or not selection.resource or job.action == "scan"
                 or outcome.preflight_rejected):
             return
+        if (outcome.cancelled and not outcome.readback and outcome.error is None
+                and not isinstance(job.arguments, WorkflowArguments)):
+            return
+        scope = (selection.backend, selection.resource)
+        observed = set()
+        for model, serial, channel, state in outcome.output_observations:
+            caps = capabilities_for_model_id(model)
+            if caps is None:
+                continue
+            key = (*scope, model, serial)
+            all_channels = set(range(1, caps.channel_count + 1))
+            risks = self._unconfirmed_live_outputs.setdefault(key, all_channels.copy())
+            observed.add(key)
+            if channel is None:
+                risks.update(all_channels)
+            elif channel in all_channels:
+                if state == "off":
+                    risks.discard(channel)
+                else:
+                    risks.add(channel)
+
         model = self.context.detected_model
-        previous_model = job.context.detected_model
-        key = (selection.backend, selection.resource, model or previous_model)
-        if self._outputs_confirmed_off(model):
-            # Only a new successful observation of all outputs can clear a
-            # previous context's risk. Do not clear on selection or dry-run.
-            self._unconfirmed_live_outputs.discard(key)
-            # A prior failed Identify may not have established the model.
-            self._unconfirmed_live_outputs.discard((selection.backend, selection.resource, None))
-        else:
-            self._unconfirmed_live_outputs.add(key)
+        if not self._outputs_confirmed_off(model):
+            if not observed:
+                # No reliable identity for an unresolved observation. Never
+                # discharge this warning using another device's OFF result.
+                key = (*scope, model or job.context.detected_model, None)
+                self._unconfirmed_live_outputs[key] = {0}
+            else:
+                for key in observed:
+                    caps = capabilities_for_model_id(key[2])
+                    self._unconfirmed_live_outputs[key].update(
+                        ch for ch in range(1, caps.channel_count + 1)
+                        if not self._channel_confirmed_off(ch)
+                    )
+        # Entries with no unresolved channels retain only local evidence for
+        # subsequent selected-channel reads; they do not produce a warning.
 
     def shutdown_warnings(self) -> list[str]:
         selection = self.context.selection
         warnings = []
-        if self._unconfirmed_live_outputs or (
+        if any(self._unconfirmed_live_outputs.values()) or (
             selection.mode == "live" and selection.resource
             and not self._outputs_confirmed_off(self.context.detected_model)
         ):
