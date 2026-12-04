@@ -38,6 +38,7 @@ from wavegen_tool_core.software_sequence import (
 )
 from wavegen_tool_core.basic_workflows import run_basic_workflow
 from wavegen_tool_core.identity import (
+    InstrumentIdentity,
     model_info_for_model_id,
     product_live_model_supported,
     registered_model_ids,
@@ -169,6 +170,11 @@ class Outcome:
     # Private workflow classification; None retains the ordinary Core error
     # handling. Public cleanup_failed still describes every cleanup failure.
     session_cleanup_unconfirmed: bool | None = None
+    # Actual Core workflow targets and cleanup verification, independently of
+    # bounded/redacted summaries and of the later refresh. Never publish these.
+    workflow_output_observations: tuple[tuple[str, str, int, str | None], ...] = field(
+        default=(), repr=False,
+    )
     # Private per-operation evidence. Never place this in result/readback.
     output_observations: tuple[tuple[str, str, int | None, str | None], ...] = field(
         default=(), repr=False,
@@ -600,6 +606,14 @@ class Device:
         cancelled = False
         read_failure = None
         session_cleanup_unconfirmed = None
+        # Coalesce the latest evidence per actual identity and channel. Do not
+        # grow this with the number of loop iterations or expose it to clients.
+        workflow_outputs: dict[tuple[str, str, int], str | None] = {}
+
+        def observe_output(identity: InstrumentIdentity, channel: int, state: str | None) -> None:
+            workflow_outputs[(identity.canonical_model_id, identity.serial, channel)] = state
+
+        output_observer = observe_output if selection.mode == "live" else None
         # Collect only verified upload completions, independently of the
         # public result detail cap. Creation steps can execute only once.
         completed_uploads: set[int] = set()
@@ -620,12 +634,12 @@ class Device:
             if action == "run-software-sequence":
                 result = run_software_sequence(
                     arguments.values["document"], **options, cancel_event=stop,
-                    progress_callback=observe,
+                    progress_callback=observe, output_observer=output_observer,
                 )
             else:
                 result = run_basic_workflow(
                     action, arguments.values, **options, cancel_event=stop,
-                    progress_callback=observe,
+                    progress_callback=observe, output_observer=output_observer,
                 )
         except SoftwareSequenceError as exc:
             result = dict(exc.details)
@@ -690,7 +704,8 @@ class Device:
                         invalidations.add("sync")
             return Outcome(result=result, error=error, cancelled=cancelled,
                            preflight_rejected=unchanged, workflow_invalidations=invalidations,
-                           session_cleanup_unconfirmed=session_cleanup_unconfirmed)
+                           session_cleanup_unconfirmed=session_cleanup_unconfirmed,
+                           workflow_output_observations=tuple((*key, state) for key, state in workflow_outputs.items()))
         sources = {}
         invalidations: set[str] = set()
         if not (error and error["code"] in {
@@ -824,7 +839,8 @@ class Device:
             result["refresh"] = refresh_details(sources)
         return Outcome(result=result, error=error or readback_cleanup_error(sources),
                        readback=sources, cancelled=cancelled, workflow_invalidations=invalidations,
-                       session_cleanup_unconfirmed=session_cleanup_unconfirmed)
+                       session_cleanup_unconfirmed=session_cleanup_unconfirmed,
+                       workflow_output_observations=tuple((*key, state) for key, state in workflow_outputs.items()))
 
     def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
         selection = context.selection

@@ -76,15 +76,17 @@ permit a normal Launcher shutdown. Unknown, stale or ON output, including
 unconfirmed Live output from earlier contexts, is not treated as OFF.
 Warnings derive from existing local observations, not extra instrument reads.
 The ledger uses existing Core model/serial and per-channel output evidence,
-scoped to the explicit connection, in process memory only. Before applying a
-workflow's refresh observations, the ledger re-opens risk for the previously
-observed candidate targets on channels that the workflow may have changed.
-A workflow summary does not expose the execution identity, so a refresh of
-another device cannot discharge that prior target's risk. Only fresh OFF
-evidence for the same identified device discharges its channel risk. An
-unresolved observation without reliable identity remains a warning rather
-than being cleared by another device's OFF. Neither serials nor ledger
-entries appear in public results or lifecycle messages. A drain timeout or
+scoped to the explicit connection, in process memory only. An opt-in,
+in-process Core workflow observer records the actual identified operation
+targets and independent cleanup OFF verification, before the later refresh.
+The evidence is coalesced per identity and channel, independently of the
+bounded, redacted workflow summary. It does not change instrument commands,
+session handling, or public workflow results. Neither a prior candidate
+nor a later refresh identifies the execution target. Even successful
+cleanup on another device cannot discharge that target's risk. Only fresh
+OFF evidence for the same identified device discharges its channel risk.
+An affected channel without reliable execution evidence remains a warning.
+Neither serials nor ledger entries appear in public results or lifecycle messages. A drain timeout or
 temporary-file cleanup failure can be retried without replaying a job.
 Workflow output-cleanup errors remain failed job results. A known output-only
 write or verification failure without session-cleanup evidence does not

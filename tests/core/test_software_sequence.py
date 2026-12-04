@@ -62,11 +62,13 @@ def test_plan_validates_the_maximum_without_expanding_or_touching_visa(monkeypat
 
     monkeypatch.setattr(visa, "create_resource_manager", forbidden)
     events = []
+    outputs = []
     result = run_software_sequence(
         _document(*([WAIT] * 100), loops=10_000), model=MODEL,
-        progress_callback=events.append,
+        progress_callback=events.append, output_observer=lambda *event: outputs.append(event),
     )
     assert events == []
+    assert outputs == []
     assert result["status"] == "planned"
     assert result["execution_units"] == 1_000_000
     assert len(result["steps"]) == 100
@@ -792,25 +794,39 @@ def test_failed_joint_configuration_without_output_on_cleans_affected_channels(
 def test_workflow_progress_reports_completed_steps_and_loops(fake_instrument, monkeypatch, observer_fails):
     from wavegen_tool_core import run_basic_workflow
 
-    state, writes, _ = fake_instrument
+    state, writes, queries = fake_instrument
     monkeypatch.setattr("wavegen_tool_core.software_sequence.time.sleep", lambda _: None)
     events = []
+    outputs = []
 
     def observer(progress):
         events.append(progress)
         if observer_fails:
             raise RuntimeError("observer failed")
 
+    def output_observer(identity, channel, output_state):
+        outputs.append((identity.canonical_model_id, identity.serial, channel, output_state))
+        if observer_fails:
+            raise RuntimeError("output observer failed")
+
     request = {"on_s": 1, "off_s": 1, "cycles": 2}
     baseline = run_basic_workflow("run-output-cycle", request, resource=state.resource_name)
     baseline_writes = writes.copy()
+    baseline_queries = queries.copy()
     writes.clear()
+    queries.clear()
     result = run_basic_workflow(
         "run-output-cycle", request, resource=state.resource_name,
-        progress_callback=observer,
+        progress_callback=observer, output_observer=output_observer,
     )
     assert result == baseline
     assert writes == baseline_writes
+    assert queries == baseline_queries
+    assert outputs
+    assert all(model == MODEL and serial and channel == 1 for model, serial, channel, _ in outputs)
+    assert len({serial for _, serial, _, _ in outputs}) == 1
+    assert outputs[0][-1] is None and outputs[-1][-1] == "off"
+    assert outputs[-1][:3] == outputs[0][:3]
     assert all(isinstance(e, WorkflowProgress) and e.execution_units == 8 for e in events)
     assert [(e.phase, e.checkpoint) for e in events[:2]] == [
         ("preflight", "started"), ("preflight", "completed"),

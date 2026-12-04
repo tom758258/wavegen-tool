@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
 import csv
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -322,6 +324,21 @@ class VisaResourceManager(Protocol):
 
 
 ResourceManagerFactory = Callable[[str], VisaResourceManager]
+
+# Private to Core. The workflow observer sees the identity already resolved
+# for each admitted operation, without opening another session or querying it.
+_runtime_identity_observer: ContextVar[Callable[[InstrumentIdentity], None] | None] = (
+    ContextVar("runtime_identity_observer", default=None)
+)
+
+
+@contextmanager
+def _observe_runtime_identity(observer: Callable[[InstrumentIdentity], None] | None):
+    token = _runtime_identity_observer.set(observer)
+    try:
+        yield
+    finally:
+        _runtime_identity_observer.reset(token)
 
 
 @dataclass(frozen=True)
@@ -8924,6 +8941,9 @@ def _run_on_supported_instrument(
                         identity=identity,
                     )
                     try:
+                        observer = _runtime_identity_observer.get()
+                        if observer is not None:
+                            observer(identity)
                         operation_result = operation(session, context)
                         operation_completed = True
                     except WavegenError as exc:

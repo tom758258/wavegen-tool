@@ -192,6 +192,7 @@ class FakeVisa:
         self.fail_read_cleanup = False
         self.fail_workflow_cleanup_read = None
         self.workflow_replacement = None
+        self.workflow_switch_after_on = None
         self.fail_write_cleanup = False
         self.fail_write = False
         self.block_idn = False
@@ -200,6 +201,9 @@ class FakeVisa:
 
     def __call__(self, library):
         owner = self
+        if self.workflow_switch_after_on is not None and "OUTPut1 ON" in self.writes:
+            self.simulator, self.idn = self.workflow_switch_after_on
+            self.workflow_switch_after_on = None
         manager = self.simulator(library)
 
         class Manager:
@@ -3689,15 +3693,16 @@ def test_launcher_workflow_output_and_session_cleanup_are_distinct(failure):
             visa.fail_read = False
             assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
             assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
-            # The original job remains failed; later success cannot establish
-            # closure of a failed session or identify an unobserved device.
+            # The original job remains failed. A fresh OFF from its observed
+            # execution target resolves output risk, not a failed session.
             assert (await detail(client, result["job_id"]))["status"] == "failed"
             writes, queries = list(visa.writes), list(visa.queries)
-            assert await controller.prepare() == expected
+            expected_after_off = ("core_cleanup_unconfirmed", []) if failure == "session" else (None, [])
+            assert await controller.prepare() == expected_after_off
             assert visa.writes == writes and visa.queries == queries
             if failure == "session":
                 assert controller.finish() == "not_prepared"
-            elif failure == "query":
+            else:
                 assert controller.finish() is None
 
     asyncio.run(scenario())
@@ -3764,7 +3769,11 @@ def test_launcher_different_physical_identity_on_same_resource_keeps_prior_warni
 
 
 @pytest.mark.parametrize("action", ["run-timed-output", "run-software-sequence"])
-def test_launcher_new_workflow_risk_survives_replacement_off_refresh(action):
+@pytest.mark.parametrize("replace_before_execution", [False, True])
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_launcher_new_workflow_risk_survives_replacement_off_refresh(
+    action, replace_before_execution, cleanup_fails,
+):
     async def scenario():
         visa = FakeVisa()
         original, original_idn = visa.simulator, visa.idn
@@ -3775,8 +3784,17 @@ def test_launcher_new_workflow_risk_survives_replacement_off_refresh(action):
             assert (await run(client, "identify"))["status"] == "finished"
             assert not original.state.output_enabled
             assert app.state.jobs.shutdown_warnings() == []
-            visa.workflow_replacement = replacement, replacement_idn
-            visa.fail_workflow_cleanup_read = "replacement"
+            # Cover both directions: the prior candidate can itself be the
+            # wrong instrument. Even successful cleanup on a different
+            # identity cannot establish OFF on the actual execution target.
+            execution = (replacement, replacement_idn) if replace_before_execution else (original, original_idn)
+            refresh = (original, original_idn) if replace_before_execution else (replacement, replacement_idn)
+            visa.simulator, visa.idn = execution
+            if cleanup_fails:
+                visa.workflow_replacement = refresh
+                visa.fail_workflow_cleanup_read = "replacement"
+            else:
+                visa.workflow_switch_after_on = refresh
             if action == "run-timed-output":
                 args = {"channel": 1, "waveform": {"action": "configure-sine",
                         "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1}},
@@ -3787,11 +3805,13 @@ def test_launcher_new_workflow_risk_survives_replacement_off_refresh(action):
                     {"action": "wait", "arguments": {"seconds": 0.001}},
                     {"action": "output", "arguments": {"channel": 1, "enabled": False}},
                 ]}, "confirm_output": True}
-            failed = await run(client, action, **args)
-            assert failed["status"] == "failed" and failed["error"]["cleanup_failed"]
-            assert failed["result"]["cleanup"]["confirmed_off_channels"] == []
-            assert visa.workflow_replacement is None
-            assert original.state.output_enabled and not replacement.state.output_enabled
+            result = await run(client, action, **args)
+            assert result["status"] == ("failed" if cleanup_fails else "finished")
+            if cleanup_fails:
+                assert result["error"]["cleanup_failed"]
+            assert result["result"]["cleanup"]["confirmed_off_channels"] == ([] if cleanup_fails else [1])
+            assert visa.workflow_replacement is None and visa.workflow_switch_after_on is None
+            assert execution[0].state.output_enabled and not refresh[0].state.output_enabled
             assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
             assert not app.state.jobs.core_cleanup_failed
             controller = ShutdownController(app)
@@ -3801,20 +3821,26 @@ def test_launcher_new_workflow_risk_survives_replacement_off_refresh(action):
             assert controller.resume() is None
             health = (await client.get("/api/health")).json()
             client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
-            # Fresh OFF from the replacement still cannot discharge A.
+            # Fresh OFF from the refresh device cannot discharge the actual
+            # execution target, even after the original context is abandoned.
             assert (await run(client, "read-status"))["status"] == "finished"
             assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
-            visa.simulator, visa.idn = original, original_idn
+            await select(client, mode="dry-run")
+            assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            visa.simulator, visa.idn = execution
             assert (await run(client, "identify"))["status"] == "finished"
             assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
-            assert not original.state.output_enabled
+            assert not execution[0].state.output_enabled
             assert app.state.jobs.shutdown_warnings() == []
-            # Subsequent normal workflows on B do not re-open the resolved A risk.
-            visa.simulator, visa.idn = replacement, replacement_idn
+            # Subsequent normal workflows do not re-open the resolved risk.
+            visa.simulator, visa.idn = refresh
             assert (await run(client, "identify"))["status"] == "finished"
             assert (await run(client, action, **args))["status"] == "finished"
-            assert not replacement.state.output_enabled
-            assert (await detail(client, failed["job_id"]))["status"] == "failed"
+            assert not refresh[0].state.output_enabled
+            prior = await detail(client, result["job_id"])
+            assert prior["status"] == result["status"]
+            assert "fixture-replacement" not in json.dumps(prior)
             assert "fixture-replacement" not in json.dumps(await context(client))
             writes, queries = list(visa.writes), list(visa.queries)
             assert await controller.prepare() == (None, [])
