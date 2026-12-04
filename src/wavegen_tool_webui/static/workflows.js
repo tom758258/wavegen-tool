@@ -120,7 +120,7 @@ const WorkflowEditor = (() => {
       } else wrap.append(title, el);
       if (spec.range) el.title = spec.range.join(" – ");
       const guidance=h.fieldHelp({...spec,key});
-      if (guidance && spec.type !== "check") {
+      if (guidance) {
         const help=node("small",guidance,"field-help");
         help.id="help-"+id; el.setAttribute("aria-label",text); el.setAttribute("aria-describedby",help.id); wrap.append(help);
       }
@@ -235,12 +235,12 @@ const WorkflowEditor = (() => {
     function stepTitle(record) {
       const desc = lookup(record);
       const item = desc?.entry;
-      const direct = h.entries().find(e=>e.actions.includes(record.action) && !["waveform","modulation","burst","sweep","workflows"].includes(e.category));
       const a = record.arguments;
-      const title = item ? h.localized(item) + (item.category !== "waveform" && desc.carrier ? " · " + desc.carrier : "")
+      const carrier = desc?.carrier && h.entry(desc.carrier);
+      const title = item ? h.localized(item) + (item.category !== "waveform" && desc.carrier ? " · " + (carrier?h.localized(carrier):desc.carrier) : "")
         : record.action === "wait" ? tr("Wait","等待")
           : record.action === "output" ? (a.enabled ? h.t("turnOn") : h.t("turnOff"))
-            : h.t(record.action) !== record.action ? h.t(record.action) : direct ? h.localized(direct) + " · " + record.action : record.action;
+            : h.actionLabel(record.action);
       const channel = a.channel ?? a.arguments?.channel ?? (channelActions.has(record.action) || item ? 1 : null);
       return title + (action === software && channel != null ? " · " + (channel === "all" ? tr("All","全部") : "CH"+channel) : "")
         + (action !== software ? " · " + record.duration_s + " s" : record.action === "wait" ? " · " + a.seconds + " s" : "");
@@ -794,7 +794,7 @@ const WorkflowEditor = (() => {
         for(const step of steps){
           const output=step.action==="output"?(step.channel==="all"?step.requested_output_state:
             typeof step.enabled==="boolean"?(step.enabled?"on":"off"):null):null;
-          const fields=[step.step,step.action,output?output.toUpperCase():null,
+          const fields=[step.step,h.actionLabel({action:step.action,channel:step.channel}),output?output.toUpperCase():null,
             step.channel==="all"?tr("All channels","全部通道"):step.channel!=null?"CH"+step.channel:null,
             step.seconds!==undefined?step.seconds+" s":null,
             step.frequency_hz!==undefined?step.frequency_hz+" Hz":null,
@@ -860,7 +860,7 @@ const WorkflowEditor = (() => {
               ||step.action==="upload-arbitrary"||step.action==="phase-sync"||step.action.startsWith("update-coupled-")){
             // Trigger/communication timing is unknown, not the programmed
             // main-output state or previously selected carrier.
-            previewPanel.append(node("div",step.action+" · "+tr("Communication / timing unknown","通訊／時間未知"),"muted workflow-preview-step"));
+            previewPanel.append(node("div",h.actionLabel({action:step.action,channel:step.channel})+" · "+tr("Communication / timing unknown","通訊／時間未知"),"muted workflow-preview-step"));
           }
         }
         if(!steps.length)note(previewPanel,tr("No scheduled segments.","沒有排程區間。"));

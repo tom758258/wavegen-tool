@@ -67,7 +67,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         return Boolean(contains(this));
       },
       replaceChildren(...children) {
-        if (simulateFocusLoss && ["workspace-info","workspace-extra-actions"].includes(this.id)
+        if (simulateFocusLoss && ["workspace-info","workspace-extra-actions","workspace-read-actions","editor-readback"].includes(this.id)
             && this.children.some(child => child.contains?.(document.activeElement))) {
           document.activeElement = document.body;
         }
@@ -2461,6 +2461,9 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   open(8,"frequency-coupling");
   assert.equal(button("Enable coupling").disabled,false);
   for (const label of ["Enable coupling","Disable coupling","Update frequency"]) assert.ok(ui.get("workspace-extra-actions").contains(button(label)));
+  for (const label of ["Read CH1 settings","Read CH2 settings","Read dual-channel status"]) {
+    assert.ok(descendants(ui.get("workspace-read-actions")).some(n=>n.textContent===label&&n.listeners?.has("click")));
+  }
   await button("Enable coupling").listeners.get("click")();
   await settled();
   assert.deepEqual(post().arguments,{state:"on",mode:"ratio",reference_channel:1,ratio:1});
@@ -2515,11 +2518,16 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   assert.equal(ui.get("stage4-trigger_source").value,"bus");
   assert.equal(ui.get("workspace-extra-actions").hidden,false);
   assert.ok(descendants(ui.get("workspace-extra-actions")).some(n=>n.textContent==="Run"&&n.listeners?.has("click")));
+  assert.ok(descendants(ui.get("workspace-read-actions")).some(n=>n.textContent==="Read catalog"&&n.listeners?.has("click")));
   const count=ui.requests.length;
   button("Add step").listeners.get("click")();
   assert.ok(ui.get("stage4-step-summary-1").textContent.includes("Step 2"));
+  assert.equal(ui.document.activeElement,ui.get("stage4-step-summary-1"));
+  assert.equal(ui.get("stage4-step-summary-1").scrolledIntoView,true);
   assert.equal(ui.requests.length,count);
   open(7,"arbitrary-memory");
+  assert.equal(ui.get("workspace-read-actions").hidden,false);
+  assert.ok(descendants(ui.get("workspace-read-actions")).some(n=>n.textContent==="Read catalog"&&n.listeners?.has("click")));
   assert.equal(ui.get("workspace-extra-actions").hidden,true);
   assert.equal(ui.get("workspace-extra-actions").children.length,0);
   assert.equal(button("Clear all").disabled,true);
@@ -3634,6 +3642,8 @@ test("counted burst and nested LIST explain the actual units and keep workflow e
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(ui.get("workflow-run").disabled,false);
   get(2,"list-add").listeners.get("click")();
+  assert.equal(ui.document.activeElement,get(2,"frequencies_hz-2"));
+  assert.equal(get(2,"frequencies_hz-2").scrolledIntoView,true);
   assert.equal(ui.get("workflow-run").disabled,true);
   checkList(true,3);
   const input=get(2,"frequencies_hz-2"),units=get(2,"frequencies_hz-2-unit");
@@ -3641,6 +3651,8 @@ test("counted burst and nested LIST explain the actual units and keep workflow e
   assert.equal(input.value,"2");
   input.value="3";input.listeners.get("input")();
   get(2,"list-up-2").listeners.get("click")();
+  assert.equal(ui.document.activeElement,get(2,"frequencies_hz-1"));
+  assert.equal(get(2,"frequencies_hz-1").scrolledIntoView,true);
   get(2,"list-remove-2").listeners.get("click")();
   checkList(true,2);
   await ui.get("workflow-review").listeners.get("click")();await settled();
@@ -4439,7 +4451,7 @@ test("workflow timeline retains independent output and carrier evidence across o
     ["CH1 · OFF · sine","CH2 · OFF · square"],
     ["CH1 · OFF · sine","CH2 · OFF · sine"],
   ]);
-  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="trigger · Communication / timing unknown"));
+  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="Bus Trigger · Communication / timing unknown"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
@@ -4945,4 +4957,87 @@ test("slow CSV inspection and offline Review use a longer deadline and never ins
     await ui.get("workflow-review").listeners.get("click")();await settled();
     assert.equal(ui.get("workflow-run").disabled,false);
   }
+});
+
+// Keep normal presentation aligned with the authoritative record and retain raw evidence.
+test("history labels, affected channels and same-observation results preserve provenance", async () => {
+  const result={function:"SIN",frequency_hz:7654321,amplitude:0.1,amplitude_unit:"VPP",offset_v:0,output_state:"off",load:50};
+  const job={...completed,job_id:"status-record",sequence:1,action:"status",channel:1,mode:"simulate",
+    model_id:"keysight-33521b",context_revision:1,created_at:"2026-12-04T00:00:00.000001Z",
+    completed_at:"2026-12-04T00:00:01.000003Z",result};
+  const observation={state:"available",data:result,last_success_at:"2026-12-04T00:00:01.000002Z"};
+  const ui=browser({job,complete:job,activeJob:null,simulateFocusLoss:true,selection:{
+    readback:{"1:basic":observation,"1:waveform":observation},latest_results:{"status:1":job.job_id}}});
+  await settled();
+  ui.get("category-system").listeners.get("click")();
+  ui.get("command-status").listeners.get("click")();
+  await settled();
+  assert.ok(ui.get("workspace-info").textContent.includes("7654321"));
+  assert.ok(ui.get("latest-result").textContent.includes("same readback observation"));
+  assert.ok(!ui.get("latest-result").textContent.includes("7654321"));
+  await ui.get("latest-detail").listeners.get("click")();
+  await settled();
+  assert.equal(JSON.parse(ui.get("result").textContent).frequency_hz,7654321);
+  const detail=ui.get("raw-workspace-source"); detail.open=true;
+  ui.get("raw-workspace-source-summary").focus();
+  ui.get("language").listeners.get("click")();
+  assert.equal(ui.get("raw-workspace-source").open,true);
+  assert.equal(ui.document.activeElement,ui.get("raw-workspace-source-summary"));
+  // A newer observation with identical numbers is distinct, including sub-ms precision.
+  ui.context.readback["1:basic"]={...observation,last_success_at:"2026-12-04T00:00:01.000004Z"};
+  ui.peer.get("message")();await settled();
+  assert.ok(ui.get("latest-result").textContent.includes("7654321"));
+  assert.equal(ui.get("raw-workspace-source").open,true);
+  ui.get("category-waveform").listeners.get("click")();
+  ui.get("command-sine").listeners.get("click")();
+  const raw=ui.get("raw-editor-1-waveform");raw.open=true;
+  ui.get("raw-editor-1-waveform-summary").focus();
+  ui.inspect().refresh();
+  assert.equal(ui.get("raw-editor-1-waveform").open,true);
+  assert.equal(ui.document.activeElement,ui.get("raw-editor-1-waveform-summary"));
+  ui.get("language").focus();ui.inspect().refresh();
+  assert.equal(ui.document.activeElement,ui.get("language"));
+  const labels=[
+    ["read-settings","讀取設定"],["readback-waveform","波形讀回"],["readback-output","輸出設定讀回"],
+    ["configure-sync","同步設定"],["readback-sync","同步讀回"],["configure-output","輸出設定"],
+    ["output","群組輸出"],["configure-sine","正弦波 · 計數突發"]
+  ];
+  ui.setJobs(labels.map(([action],i)=>({...job,job_id:"label-"+i,sequence:i+2,action,
+    ...(i===6?{variant:"all",channel:null,affected_channels:[1,2]}:i===7?{variant:"counted"}:{})})));
+  ui.peer.get("message")();await settled();
+  for(const [i,[,expected]] of labels.entries()){
+    const row=ui.get("history").children.find(n=>n.children[0].children[0].id==="history-label-"+i);
+    assert.equal(row.children[0].textContent,expected);
+    if(i===6)assert.equal(row.children[4].textContent,"CH1 / CH2");
+  }
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+});
+
+test("edited Live resource remains explicitly locked and checkbox guidance is bilingual", async () => {
+  const ui=browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",detected_model:"keysight-33521b",authorized:true}});
+  await settled();
+  const resource=ui.get("resource");
+  resource.value="TCPIP::different-fixture::INSTR";resource.listeners.get("input")();
+  assert.equal(ui.get("authorized").disabled,true);
+  assert.equal(ui.get("apply").disabled,true);
+  assert.ok(ui.get("write-state").textContent.includes("not confirmed"));
+  assert.ok(ui.get("device-summary").textContent.includes("Confirmed VISA resource"));
+  assert.ok(ui.get("device-summary").textContent.includes("Edited resource not confirmed"));
+  assert.ok(ui.get("detected-model-label").textContent.includes("previous selection"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(ui.get("write-state").textContent.includes("尚未確認"));
+  resource.value="TCPIP::fixture::INSTR";resource.listeners.get("input")();
+  assert.ok(ui.get("write-state").textContent.includes("已授權"));
+  assert.equal(ui.get("authorized").disabled,false);
+  assert.ok(!ui.get("detected-model-label").textContent.includes("先前選取"));
+  ui.get("category-output").listeners.get("click")();ui.get("command-output-setup").listeners.get("click")();
+  const checks=ui.get("editor-fields").children.filter(n=>n.className==="editor-check");
+  assert.ok(checks.length>0);
+  for(const label of checks){
+    const input=label.children[0], helpId=input.attributes["aria-describedby"];
+    assert.ok(helpId);
+    assert.ok(label.contains(ui.get(helpId)));
+    assert.ok(ui.get(helpId).textContent.includes("未勾選"));
+  }
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
 });

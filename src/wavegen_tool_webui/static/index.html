@@ -42,13 +42,13 @@
             <label id="expected-field"><span data-text="expectedModel">Expected model</span><select id="expected-model"></select><small class="field-help" data-text="expectedHelp">Expected model is not confirmed identity.</small></label>
             <label id="planning-field" hidden><span data-text="planningModel">Planning model</span><select id="planning-model"></select></label>
             <label><span data-text="backend">VISA backend</span><select id="backend"><option value="system">System VISA</option><option value="@py">PyVISA-py (@py)</option></select></label>
-            <div><span data-text="detectedModel">Detected model</span><output id="detected-model" class="value">—</output></div>
-            <div><span data-text="hardwareWrites">Hardware writes</span><output id="write-state" class="value">—</output></div>
+            <div class="readonly-field"><span id="detected-model-label" data-text="detectedModel">Detected model</span><output id="detected-model" class="value">—</output></div>
+            <div class="readonly-field"><span data-text="hardwareWrites">Hardware writes</span><output id="write-state" class="value">—</output></div>
             <label class="checkbox"><input id="authorized" type="checkbox"><span data-text="authorized">Authorize Live writes</span></label>
             <button type="button" id="clear-resource" class="secondary" data-text="clearResource">Clear resource</button>
           </div>
           <div id="info" class="device-options-panel supported-devices-panel" role="dialog" tabindex="-1" aria-labelledby="info-title" hidden>
-            <div class="row supported-devices-header"><h3 id="info-title" data-text="supported">Supported Devices</h3><button id="support-system" type="button" class="secondary" aria-pressed="true">System VISA</button><button id="support-py" type="button" class="secondary" aria-pressed="false">PyVISA-py</button></div>
+            <div class="row supported-devices-header"><h3 id="info-title" data-text="supported">Supported Devices</h3><div class="supported-devices-tabs" role="group" aria-label="VISA backend" data-label="backend"><button id="support-system" type="button" class="secondary" aria-pressed="true">System VISA</button><button id="support-py" type="button" class="secondary" aria-pressed="false">PyVISA-py</button></div></div>
             <p class="muted" data-text="supportedHelp">Connection display only; this does not select a backend or authorize an operation.</p>
             <div id="info-content"></div>
           </div>
@@ -102,7 +102,7 @@
         <div class="command-browser">
           <nav id="categories" class="category-rail" aria-label="Categories" data-label="categories"></nav>
           <div class="command-list-panel">
-            <label><span data-text="filter">Filter commands</span>
+            <label class="filter-field"><span data-text="filter">Filter commands</span>
               <input id="command-filter" type="search" autocomplete="off">
             </label>
             <div id="command-list" class="command-list-scroll"></div>
@@ -116,12 +116,17 @@
               <select id="channel" name="channel"><option value="1">CH1</option></select>
             </label>
             <div class="row workspace-operation-actions">
-              <div id="workspace-extra-actions" class="row" hidden></div>
+              <div id="workspace-read-actions" class="row" hidden></div>
+               <div id="workspace-extra-actions" class="row" hidden></div>
               <button id="editor-use" type="button" class="secondary" data-text="useReadback" hidden>Use readback values</button>
               <button id="editor-read" type="button" class="secondary" data-text="readSettings" hidden>Read settings</button>
               <button id="editor-reset" type="button" class="secondary" data-text="resetDraft" hidden>Reset draft</button>
               <button type="submit" form="sine-form" class="primary" id="apply" data-text="apply" hidden>Apply</button>
-              <button id="workspace-on" type="button" class="primary" data-text="turnOn" hidden>Turn on</button>
+              <div id="editor-sync-controls" class="row" hidden>
+              <button id="sync-on" type="button" class="primary" data-text="syncTurnOn">Turn Sync on</button>
+              <button id="sync-off" type="button" class="danger" data-text="syncTurnOff">Turn Sync off</button>
+            </div>
+               <button id="workspace-on" type="button" class="primary" data-text="turnOn" hidden>Turn on</button>
               <button id="workspace-off" type="button" class="danger" data-text="turnOff" hidden>Turn off</button>
               <button id="workspace-execute" type="button" class="primary" hidden>Read</button><button id="workspace-stop" type="button" class="danger" hidden data-text="cancel">Cancel</button>
             </div></div>
@@ -146,10 +151,6 @@
             <p id="editor-other-note" class="muted" data-text="otherSourceWarning" hidden></p>
             <p id="editor-delay-note" class="muted" data-text="delayNote" hidden></p>
             <p id="editor-copy-note" class="muted" role="status"></p>
-            <div id="editor-sync-controls" class="row" hidden>
-              <button id="sync-on" type="button" class="primary" data-text="syncTurnOn">Turn Sync on</button>
-              <button id="sync-off" type="button" class="danger" data-text="syncTurnOff">Turn Sync off</button>
-            </div>
           </form>
           <details id="editor-preview" open hidden>
             <summary data-text="preview">Waveform preview</summary>

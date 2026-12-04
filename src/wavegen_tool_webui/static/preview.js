@@ -600,9 +600,10 @@ const WavegenPreview = (() => {
   }
 
   function draw(canvas, model, range, colors) {
+    if (canvas.getClientRects && !canvas.getClientRects().length) return null;
     const ctx = canvas.getContext?.("2d");
     if (!ctx) return null;
-    const width = Math.max(240, Math.min(1600, canvas.clientWidth || 500));
+    const width = Math.max(100, canvas.clientWidth || 500);
     const height = 240;
     canvas.width = width; canvas.height = height;
     ctx.clearRect(0, 0, width, height);

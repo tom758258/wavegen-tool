@@ -765,10 +765,25 @@ let syncRevision = 0;
 let contextUncertain = false;
 const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
 function workspaceContains(target) {
-  return $("workspace-info").contains(target) || $("workspace-extra-actions").contains(target);
+  return $("workspace-info").contains(target) || $("workspace-extra-actions").contains(target)
+    || $("workspace-read-actions").contains(target) || $("editor-readback").contains(target);
+}
+function focusVisible(id) {
+  const target = $(id);
+  if (!target || target.disabled) return;
+  target.focus?.({preventScroll:true});
+  target.scrollIntoView?.({block:"nearest",inline:"nearest"});
+  // Nearest scrolling can leave an otherwise visible target underneath the
+  // sticky page header, especially after moving to an earlier sequence step.
+  const header=$("page-header");
+  if (header?.getBoundingClientRect && target.getBoundingClientRect && !header.contains(target)) {
+    const top=header.getBoundingClientRect().bottom+8;
+    const rect=target.getBoundingClientRect();
+    if (rect.top<top) window.scrollBy?.({top:rect.top-top,behavior:"instant"});
+  }
 }
 const workflowEditor = WorkflowEditor.create({
-  headerActions:()=> $("workspace-extra-actions"), fieldHelp:editorFieldHelp,
+  headerActions:()=> $("workspace-extra-actions"), fieldHelp:editorFieldHelp, actionLabel:historyLabel,
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
@@ -788,7 +803,7 @@ const workflowEditor = WorkflowEditor.create({
     const known=[...new Set(candidates.filter(Boolean))];
     return known.length===1?localized(commandByKey.get(known[0])):null;
   },
-  redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
+  redraw:focus=>{renderWorkspace();updateButtons();if(focus)focusVisible(focus);},
   workspaceFocused:()=> workspaceContains(document.activeElement),
   redrawRejected:wasFocused=>{
     if(hostInvalid)return;
@@ -955,7 +970,24 @@ function replaceOptions(element, choices, selected) {
   if (choices.some(([key]) => key === selected)) element.value = selected;
 }
 
-function historyLabel(action) {
+function historyLabel(value) {
+  const job = typeof value === "string" ? {action:value} : value;
+  const action = job?.action;
+  if (typeof action !== "string") return "—";
+  const labels = {
+    "read-settings":["Read settings","讀取設定"], "readback-waveform":["Waveform readback","波形讀回"],
+    "readback-output":["Output settings readback","輸出設定讀回"], "configure-sync":["Configure Sync","同步設定"],
+    "readback-sync":["Sync readback","同步讀回"], "configure-output":["Configure output","輸出設定"],
+    "wait":["Wait","等待"], "update-sine-amplitude":["Update sine amplitude","更新正弦波振幅"],
+    "run-sine-list-sweep-once":["Run sine list sweep once","執行一次正弦波清單掃頻"]
+  };
+  if (action === "output" && (job.variant === "all" || job.channel === "all")) return s4("Group output","群組輸出");
+  if (Object.hasOwn(labels,action)) return s4(...labels[action]);
+  const variant = job.variant && commandByKey.get(job.variant);
+  if (variant && action.startsWith("configure-")) {
+    const carrier = commandByKey.get(action.slice(10));
+    if (carrier && ["modulation","burst"].includes(variant.category)) return localized(carrier)+" · "+localized(variant);
+  }
   if (Object.hasOwn(en, action)) return t(action);
   const exact = commandByKey.get(action);
   if (exact) return localized(exact);
@@ -967,9 +999,18 @@ function historyLabel(action) {
     }
   }
   const direct = commandByKey.get(action.replace(/^configure-/, "").replace(/^run-/, ""));
-  if (direct) return localized(direct);
+  if (direct) return action.startsWith("configure-") ? s4("Configure ","設定")+localized(direct) : localized(direct);
   const entry = commandEntries.find(item => item.actions[0] === action && item.actions.length === 1);
   return entry ? localized(entry) : action;
+}
+function jobChannelLabel(job) {
+  const affected = (job.affected_channels ?? []).filter(ch=>Number.isInteger(ch)&&ch>0);
+  const all = [...new Set(affected)].map(ch=>"CH"+ch).join(" / ");
+  if (Number.isInteger(job.channel) && job.channel > 0) {
+    const selected = "CH"+job.channel;
+    return affected.some(ch=>ch!==job.channel) ? selected+" · "+s4("Affected: ","影響：")+all : selected;
+  }
+  return all || (job.variant==="all" || job.channel==="all" ? s4("All channels","全部通道") : null);
 }
 
 function renderHistory() {
@@ -980,7 +1021,7 @@ function renderHistory() {
     const button = document.createElement("button");
     button.id = "history-" + job.job_id;
     if (button.id === focused) restoreFocus = button;
-    button.textContent = historyLabel(job.action);
+    button.textContent = historyLabel(job);
     button.title = job.action;
     button.className = "history-command";
     button.addEventListener("click", () => showDetail(job.job_id).catch(showError));
@@ -994,7 +1035,7 @@ function renderHistory() {
     state.textContent = t(job.status);
     stateCell.append(state);
     row.append(stateCell);
-    for (const value of [t(job.mode), job.model_id, job.channel ? "CH" + job.channel : null, job.created_at]) {
+    for (const value of [t(job.mode), job.model_id, jobChannelLabel(job), job.created_at]) {
       const cell = document.createElement("td");
       cell.textContent = value ?? "—";
       row.append(cell);
@@ -1033,7 +1074,7 @@ function renderStatus() {
       parts.push(s4("Phase","階段")+": "+phase, checkpoint);
       if (progress.current_loop != null) parts.push(s4("Loop","循環")+" "+progress.current_loop);
       if (progress.current_step != null) parts.push(s4("Step","步驟")+" "+progress.current_step);
-      if (progress.current_action != null) parts.push(progress.current_action);
+      if (progress.current_action != null) parts.push(historyLabel(progress.current_action));
       parts.push(progress.completed_step_executions+" / "+progress.execution_units+" "+s4("execution units","執行單位"));
     } else parts.push(s4("Waiting for Core checkpoint","等待 Core 檢查點"));
     workflowProgress.textContent = parts.join(" · ");
@@ -1041,7 +1082,7 @@ function renderStatus() {
   $("workspace-progress").hidden = !isWorkflow;
   const workspaceBar = $("workspace-progress-bar");
   if (isWorkflow) {
-    $("workspace-progress-label").textContent = historyLabel(active.action) + " · " + workflowProgress.textContent;
+    $("workspace-progress-label").textContent = historyLabel(active) + " · " + workflowProgress.textContent;
     if (Number.isFinite(active.progress?.execution_units) && active.progress.execution_units > 0 && Number.isFinite(active.progress.completed_step_executions)) {
       workspaceBar.max = bar.max; workspaceBar.value = bar.value;
     } else workspaceBar.removeAttribute?.("value");
@@ -1509,26 +1550,30 @@ function renderDeviceSummary() {
   const trusted = initialized && !hostInvalid && !contextUncertain && !mutationUncertain;
   const detected = trusted && context?.detected_model;
   const model = detected ? currentModel() : null;
+  const dirty = live && $("resource").value.trim() !== context?.resource;
   const identity = t(detected ? "identityConfirmed" : "identityUnconfirmed");
   const transports = model?.product_live_connections?.[context?.backend] ?? [];
   const support = !live ? t("planningOnly") : !detected || !model ? t("identityUnconfirmed")
     : !model.product_live ? t("planningOnly") : transports.length
       ? t("liveSupported") + " · " + transports.map(x => ({usb:"USB",tcpip:"TCPIP (LAN)"}[x] ?? x)).join(" / ") + " · " + t("supportLimits")
       : s4("No admitted connection for selected backend","所選後端無支援的實機連線方式");
-  const write = trusted && live && context?.authorized ? t("writesAuthorized") : t("writesLocked");
+  const write = dirty ? s4("Locked: resource input not confirmed","已鎖定：資源輸入尚未確認")
+    : trusted && live && context?.authorized ? t("writesAuthorized") : t("writesLocked");
   const scan = active?.action === "scan" && !terminal.has(active.status) ? "scanning" : scanResourcesLoaded
     ? discovered.length ? "scanReady" : "noResources" : scanJobId && history.get(scanJobId)?.status === "failed" ? "scanFailed" : "notScanned";
   $("device-mode-badge").dataset.mode = context?.mode ?? "";
   $("device-mode-badge").textContent = context ? t(context.mode) + (language === "zh-TW" && live ? " (Live)" : "") : "—";
   $("device-summary").textContent = context ? [
     t(context.mode),
-    t("resource") + ": " + (live ? context.resource || t("noResource") : "—"),
+    (dirty ? s4("Confirmed VISA resource","已確認的 VISA 資源") : t("resource")) + ": " + (live ? context.resource || t("noResource") : "—"),
+    ...(dirty ? [s4("Edited resource not confirmed; press Enter to identify","編輯的資源尚未確認；按 Enter 辨識")] : []),
     t("scan") + ": " + t(scan),
     t("hardwareWrites") + ": " + write,
-    ...(live ? [identity] : []),
-    t("supportStatus") + ": " + support,
+    ...(live ? [dirty ? s4("Previous selection: ","先前選取：")+identity : identity] : []),
+    (dirty ? s4("Confirmed selection support","已確認選取的支援狀態") : t("supportStatus")) + ": " + support,
   ].join(" / ") : "—";
   $("write-state").textContent = write;
+  $("detected-model-label").textContent = dirty ? s4("Detected model (previous selection)","偵測型號（先前選取）") : t("detectedModel");
   $("expected-field").hidden = !live;
   $("planning-field").hidden = live;
 }
@@ -1543,6 +1588,7 @@ function toggleSection(buttonId, contentId, open = null) {
     $("workbench-section").hidden = !expanded;
     $("show-commands").textContent = t(expanded ? "hideCommands" : "showCommands");
     $("show-commands").setAttribute("aria-expanded", String(expanded));
+    if (!expanded) { previewGeometry=null; secondaryPreviewGeometry=null; $("preview-tooltip").textContent=""; }
   }
 }
 
@@ -1707,8 +1753,35 @@ function latestContextReason() {
 }
 
 function valueLabel(key) {
+  const sourceKey=key.match(/^([12]):(basic|advanced|waveform|output|catalog|output-evidence)$/);
+  if (sourceKey) {
+    const labels={basic:["Status","狀態"],advanced:["Advanced mode","進階模式"],waveform:["Waveform","波形"],
+      output:["Output settings","輸出設定"],catalog:["Memory catalog","記憶體目錄"],"output-evidence":["Output evidence","輸出證據"]};
+    return "CH"+sourceKey[1]+" · "+s4(...labels[sourceKey[2]]);
+  }
   const evidence = {output_state:["Output state","輸出狀態"],sync_state:["Sync state","同步狀態"],off_confirmed:["OFF confirmed","已確認 OFF"],cleanup:["Cleanup","清理"],required:["Required","必要"],attempted:["Attempted","已嘗試"],error:["Error","錯誤"],reason:["Reason","原因"],executed:["Executed","已執行"],model_id:["Model ID","型號 ID"],channel:["Channel","通道"],last_success_at:["Last successful read","最近成功讀取"],refresh:["Refresh","更新"]};
   const structured = {
+    "state": ["State","狀態"], "data": ["Data","資料"], "source": ["Source","來源"],
+    "mode": ["Mode","模式"], "count": ["Count","計數"], "sources": ["Sources","來源"],
+    "attempted_at": ["Attempt time","嘗試時間"], "last_error": ["Last error","最近錯誤"],
+    "error_code": ["Error code","錯誤代碼"], "has_errors": ["Has errors","存在錯誤"],
+    "errors": ["Errors","錯誤"], "read_count": ["Read count","讀取筆數"],
+    "max_reads": ["Maximum reads","讀取筆數上限"], "empty_confirmed": ["Empty confirmed","已確認清空"],
+    "limit_reached": ["Limit reached","已達上限"], "error_queue": ["Error queue","錯誤佇列"],
+    "action": ["Action","操作"], "arguments": ["Arguments","參數"], "variant": ["Variant","操作類型"],
+    "complete": ["Complete","完整"], "cancelled": ["Cancelled","已取消"], "cleanup_failed": ["Cleanup failed","清理失敗"],
+    "resource_count": ["Resources found","找到的資源數"], "step_count": ["Step count","步數"],
+    "total_wait_seconds": ["Scheduled wait (s)","排程等待 (s)"], "channels": ["Channels","通道"],
+    "writes": ["Writes","寫入"], "contains_trigger": ["Contains trigger","包含觸發"],
+    "requested_output_state": ["Requested output state","要求的輸出狀態"],
+    "confirmed_output_state": ["Confirmed output state","已確認輸出狀態"],
+    "stage": ["Stage","階段"], "checkpoint": ["Checkpoint","檢查點"],
+    "current_action": ["Current action","目前操作"], "current_loop": ["Current loop","目前循環"],
+    "current_step": ["Current step","目前步驟"], "available_points": ["Available points","可用點數"],
+    "free_points": ["Free points","剩餘點數"], "allocation_points": ["Allocated points","配置點數"],
+    "catalog_truncated": ["Catalog truncated","目錄已截斷"], "known_segments": ["Known segments","已知波形片段"],
+    "names": ["Names","名稱"], "settings": ["Settings","設定"], "verification": ["Verification","驗證"],
+    "verified": ["Verified","已驗證"], "expected": ["Expected","預期"], "actual": ["Actual","實際"],
     "product_live_connections": ["Product Live connections", "實機支援連線"],
     "completed_step_executions": ["Completed executions", "已完成執行單位"],
     "execution_units": ["Execution units", "執行單位"],
@@ -1772,10 +1845,35 @@ function valueLabel(key) {
   const pair = Object.hasOwn(evidence,key) ? evidence[key] : Object.hasOwn(structured,key) ? structured[key] : null;
   if (pair) return pair[language === "zh-TW" ? 1 : 0];
   const label = SettingsEditor.label(key, language === "zh-TW");
-  if (label !== key) return label;
+  if (label !== key) {
+    const units = {hz:"Hz",vpp:"Vpp",v:"V",s:"s",bps:"bps"};
+    const unit = units[key.split("_").at(-1)];
+    return unit && !label.endsWith(")") ? label+" ("+unit+")" : label;
+  }
   if (Object.hasOwn(en, key)) return t(key);
   if (/^\d+$/.test(key)) return key;
   return language === "zh-TW" ? "原始欄位（" + key + "）" : key.replaceAll("_", " ");
+}
+
+function resultCellValue(key,value) {
+  if (key === "action" || key === "current_action") return typeof value==="string" ? historyLabel(value) : String(value);
+  if (language !== "zh-TW") return typeof value === "object" ? JSON.stringify(value) : String(value);
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value==="string" && key==="phase") {
+    const phases={preflight:"前置檢查",execution:"執行",cleanup:"清理"};
+    if (Object.hasOwn(phases,value)) return phases[value];
+  }
+  if (typeof value==="string" && key==="checkpoint") {
+    const checkpoints={started:"開始",completed:"完成"};
+    if (Object.hasOwn(checkpoints,value)) return checkpoints[value];
+  }
+  if (typeof value==="string" && key==="mode" && ["live","simulate","dry-run"].includes(value)) return t(value);
+  if (key==="source" && value==="workflow_cleanup") return t("workflowCleanupEvidence");
+  if (typeof value === "string" && ["state","status","output_state","sync_state","requested_output_state","confirmed_output_state"].includes(key)) {
+    const states = {available:"可用",error:"錯誤",stale:"已過期",unknown:"未知",planned:"已規劃",completed:"已完成",finished:"已完成",failed:"失敗",cancelled:"已取消",on:"開啟",off:"關閉",running:"執行中",queued:"已排程",cancel_requested:"停止中",unavailable:"無法取得"};
+    if (Object.hasOwn(states,value)) return states[value];
+  }
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
 // Keep the original detail and copy contract intact; render normal results as
@@ -1783,11 +1881,11 @@ function valueLabel(key) {
 function resultValues(value) {
   const root = document.createElement("div");
   root.className = "result-values";
-  function visit(data, path, depth) {
+  function visit(data, path, depth, key = "") {
     if (data !== null && typeof data === "object" && Object.keys(data).length && depth < 12) {
       const entries = Object.entries(data);
       for (const [key, val] of (Array.isArray(data) ? entries.slice(0, 100) : entries)) {
-        visit(val, path ? path + " / " + valueLabel(key) : valueLabel(key), depth + 1);
+        visit(val, path ? path + " / " + valueLabel(key) : valueLabel(key), depth + 1, key);
       }
       if (Array.isArray(data) && entries.length > 100) {
         const note = document.createElement("p"); note.className = "muted";
@@ -1800,7 +1898,7 @@ function resultValues(value) {
       name.className = "muted";
       name.textContent = path || t("readbackValue");
       const cell = document.createElement("span");
-      cell.textContent = typeof data === "object" ? JSON.stringify(data) : String(data);
+      cell.textContent = resultCellValue(key,data);
       line.append(name, cell);
       root.append(line);
     }
@@ -1809,13 +1907,91 @@ function resultValues(value) {
   return {root};
 }
 
-function rawValueDetails(value) {
+function rawValueDetails(value,id) {
   const details = document.createElement("details");
-  const summary = document.createElement("summary"); summary.textContent = s4("Raw data", "原始資料");
-  const pre = document.createElement("pre"); pre.className = "result-json"; pre.textContent = JSON.stringify(value, null, 2);
+  details.id=id; details.className="raw-value-details";
+  const summary = document.createElement("summary"); summary.id=id+"-summary";
+  summary.textContent = s4("Raw data", "原始資料");
+  const pre = document.createElement("pre"); pre.id=id+"-data"; pre.tabIndex=0;
+  pre.className = "result-json"; pre.textContent = JSON.stringify(value, null, 2);
   details.append(summary, pre); return details;
 }
+function captureRawState(panel,scope) {
+  const state=new Map();
+  if (panel.dataset.rawScope===scope) {
+    for (const detail of Array.from(panel.children).filter(n=>n.className==="raw-value-details")) {
+      const pre=detail.children[1];
+      state.set(detail.id,{open:detail.open,top:pre.scrollTop,left:pre.scrollLeft,
+        focused:detail.contains(document.activeElement)?document.activeElement.id:null});
+    }
+  }
+  panel.dataset.rawScope=scope;
+  return state;
+}
+function restoreRawState(panel,state) {
+  for (const detail of Array.from(panel.children).filter(n=>n.className==="raw-value-details")) {
+    const saved=state.get(detail.id);
+    if (!saved) continue;
+    detail.open=Boolean(saved.open);
+    const pre=detail.children[1];
+    pre.scrollTop=saved.top ?? 0; pre.scrollLeft=saved.left ?? 0;
+    if (saved.focused && document.activeElement===document.body) {
+      const target=$(saved.focused);
+      if (detail.contains(target)) target.focus?.({preventScroll:true});
+    }
+  }
+}
 
+let renderedWorkspaceEvidence = null;
+let renderedEditorEvidence = new Map();
+let renderedEditorScope = "";
+function evidenceScope() {
+  return JSON.stringify([hostId,context?.revision,context?.mode,context?.planning_model,context?.detected_model,
+    selectedCommand,$("channel").value]);
+}
+function sameData(left,right) {
+  if (Object.is(left,right)) return true;
+  if (!left || !right || typeof left!=="object" || typeof right!=="object" || Array.isArray(left)!==Array.isArray(right)) return false;
+  const keys=Object.keys(left);
+  return keys.length===Object.keys(right).length && keys.every(k=>Object.hasOwn(right,k)&&sameData(left[k],right[k]));
+}
+function observationTime(stamp) {
+  // Preserve the sub-millisecond precision of Host ISO timestamps.
+  const ms=Date.parse(stamp);
+  const fraction=typeof stamp==="string" ? stamp.match(/\.(\d+)/)?.[1] ?? "" : "";
+  return ms*1000+Number(fraction.padEnd(6,"0").slice(3,6));
+}
+function latestDisplay(job) {
+  const scope=evidenceScope();
+  const key=workspaceSourceKey(commandByKey.get(selectedCommand));
+  const record=context?.readback?.[key];
+  const directAction=key?.endsWith(":basic")?"status":key?.endsWith(":advanced")?"readback-advanced":null;
+  const time=observationTime(record?.last_success_at), start=observationTime(job.created_at), end=observationTime(job.completed_at);
+  const sameObservation=job.status==="finished" && !job.error && directAction===job.action
+    && job.context_revision===context?.revision && Number(job.channel)===Number($("channel").value)
+    && renderedWorkspaceEvidence?.scope===scope && renderedWorkspaceEvidence.record===record
+    && sourceCurrent(record,key) && Number.isFinite(time) && time>=start && time<=end
+    && sameData(record.data,job.result);
+  const original={...job.result,...(job.error?{error:job.error}:{})};
+  if (sameObservation) return {value:null,shared:[key]};
+  const refresh=original.refresh;
+  const shared=[];
+  if (renderedEditorScope===scope && refresh?.sources && typeof refresh.sources==="object") {
+    const sources={...refresh.sources};
+    for (const [name,source] of Object.entries(sources)) {
+      const current=context?.readback?.[name];
+      if (renderedEditorEvidence.get(name)!==current || !sourceCurrent(current,name)
+          || !source?.last_success_at || source.last_success_at!==current?.last_success_at
+          || source.attempted_at!==current?.attempted_at || source.state!=="available"
+          || source.error || !sameData(source.data,current.data)) continue;
+      const {data:duplicate,...evidence}=source;
+      sources[name]=evidence;
+      shared.push(name);
+    }
+    if (shared.length) original.refresh={...refresh,sources};
+  }
+  return {value:original,shared};
+}
 function renderLatest() {
   const panel = $("latest-result");
   $("latest-detail").hidden = true;
@@ -1837,12 +2013,20 @@ function renderLatest() {
   if (present?.result) {
     const prefix = t(resultKind(present));
     const summary = prefix + " · " + [t(present.mode), present.model_id,
-      present.channel ? "CH" + present.channel : null, present.completed_at].filter(Boolean).join(" · ");
-    const values = resultValues({...present.result, ...(present.error ? {error: present.error} : {})});
+      jobChannelLabel(present), present.completed_at].filter(Boolean).join(" · ");
+    const display = latestDisplay(present);
     const heading = document.createElement("p");
     heading.className = "muted";
     heading.textContent = summary;
-    panel.replaceChildren(heading, values.root);
+    const children=[heading];
+    if (display.shared.length) {
+      const note=document.createElement("p"); note.className="muted";
+      note.textContent=s4("The same readback observation is shown above; full original data remains in Result Detail.",
+        "相同讀回觀測已顯示於上方；完整原始資料仍保留於結果明細。");
+      children.push(note);
+    }
+    if (display.value) children.push(resultValues(display.value).root);
+    panel.replaceChildren(...children);
     $("latest-detail").hidden = false;
     return;
   }
@@ -2010,7 +2194,7 @@ function s4Field(parent, owner, key, title, options = {}) {
     owner[key] = choices ? (dynamicChoices ? control.value
       : choices.find(([v]) => String(v) === control.value)?.[0])
       : numeric ? control.value === "" ? "" : SettingsEditor.scaleDecimal(control.value,factor) : control.value;
-    if (rebuild) { renderWorkspace(); updateButtons(); $(id)?.focus?.({preventScroll:true}); }
+    if (rebuild) { renderWorkspace(); updateButtons(); focusVisible(id); }
     else { updateStage4Buttons(); s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand)); renderLatest(); }
   });
   if (unit) {
@@ -2221,8 +2405,9 @@ function s4DualStatus(panel) {
       ? t(data.voltage_coupling ? "on":"off") : t("unknown"))));
   }
 }
-function s4ReadButtons(panel, channel = null) {
-  const row = s4Node("div",null,"row");
+function s4ReadButtons(channel = null) {
+  const row = $("workspace-read-actions");
+  row.hidden = false;
   if (channel != null) {
     s4Button(row,s4("Read catalog","讀取目錄"),"list-arbitrary-memory",()=>({channel}));
   } else {
@@ -2231,7 +2416,6 @@ function s4ReadButtons(panel, channel = null) {
     if (selectedCommand !== "dual-channel-status")
       s4Button(row,s4("Read dual-channel status","讀取雙通道狀態"),"dual-channel-status",()=>undefined);
   }
-  panel.append(row);
 }
 function s4NativeWaveControl(record, channel, catalog, names) {
   // Collapsed steps keep their document/summary but no catalog option list.
@@ -2328,19 +2512,19 @@ function s4Native(panel,d,channel) {
     const move = delta=>{ const next=i+delta; if(next<0||next>=doc.steps.length)return;
       [doc.steps[i],doc.steps[next]]=[doc.steps[next],doc.steps[i]];
       d.expanded=new Set([next]); rebuild();
-      $("stage4-step-summary-"+next)?.focus?.({preventScroll:true});
+      focusVisible("stage4-step-summary-"+next);
     };
     s4Button(row,t("moveUp"),null,null,()=>i>0,"secondary",()=>move(-1));
     s4Button(row,t("moveDown"),null,null,()=>i<doc.steps.length-1,"secondary",()=>move(1));
     s4Button(row,t("removePoint"),null,null,()=>doc.steps.length>1,"secondary",()=>{
       doc.steps.splice(i,1); d.expanded=new Set(); rebuild();
-      $("stage4-step-summary-"+Math.min(i,doc.steps.length-1))?.focus?.({preventScroll:true});
+      focusVisible("stage4-step-summary-"+Math.min(i,doc.steps.length-1));
     });
     steps.append(card);
   }
   s4Button(files,s4("Add step","新增步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
     doc.steps.push({waveform:"",play_control:"once"}); rebuild();
-    $("stage4-step-summary-"+(doc.steps.length-1))?.focus?.({preventScroll:true});
+    focusVisible("stage4-step-summary-"+(doc.steps.length-1));
   });
   const control=s4Node("div",null,"row"); panel.append(control);
   s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;s4SequencePreview();});
@@ -2394,7 +2578,7 @@ function renderStage4(entry) {
   const freqUnits=[["Hz",1],["kHz",1e3],["MHz",1e6],["µHz",1e-6]];
   const freq={numeric:true,units:freqUnits};
   const section=(a,b)=>s4Section(panel,s4(a,b));
-  const addRead=()=>s4ReadButtons(panel);
+  const addRead=()=>s4ReadButtons();
   if (entry.category === "dual-channel" && entry.key !== "dual-channel-status") {
     if (entry.key !== "group-output") {
       s4Note(panel,"Joint configuration requires both main outputs OFF. Resolve conflicts explicitly; no automatic release.",
@@ -2487,7 +2671,7 @@ function renderStage4(entry) {
     stage4ReadbackPanel = s4Node("div"); panel.append(stage4ReadbackPanel);
     s4DualStatus(stage4ReadbackPanel); addRead();
   } else if (entry.category === "arbitrary") {
-    s4ReadButtons(panel,channel);
+    s4ReadButtons(channel);
     stage4ReadbackPanel = s4Node("div"); panel.append(stage4ReadbackPanel);
     s4CatalogView(stage4ReadbackPanel,channel);
     if (entry.key === "arbitrary-memory") {
@@ -2877,7 +3061,13 @@ function drawStage4Preview(entry) {
 
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  const info=$("workspace-info"), rawState=captureRawState(info,evidenceScope());
+  renderedWorkspaceEvidence=null;
+  renderedEditorEvidence=new Map(); renderedEditorScope="";
   workflowEditor.clear();
+  $("workspace-read-actions").replaceChildren();
+  $("workspace-read-actions").hidden = true;
+  $("editor-sync-controls").hidden = true;
   stage4Draft = null; stage4Controls = []; stage4Buttons = [];
   stage4ReadbackPanel = null; stage4MemoryControl = null; stage4SequenceControls = [];
   secondaryPreviewGeometry = null;
@@ -2952,8 +3142,10 @@ function renderWorkspace() {
   if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
   if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
-    $("workspace-info").append(resultValues(data).root, rawValueDetails(data));
+    info.append(resultValues(data).root, rawValueDetails(data,"raw-workspace-source"));
+    if (data===workspaceSource(entry)) renderedWorkspaceEvidence={scope:evidenceScope(),record:data};
   }
+  restoreRawState(info,rawState);
   if (stage4Keys.has(entry.key)) drawStage4Preview(entry);
   renderLatest();
 }
@@ -3195,7 +3387,9 @@ function readbackPreviewPayload(entry) {
 function renderEditorEvidence() {
   const entry = commandByKey.get(selectedCommand);
   if (!SettingsEditor.isEditor(entry) || !editorDraft) return;
-  const panel = $("editor-readback");
+  const panel = $("editor-readback"), scope=evidenceScope();
+  const rawState=captureRawState(panel,scope);
+  renderedEditorEvidence=new Map(); renderedEditorScope=scope;
   panel.replaceChildren();
   const title = document.createElement("h3");
   title.textContent = t("readback");
@@ -3214,9 +3408,11 @@ function renderEditorEvidence() {
       + (record?.last_success_at ? " · " + t("lastRead") + ": " + record.last_success_at : "");
     panel.append(line);
     if (record?.data) {
-      panel.append(resultValues(record.data).root, rawValueDetails(record.data));
+      panel.append(resultValues(record.data).root, rawValueDetails(record.data,"raw-editor-"+key.replaceAll(":","-")));
+      renderedEditorEvidence.set(key,record);
     }
   }
+  restoreRawState(panel,rawState);
   drawEditorPreview();
 }
 
@@ -3260,7 +3456,7 @@ function moveListPoint(from, to) {
   const [value] = points.splice(from, 1); points.splice(to, 0, value);
   // Preserve physical values; display units are per row.
   renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
-  $("editor-frequencies_hz:" + to)?.focus?.({preventScroll: true});
+  focusVisible("editor-frequencies_hz:" + to);
 }
 
 function renderEditorList(spec) {
@@ -3286,7 +3482,7 @@ function renderEditorList(spec) {
       if (lockReason() || values.length <= spec.length[0]) return;
       values.splice(i, 1);
       renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
-      $("editor-frequencies_hz:" + Math.min(i, values.length - 1))?.focus?.({preventScroll: true});
+      focusVisible("editor-frequencies_hz:" + Math.min(i, values.length - 1));
     }, "secondary");
     const indexCell = document.createElement("td"); indexCell.append(index);
     const valueCell = document.createElement("td"); valueCell.append(editorNumber(spec, values[i], i));
@@ -3300,7 +3496,7 @@ function renderEditorList(spec) {
     if (lockReason() || values.length >= spec.length[1]) return;
     values.push(values.at(-1) || 1000);
     renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
-    $("editor-frequencies_hz:" + (values.length - 1))?.focus?.({preventScroll: true});
+    focusVisible("editor-frequencies_hz:" + (values.length - 1));
   }, "secondary");
   editorListButtons.push([add, values.length >= spec.length[1]]);
   toolbar.append(add);
@@ -3405,7 +3601,9 @@ function editorFieldHelp(spec) {
     "seconds": ["Time to wait before the next step.", "下一步驟前的等待時間。"],
     "max_reads": ["Maximum number of error-queue entries to read.", "錯誤佇列讀取筆數上限。"],
   };
-  const desc = spec.key === "count" && spec.bits
+  const desc = spec.type === "check" && typeof spec.key==="string" && spec.key.startsWith("update_")
+    ? s4("Include this setting in Apply; unchecked settings are not written.","套用時包含此設定；未勾選的設定不會寫入。")
+    : spec.key === "count" && spec.bits
     ? s4("Number of bits in a counted PRBS burst.","PRBS 計數突發的位元數。")
     : Object.hasOwn(descriptions,spec.key) ? descriptions[spec.key][language === "zh-TW" ? 1 : 0] : "";
   const range = spec.range?.map(x => Number.isFinite(x) ? String(x) : "∞").join(" – ");
@@ -3450,7 +3648,7 @@ function renderSettingsEditor(entry) {
       editorControls.push({spec, input});
     }
     const guidance = editorFieldHelp(spec);
-    if (guidance && spec.type !== "check") {
+    if (guidance) {
       const help = document.createElement("small"); help.className = "field-help"; help.id = "editor-help-" + spec.key; help.textContent = guidance;
       const input = editorControls.at(-1)?.input;
       if (input) { input.setAttribute("aria-label", caption.textContent); input.setAttribute("aria-describedby", help.id); }
@@ -3823,7 +4021,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
 function renderDetailSummary() {
   const detail = shownDetailSummary;
   $("result-summary").textContent = detail ? [
-    t(detail.action), t(detail.mode), detail.modelId, detail.channel ? "CH" + detail.channel : null,
+    historyLabel(detail), t(detail.mode), detail.modelId, jobChannelLabel(detail),
     t(detail.status), detail.completedAt, detail.kind ? t(detail.kind) : null,
     detail.refreshFailed ? t("refreshFailed") : null, detail.errorCode,
   ].filter(Boolean).join(" · ") : "";
@@ -3860,6 +4058,7 @@ async function showDetail(jobId, supplied = null) {
   // of bounded history and the current workspace/context.
   shownDetailSummary = {
     action: job.action, mode: job.mode, modelId: job.model_id, channel: job.channel,
+    variant:job.variant, affected_channels:job.affected_channels,
     status: job.status, completedAt: job.completed_at, kind: resultKind(job),
     refreshFailed: job.result?.refresh?.ok === false, errorCode: job.error?.code,
   };
@@ -3980,6 +4179,8 @@ function watch(job, showResult = true) {
 
 async function perform(operation, onRejected = null) {
   if (!initialized || pending || syncing || contextUncertain || hostInvalid) return;
+  const initiating = document.activeElement;
+  const optionFocus = $("options").contains(initiating) ? initiating.id : null;
   pending = true;
   errorKey = "";
   errorReasonKey = "";
@@ -4011,6 +4212,11 @@ async function perform(operation, onRejected = null) {
     pending = false;
     renderReadback();
     updateButtons();
+    if (optionFocus && document.activeElement===document.body && !$("options").hidden) {
+      const control=$(optionFocus);
+      if (control && !control.disabled && (!control.getClientRects || control.getClientRects().length)) focusVisible(optionFocus);
+      else $("device-options").focus();
+    }
     if (syncRequested && !syncing) requestSync();
   }
 }
@@ -4054,7 +4260,7 @@ function setSupported(expanded) {
   if (expanded) {
     setDeviceOptions(false);
     renderSupported();
-    $("support-system").focus();
+    $(supportBackend==="@py"?"support-py":"support-system").focus();
   } else if ($("info").contains(document.activeElement)) $("supported").focus();
 }
 function setDeviceOptions(expanded) {
@@ -4245,7 +4451,7 @@ $("device-collapse").addEventListener("click", () => {
 $("show-commands").addEventListener("click", () => {
   const open = $("workbench").hidden !== false;
   toggleSection("workbench-toggle", "workbench", open);
-  if (open) focusWorkspace();
+  if (open) { focusWorkspace(); drawEditorPreview(); }
 });
 $("channel-toggle").addEventListener("click", () => toggleSection("channel-toggle", "channel-body"));
 $("history-toggle").addEventListener("click", () => toggleSection("history-toggle", "history-scroll"));
@@ -4378,7 +4584,10 @@ if (typeof ResizeObserver === "function") {
   let previewWidth = 0;
   new ResizeObserver(entries => {
     const width = entries[0]?.contentRect.width ?? 0;
-    if (width > 0 && width !== previewWidth) { previewWidth = width; drawEditorPreview(); }
+    if (width !== previewWidth) {
+      previewWidth = width;
+      if (width > 0) drawEditorPreview();
+    }
   }).observe($("editor-preview"));
 }
 $("help").addEventListener("click", () => {
