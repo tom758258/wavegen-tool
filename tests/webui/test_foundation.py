@@ -4095,7 +4095,8 @@ def test_review_retains_input_until_last_reader_finishes(monkeypatch, disconnect
             assert read_finished == [True] and not path.exists()
             assert not app.state.files.pending_cleanup
             controller = ShutdownController(app)
-            assert await controller.prepare() == (None, [])
+            warnings = ["simulated_output_unconfirmed"] if revocation == "context" else []
+            assert await controller.prepare() == (None, warnings)
             assert controller.finish() is None
 
     asyncio.run(scenario())
