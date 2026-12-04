@@ -118,10 +118,11 @@ const WorkflowEditor = (() => {
         });
         controls.push(units); row.append(el, units); wrap.append(title, row);
       } else wrap.append(title, el);
-      if (spec.range) {
-        el.title = spec.range.join(" – ");
-        const help=node("small",tr("Range (base unit): ","範圍（基本單位）：")+el.title,"field-help");
-        help.id=id+"-help"; el.setAttribute("aria-label",text); el.setAttribute("aria-describedby",help.id); wrap.append(help);
+      if (spec.range) el.title = spec.range.join(" – ");
+      const guidance=h.fieldHelp({...spec,key});
+      if (guidance && spec.type !== "check") {
+        const help=node("small",guidance,"field-help");
+        help.id="help-"+id; el.setAttribute("aria-label",text); el.setAttribute("aria-describedby",help.id); wrap.append(help);
       }
       controls.push(el); parent.append(wrap); return el;
     }
@@ -493,7 +494,9 @@ const WorkflowEditor = (() => {
       return "";
     }
     function chooser(parent,single=false){
-      const part=section(parent,tr(single?"Choose waveform":"Add step",single?"選擇波形":"新增步驟"));
+      const part=node("div",null,"workflow-step-chooser");
+      part.append(node("h3",tr(single?"Choose waveform":"Add step",single?"選擇波形":"新增步驟")));
+      parent.append(part);
       const options=choiceList();
       const cats=[...new Set(options.map(item=>item.category))];
       if(!cats.includes(draft.category))draft.category=cats[0]??"waveform";
@@ -879,7 +882,8 @@ const WorkflowEditor = (() => {
       controls=[];buttons=[];reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;
       panel=node("div",null,"stage4-panel workflow-panel");parent.append(panel);
       if(!model()) {note(panel,h.t("identify_required"));return;}
-      const operationRow=node("div",null,"row actions workflow-operation-bar");panel.append(operationRow);
+      const operationRow=h.headerActions();
+      operationRow.hidden=false;
       if(action===quick){
         const part=section(panel,tr("Fixed waveform preset","固定波形預設"));
         field(part,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
@@ -958,13 +962,13 @@ const WorkflowEditor = (() => {
           }
         },()=>{}),()=>!documentForSave());
         showDocumentError(draft);files.append(node("p",draft.steps.length+" / "+limit()+" "+tr("steps","步驟"),"muted"),documentError);
+        chooser(files,action===timed);
         if(action===software){
           const loops=section(panel,tr("Loop","循環"));
           field(loops,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
           if(draft.loop)num(loops,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
           note(loops,tr("1–250 steps, 1–10,000 loops, maximum 1,000,000 execution units. Creation steps require one loop.","1–250 步、1–10,000 次循環、最多 1,000,000 執行單位。建立波形或序列須為一次循環。"));
         }
-        chooser(panel,action===timed);
         renderSteps(panel);
       }
       const review=section(panel,tr("Execution Review","執行檢查"));
@@ -1032,11 +1036,11 @@ const WorkflowEditor = (() => {
       runMessage.id="workflow-run-reason";runMessage.setAttribute("role","status");
       reviewButton.setAttribute("aria-describedby",runMessage.id);
       runButton.setAttribute("aria-describedby",runMessage.id);
-      panel.append(runMessage);
+      operationRow.append(runMessage);
       if(action!==quick)note(panel,tr("Stop is cooperative; wait for cleanup. It is not an emergency stop.","停止為合作式取消，須等候清理；不是緊急停止。"));
       renderReview();renderPreview();update();
     }
-    function clear(){panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;controls=[];buttons=[];draft=null;action=null;}
+    function clear(){const header=h.headerActions();header.replaceChildren();header.hidden=true;panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;controls=[];buttons=[];draft=null;action=null;}
     return {render,update,clear,actions};
   }
   return {create,actions};

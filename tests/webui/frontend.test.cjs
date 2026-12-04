@@ -67,7 +67,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         return Boolean(contains(this));
       },
       replaceChildren(...children) {
-        if (simulateFocusLoss && this.id === "workspace-info"
+        if (simulateFocusLoss && ["workspace-info","workflow-header-actions"].includes(this.id)
             && this.children.some(child => child.contains?.(document.activeElement))) {
           document.activeElement = document.body;
         }
@@ -93,6 +93,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     return node;
   }
   const document = {
+    listeners: new Map(),
+    addEventListener(name, callback) { this.listeners.set(name, callback); },
     body: {},
     getElementById(id) {
       if (id === "stage4-sequence-preview" && !elements.has(id)) return null;
@@ -404,6 +406,7 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   options.hidden = true;
   gear.listeners.get("click")();
   assert.equal(options.hidden, false);
+  assert.equal(ui.document.activeElement, ui.get("mode"));
   assert.equal(gear.attributes["aria-expanded"], "true");
   collapse.listeners.get("click")();
   assert.equal(device.hidden, true);
@@ -433,10 +436,14 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   ui.get("show-commands").listeners.get("click")();
   assert.equal(ui.get("workbench-section").hidden, true);
   ui.get("supported").listeners.get("click")();
+  assert.equal(ui.document.activeElement, ui.get("support-system"));
   assert.ok(ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
   ui.get("support-py").listeners.get("click")();
   assert.ok(!ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
   assert.equal(ui.context.backend, "system");
+  ui.document.listeners.get("keydown")({key:"Escape"});
+  assert.equal(ui.get("info").hidden,true);
+  assert.equal(ui.document.activeElement,ui.get("supported"));
   let prevented = false;
   ui.get("resource").listeners.get("keydown")({key:"Enter",isComposing:true,preventDefault(){prevented=true;}});
   assert.equal(prevented,true);
@@ -2290,6 +2297,8 @@ test("list edits restore an editable row focus and localize the unit control", a
   ui.get("language").listeners.get("click")();
   const unit = rows()[0].children[1].children[0].children[1];
   assert.equal(unit.attributes["aria-label"], "有序頻率清單 單位");
+  assert.ok(ui.get("editor-help-frequencies_hz").textContent.includes("有序頻率點清單"));
+  assert.equal(ui.get("editor-frequencies_hz:0").attributes["aria-describedby"],"editor-help-frequencies_hz");
   assert.equal(ui.requests.length, before);
 });
 
@@ -3396,6 +3405,8 @@ test("workflow review gates execution and ordered steps remain local until expli
   ui.get("category-workflows").listeners.get("click")();
   ui.get("command-software-sequence").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
+  assert.ok(ui.get("workflow-header-actions").contains(ui.get("workflow-run")));
+  assert.ok(ui.get("workflow-header-actions").contains(ui.get("workflow-review")));
   const category = ui.get("workflow-action-category");
   category.value="wait";category.listeners.get("change")();
   ui.get("workflow-add-wait").listeners.get("click")();

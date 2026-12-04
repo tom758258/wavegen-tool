@@ -33,7 +33,7 @@
           <button id="supported" class="secondary" type="button" data-text="supported" aria-controls="info" aria-expanded="false">Supported Devices</button>
           <button id="device-options" class="icon" type="button" aria-controls="options" aria-expanded="false" aria-label="Device options" data-label="options">⚙</button>
           <button id="device-collapse" class="icon collapse-icon" type="button" aria-controls="device-content" aria-expanded="true" aria-label="Device / Resource" data-label="device">−</button>
-          <div class="options device-options-panel" id="options" role="dialog" aria-labelledby="options-heading" hidden>
+          <div class="options device-options-panel" id="options" role="dialog" tabindex="-1" aria-labelledby="options-heading" hidden>
             <h3 id="options-heading" data-text="options">Device options</h3>
             <label><span data-text="mode">Execution mode</span>
               <select id="mode"><option value="live" data-text="live">Live</option><option value="simulate" data-text="simulate">Simulate</option><option value="dry-run" data-text="dry-run">Dry-run</option></select>
@@ -47,7 +47,7 @@
             <label class="checkbox"><input id="authorized" type="checkbox"><span data-text="authorized">Authorize Live writes</span></label>
             <button type="button" id="clear-resource" class="secondary" data-text="clearResource">Clear resource</button>
           </div>
-          <div id="info" class="device-options-panel supported-devices-panel" role="dialog" aria-labelledby="info-title" hidden>
+          <div id="info" class="device-options-panel supported-devices-panel" role="dialog" tabindex="-1" aria-labelledby="info-title" hidden>
             <div class="row supported-devices-header"><h3 id="info-title" data-text="supported">Supported Devices</h3><button id="support-system" type="button" class="secondary" aria-pressed="true">System VISA</button><button id="support-py" type="button" class="secondary" aria-pressed="false">PyVISA-py</button></div>
             <p class="muted" data-text="supportedHelp">Connection display only; this does not select a backend or authorize an operation.</p>
             <div id="info-content"></div>
@@ -116,6 +116,7 @@
               <select id="channel" name="channel"><option value="1">CH1</option></select>
             </label>
             <div class="row workspace-operation-actions">
+              <div id="workflow-header-actions" class="row" hidden></div>
               <button id="editor-use" type="button" class="secondary" data-text="useReadback" hidden>Use readback values</button>
               <button id="editor-read" type="button" class="secondary" data-text="readSettings" hidden>Read settings</button>
               <button id="editor-reset" type="button" class="secondary" data-text="resetDraft" hidden>Reset draft</button>
@@ -197,7 +198,7 @@
       <div class="section-head">
         <h2 id="results-heading" data-text="results">Result History</h2>
         <button id="history-toggle" class="icon collapse-icon" type="button" aria-expanded="true"
-          aria-controls="history" data-label="results" aria-label="Result History">−</button>
+          aria-controls="history-scroll" data-label="results" aria-label="Result History">−</button>
       </div>
       <div id="history-scroll" class="history-scroll"><table class="history-table"><thead><tr><th data-text="command">Command</th><th data-text="statusHeading">Status</th><th data-text="mode">Mode</th><th data-text="modelHeading">Model</th><th data-text="channel">Channel</th><th data-text="timeHeading">Time</th></tr></thead><tbody id="history"></tbody></table></div>
     </section>

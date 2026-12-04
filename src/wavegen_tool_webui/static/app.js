@@ -764,7 +764,11 @@ let syncRequested = false;
 let syncRevision = 0;
 let contextUncertain = false;
 const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
+function workspaceContains(target) {
+  return $("workspace-info").contains(target) || $("workflow-header-actions").contains(target);
+}
 const workflowEditor = WorkflowEditor.create({
+  headerActions:()=> $("workflow-header-actions"), fieldHelp:editorFieldHelp,
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
@@ -785,27 +789,27 @@ const workflowEditor = WorkflowEditor.create({
     return known.length===1?localized(commandByKey.get(known[0])):null;
   },
   redraw:focus=>{renderWorkspace();updateButtons();if(focus)$(focus)?.focus?.({preventScroll:true});},
-  workspaceFocused:()=> $("workspace-info").contains(document.activeElement),
+  workspaceFocused:()=> workspaceContains(document.activeElement),
   redrawRejected:wasFocused=>{
     if(hostInvalid)return;
-    const workspace=$("workspace-info"), focused=document.activeElement;
+    const focused=document.activeElement;
     // Disabling the initiating button may already have moved focus to body.
     // Do not steal focus from another control while an HTTP request is pending.
-    const restore=workspace.contains(focused) || (wasFocused && focused===document.body);
+    const restore=workspaceContains(focused) || (wasFocused && focused===document.body);
     renderWorkspace();
     updateButtons();
     if(restore && document.activeElement===document.body)focusWorkspace();
   },
   redrawFile:(input,hadFocus,targetId=input.id)=>{
     if(hostInvalid)return;
-    const focused=document.activeElement, workspace=$("workspace-info");
+    const focused=document.activeElement;
     const restoreTarget=focused===input || (hadFocus && focused===document.body);
-    const focusId=restoreTarget?targetId:workspace.contains(focused)?focused.id:null;
+    const focusId=restoreTarget?targetId:workspaceContains(focused)?focused.id:null;
     renderWorkspace();
     updateButtons();
     if(focusId && !lockReason() && (document.activeElement===focused || document.activeElement===document.body)){
       const target=document.getElementById(focusId);
-      if(target && !target.disabled && workspace.contains(target))target.focus({preventScroll:true});
+      if(target && !target.disabled && workspaceContains(target))target.focus({preventScroll:true});
       else if(document.activeElement===document.body)focusWorkspace();
     }
   },
@@ -1434,8 +1438,8 @@ function renderReadback() {
         else if (waveform === "prbs") summary.push(t("bitRate") + ": " + displayValue(data.bit_rate_bps, "bps"));
         else if (waveform === "arbitrary-waveform") summary.push(t("sampleRate") + ": " + displayValue(data.sample_rate_hz, "Sa/s"));
         else summary.push(t("frequency").replace(" (Hz)", "") + ": " + displayValue(data.frequency_hz, "Hz"));
-        summary.push(t("amplitude").replace(" (Vpp)", "") + ": " + displayValue(data.amplitude, data.amplitude_unit ?? "")
-          + " · " + t("offset") + ": " + displayValue(data.offset_v, "V"));
+        summary.push(t("amplitude").replace(" (Vpp)", "") + ": " + displayValue(data.amplitude, data.amplitude_unit ?? ""));
+        summary.push(t("offset") + ": " + displayValue(data.offset_v, "V"));
       }
       summary.push(t("load") + ": " + displayValue(data.load));
     }
@@ -1504,6 +1508,13 @@ function renderDeviceSummary() {
   const live = context?.mode === "live";
   const trusted = initialized && !hostInvalid && !contextUncertain && !mutationUncertain;
   const detected = trusted && context?.detected_model;
+  const model = detected ? currentModel() : null;
+  const identity = t(detected ? "identityConfirmed" : "identityUnconfirmed");
+  const transports = model?.product_live_connections?.[context?.backend] ?? [];
+  const support = !live ? t("planningOnly") : !detected || !model ? t("identityUnconfirmed")
+    : !model.product_live ? t("planningOnly") : transports.length
+      ? t("liveSupported") + " · " + transports.map(x => ({usb:"USB",tcpip:"TCPIP (LAN)"}[x] ?? x)).join(" / ") + " · " + t("supportLimits")
+      : s4("No admitted connection for selected backend","所選後端無支援的實機連線方式");
   const write = trusted && live && context?.authorized ? t("writesAuthorized") : t("writesLocked");
   const scan = active?.action === "scan" && !terminal.has(active.status) ? "scanning" : scanResourcesLoaded
     ? discovered.length ? "scanReady" : "noResources" : scanJobId && history.get(scanJobId)?.status === "failed" ? "scanFailed" : "notScanned";
@@ -1513,7 +1524,8 @@ function renderDeviceSummary() {
     t("resource") + ": " + (live ? context.resource || t("noResource") : "—"),
     t("scan") + ": " + t(scan),
     t("hardwareWrites") + ": " + write,
-    t("supportStatus") + ": " + (live ? t(detected ? "identityConfirmed" : "identityUnconfirmed") : t("planningOnly")),
+    ...(live ? [identity] : []),
+    t("supportStatus") + ": " + support,
   ].join(" / ") : "—";
   $("write-state").textContent = write;
   $("expected-field").hidden = !live;
@@ -1695,11 +1707,74 @@ function latestContextReason() {
 
 function valueLabel(key) {
   const evidence = {output_state:["Output state","輸出狀態"],sync_state:["Sync state","同步狀態"],off_confirmed:["OFF confirmed","已確認 OFF"],cleanup:["Cleanup","清理"],required:["Required","必要"],attempted:["Attempted","已嘗試"],error:["Error","錯誤"],reason:["Reason","原因"],executed:["Executed","已執行"],model_id:["Model ID","型號 ID"],channel:["Channel","通道"],last_success_at:["Last successful read","最近成功讀取"],refresh:["Refresh","更新"]};
-  if (evidence[key]) return evidence[key][language === "zh-TW" ? 1 : 0];
+  const structured = {
+    "product_live_connections": ["Product Live connections", "實機支援連線"],
+    "completed_step_executions": ["Completed executions", "已完成執行單位"],
+    "execution_units": ["Execution units", "執行單位"],
+    "registered_models": ["Registered models", "已註冊型號"],
+    "channel_count": ["Channel count", "通道數"],
+    "product_live": ["Product Live", "實機支援"],
+    "display_name": ["Display name", "顯示名稱"],
+    "capabilities": ["Capabilities", "能力規格"],
+    "settings_metadata": ["Settings metadata", "設定中繼資料"],
+    "software_sequence_actions": ["Software sequence actions", "軟體序列操作"],
+    "operations": ["Operations", "操作"],
+    "limits": ["Limits", "限制"],
+    "parameter_choices": ["Parameter choices", "參數選項"],
+    "product_live_parameter_restrictions": ["Product Live parameter restrictions", "實機參數限制"],
+    "modulation_sources": ["Modulation sources", "調變來源"],
+    "configurable_by_channel": ["Configurable by channel", "依通道可設定"],
+    "max_arbitrary_sample_rate_hz": ["Maximum arbitrary sample rate (Sa/s)", "任意波形最大取樣率 (Sa/s)"],
+    "ramp_triangle_max_frequency_hz": ["Maximum ramp/triangle frequency (Hz)", "斜坡／三角波最高頻率 (Hz)"],
+    "voltage_by_load": ["Voltage by load", "依負載的電壓"],
+    "peak_limit_v": ["Peak limit (V)", "峰值限制 (V)"],
+    "list_points": ["List points", "清單點數"],
+    "application": ["Application", "應用程式"],
+    "manifest": ["Manifest", "工具資訊"],
+    "tool_id": ["Tool ID", "工具 ID"],
+    "execution": ["Execution", "執行方式"],
+    "transport": ["Transport", "連線方式"],
+    "modes": ["Modes", "模式"],
+    "detected_model": ["Detected model", "偵測型號"],
+    "function": ["Function", "波形"],
+    "advanced_mode": ["Advanced mode", "進階模式"],
+    "amplitude": ["Amplitude", "振幅"],
+    "amplitude_unit": ["Amplitude unit", "振幅單位"],
+    "channel_status": ["Channel status", "通道狀態"],
+    "status": ["Status", "狀態"],
+    "phase": ["Phase", "階段"],
+    "steps": ["Steps", "步驟"],
+    "step_index": ["Step index", "步驟索引"],
+    "loop_count": ["Loop count", "循環次數"],
+    "loop_index": ["Loop index", "循環索引"],
+    "affected_channels": ["Affected channels", "受影響通道"],
+    "enables_output": ["Enables output", "啟用輸出"],
+    "confirm_output": ["Confirm output", "確認輸出"],
+    "duration_s": ["Duration (s)", "持續時間 (s)"],
+    "planned": ["Planned", "已規劃"],
+    "commands": ["Commands", "指令"],
+    "command": ["Command", "指令"],
+    "warnings": ["Warnings", "警告"],
+    "message": ["Message", "訊息"],
+    "code": ["Code", "代碼"],
+    "ok": ["Success", "成功"],
+    "result": ["Result", "結果"],
+    "results": ["Results", "結果"],
+    "sample_count": ["Sample count", "樣本數"],
+    "segments": ["Segments", "波形片段"],
+    "name": ["Name", "名稱"],
+    "frequency_coupling": ["Frequency coupling", "頻率耦合"],
+    "voltage_coupling": ["Voltage coupling", "電壓耦合"],
+    "tracking": ["Tracking", "追蹤"],
+    "combine": ["Combine", "合併"],
+  };
+  const pair = Object.hasOwn(evidence,key) ? evidence[key] : Object.hasOwn(structured,key) ? structured[key] : null;
+  if (pair) return pair[language === "zh-TW" ? 1 : 0];
   const label = SettingsEditor.label(key, language === "zh-TW");
   if (label !== key) return label;
   if (Object.hasOwn(en, key)) return t(key);
-  return key.replaceAll("_", " ");
+  if (/^\d+$/.test(key)) return key;
+  return language === "zh-TW" ? "原始欄位（" + key + "）" : key.replaceAll("_", " ");
 }
 
 // Keep the original detail and copy contract intact; render normal results as
@@ -1940,9 +2015,10 @@ function s4Field(parent, owner, key, title, options = {}) {
   if (unit) {
     const row = s4Node("div",null,"editor-number"); row.append(control,unit); label.append(row);
   } else label.append(control);
-  if (numeric && (min != null || max != null)) {
-    const help = s4Node("small",s4("Range (base unit): ","範圍（基本單位）：") + (min ?? "−∞") + " – " + (max ?? "∞"),"field-help");
-    help.id = id + "-help"; control.setAttribute("aria-label",title); control.setAttribute("aria-describedby",help.id); label.append(help);
+  const guidance = editorFieldHelp({key,units}) + (numeric && (min != null || max != null) ? " " + s4("Nominal range (base unit): ","名義範圍（基本單位）：") + (min ?? "−∞") + " – " + (max ?? "∞") : "");
+  if (guidance.trim()) {
+    const help = s4Node("small",guidance.trim(),"field-help");
+    help.id = "help-" + id; control.setAttribute("aria-label",title); control.setAttribute("aria-describedby",help.id); label.append(help);
   }
   stage4Controls.push(control); parent.append(label); return control;
 }
@@ -2879,14 +2955,14 @@ function renderWorkspace() {
 function renderWorkbench({preserveFocus = false, sameContext = true} = {}) {
   // Capture the current control immediately before an authoritative redraw,
   // not when an earlier request began or after its recovery has completed.
-  const workspace = $("workspace-info"), focused = document.activeElement;
-  const restore = preserveFocus && workspace.contains(focused);
+  const focused = document.activeElement;
+  const restore = preserveFocus && workspaceContains(focused);
   const id = restore && sameContext ? focused.id : null;
   renderBrowser();
   renderWorkspace();
   if (restore && document.activeElement === document.body) {
     const target = id ? document.getElementById(id) : null;
-    if (target && workspace.contains(target) && !target.disabled) target.focus({preventScroll:true});
+    if (target && workspaceContains(target) && !target.disabled) target.focus({preventScroll:true});
     // Do not focus a disabled, removed or different-context operation.
     if (document.activeElement === document.body) $("workspace-title").focus({preventScroll:true});
   }
@@ -3188,6 +3264,8 @@ function renderEditorList(spec) {
   const toolbar = document.createElement("div"); toolbar.className = "row editor-list-toolbar";
   const count = document.createElement("span"); count.className = "muted"; count.textContent = values.length + " / " + spec.length[1];
   toolbar.append(title, count); wrap.append(toolbar);
+  const help = document.createElement("p"); help.className = "field-help"; help.id = "editor-help-" + spec.key;
+  help.textContent = editorFieldHelp(spec);
   const table = document.createElement("table"); table.className = "editor-list-table";
   const head = document.createElement("thead"); const header = document.createElement("tr");
   for (const value of ["#", editorLabel(spec.key), s4("Actions","操作")]) { const cell = document.createElement("th"); cell.textContent = value; header.append(cell); }
@@ -3206,6 +3284,7 @@ function renderEditorList(spec) {
     }, "secondary");
     const indexCell = document.createElement("td"); indexCell.append(index);
     const valueCell = document.createElement("td"); valueCell.append(editorNumber(spec, values[i], i));
+    editorControls.at(-1).input.setAttribute("aria-describedby", help.id);
     const actionCell = document.createElement("td"); const actions = document.createElement("div"); actions.className = "row"; actions.append(up, down, remove); actionCell.append(actions);
     row.append(indexCell, valueCell, actionCell);
     editorListButtons.push([up, i === 0], [down, i === values.length - 1], [remove, values.length <= spec.length[0]]);
@@ -3219,7 +3298,7 @@ function renderEditorList(spec) {
   }, "secondary");
   editorListButtons.push([add, values.length >= spec.length[1]]);
   toolbar.append(add);
-  const scroll = document.createElement("div"); scroll.className = "table-scroll"; scroll.append(table); wrap.append(scroll);
+  const scroll = document.createElement("div"); scroll.className = "table-scroll"; scroll.append(table); wrap.append(scroll, help);
   return wrap;
 }
 
@@ -3240,12 +3319,90 @@ function editorFieldHelp(spec) {
     dwell_s: ["Time spent at each frequency point.","各頻率點的停留時間。"],
     count: ["Number of waveform cycles in a counted burst.","計數突發的波形週期數。"],
     period_s: ["Start-to-start interval between bursts.","兩次突發開始之間的間隔。"],
+    "voltage_form": ["Choose amplitude/offset or high/low representation.", "選擇振幅／偏移或高／低電位表示方式。"],
+    "load": ["Expected output termination; affects the programmed voltage.", "預期輸出端負載；影響設定電壓。"],
+    "load_mode": ["Choose resistive or high impedance termination.", "選擇電阻或高阻抗負載。"],
+    "load_ohm": ["Expected resistive load in ohms.", "預期電阻負載，單位 Ω。"],
+    "symmetry_percent": ["Fraction of the ramp occupied by the rising edge.", "斜坡波上升段占週期的比例。"],
+    "edge_form": ["Choose shared or independent edge times.", "選擇共用或獨立邊緣時間。"],
+    "edge_time_s": ["Shared rise and fall time.", "共用上升與下降時間。"],
+    "leading_edge_s": ["Rise time of the pulse.", "脈衝上升時間。"],
+    "trailing_edge_s": ["Fall time of the pulse.", "脈衝下降時間。"],
+    "pattern": ["Choose the pseudo-random sequence pattern.", "選擇偽隨機序列樣式。"],
+    "source": ["Choose the signal or waveform source.", "選擇訊號或波形來源。"],
+    "shape": ["Choose the internal modulation waveform.", "選擇內部調變波形。"],
+    "modulation_frequency_hz": ["Frequency of the internal modulating signal.", "內部調變訊號頻率。"],
+    "depth_percent": ["Amplitude modulation depth.", "振幅調變深度。"],
+    "am_type": ["Choose the AM carrier type.", "選擇 AM 載波類型。"],
+    "deviation_hz": ["Frequency excursion from the carrier.", "相對載波的頻率偏移量。"],
+    "deviation_deg": ["Phase excursion from the carrier.", "相對載波的相位偏移量。"],
+    "deviation_s": ["Pulse-width excursion.", "脈衝寬度偏移量。"],
+    "rate_hz": ["Rate of internal switching.", "內部切換速率。"],
+    "hop_frequency_hz": ["Alternate frequency for FSK.", "FSK 的替代頻率。"],
+    "phase_shift_deg": ["Alternate phase for BPSK.", "BPSK 的替代相位。"],
+    "amplitude_percent": ["Added signal amplitude relative to the carrier.", "相加訊號相對於載波的振幅比例。"],
+    "trigger_timer_s": ["Interval for timer-triggered events.", "計時器觸發事件的間隔。"],
+    "trigger_slope": ["Select the active trigger edge.", "選擇有效觸發邊緣。"],
+    "trigger_delay_s": ["Delay between trigger and execution.", "觸發至執行的延遲。"],
+    "delay_enabled": ["Include an explicit trigger delay in the request.", "在請求中包含明確的觸發延遲。"],
+    "start_phase_deg": ["Phase at the beginning of the burst.", "突發開始時的相位。"],
+    "polarity": ["Choose normal or inverted polarity.", "選擇正常或反相極性。"],
+    "start_frequency_hz": ["First sweep or frequency-step frequency.", "掃頻或頻率階梯的起始頻率。"],
+    "stop_frequency_hz": ["Final sweep or frequency-step frequency.", "掃頻或頻率階梯的終止頻率。"],
+    "spacing": ["Choose linear or logarithmic sweep spacing.", "選擇線性或對數掃頻間隔。"],
+    "sweep_time_s": ["Duration of the frequency sweep.", "頻率掃頻持續時間。"],
+    "hold_time_s": ["Time held at the stop frequency.", "終止頻率的保持時間。"],
+    "return_time_s": ["Time returning to the start frequency.", "返回起始頻率的時間。"],
+    "frequencies_hz": ["Ordered list of frequency points; duplicates retain their order.", "有序頻率點清單；重複點保留原有順序。"],
+    "voltage_limit_low": ["Programmed lower voltage limit.", "設定的電壓下限。"],
+    "voltage_limit_high": ["Programmed upper voltage limit.", "設定的電壓上限。"],
+    "voltage_limits_enabled": ["Choose whether voltage limits are enabled.", "選擇是否啟用電壓限制。"],
+    "autorange_enabled": ["Choose automatic output range selection.", "選擇是否自動選擇輸出量程。"],
+    "source_channel": ["Channel providing the source signal.", "提供來源訊號的通道。"],
+    "tracked_mode": ["Choose the advanced mode of the tracked waveform.", "選擇追蹤波形的進階模式。"],
+    "mode": ["Choose the operating mode for this operation.", "選擇此操作的運作模式。"],
+    "verify_readback": ["Request verification of advanced settings.", "要求驗證進階設定讀回。"],
+    "verify_waveform_readback": ["Request verification of waveform settings.", "要求驗證波形設定讀回。"],
+    "sample_rate_hz": ["Number of waveform samples played per second.", "每秒播放的波形樣本數。"],
+    "name": ["Name of the waveform or sequence.", "波形或序列名稱。"],
+    "waveform": ["Select or enter the waveform used by this step.", "選擇或輸入此步驟使用的波形。"],
+    "play_control": ["Choose how the sequence step is played.", "選擇序列步驟的播放方式。"],
+    "repeat_count": ["Number of repetitions for this step.", "此步驟重複播放的次數。"],
+    "reference_channel": ["Channel used as the coupling reference.", "作為耦合參考的通道。"],
+    "ratio": ["Frequency ratio relative to the reference channel.", "相對參考通道的頻率比例。"],
+    "offset_hz": ["Frequency difference from the reference channel.", "相對參考通道的頻率差。"],
+    "update_channel": ["Channel whose coupled value is updated.", "要更新耦合數值的通道。"],
+    "tracking": ["Choose disabled, equal or inverted tracking.", "選擇停用、同相或反相追蹤。"],
+    "receiver": ["Channel receiving the combined signal.", "接收合併訊號的通道。"],
+    "combine": ["Select the additional source or disable combination.", "選擇附加來源或停用合併。"],
+    "previewOperation": ["Select the local draft operation to preview.", "選擇要預覽的本地草稿操作。"],
+    "builtin": ["Select a built-in arbitrary waveform.", "選擇內建任意波形。"],
+    "memory": ["Select a stored arbitrary waveform.", "選擇已儲存的任意波形。"],
+    "channel": ["Channel targeted by this operation.", "此操作的目標通道。"],
+    "carrier": ["Carrier waveform for this operation.", "此操作的載波波形。"],
+    "category": ["Filter the available step types by category.", "依分類篩選可用步驟類型。"],
+    "preset": ["Select the fixed waveform preset.", "選擇固定波形預設。"],
+    "on_s": ["Duration of each ON interval.", "每次 ON 的持續時間。"],
+    "off_s": ["Duration of each OFF interval.", "每次 OFF 的持續時間。"],
+    "cycles": ["Number of ON/OFF cycles.", "ON／OFF 循環次數。"],
+    "start_vpp": ["Starting peak-to-peak amplitude.", "起始峰對峰振幅。"],
+    "stop_vpp": ["Ending peak-to-peak amplitude.", "結束峰對峰振幅。"],
+    "step_vpp": ["Amplitude increment between points.", "相鄰點的振幅步進量。"],
+    "frequency_step_hz": ["Frequency increment between points.", "相鄰點的頻率步進量。"],
+    "duration_s": ["Duration of this step.", "此步驟的持續時間。"],
+    "loop": ["Choose whether to repeat the sequence.", "選擇是否重複序列。"],
+    "loopCount": ["Total sequence iterations.", "序列執行的總循環次數。"],
+    "view": ["Select the local preview representation.", "選擇本地預覽的呈現方式。"],
+    "state": ["Requested output state.", "要求的輸出狀態。"],
+    "seconds": ["Time to wait before the next step.", "下一步驟前的等待時間。"],
+    "max_reads": ["Maximum number of error-queue entries to read.", "錯誤佇列讀取筆數上限。"],
   };
-  const desc = descriptions[spec.key]?.[language === "zh-TW" ? 1 : 0] ?? "";
+  const desc = Object.hasOwn(descriptions,spec.key) ? descriptions[spec.key][language === "zh-TW" ? 1 : 0] : "";
   const range = spec.range?.map(x => Number.isFinite(x) ? String(x) : "∞").join(" – ");
   const unit = spec.units?.find(([, factor]) => factor === 1)?.[0];
-  const rangeText = range ? s4("Range (base unit): ","範圍（基本單位）：") + range + (unit ? " " + unit : "") : "";
-  return [desc, rangeText].filter(Boolean).join(" ");
+  const rangeText = range ? s4("Nominal range (base unit): ","名義範圍（基本單位）：") + range + (unit ? " " + unit : "") : "";
+  const count = spec.length ? s4("Points: ","點數：") + spec.length.join(" – ") : "";
+  return [desc, rangeText, count].filter(Boolean).join(" ");
 }
 
 function renderSettingsEditor(entry) {
@@ -3887,12 +4044,15 @@ function setSupported(expanded) {
   if (expanded) {
     setDeviceOptions(false);
     renderSupported();
-  }
+    $("support-system").focus();
+  } else if ($("info").contains(document.activeElement)) $("supported").focus();
 }
 function setDeviceOptions(expanded) {
   if (expanded) setSupported(false);
   $("options").hidden = !expanded;
   $("device-options").setAttribute("aria-expanded", String(expanded));
+  if (expanded) ($("mode").disabled ? $("options") : $("mode")).focus();
+  else if ($("options").contains(document.activeElement)) $("device-options").focus();
 }
 $("device-options").addEventListener("click", () => {
   if ($("device-content").hidden) {
@@ -4190,6 +4350,11 @@ document.addEventListener?.("keydown", event => {
   if (event.key !== "Escape") return;
   if ($("options").hidden === false) { setDeviceOptions(false); $("device-options").focus(); }
   if ($("info").hidden === false) { setSupported(false); $("supported").focus(); }
+});
+document.addEventListener?.("focusin", event => {
+  for (const [panel, trigger, close] of [["options","device-options",setDeviceOptions],["info","supported",setSupported]]) {
+    if ($(panel).hidden === false && !$(panel).contains(event.target) && !$(trigger).contains(event.target)) close(false);
+  }
 });
 document.addEventListener?.("pointerdown", event => {
   for (const [panel, trigger, close] of [["options","device-options",setDeviceOptions],["info","supported",setSupported]]) {
