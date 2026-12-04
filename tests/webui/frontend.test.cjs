@@ -67,7 +67,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         return Boolean(contains(this));
       },
       replaceChildren(...children) {
-        if (simulateFocusLoss && ["workspace-info","workspace-extra-actions","workspace-read-actions","editor-readback"].includes(this.id)
+        if (simulateFocusLoss && ["workspace-info","workspace-extra-actions","workspace-read-actions","editor-readback","editor-fields","readback"].includes(this.id)
             && this.children.some(child => child.contains?.(document.activeElement))) {
           document.activeElement = document.body;
         }
@@ -5124,4 +5124,118 @@ test("admitted workspace read retains a focus landmark through completion", asyn
     assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):ui.get("workspace-title"));
     assert.equal(ui.requests.filter(r=>r.method==="POST").length,1);
   }
+});
+
+test("form and resource operations retain keyboard focus without replay or stealing focus", async () => {
+  for (const target of ["frequency","apply","scan","resource","read-status","channel-1-output-off"]) {
+    for (const moveFocus of [false,true]) {
+      const live = ["scan","resource"].includes(target);
+      const ui = browser({selection:{mode:live?"live":"simulate",planning_model:"keysight-33512b"},
+        simulateFocusLoss:true,nativeDisabledFocus:true,
+        lostPath:target==="resource"?"/api/context":"/api/jobs",rejectMutation:true});
+      await settled();
+      if (["frequency","apply"].includes(target)) {
+        ui.get("category-waveform").listeners.get("click")();
+        ui.get("command-sine").listeners.get("click")();
+      }
+      const control=()=>target==="frequency"?ui.field:ui.get(target);
+      if (target==="resource") {
+        control().value="TCPIP::fixture::INSTR";
+        control().listeners.get("input")();
+      }
+      const heading=live?"device-heading":["frequency","apply"].includes(target)?"workspace-title":"channel-heading";
+      control().focus();
+      if (["frequency","apply","resource"].includes(target)) {
+        ui.get(target==="resource"?"device-form":"sine-form").listeners.get("submit")({preventDefault(){}});
+      } else control().listeners.get("click")();
+      assert.equal(ui.document.activeElement,ui.get(heading));
+      if (moveFocus) ui.get("language").focus();
+      await settled();
+      assert.equal(control().disabled,false);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):control());
+      const posts=ui.requests.filter(r=>r.method==="POST");
+      assert.equal(posts.length,1);
+      const body=JSON.parse(posts[0].body);
+      if (target==="resource") {
+        assert.equal(posts[0].url,"/api/context");
+        assert.equal(body.resource,"TCPIP::fixture::INSTR");
+      } else {
+        assert.equal(posts[0].url,"/api/jobs");
+        assert.equal(body.action,({frequency:"configure-sine",apply:"configure-sine",scan:"scan",
+          "read-status":"read-status","channel-1-output-off":"output"})[target]);
+        if (target==="channel-1-output-off") assert.deepEqual(body.arguments,{channel:1,enabled:false,confirm_output:false});
+      }
+    }
+  }
+});
+
+test("admitted form and resource jobs retain a landmark until completion", async () => {
+  for (const target of ["frequency","scan","resource"]) {
+    for (const moveFocus of [false,true]) {
+      const live=target!=="frequency";
+      const ui=browser({selection:{mode:live?"live":"simulate",planning_model:"keysight-33512b"},
+        simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",lostResponse:"held"});
+      await settled();
+      if (!live) {
+        ui.get("category-waveform").listeners.get("click")();
+        ui.get("command-sine").listeners.get("click")();
+      }
+      const control=()=>target==="frequency"?ui.field:ui.get(target);
+      if (target==="resource") {
+        control().value="TCPIP::fixture::INSTR";control().listeners.get("input")();
+      }
+      const heading=ui.get(live?"device-heading":"workspace-title");
+      control().focus();
+      if(target==="scan")control().listeners.get("click")();
+      else ui.get(live?"device-form":"sine-form").listeners.get("submit")({preventDefault(){}});
+      assert.equal(ui.document.activeElement,heading);
+      if (moveFocus) ui.get("language").focus();
+      await settled();
+      assert.ok(ui.context.active_job);
+      assert.equal(control().disabled,true);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):heading);
+      const job={...ui.context.active_job,status:"finished",revision:3,cancellable:false};
+      ui.context.active_job=null;ui.setJobs([job]);
+      ui.setDetail(job.job_id,{...job,result:target==="scan"?{resource_count:0}:{executed:true}});
+      ui.sources[0].emit("finished",job);await settled();
+      assert.equal(control().disabled,false);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):heading);
+      const posts=ui.requests.filter(r=>r.method==="POST");
+      assert.equal(posts.length,target==="resource"?2:1);
+      assert.equal(JSON.parse(posts.at(-1).body).action,({frequency:"configure-sine",scan:"scan",resource:"identify"})[target]);
+      if(target==="resource")assert.equal(JSON.parse(posts[0].body).resource,"TCPIP::fixture::INSTR");
+    }
+  }
+});
+
+test("focus recovery does not restore an operation from a departed workspace or context", async () => {
+  const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+    simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",rejectMutation:true});
+  await settled();
+  ui.get("category-waveform").listeners.get("click")();
+  ui.get("command-sine").listeners.get("click")();
+  ui.field.focus();
+  ui.get("sine-form").listeners.get("submit")({preventDefault(){}});
+  assert.equal(ui.document.activeElement,ui.get("workspace-title"));
+  ui.get("command-square").focus();
+  ui.get("command-square").listeners.get("click")();
+  await settled();
+  assert.equal(ui.document.activeElement,ui.get("command-square"));
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,1);
+
+  // The uncertain POST is fenced and reconciled with a different context.
+  // A matching ID is not authority to restore the old action.
+  const changed=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+    simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",lostResponse:"delayed"});
+  await settled();
+  changed.get("category-waveform").listeners.get("click")();
+  changed.get("command-sine").listeners.get("click")();
+  changed.field.focus();
+  changed.get("sine-form").listeners.get("submit")({preventDefault(){}});
+  assert.equal(changed.document.activeElement,changed.get("workspace-title"));
+  changed.context.revision++;
+  await settled();
+  assert.equal(changed.document.activeElement,changed.get("workspace-title"));
+  assert.equal(changed.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,1);
+  assert.equal(changed.requests.filter(r=>r.method==="POST"&&r.url==="/api/reconcile").length,1);
 });

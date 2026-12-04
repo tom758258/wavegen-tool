@@ -766,11 +766,12 @@ let contextUncertain = false;
 const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
 function workspaceContains(target) {
   return $("workspace-info").contains(target) || $("workspace-extra-actions").contains(target)
-    || $("workspace-read-actions").contains(target) || $("editor-readback").contains(target);
+    || $("workspace-read-actions").contains(target) || $("editor-readback").contains(target)
+    || $("editor-fields").contains(target) || target === $("editor-carrier") || target === $("max-reads");
 }
 function focusVisible(id) {
   const target = $(id);
-  if (!target || target.disabled) return;
+  if (!target || target.disabled || target.hidden || (target.getClientRects && !target.getClientRects().length)) return;
   target.focus?.({preventScroll:true});
   target.scrollIntoView?.({block:"nearest",inline:"nearest"});
   // Nearest scrolling can leave an otherwise visible target underneath the
@@ -4201,14 +4202,48 @@ function watch(job, showResult = true) {
   receive(job).catch(showError);
 }
 
+// Focus bookkeeping is presentation-only. A changed selection must not
+// restore a control for the old resource, channel or command.
+function captureOperationFocus(target) {
+  const id = target?.id;
+  if (!id) return null;
+  const deviceScope = () => JSON.stringify([hostId,context?.revision,context?.mode,
+    context?.backend,context?.resource,context?.detected_model,context?.planning_model]);
+  const workspaceAction = control => workspaceContains(control) ||
+    ["editor-read","editor-use","editor-reset","apply","sync-on","sync-off",
+      "workspace-on","workspace-off","workspace-execute","workspace-stop"].includes(control?.id);
+  let heading, visible, scope, belongs;
+  if (!$("workbench").hidden && workspaceAction(target)) {
+    heading = "workspace-title"; visible = () => !$("workbench").hidden;
+    scope = evidenceScope; belongs = workspaceAction;
+  } else if (["resource","resources","scan"].includes(id) && !$("device-content").hidden) {
+    heading = "device-heading"; visible = () => !$("device-content").hidden;
+    scope = deviceScope; belongs = control => control === target;
+  } else if (["read-status","main-trigger","cancel"].includes(id) ||
+      (/^channel-\d+-output-(on|off)$/.test(id) && $("readback").contains(target))) {
+    heading = "channel-heading"; visible = () => true;
+    scope = deviceScope;
+    belongs = control => control === target || $("readback").contains(control);
+  } else return null;
+  return {id,heading,visible,scope,initialScope:scope(),belongs};
+}
+
+function restoreOperationFocus(saved) {
+  if (!saved || !saved.visible()) return;
+  const focused = document.activeElement, heading = $(saved.heading);
+  if (focused !== document.body && focused !== heading) return;
+  const control = document.getElementById(saved.id);
+  if (!hostInvalid && saved.scope() === saved.initialScope && control && saved.belongs(control)
+      && !control.disabled && !control.hidden && (!control.getClientRects || control.getClientRects().length)) {
+    focusVisible(saved.id);
+  } else if (focused === document.body) focusVisible(saved.heading);
+}
+
 async function perform(operation, onRejected = null) {
   if (!initialized || pending || syncing || contextUncertain || hostInvalid) return;
   const initiating = document.activeElement;
   const optionFocus = $("options").contains(initiating) ? initiating.id : null;
-  const workspaceFocus = !$("workbench").hidden && initiating?.id &&
-    (workspaceContains(initiating) || ["editor-read","editor-use","editor-reset","apply","sync-on",
-      "sync-off","workspace-on","workspace-off","workspace-execute","workspace-stop"].includes(initiating.id))
-    ? {id:initiating.id,scope:evidenceScope()} : null;
+  const operationFocus = captureOperationFocus(initiating);
   pending = true;
   errorKey = "";
   errorReasonKey = "";
@@ -4217,8 +4252,8 @@ async function perform(operation, onRejected = null) {
   updateButtons();
   // A focused native button can lose focus as soon as it is disabled.
   // Keep a stable, enabled workspace landmark while a foreground job runs.
-  if (workspaceFocus && document.activeElement===document.body && !$("workbench").hidden
-      && workspaceFocus.scope===evidenceScope()) focusVisible("workspace-title");
+  if (operationFocus && document.activeElement===document.body
+      && operationFocus.visible()) focusVisible(operationFocus.heading);
   try {
     await operation();
   } catch (error) {
@@ -4249,17 +4284,7 @@ async function perform(operation, onRejected = null) {
       if (control && !control.disabled && (!control.getClientRects || control.getClientRects().length)) focusVisible(optionFocus);
       else $("device-options").focus();
     }
-    if (workspaceFocus && !$("workbench").hidden && workspaceFocus.scope===evidenceScope()) {
-      const heading=$("workspace-title"), focused=document.activeElement;
-      if (focused===document.body || focused===heading) {
-        const control=document.getElementById(workspaceFocus.id);
-        // On rejection/short completion return to the initiating action if
-        // available; otherwise keep the heading. Never move external focus.
-        if (control && !control.disabled && (!control.getClientRects || control.getClientRects().length)
-            && (workspaceContains(control) || control===initiating)) focusVisible(control.id);
-        else if (focused===document.body) focusVisible("workspace-title");
-      }
-    }
+    restoreOperationFocus(operationFocus);
     if (syncRequested && !syncing) requestSync();
   }
 }
