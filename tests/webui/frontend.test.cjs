@@ -20,7 +20,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
-  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
+  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, nativeDisabledFocus = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
   invalidDiscardTokens = [], initialRead = null } = {}) {
   const elements = new Map();
@@ -85,6 +85,16 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       scrollIntoView() { this.scrolledIntoView = true; },
       querySelectorAll() { return []; },
     };
+    if (nativeDisabledFocus) {
+      let disabled=false;
+      Object.defineProperty(node,"disabled",{
+        get(){return disabled;},
+        set(value){
+          disabled=Boolean(value);
+          if (disabled && document.activeElement===node) document.activeElement=document.body;
+        },
+      });
+    }
     let id;
     Object.defineProperty(node, "id", {
       get() { return id; },
@@ -2612,14 +2622,25 @@ test("tracked editor and arbitrary previews preserve physical units, bounds and 
   const full=previewApi.arbitrary({...inspection,preview_representation:"samples",
     preview:[[0,0],[1,-1],[2,0],[3,0],[4,0],[5,0],[6,1],[7,0]]},playback,"normalized");
   const lines=[];
-  const ctx={clearRect(){},beginPath(){},moveTo(x,y){lines.push([x,y]);},lineTo(x,y){lines.push([x,y]);},
+  const transforms=[];
+  const ctx={setTransform(...args){transforms.push(args);},clearRect(){},beginPath(){},moveTo(x,y){lines.push([x,y]);},lineTo(x,y){lines.push([x,y]);},
     stroke(){},fillText(){},save(){},rect(){},clip(){},restore(){}};
-  const canvas={clientWidth:500,getContext:()=>ctx};
+  const canvas={clientWidth:500,ownerDocument:{defaultView:{devicePixelRatio:1}},getContext:()=>ctx};
   const draw=(m,start,end)=>previewApi.draw(canvas,m,{start,end,low:-2,high:2},{});
   for(const index of [0,1,7]){
     const g=draw(full,(index+.2)/1e6,(index+.8)/1e6);
     assert.ok(g);
     assert.equal(full.value((index+.5)/1e6),index===1?-1:0);
+    assert.equal(lines.at(-2)[0],g.left);
+    assert.equal(lines.at(-1)[0],g.right);
+  }
+  for (const dpr of [1,1.25,1.5,2]) {
+    canvas.ownerDocument.defaultView.devicePixelRatio=dpr;
+    const g=draw(full,.2e-6,.8e-6);
+    assert.equal(canvas.width,500*dpr);
+    assert.equal(canvas.height,240*dpr);
+    assert.deepEqual(transforms.at(-1),[dpr,0,0,dpr,0,0]);
+    assert.equal(g.width,500);
     assert.equal(lines.at(-2)[0],g.left);
     assert.equal(lines.at(-1)[0],g.right);
   }
@@ -2987,7 +3008,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
   const button=label=>[...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const strokes=[];
-  const canvasContext={strokeStyle:"",clearRect(){},beginPath(){},moveTo(){},lineTo(){},
+  const canvasContext={strokeStyle:"",setTransform(){},clearRect(){},beginPath(){},moveTo(){},lineTo(){},
     stroke(){strokes.push(this.strokeStyle)},fillText(){},save(){},rect(){},clip(){},restore(){}};
   ui.get("preview-canvas").getContext=()=>canvasContext;
   open(8,"combine"); change("stage4-combine","ch2"); change("preview-view","result");
@@ -4961,7 +4982,8 @@ test("slow CSV inspection and offline Review use a longer deadline and never ins
 
 // Keep normal presentation aligned with the authoritative record and retain raw evidence.
 test("history labels, affected channels and same-observation results preserve provenance", async () => {
-  const result={function:"SIN",frequency_hz:7654321,amplitude:0.1,amplitude_unit:"VPP",offset_v:0,output_state:"off",load:50};
+  const result={function:"SIN",frequency_hz:7654321,amplitude:0.1,amplitude_unit:"VPP",offset_v:0,output_state:"off",load:50,
+    sample_rate_hz:250e6,voltage_limit_low:-1,voltage_limit_high:1,source:"internal",mode:"counted"};
   const job={...completed,job_id:"status-record",sequence:1,action:"status",channel:1,mode:"simulate",
     model_id:"keysight-33521b",context_revision:1,created_at:"2026-12-04T00:00:00.000001Z",
     completed_at:"2026-12-04T00:00:01.000003Z",result};
@@ -4973,6 +4995,8 @@ test("history labels, affected channels and same-observation results preserve pr
   ui.get("command-status").listeners.get("click")();
   await settled();
   assert.ok(ui.get("workspace-info").textContent.includes("7654321"));
+  for (const label of ["Sample rate (Sa/s)","Voltage limit low (V)","Voltage limit high (V)","Frequency (Hz)"])
+    assert.ok(ui.get("workspace-info").textContent.includes(label));
   assert.ok(ui.get("latest-result").textContent.includes("same readback observation"));
   assert.ok(!ui.get("latest-result").textContent.includes("7654321"));
   await ui.get("latest-detail").listeners.get("click")();
@@ -4983,6 +5007,9 @@ test("history labels, affected channels and same-observation results preserve pr
   ui.get("language").listeners.get("click")();
   assert.equal(ui.get("raw-workspace-source").open,true);
   assert.equal(ui.document.activeElement,ui.get("raw-workspace-source-summary"));
+  for (const label of ["取樣率 (Sa/s)","電壓下限 (V)","電壓上限 (V)","頻率 (Hz)","來源內部","模式計數突發"])
+    assert.ok(ui.get("workspace-info").textContent.includes(label));
+  assert.deepEqual(JSON.parse(ui.get("raw-workspace-source-data").textContent).data,result);
   // A newer observation with identical numbers is distinct, including sub-ms precision.
   ui.context.readback["1:basic"]={...observation,last_success_at:"2026-12-04T00:00:01.000004Z"};
   ui.peer.get("message")();await settled();
@@ -4997,6 +5024,14 @@ test("history labels, affected channels and same-observation results preserve pr
   assert.equal(ui.document.activeElement,ui.get("raw-editor-1-waveform-summary"));
   ui.get("language").focus();ui.inspect().refresh();
   assert.equal(ui.document.activeElement,ui.get("language"));
+  ui.get("raw-editor-1-waveform").children[1].scrollTop=80;
+  ui.get("category-system").listeners.get("click")();
+  ui.get("command-status").listeners.get("click")();
+  ui.get("category-waveform").listeners.get("click")();
+  ui.get("command-sine").listeners.get("click")();
+  assert.ok(!ui.get("raw-editor-1-waveform").open);
+  assert.equal(ui.get("raw-editor-1-waveform").children[1].scrollTop,0);
+  assert.deepEqual(JSON.parse(ui.get("raw-editor-1-waveform-data").textContent),result);
   const labels=[
     ["read-settings","讀取設定"],["readback-waveform","波形讀回"],["readback-output","輸出設定讀回"],
     ["configure-sync","同步設定"],["readback-sync","同步讀回"],["configure-output","輸出設定"],
@@ -5040,4 +5075,53 @@ test("edited Live resource remains explicitly locked and checkbox guidance is bi
     assert.ok(ui.get(helpId).textContent.includes("未勾選"));
   }
   assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+});
+
+// Native disabled controls can lose focus before the POST settles; the
+// workspace landmark remains available even while a job is admitted.
+test("workspace read rejection restores focus without replay or stealing external focus", async () => {
+  const walk=node=>[node,...(node.children??[]).flatMap(walk)];
+  for (const [category,key,label,action] of [[7,"arbitrary-memory","Read catalog","list-arbitrary-memory"],[8,"frequency-coupling","Read CH1 settings","read-settings"]]) {
+    for (const moveFocus of [false,true]) {
+      const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+        simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",rejectMutation:true});
+      await settled();
+      ui.get("categories").children[category].listeners.get("click")();
+      ui.get("command-"+key).listeners.get("click")();
+      const read=()=>walk(ui.get("workspace-read-actions")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+      read().focus();
+      const pending=read().listeners.get("click")();
+      assert.equal(ui.document.activeElement,ui.get("workspace-title"));
+      if(moveFocus)ui.get("language").focus();
+      await pending; await settled();
+      assert.equal(read().disabled,false);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):read());
+      const posts=ui.requests.filter(r=>r.method==="POST");
+      assert.equal(posts.length,1);
+      assert.deepEqual(JSON.parse(posts[0].body),{revision:1,action,arguments:{channel:1}});
+    }
+  }
+});
+
+test("admitted workspace read retains a focus landmark through completion", async () => {
+  const walk=node=>[node,...(node.children??[]).flatMap(walk)];
+  for (const moveFocus of [false,true]) {
+    const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+      simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",lostResponse:"held"});
+    await settled();
+    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("command-arbitrary-memory").listeners.get("click")();
+    const read=()=>walk(ui.get("workspace-read-actions")).find(n=>n.textContent==="Read catalog"&&n.listeners?.has("click"));
+    read().focus();
+    await read().listeners.get("click")(); await settled();
+    assert.equal(ui.document.activeElement,ui.get("workspace-title"));
+    assert.equal(read().disabled,true);
+    if(moveFocus)ui.get("language").focus();
+    const job={...ui.context.active_job,status:"finished",revision:3,cancellable:false};
+    ui.context.active_job=null;ui.setJobs([job]);ui.setDetail(job.job_id,{...job,result:{executed:true}});
+    ui.sources[0].emit("finished",job);await settled();
+    assert.equal(read().disabled,false);
+    assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):ui.get("workspace-title"));
+    assert.equal(ui.requests.filter(r=>r.method==="POST").length,1);
+  }
 });

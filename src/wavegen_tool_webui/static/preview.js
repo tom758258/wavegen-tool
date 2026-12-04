@@ -605,7 +605,13 @@ const WavegenPreview = (() => {
     if (!ctx) return null;
     const width = Math.max(100, canvas.clientWidth || 500);
     const height = 240;
-    canvas.width = width; canvas.height = height;
+    // Keep drawing and hit-testing in logical CSS pixels. Scale only the
+    // backing store, including fractional OS/browser scaling.
+    const ratio=canvas.ownerDocument?.defaultView?.devicePixelRatio ?? 1;
+    const dpr=finite(ratio) && ratio>0 ? ratio : 1;
+    canvas.width=Math.max(1,Math.round(width*dpr));
+    canvas.height=Math.max(1,Math.round(height*dpr));
+    ctx.setTransform(canvas.width/width,0,0,canvas.height/height,0,0);
     ctx.clearRect(0, 0, width, height);
     if (!model || !range || !finite(range.start) || !finite(range.end) || range.end <= range.start
         || !finite(range.low) || !finite(range.high) || range.high <= range.low) return null;
@@ -682,7 +688,7 @@ const WavegenPreview = (() => {
     }
     ctx.restore();
     if (!drawn) return null;
-    return {left, right, top, bottom, range, model};
+    return {width, left, right, top, bottom, range, model};
   }
 
   return {build, samples, fit, draw, shape, periodicBounds, arbitrary, builtin, dual, combine, inverted, sequenceTiming};

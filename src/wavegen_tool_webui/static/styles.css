@@ -249,7 +249,7 @@ label.editor-check { display:grid; grid-template-columns:auto minmax(0,1fr); ali
 .editor-list h4 { margin: 0; font-size: 13px; }
 .editor-point .editor-number { flex: 1 1 140px; }
 #editor-readback pre { max-height: 180px; }
-#preview-canvas, #preview-canvas-secondary { display: block; width: 100%; min-height: 240px; touch-action: pan-y; }
+#preview-canvas, #preview-canvas-secondary { display: block; width: 100%; height: 240px; touch-action: pan-y; }
 #preview-tooltip { min-height: 1.5em; }
 .preview-legend { margin: 6px 0; font-weight: 600; }
 .preview-legend span::before {
@@ -405,17 +405,22 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 #workspace-extra-actions,#workspace-read-actions,#editor-sync-controls { justify-content:flex-end; max-width:100%; }
 #workflow-run-reason { flex-basis:100%; text-align:right; overflow-wrap:anywhere; }
 @media (max-width:1100px) {
-  .command-workbench { grid-template-columns:1fr; }
+  .page-head-top,main { width:calc(100% - 24px); }
+  .command-workbench,.device-resource-body,.state-grid { grid-template-columns:1fr; }
   .command-browser,.workspace-panel { height:auto; max-height:none; min-height:0; overflow:visible; }
-  .category-rail,.command-list-scroll { max-height:360px; }
+  .command-browser { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  .category-rail { display:flex; gap:6px; overflow-x:auto; border-right:0; border-bottom:1px solid var(--line); }
+  .category-rail button { flex:0 0 auto; width:auto; min-width:130px; margin:0; }
+  .command-list-scroll { max-height:260px; }
   .workspace-head,.workspace-progress { max-height:none; overflow:visible; }
   .workspace-content { overflow:visible; }
 }
 @media (max-width:700px) {
   .page-head-top { padding:12px 0; gap:10px; }
   .device-resource-section > .section-head { flex-wrap:wrap; }
-  .device-resource-actions { margin-left:auto; }
-  .device-resource-body,.state-grid,.channel-grid,.fields { grid-template-columns:minmax(0,1fr); }
+  .device-resource-heading { flex:1 1 100%; }
+  .device-resource-actions { width:100%; margin-left:auto; justify-content:flex-end; }
+  .device-resource-body,.state-grid,.channel-grid,.fields,.live-resource-field { grid-template-columns:minmax(0,1fr); }
   section:not(.device-resource-section) { padding:12px; }
   section:not(.device-resource-section) > .section-head { margin:-12px -12px 12px; padding:12px; }
   .workspace-content { padding:10px; }

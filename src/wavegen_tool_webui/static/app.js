@@ -1847,7 +1847,9 @@ function valueLabel(key) {
   const label = SettingsEditor.label(key, language === "zh-TW");
   if (label !== key) {
     const units = {hz:"Hz",vpp:"Vpp",v:"V",s:"s",bps:"bps"};
-    const unit = units[key.split("_").at(-1)];
+    const unit = key==="sample_rate_hz" ? "Sa/s"
+      : ["voltage_limit_low","voltage_limit_high"].includes(key) ? "V"
+      : units[key.split("_").at(-1)];
     return unit && !label.endsWith(")") ? label+" ("+unit+")" : label;
   }
   if (Object.hasOwn(en, key)) return t(key);
@@ -1869,6 +1871,21 @@ function resultCellValue(key,value) {
   }
   if (typeof value==="string" && key==="mode" && ["live","simulate","dry-run"].includes(value)) return t(value);
   if (key==="source" && value==="workflow_cleanup") return t("workflowCleanupEvidence");
+  // Translate only known display values in their parameter context. Raw
+  // instrument tokens, identifiers and future values retain their spelling.
+  if (typeof value==="string") {
+    const choices={
+      source:["internal","external","ch1","ch2"],
+      mode:["counted","gated","cw","carrier"],
+      trigger_source:["immediate","bus","timer","external"],
+      shape:["sine","square","triangle","up-ramp","down-ramp"],
+      spacing:["linear","logarithmic"],
+      polarity:["normal","inverted"],
+      trigger_slope:["positive","negative"],
+    };
+    if (Object.hasOwn(choices,key) && choices[key].includes(value))
+      return SettingsEditor.option(value,true);
+  }
   if (typeof value === "string" && ["state","status","output_state","sync_state","requested_output_state","confirmed_output_state"].includes(key)) {
     const states = {available:"可用",error:"錯誤",stale:"已過期",unknown:"未知",planned:"已規劃",completed:"已完成",finished:"已完成",failed:"失敗",cancelled:"已取消",on:"開啟",off:"關閉",running:"執行中",queued:"已排程",cancel_requested:"停止中",unavailable:"無法取得"};
     if (Object.hasOwn(states,value)) return states[value];
@@ -3061,7 +3078,14 @@ function drawStage4Preview(entry) {
 
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
-  const info=$("workspace-info"), rawState=captureRawState(info,evidenceScope());
+  const scope=evidenceScope();
+  const info=$("workspace-info"), rawState=captureRawState(info,scope);
+  // Hidden editor panels must not retain a disclosure from a departed workspace.
+  const editorEvidence=$("editor-readback");
+  if (!SettingsEditor.isEditor(entry) || editorEvidence.dataset.rawScope!==scope) {
+    editorEvidence.replaceChildren();
+    editorEvidence.dataset.rawScope="";
+  }
   renderedWorkspaceEvidence=null;
   renderedEditorEvidence=new Map(); renderedEditorScope="";
   workflowEditor.clear();
@@ -4181,12 +4205,20 @@ async function perform(operation, onRejected = null) {
   if (!initialized || pending || syncing || contextUncertain || hostInvalid) return;
   const initiating = document.activeElement;
   const optionFocus = $("options").contains(initiating) ? initiating.id : null;
+  const workspaceFocus = !$("workbench").hidden && initiating?.id &&
+    (workspaceContains(initiating) || ["editor-read","editor-use","editor-reset","apply","sync-on",
+      "sync-off","workspace-on","workspace-off","workspace-execute","workspace-stop"].includes(initiating.id))
+    ? {id:initiating.id,scope:evidenceScope()} : null;
   pending = true;
   errorKey = "";
   errorReasonKey = "";
   renderStatus();
   renderReadback();
   updateButtons();
+  // A focused native button can lose focus as soon as it is disabled.
+  // Keep a stable, enabled workspace landmark while a foreground job runs.
+  if (workspaceFocus && document.activeElement===document.body && !$("workbench").hidden
+      && workspaceFocus.scope===evidenceScope()) focusVisible("workspace-title");
   try {
     await operation();
   } catch (error) {
@@ -4216,6 +4248,17 @@ async function perform(operation, onRejected = null) {
       const control=$(optionFocus);
       if (control && !control.disabled && (!control.getClientRects || control.getClientRects().length)) focusVisible(optionFocus);
       else $("device-options").focus();
+    }
+    if (workspaceFocus && !$("workbench").hidden && workspaceFocus.scope===evidenceScope()) {
+      const heading=$("workspace-title"), focused=document.activeElement;
+      if (focused===document.body || focused===heading) {
+        const control=document.getElementById(workspaceFocus.id);
+        // On rejection/short completion return to the initiating action if
+        // available; otherwise keep the heading. Never move external focus.
+        if (control && !control.disabled && (!control.getClientRects || control.getClientRects().length)
+            && (workspaceContains(control) || control===initiating)) focusVisible(control.id);
+        else if (focused===document.body) focusVisible("workspace-title");
+      }
     }
     if (syncRequested && !syncing) requestSync();
   }
@@ -4421,10 +4464,10 @@ function bindPreviewCanvas(canvas, geometry) {
     const rect = canvas.getBoundingClientRect();
     if (!rect.width) return;
     if (drag !== null) {
-      const shift = (drag - event.clientX) * canvas.width / rect.width / (g.right - g.left);
+      const shift = (drag - event.clientX) * g.width / rect.width / (g.right - g.left);
       drag = event.clientX; changePreviewRange(1, shift); return;
     }
-    const x = (event.clientX - rect.left) * canvas.width / rect.width;
+    const x = (event.clientX - rect.left) * g.width / rect.width;
     if (x < g.left || x > g.right) { $("preview-tooltip").textContent = ""; return; }
     const at = g.range.start + (g.range.end - g.range.start) * (x - g.left) / (g.right - g.left);
     const values = (g.model.tooltipTraces ?? g.model.traces ?? [g.model]).map(m => m.value(at));
@@ -4439,6 +4482,15 @@ function bindPreviewCanvas(canvas, geometry) {
 bindPreviewCanvas($("preview-canvas"), () => previewGeometry);
 bindPreviewCanvas($("preview-canvas-secondary"), () => secondaryPreviewGeometry);
 window.addEventListener("resize", drawEditorPreview);
+// A monitor change can alter DPR without altering the preview's CSS width.
+function watchPreviewResolution() {
+  const media=window.matchMedia?.("(resolution: "+(window.devicePixelRatio || 1)+"dppx)");
+  media?.addEventListener("change", () => {
+    drawEditorPreview();
+    watchPreviewResolution();
+  }, {once:true});
+}
+watchPreviewResolution();
 $("channel").addEventListener("change", () => {
   restoreDraft();
   renderWorkspace();
