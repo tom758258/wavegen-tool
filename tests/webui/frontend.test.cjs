@@ -22,7 +22,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
-  invalidDiscardTokens = [] } = {}) {
+  invalidDiscardTokens = [], initialRead = null } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -53,7 +53,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   let lateEpoch = null;
   let fenceLost = false;
   let heldDetail = null;
-  let heldRead = null;
+  let heldRead = initialRead;
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
@@ -4504,6 +4504,77 @@ test("Launcher idle shutdown and resume reconcile existing tabs without focus or
   assert.deepEqual(ui.requests.slice(before).map(r=>r.url), ["/api/health", "/api/observation"]);
   assert.ok(ui.requests.slice(initialRequests).every(r=>r.method === "GET"));
 });
+
+test("initial Launcher reads recover without replay or accepting an abandoned snapshot", async () => {
+  for (const url of ["/api/health", "/api/models", "/api/observation"]) {
+    for (const body of [false, true]) {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      const ui = browser({selection:{availability:"ready"}, initialRead:{url,body,promise}});
+      await settled();
+      assert.equal(ui.get("read-status").disabled,true);
+      assert.equal(ui.get("apply").disabled,true);
+      const before = ui.requests.length;
+      await ui.pollAdmission(); // The existing initial read still owns the poll.
+      ui.peer.get("focus")();
+      await settled();
+      assert.equal(ui.requests.length,before);
+      ui.expireAdmission();
+      await settled();
+      assert.equal(ui.get("read-status").disabled,true);
+      // Retry must observe the current shutdown fence, not the abandoned reply.
+      ui.context.availability = "stopping";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
+      assert.equal(ui.get("read-status").disabled,true);
+      assert.equal(ui.get("apply").disabled,true);
+      release();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
+      assert.equal(ui.get("read-status").disabled,true);
+      ui.context.availability = "ready";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"ready");
+      assert.equal(ui.get("read-status").disabled,false);
+      assert.equal(ui.get("apply").disabled,false);
+      assert.equal(ui.get("error").textContent,"");
+      assert.ok(ui.requests.every(r=>r.method==="GET"));
+    }
+  }
+});
+
+test("initial Launcher retry cannot replace an already pinned Host", async () => {
+  for (const url of ["/api/models", "/api/observation"]) {
+    let release;
+    const promise = new Promise(resolve => { release = resolve; });
+    const ui = browser({initialRead:{url,body:true,promise}});
+    await settled();
+    ui.expireAdmission();
+    await settled();
+    ui.context.host_id = "replacement-host";
+    await ui.pollAdmission();
+    await settled();
+    assert.equal(ui.get("read-status").disabled,true);
+    assert.equal(ui.get("apply").disabled,true);
+    assert.equal(ui.get("authorized").checked,false);
+    assert.ok(ui.get("error").textContent.includes("Reload"));
+    assert.equal(ui.sources.length,0);
+    const before = ui.requests.length;
+    release();
+    await settled();
+    ui.peer.get("focus")();
+    await ui.pollAdmission();
+    await settled();
+    assert.equal(ui.requests.length,before);
+    assert.equal(ui.get("apply").disabled,true);
+    assert.ok(ui.requests.every(r=>r.method==="GET"));
+  }
+});
+
 
 test("stalled Launcher health or observation read locks controls and allows later recovery", async () => {
   for (const path of ["/api/health", "/api/observation"]) {

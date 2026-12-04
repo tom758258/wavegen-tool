@@ -39,7 +39,10 @@ observe the local health epoch and reconcile from the authoritative observation
 when it changes, including idle Launcher transitions. Local GET requests,
 including response decoding and the observation/job-detail reads needed for
 reconciliation, have a bounded deadline. A failed observation leaves controls
-uncertain until a later successful reconciliation. Once an ambiguous mutation
+uncertain until a later successful reconciliation. Initial loading also retries
+these bounded reads while controls remain unavailable. Once the first Host
+generation is pinned, an initialization retry cannot adopt a different Host;
+host/session loss still requires reloading the page. Once an ambiguous mutation
 has a confirmed fence, the tab may retry the remaining reads without replaying
 the mutation. These reads do not query the instrument.
 Context also includes the non-secret monotonic file generation

@@ -465,6 +465,7 @@ let latestPending = null;
 
 let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
 let context;
+let initialized = false;
 let hostId;
 let hostInvalid = false;
 let mutationUncertain = false;
@@ -784,7 +785,7 @@ function lockReason() {
   if (hostInvalid) return "stale_host";
   if (mutationUncertain) return "mutation_outcome_unknown";
   if (active?.status === "cancel_requested" || context?.availability === "stopping") return "stopping";
-  if (syncing || contextUncertain || !context) return "checkingContext";
+  if (!initialized || syncing || contextUncertain || !context) return "checkingContext";
   if (active) return "busy";
   if (pending) return "requestPending";
   return "";
@@ -888,7 +889,7 @@ function updateButtons() {
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
     : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason) : "";
-  const toolState = hostInvalid || mutationUncertain || !context ? "unknown"
+  const toolState = hostInvalid || mutationUncertain || !initialized || !context ? "unknown"
     : active?.status === "cancel_requested" || context.availability === "stopping" ? "cancel_requested"
       : contextUncertain || syncing ? "unknown" : locked ? "running" : "ready";
   $("tool-state").textContent = t(toolState);
@@ -896,7 +897,7 @@ function updateButtons() {
   // Editor controls use the same foreground lock; preview remains local.
   $("cancel").textContent = active && WorkflowEditor.actions.has(active.action) ? s4("Stop","停止") : t("cancel");
   $("cancel").hidden = !active?.cancellable;
-  $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
+  $("cancel").disabled = !initialized || pending || syncing || contextUncertain || hostInvalid;
 }
 
 function sourceAffected(key) {
@@ -3018,7 +3019,7 @@ function notifyTabs() {
 function requestSync() {
   if (hostInvalid) return;
   syncRequested = true;
-  if (!context) return;
+  if (!initialized || !context) return;
   contextUncertain = true;
   renderReadback();
   updateButtons();
@@ -3028,27 +3029,47 @@ function requestSync() {
   }
 }
 
-// Launcher lifecycle transitions have no Job SSE event when the Host is idle.
-// Observe the existing local health generation, not instrument status. Only a
-// changed epoch or lost observation needs a full authoritative snapshot.
+// Use the same bounded, read-only poll for initial loading and idle Launcher
+// transitions. After startup, only a changed epoch or lost observation needs
+// a full authoritative snapshot.
 let admissionPollInFlight = false;
 async function pollAdmission() {
   // If a mutation fence is still unconfirmed, keep the existing explicit
   // reconciliation path. Once fenced, retry only the lost read.
-  if (hostInvalid || !context || pending || syncing || uncertainEpoch !== null || admissionPollInFlight) return;
+  if (hostInvalid || pending || syncing || uncertainEpoch !== null || admissionPollInFlight) return;
   admissionPollInFlight = true;
   try {
     const health = await api("/api/health");
     if (hostInvalid) return;
-    if (health?.host_id !== hostId) {
+    if (hostId && health?.host_id !== hostId) {
       invalidateHost();
       return;
     }
+    if (typeof health?.host_id !== "string" || !health.host_id) throw new Error("requestFailed");
+    // Pin the first observed Host even if models or observation later fails.
+    hostId = health.host_id;
     if (!Number.isSafeInteger(health.mutation_epoch)) throw new Error("requestFailed");
+    if (!initialized) {
+      mutationEpoch = Math.max(mutationEpoch, health.mutation_epoch);
+      $("version").textContent = health.version;
+      const nextModels = await api("/api/models");
+      if (!Array.isArray(nextModels)) throw new Error("requestFailed");
+      models = nextModels;
+      errorKey = "";
+      errorReasonKey = "";
+      renderStatus();
+      await refreshContext();
+      if (hostInvalid) return;
+      initialized = true;
+      updateButtons();
+      if (syncRequested) requestSync();
+      return;
+    }
     if (health.mutation_epoch > (context?.mutation_epoch ?? 0) || contextUncertain) requestSync();
-  } catch {
+  } catch (error) {
     if (!hostInvalid) {
       contextUncertain = true;
+      if (!initialized) showError(error);
       renderReadback();
       updateButtons();
     }
@@ -3315,7 +3336,7 @@ function watch(job, showResult = true) {
 }
 
 async function perform(operation, onRejected = null) {
-  if (pending || syncing || contextUncertain || hostInvalid) return;
+  if (!initialized || pending || syncing || contextUncertain || hostInvalid) return;
   pending = true;
   errorKey = "";
   errorReasonKey = "";
@@ -3665,14 +3686,5 @@ renderPreferences();
 updateButtons();
 tabs?.addEventListener("message", requestSync);
 window.addEventListener("focus", requestSync);
-api("/api/health")
-  .then(async (health) => {
-    hostId = health.host_id;
-    mutationEpoch = health.mutation_epoch ?? 0;
-    if (!hostId) throw new Error("stale_host");
-    $("version").textContent = health.version;
-    models = await api("/api/models");
-    await refreshContext();
-    window.setInterval(pollAdmission, 1000);
-  })
-  .catch(showError);
+window.setInterval(pollAdmission, 1000);
+pollAdmission();
