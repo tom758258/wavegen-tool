@@ -673,6 +673,60 @@ test("current Scan resources recover without discovery or selecting a device", a
   assert.equal(raced.get("resources").disabled, false);
   assert.equal(raced.context.resource, "");
   assert.ok(raced.requests.every(r => r.method === "GET"));
+  // A rejected choice must be retryable without first selecting the placeholder.
+  const rejected = browser({ job: done, complete, activeJob: null, selection: { mode: "live" },
+    lostPath: "/api/context", rejectMutation: true, simulateFocusLoss: true, nativeDisabledFocus: true });
+  await settled();
+  const picker = rejected.get("resources");
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    assert.deepEqual(choices(rejected), ["", resource]);
+    assert.equal(picker.value, "");
+    assert.equal(picker.disabled, false);
+    picker.focus();
+    picker.value = resource;
+    picker.listeners.get("change")();
+    assert.equal(rejected.document.activeElement, rejected.get("device-heading"));
+    await settled();
+    assert.equal(picker.value, "");
+    assert.equal(rejected.get("resource").value, "");
+    assert.equal(rejected.context.resource, "");
+    assert.equal(rejected.document.activeElement, picker);
+    const posts = rejected.requests.filter(r => r.method === "POST");
+    assert.equal(posts.length, attempt);
+    assert.ok(posts.every(r => r.url === "/api/context" && JSON.parse(r.body).resource === resource));
+  }
+  // Uncertain context mutations must still fence and observe, never identify or replay.
+  for (const lostResponse of ["delayed", "network"]) {
+    const uncertain = browser({ job: done, complete, activeJob: null, selection: { mode: "live" },
+      lostPath: "/api/context", lostResponse });
+    await settled();
+    uncertain.get("resources").value = resource;
+    uncertain.get("resources").listeners.get("change")();
+    await settled();
+    assert.equal(uncertain.get("resources").value, "");
+    const committed = lostResponse === "network" ? resource : "";
+    assert.equal(uncertain.context.resource, committed);
+    assert.equal(uncertain.get("resource").value, committed);
+    assert.deepEqual(choices(uncertain), committed ? [""] : ["", resource]);
+    assert.deepEqual(uncertain.requests.filter(r => r.method === "POST").map(r => r.url),
+      ["/api/context", "/api/reconcile"]);
+  }
+  const admitted = browser({ job: done, complete, activeJob: null, selection: { mode: "live" },
+    lostPath: "/api/jobs", lostResponse: "held", simulateFocusLoss: true, nativeDisabledFocus: true });
+  await settled();
+  admitted.get("resources").focus();
+  admitted.get("resources").value = resource;
+  admitted.get("resources").listeners.get("change")();
+  await settled();
+  assert.equal(admitted.context.resource, resource);
+  assert.equal(admitted.get("resource").value, resource);
+  assert.deepEqual(choices(admitted), [""]);
+  assert.equal(admitted.get("resources").disabled, true);
+  assert.equal(admitted.document.activeElement, admitted.get("device-heading"));
+  const posts = admitted.requests.filter(r => r.method === "POST");
+  assert.deepEqual(posts.map(r => r.url), ["/api/context", "/api/jobs"]);
+  assert.equal(JSON.parse(posts[0].body).resource, resource);
+  assert.equal(JSON.parse(posts[1].body).action, "identify");
   const stale = browser({ job: done, complete, activeJob: null, selection: { mode: "live" } });
   // The newer Scan is present before initialization's history request.
   stale.setJobs([{ ...done, job_id: "newer-scan" }, done]);

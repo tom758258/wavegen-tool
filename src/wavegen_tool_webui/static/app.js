@@ -4379,8 +4379,13 @@ $("device-form").addEventListener("submit", (event) => {
   });
 });
 $("resources").addEventListener("change", () => {
-  if ($("resources").value) perform(async () => {
-    await changeSelection($("resources").value);
+  const resource = $("resources").value;
+  if (!resource) return;
+  // Scan results are an action picker, not the committed resource.
+  // Reset before admission so a rejected choice can be selected again.
+  $("resources").value = "";
+  perform(async () => {
+    await changeSelection(resource);
     await startJob("identify");
   });
 });
