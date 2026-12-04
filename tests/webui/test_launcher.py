@@ -126,6 +126,7 @@ def launcher_fixture(*, ready=True):
     app.set_status = lambda key, **_values: statuses.append(key)
     app.t = lambda key, **_values: key
     app._show_running = lambda: None
+    app._update_minimum_size = lambda: None
     app.phase = "running" if ready else "starting"
     app.pending = None
     app.request_id = 0

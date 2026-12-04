@@ -316,7 +316,8 @@ class LauncherApp:
         self.port_entry.grid(row=1, column=1, sticky="w", pady=(10, 0))
         self.url_label = tk.Label(self.frame)
         self.url_label.grid(row=1, column=0, sticky="w", pady=(10, 0))
-        self.url_link = tk.Label(self.frame, textvariable=self.url, anchor="w", takefocus=1)
+        self.url_link = tk.Label(self.frame, textvariable=self.url, anchor="w", takefocus=1,
+                                 highlightthickness=2)
         self.url_link.grid(row=1, column=1, sticky="ew", pady=(10, 0))
         for event in ("<Button-1>", "<Return>", "<space>"):
             self.url_link.bind(event, lambda _event: self.open_browser())
@@ -359,6 +360,13 @@ class LauncherApp:
         }
         self.status_label.configure(wraplength=420 if recovery else 0)
         self.status.set(self.t(key, **values))
+        self._update_minimum_size()
+
+    def _update_minimum_size(self) -> None:
+        # Use the current visible layout's requested size, not a fixed pixel
+        # minimum: localized text, recovery states and fallback vary in size.
+        self.root.update_idletasks()
+        self.root.minsize(self.frame.winfo_reqwidth(), self.frame.winfo_reqheight())
 
     def set_language(self, language: str) -> None:
         if language not in _STRINGS:
@@ -429,6 +437,7 @@ class LauncherApp:
             self.url.set(local_url(self.selected_port()))
         except ValueError:
             self.url.set(f"http://{HOST}:")
+        self._update_minimum_size()
 
     def selected_port(self) -> int:
         return DEFAULT_PORT if self.default.get() else parse_port(self.port.get())
@@ -437,7 +446,7 @@ class LauncherApp:
         self.config.grid_remove()
         self.start_button.grid_remove()
         self.url_link.configure(cursor="hand2" if self._ready_seen else "arrow")
-        self.root.update_idletasks()
+        self._update_minimum_size()
         self.root.deiconify()
 
     def _show_fallback(self) -> None:
@@ -449,7 +458,7 @@ class LauncherApp:
         self.quit_button.configure(state="normal", text=self.t("quit"))
         self.url_link.configure(cursor="arrow")
         self.sync_port()
-        self.root.update_idletasks()
+        self._update_minimum_size()
         self.root.deiconify()
         self.root.lift()
 

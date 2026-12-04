@@ -76,7 +76,11 @@ permit a normal Launcher shutdown. Unknown, stale or ON output, including
 unconfirmed Live output from earlier contexts, is not treated as OFF.
 Warnings derive from existing local observations, not extra instrument reads.
 The ledger uses existing Core model/serial and per-channel output evidence,
-scoped to the explicit connection, in process memory only. Only fresh OFF
+scoped to the explicit connection, in process memory only. Before applying a
+workflow's refresh observations, the ledger re-opens risk for the previously
+observed candidate targets on channels that the workflow may have changed.
+A workflow summary does not expose the execution identity, so a refresh of
+another device cannot discharge that prior target's risk. Only fresh OFF
 evidence for the same identified device discharges its channel risk. An
 unresolved observation without reliable identity remains a warning rather
 than being cleared by another device's OFF. Neither serials nor ledger

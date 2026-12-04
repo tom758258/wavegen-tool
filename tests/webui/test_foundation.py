@@ -191,6 +191,7 @@ class FakeVisa:
         self.fail_read_after = None
         self.fail_read_cleanup = False
         self.fail_workflow_cleanup_read = None
+        self.workflow_replacement = None
         self.fail_write_cleanup = False
         self.fail_write = False
         self.block_idn = False
@@ -236,6 +237,9 @@ class FakeVisa:
                                 owner.fail_workflow_cleanup_read = None
                                 self.fail_cleanup_close = failure == "session"
                                 owner.fail_read = failure == "query_and_refresh"
+                                if failure == "replacement":
+                                    owner.simulator, owner.idn = owner.workflow_replacement
+                                    owner.workflow_replacement = None
                                 raise RuntimeError("Fixture workflow OFF confirmation failure")
                             if owner.fail_read or owner.fail_read_after == 0:
                                 raise RuntimeError("Fixture read failure")
@@ -246,6 +250,9 @@ class FakeVisa:
                     def write(self, command):
                         self.wrote = True
                         owner.writes.append(command)
+                        if (owner.workflow_replacement is not None and command == "OUTPut1 OFF"
+                                and "OUTPut1 ON" in owner.writes):
+                            raise RuntimeError("Fixture workflow OFF write failure")
                         if owner.fail_write and command != "OUTPut1 OFF":
                             raise RuntimeError("Fixture write failure")
                         return real.write(command)
@@ -3752,6 +3759,67 @@ def test_launcher_different_physical_identity_on_same_resource_keeps_prior_warni
             assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
             assert await controller.prepare() == (None, [])
             assert controller.finish() is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("action", ["run-timed-output", "run-software-sequence"])
+def test_launcher_new_workflow_risk_survives_replacement_off_refresh(action):
+    async def scenario():
+        visa = FakeVisa()
+        original, original_idn = visa.simulator, visa.idn
+        replacement = SimulatedResourceManagerFactory(Simulated33521BState())
+        replacement_idn = "Keysight Technologies,33521B,fixture-replacement,1"
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert not original.state.output_enabled
+            assert app.state.jobs.shutdown_warnings() == []
+            visa.workflow_replacement = replacement, replacement_idn
+            visa.fail_workflow_cleanup_read = "replacement"
+            if action == "run-timed-output":
+                args = {"channel": 1, "waveform": {"action": "configure-sine",
+                        "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1}},
+                        "duration_s": 0.001, "confirm_output": True}
+            else:
+                args = {"document": {"version": 1, "steps": [
+                    {"action": "output", "arguments": {"channel": 1, "enabled": True}},
+                    {"action": "wait", "arguments": {"seconds": 0.001}},
+                    {"action": "output", "arguments": {"channel": 1, "enabled": False}},
+                ]}, "confirm_output": True}
+            failed = await run(client, action, **args)
+            assert failed["status"] == "failed" and failed["error"]["cleanup_failed"]
+            assert failed["result"]["cleanup"]["confirmed_off_channels"] == []
+            assert visa.workflow_replacement is None
+            assert original.state.output_enabled and not replacement.state.output_enabled
+            assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+            assert not app.state.jobs.core_cleanup_failed
+            controller = ShutdownController(app)
+            writes, queries = list(visa.writes), list(visa.queries)
+            assert await controller.prepare() == (None, ["live_output_unconfirmed"])
+            assert visa.writes == writes and visa.queries == queries
+            assert controller.resume() is None
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+            # Fresh OFF from the replacement still cannot discharge A.
+            assert (await run(client, "read-status"))["status"] == "finished"
+            assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+            visa.simulator, visa.idn = original, original_idn
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            assert not original.state.output_enabled
+            assert app.state.jobs.shutdown_warnings() == []
+            # Subsequent normal workflows on B do not re-open the resolved A risk.
+            visa.simulator, visa.idn = replacement, replacement_idn
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, action, **args))["status"] == "finished"
+            assert not replacement.state.output_enabled
+            assert (await detail(client, failed["job_id"]))["status"] == "failed"
+            assert "fixture-replacement" not in json.dumps(await context(client))
+            writes, queries = list(visa.writes), list(visa.queries)
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+            assert visa.writes == writes and visa.queries == queries
 
     asyncio.run(scenario())
 

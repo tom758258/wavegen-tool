@@ -135,6 +135,10 @@ class Jobs:
         # Private, session-local safety evidence. Never publish resource names
         # or use this ledger to authorize a hardware operation.
         self._unconfirmed_live_outputs: dict[tuple[str, str, str | None, str | None], set[int]] = {}
+        # Last observed candidate targets per explicit connection and channel.
+        # Workflow results omit their execution identities; a later refresh
+        # can reach a different instrument even at the same resource.
+        self._live_output_targets: dict[tuple[str, str, int], set[tuple[str, str, str, str]]] = {}
         # A prior Core cleanup failure has no reusable session handle.
         # Do not discharge it using a later job's unrelated success or OFF.
         self.core_cleanup_failed = False
@@ -736,7 +740,26 @@ class Jobs:
                 and not isinstance(job.arguments, WorkflowArguments)):
             return
         scope = (selection.backend, selection.resource)
+        if isinstance(job.arguments, WorkflowArguments) and job.arguments.writes:
+            # Re-open risk on previously observed targets for channels that
+            # may have been written. Core's workflow summary omits identity,
+            # so a refresh alone cannot identify the execution target.
+            if outcome.workflow_invalidations is not None:
+                channels = {ch for ch in job.arguments.affected_channels
+                            if f"{ch}:basic" in outcome.workflow_invalidations}
+            elif outcome.result is None:
+                channels = set(job.arguments.affected_channels)
+            else:
+                channels = set()
+            for ch in channels:
+                targets = self._live_output_targets.get((*scope, ch), set())
+                if not targets:
+                    self._unconfirmed_live_outputs[(*scope, job.context.detected_model, None)] = {0}
+                for target in targets:
+                    self._unconfirmed_live_outputs.setdefault(target, set()).add(ch)
+
         observed = set()
+        current_targets: dict[int, set[tuple[str, str, str, str]]] = {}
         for model, serial, channel, state in outcome.output_observations:
             caps = capabilities_for_model_id(model)
             if caps is None:
@@ -747,11 +770,16 @@ class Jobs:
             observed.add(key)
             if channel is None:
                 risks.update(all_channels)
+                for ch in all_channels:
+                    current_targets.setdefault(ch, set()).add(key)
             elif channel in all_channels:
+                current_targets.setdefault(channel, set()).add(key)
                 if state == "off":
                     risks.discard(channel)
                 else:
                     risks.add(channel)
+        for ch, targets in current_targets.items():
+            self._live_output_targets[(*scope, ch)] = targets
 
         model = self.context.detected_model
         if not self._outputs_confirmed_off(model):
