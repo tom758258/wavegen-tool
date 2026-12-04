@@ -765,10 +765,10 @@ let syncRevision = 0;
 let contextUncertain = false;
 const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
 function workspaceContains(target) {
-  return $("workspace-info").contains(target) || $("workflow-header-actions").contains(target);
+  return $("workspace-info").contains(target) || $("workspace-extra-actions").contains(target);
 }
 const workflowEditor = WorkflowEditor.create({
-  headerActions:()=> $("workflow-header-actions"), fieldHelp:editorFieldHelp,
+  headerActions:()=> $("workspace-extra-actions"), fieldHelp:editorFieldHelp,
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
@@ -1518,6 +1518,7 @@ function renderDeviceSummary() {
   const write = trusted && live && context?.authorized ? t("writesAuthorized") : t("writesLocked");
   const scan = active?.action === "scan" && !terminal.has(active.status) ? "scanning" : scanResourcesLoaded
     ? discovered.length ? "scanReady" : "noResources" : scanJobId && history.get(scanJobId)?.status === "failed" ? "scanFailed" : "notScanned";
+  $("device-mode-badge").dataset.mode = context?.mode ?? "";
   $("device-mode-badge").textContent = context ? t(context.mode) + (language === "zh-TW" && live ? " (Live)" : "") : "—";
   $("device-summary").textContent = context ? [
     t(context.mode),
@@ -2046,6 +2047,11 @@ function updateStage4Buttons() {
 function s4Actions(part) {
   const row = s4Node("div",null,"row actions"); part.append(row); return row;
 }
+function s4HeaderActions() {
+  const actions = $("workspace-extra-actions");
+  actions.hidden = false;
+  return actions;
+}
 function s4File(parent, labelText, kind, channel, complete, begin = null) {
   const label = s4Node("label"); label.append(s4Node("span",labelText));
   const input = s4Node("input"); input.type = "file";
@@ -2341,7 +2347,7 @@ function s4Native(panel,d,channel) {
   s4Button(control,s4("Timing","時間"),null,null,()=>true,"secondary",()=>{d.timing=true;s4SequencePreview();});
   const preview=s4Node("div",null,"stage4-section"); preview.id="stage4-sequence-preview"; panel.append(preview);
   s4SequencePreview();
-  s4Button(panel,context.mode==="dry-run"?t("run"):t("apply"),"configure-arbitrary-sequence",
+  s4Button(s4HeaderActions(),context.mode==="dry-run"?t("run"):t("apply"),"configure-arbitrary-sequence",
     ()=>({channel,document:doc}),()=>s4ValidSequence(doc),"primary");
   s4Note(panel,"512 total steps per channel; remaining step capacity is not read back.",
     "每通道總容量 512 步，剩餘步數容量不提供讀回。");
@@ -2403,7 +2409,7 @@ function renderStage4(entry) {
     s4Field(fields,d,"mode",s4("Mode","模式"),{choices:[["ratio",s4("Ratio","比例")],["offset",s4("Offset","差值")]],rebuild:true});
     if(d.mode==="ratio")s4Field(fields,d,"ratio",s4("Ratio","比例"),{...num,min:.001,max:1000});
     else s4Field(fields,d,"offset_hz",s4("Offset","差值"),freq);
-    const row=s4Actions(part);
+    const row=s4HeaderActions();
     s4Button(row,s4("Enable coupling","啟用耦合"),"configure-frequency-coupling",
       ()=>({state:"on",mode:d.mode,reference_channel:d.reference_channel,
         ...(d.mode==="ratio"?{ratio:d.ratio}:{offset_hz:d.offset_hz})}),
@@ -2413,7 +2419,7 @@ function renderStage4(entry) {
     d.update_channel??=1;
     s4Field(update.fields,d,"update_channel",t("channel"),{choices:chChoices});
     s4Field(update.fields,d,"frequency_hz",t("frequency"),freq);
-    s4Button(s4Actions(update.part),s4("Update frequency","更新頻率"),"update-coupled-frequency",
+    s4Button(s4HeaderActions(),s4("Update frequency","更新頻率"),"update-coupled-frequency",
       ()=>({channel:d.update_channel,frequency_hz:d.frequency_hz}),()=>s4Finite(d.frequency_hz)&&d.frequency_hz>0,"primary");
     s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
       {choices:[["enable",s4("Enable","啟用")],["update",s4("Update","更新")]]});
@@ -2422,14 +2428,14 @@ function renderStage4(entry) {
     addRead();
   } else if (entry.key === "voltage-coupling") {
     const {part}=section("Voltage coupling configuration","電壓耦合設定");
-    const row=s4Actions(part);
+    const row=s4HeaderActions();
     s4Button(row,s4("Enable coupling","啟用耦合"),"configure-voltage-coupling",()=>({state:"on"}),()=>true,"primary");
     s4Button(row,s4("Disable coupling","停用耦合"),"configure-voltage-coupling",()=>({state:"off"}));
     const update=section("Update coupled voltage","更新耦合電壓"); d.update_channel??=1;
     s4Field(update.fields,d,"update_channel",t("channel"),{choices:chChoices});
     s4Field(update.fields,d,"amplitude_vpp",t("amplitude"),num);
     s4Field(update.fields,d,"offset_v",t("offset"),num);
-    s4Button(s4Actions(update.part),s4("Update voltage","更新電壓"),"update-coupled-voltage",
+    s4Button(s4HeaderActions(),s4("Update voltage","更新電壓"),"update-coupled-voltage",
       ()=>({channel:d.update_channel,amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v}),
       ()=>s4Finite(d.amplitude_vpp)&&d.amplitude_vpp>0&&s4Finite(d.offset_v),"primary");
     s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
@@ -2443,7 +2449,7 @@ function renderStage4(entry) {
     const {part,fields}=section("Tracking configuration","追蹤設定");
     s4Field(fields,d,"reference_channel",s4("Reference channel","參考通道"),{choices:chChoices});
     s4Field(fields,d,"tracking",t("tracking"),{choices:[["off",t("off")],["on",t("on")],["invert",s4("Invert","反相")]]});
-    s4Button(s4Actions(part),s4("Apply tracking","套用追蹤"),"configure-tracking",
+    s4Button(s4HeaderActions(),s4("Apply tracking","套用追蹤"),"configure-tracking",
       ()=>({mode:d.tracking,reference_channel:d.reference_channel}),()=>true,"primary");
     s4Note(part,"Enabling tracking overwrites the peer settings and changes the Sync source. Sync and both main outputs must be OFF. Active Arbitrary or incompatible memory is rejected.",
       "啟用追蹤會覆蓋另一通道設定及變更 Sync 來源。Sync 與兩主輸出須 OFF。不相容任意波形或記憶體會被拒絕。");
@@ -2456,11 +2462,11 @@ function renderStage4(entry) {
     s4Field(fields,d,"receiver",s4("Receiver channel","接收通道"),{choices:chChoices,rebuild:true});
     if(d.combine==="ch"+d.receiver)d.combine="none";
     s4Field(fields,d,"combine",s4("Source channel","來源通道"),{choices:[["none",s4("None","無")],["ch"+(3-d.receiver),"CH"+(3-d.receiver)]]});
-    s4Button(s4Actions(part),t("apply"),"configure-combine",()=>({channel:d.receiver,source:d.combine}),()=>true,"primary");
+    s4Button(s4HeaderActions(),t("apply"),"configure-combine",()=>({channel:d.receiver,source:d.combine}),()=>true,"primary");
     s4Note(part,"Only the source AC component is added. DC, cyclic dependencies and invalid combined voltage are rejected by Core.",
       "僅加入來源 AC 成分。DC、循環依賴及不合法合成電壓由 Core 拒絕。"); addRead();
   } else if (entry.key === "group-output") {
-    const row=s4Node("div",null,"row");
+    const row=s4HeaderActions();
     const onArgs=()=>({channel:"all",enabled:true,confirm_output:true});
     s4Button(row,s4("Turn All ON","全部開啟"),"output",onArgs,()=>true,"danger",()=>{
       const message = context.mode === "dry-run"
@@ -2469,12 +2475,12 @@ function renderStage4(entry) {
       if (window.confirm(message)) return submitCommand("output",onArgs());
     });
     s4Button(row,s4("Turn All OFF","全部關閉"),"output",()=>({channel:"all",enabled:false,confirm_output:false}));
-    panel.append(row); s4Note(panel,"Turn All ON requires both main outputs OFF and valid settings. Turn All OFF does not require outputs to be OFF first.",
+    s4Note(panel,"Turn All ON requires both main outputs OFF and valid settings. Turn All OFF does not require outputs to be OFF first.",
       "全部開啟要求兩個主輸出 OFF 且設定有效。全部關閉不要求輸出事先為 OFF。");
     s4Note(panel,"Explicit group operation. Simultaneous switching is not guaranteed; partial ON failure requests Core OFF cleanup.",
       "明確群組操作。不保證同時切換；部分開啟失敗由 Core 嘗試關閉兩通道。"); addRead();
   } else if (entry.key === "phase-sync") {
-    s4Button(panel,s4("Synchronize phase","同步相位"),"phase-sync",()=>({}),()=>true,"primary");
+    s4Button(s4HeaderActions(),s4("Synchronize phase","同步相位"),"phase-sync",()=>({}),()=>true,"primary");
     s4Note(panel,"Preserves programmed phase and leaves outputs OFF. Physical alignment is not measured.",
       "保留設定相位且輸出保持 OFF。並未量測實際相位對齊。");
   } else if (entry.key === "dual-channel-status") {
@@ -2561,7 +2567,7 @@ function renderStage4(entry) {
       const playback=section("Playback settings","播放設定");
       s4PlaybackFields(playback.fields,d.playback,"stage4-playback",false);
       const args=()=>s4PlaybackArgs(d,channel);
-      s4Button(s4Actions(playback.part),s4("Apply playback","套用播放設定"),"configure-arbitrary",args,()=>{
+      s4Button(s4HeaderActions(),s4("Apply playback","套用播放設定"),"configure-arbitrary",args,()=>{
         if(!s4ValidPlayback(args()))return false;
         if(context.mode==="dry-run"||d.source==="builtin")return true;
         const catalog=s4Catalog(channel);
@@ -3316,7 +3322,7 @@ function editorFieldHelp(spec) {
     bandwidth_hz: ["Configured noise bandwidth.","設定的雜訊頻寬。"],
     bit_rate_bps: ["Number of bits per second.","每秒位元數。"],
     trigger_source: ["Select how the operation is triggered.","選擇操作的觸發方式。"],
-    dwell_s: ["Time spent at each frequency point.","各頻率點的停留時間。"],
+    dwell_s: ["Time spent at each programmed point.","各設定點的停留時間。"],
     count: ["Number of waveform cycles in a counted burst.","計數突發的波形週期數。"],
     period_s: ["Start-to-start interval between bursts.","兩次突發開始之間的間隔。"],
     "voltage_form": ["Choose amplitude/offset or high/low representation.", "選擇振幅／偏移或高／低電位表示方式。"],
@@ -3368,7 +3374,7 @@ function editorFieldHelp(spec) {
     "waveform": ["Select or enter the waveform used by this step.", "選擇或輸入此步驟使用的波形。"],
     "play_control": ["Choose how the sequence step is played.", "選擇序列步驟的播放方式。"],
     "repeat_count": ["Number of repetitions for this step.", "此步驟重複播放的次數。"],
-    "reference_channel": ["Channel used as the coupling reference.", "作為耦合參考的通道。"],
+    "reference_channel": ["Reference channel for this joint operation.", "此聯合操作的參考通道。"],
     "ratio": ["Frequency ratio relative to the reference channel.", "相對參考通道的頻率比例。"],
     "offset_hz": ["Frequency difference from the reference channel.", "相對參考通道的頻率差。"],
     "update_channel": ["Channel whose coupled value is updated.", "要更新耦合數值的通道。"],
@@ -3393,7 +3399,9 @@ function editorFieldHelp(spec) {
     "loop": ["Choose whether to repeat the sequence.", "選擇是否重複序列。"],
     "loopCount": ["Total sequence iterations.", "序列執行的總循環次數。"],
     "view": ["Select the local preview representation.", "選擇本地預覽的呈現方式。"],
-    "state": ["Requested output state.", "要求的輸出狀態。"],
+    "state": ["Requested state for this operation.", "此操作要求的狀態。"],
+    "enabled": ["Requested output state.", "要求的輸出狀態。"],
+    "load_builtin": ["Load a built-in waveform if needed.", "需要時載入內建波形。"],
     "seconds": ["Time to wait before the next step.", "下一步驟前的等待時間。"],
     "max_reads": ["Maximum number of error-queue entries to read.", "錯誤佇列讀取筆數上限。"],
   };

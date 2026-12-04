@@ -67,7 +67,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         return Boolean(contains(this));
       },
       replaceChildren(...children) {
-        if (simulateFocusLoss && ["workspace-info","workflow-header-actions"].includes(this.id)
+        if (simulateFocusLoss && ["workspace-info","workspace-extra-actions"].includes(this.id)
             && this.children.some(child => child.contains?.(document.activeElement))) {
           document.activeElement = document.body;
         }
@@ -2456,10 +2456,11 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const descendants = node => [node,...(node.children??[]).flatMap(descendants)];
-  const button = label => descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const button = label => [...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const post = () => JSON.parse(ui.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST").at(-1).body);
   open(8,"frequency-coupling");
   assert.equal(button("Enable coupling").disabled,false);
+  for (const label of ["Enable coupling","Disable coupling","Update frequency"]) assert.ok(ui.get("workspace-extra-actions").contains(button(label)));
   await button("Enable coupling").listeners.get("click")();
   await settled();
   assert.deepEqual(post().arguments,{state:"on",mode:"ratio",reference_channel:1,ratio:1});
@@ -2483,6 +2484,8 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   assert.equal(prompts.length,2);
   assert.equal(ui.requests.filter(x=>x.url==="/api/jobs" && x.method==="POST").length,3);
   assert.deepEqual(post().arguments,{channel:"all",enabled:true,confirm_output:true});
+  assert.ok(ui.get("workspace-extra-actions").contains(button("Turn All ON")));
+  assert.ok(ui.get("workspace-extra-actions").contains(button("Turn All OFF")));
   await button("Turn All OFF").listeners.get("click")();
   await settled();
   assert.equal(prompts.length,2);
@@ -2493,7 +2496,7 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   await settled();
   simulate.get("categories").children[8].listeners.get("click")();
   simulate.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-group-output").listeners.get("click")();
-  const groupButton=label=>descendants(simulate.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const groupButton=label=>descendants(simulate.get("workspace-extra-actions")).find(n=>n.textContent===label&&n.listeners?.has("click"));
   accept=false;
   await groupButton("Turn All ON").listeners.get("click")();
   assert.equal(simulate.requests.filter(x=>x.method==="POST").length,0);
@@ -2510,11 +2513,15 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   open(7,"native-sequence");
   assert.equal(ui.get("stage4-sequence-name").value,"TEST_SEQ");
   assert.equal(ui.get("stage4-trigger_source").value,"bus");
+  assert.equal(ui.get("workspace-extra-actions").hidden,false);
+  assert.ok(descendants(ui.get("workspace-extra-actions")).some(n=>n.textContent==="Run"&&n.listeners?.has("click")));
   const count=ui.requests.length;
   button("Add step").listeners.get("click")();
   assert.ok(ui.get("stage4-step-summary-1").textContent.includes("Step 2"));
   assert.equal(ui.requests.length,count);
   open(7,"arbitrary-memory");
+  assert.equal(ui.get("workspace-extra-actions").hidden,true);
+  assert.equal(ui.get("workspace-extra-actions").children.length,0);
   assert.equal(button("Clear all").disabled,true);
   ui.get("stage4-confirm-clear").checked=true;
   ui.get("stage4-confirm-clear").listeners.get("change")();
@@ -2658,7 +2665,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   };
   const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
   const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
-  const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const button=label=>[...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   open(8,"group-output");
   assert.ok(Math.abs(ui.inspect().stage4Preview().traces[0].value(.000125)-1.7071067811865475)<1e-12);
   open(8,"voltage-coupling");
@@ -2880,7 +2887,7 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   const change = (ui,id,value,event="change") => {
     const el=ui.get(id); el.value=String(value); el.listeners.get(event)();
   };
-  const button = (ui,label) => descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const button = (ui,label) => [...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const catalog = {state:"available",data:{names:["WAVE_A"],free_points:100,catalog_truncated:false}};
   const topology = {state:"available",data:{frequency_coupling:{enabled:false},
     voltage_coupling:false,channel_status:{"1":{output_state:"off"},"2":{output_state:"off"}}}};
@@ -2891,6 +2898,7 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   change(ui,"stage4-source","memory");
   change(ui,"stage4-memory","WAVE_A");
   assert.equal(button(ui,"Apply playback").disabled,false);
+  assert.ok(ui.get("workspace-extra-actions").contains(button(ui,"Apply playback")));
   await button(ui,"Apply playback").listeners.get("click")();
   await settled();
   assert.equal(ui.get("stage4-memory").value,"WAVE_A");
@@ -2969,7 +2977,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
-  const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const button=label=>[...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const strokes=[];
   const canvasContext={strokeStyle:"",clearRect(){},beginPath(){},moveTo(){},lineTo(){},
     stroke(){strokes.push(this.strokeStyle)},fillText(){},save(){},rect(){},clip(){},restore(){}};
@@ -3103,7 +3111,8 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   ui.inspect().refresh();
   change("stage4-step-wave-0","WAVE_A");
   change("stage4-sequence-sample-rate",160000001,"input");
-  assert.equal(button("Apply").disabled,true);
+  const nativeApply=()=>descendants(ui.get("workspace-extra-actions")).find(n=>n.textContent==="Apply"&&n.listeners?.has("click"));
+  assert.equal(nativeApply().disabled,true);
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Check the draft values"));
   assert.ok(!ui.get("stage4-sequence-preview").children[1].textContent.includes("0.000008"));
   const sequenceRate="stage4-sequence-sample-rate";
@@ -3113,13 +3122,13 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   assert.equal(Number(ui.get(sequenceRate).min),1e-12);
   assert.equal(Number(ui.get(sequenceRate).max),160);
   assert.equal(Number(ui.get(sequenceRate).value),1e-12);
-  assert.equal(button("Apply").disabled,false);
+  assert.equal(nativeApply().disabled,false);
   change(sequenceRate,5e-13,"input");
-  assert.equal(button("Apply").disabled,true);
+  assert.equal(nativeApply().disabled,true);
   change(sequenceRate,160,"input");
-  assert.equal(button("Apply").disabled,false);
+  assert.equal(nativeApply().disabled,false);
   change(sequenceRate,160.000001,"input");
-  assert.equal(button("Apply").disabled,true);
+  assert.equal(nativeApply().disabled,true);
   sequenceUnit.value="1"; sequenceUnit.listeners.get("change")();
   change(sequenceRate,1e6,"input");
   button("Add step").listeners.get("click")();
@@ -3405,8 +3414,8 @@ test("workflow review gates execution and ordered steps remain local until expli
   ui.get("category-workflows").listeners.get("click")();
   ui.get("command-software-sequence").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
-  assert.ok(ui.get("workflow-header-actions").contains(ui.get("workflow-run")));
-  assert.ok(ui.get("workflow-header-actions").contains(ui.get("workflow-review")));
+  assert.ok(ui.get("workspace-extra-actions").contains(ui.get("workflow-run")));
+  assert.ok(ui.get("workspace-extra-actions").contains(ui.get("workflow-review")));
   const category = ui.get("workflow-action-category");
   category.value="wait";category.listeners.get("change")();
   ui.get("workflow-add-wait").listeners.get("click")();
@@ -3600,6 +3609,10 @@ test("counted burst and nested LIST explain the actual units and keep workflow e
   const get=(i,key)=>ui.get(ids[i]+(key?"-"+key:""));
   function checkList(zh, count) {
     const inputs=Array.from({length:count},(_,i)=>get(2,"frequencies_hz-"+i));
+    const table=walk(get(2)).find(n=>n.className==="editor-list-table");
+    assert.ok(table);
+    assert.equal(walk(table).filter(n=>n.className==="editor-point").length,count);
+    assert.ok(inputs.every(input=>table.contains(input)));
     const id=inputs[0].attributes["aria-describedby"];
     assert.ok(id);
     const help=ui.get(id);
