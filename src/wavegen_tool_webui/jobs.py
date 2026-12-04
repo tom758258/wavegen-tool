@@ -135,6 +135,8 @@ class Jobs:
         # Private, session-local safety evidence. Never publish resource names
         # or use this ledger to authorize a hardware operation.
         self._unconfirmed_live_outputs: dict[tuple[str, str, str | None, str | None], set[int]] = {}
+        # A prior Core cleanup failure has no reusable session handle.
+        # Do not discharge it using a later job's unrelated success or OFF.
         self.core_cleanup_failed = False
         self.sequence = 0
         self.live_generation = 0

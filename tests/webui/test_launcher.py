@@ -124,7 +124,7 @@ def launcher_fixture(*, ready=True):
     app.quit_button = SimpleNamespace(configure=lambda **kwargs: button.update(kwargs))
     app.url = SimpleNamespace(set=lambda _url: None, get=lambda: "http://127.0.0.1:8030")
     app.set_status = lambda key, **_values: statuses.append(key)
-    app.t = lambda key: key
+    app.t = lambda key, **_values: key
     app._show_running = lambda: None
     app.phase = "running" if ready else "starting"
     app.pending = None
@@ -135,6 +135,12 @@ def launcher_fixture(*, ready=True):
     app._recover_to_controls = False
     app._browser_cancel = None
     app._stopped_ack = False
+    app._startup_failure = None
+    app._attempt_ports = candidate_ports(8030, True)
+    app._attempt_auto = True
+    app._core_cleanup_unconfirmed = False
+    app.default = SimpleNamespace(set=lambda _value: None)
+    app.port = SimpleNamespace(set=lambda _value: None)
     return app, requests, statuses, button
 
 
@@ -343,7 +349,8 @@ def test_late_verified_ready_preserves_return_after_control_timeout():
     assert app.phase == "running" and statuses[-1] == "running"
 
 
-def test_failed_startup_retry_returns_to_port_controls_after_owned_exit():
+def test_failed_startup_retry_returns_to_port_controls_after_owned_exit(monkeypatch):
+    monkeypatch.setattr("wavegen_tool_webui.launcher.messagebox.showerror", lambda *args, **kwargs: None)
     app, requests, statuses, _button = launcher_fixture(ready=False)
     actions = []
     app._startup_failure = None
@@ -357,3 +364,119 @@ def test_failed_startup_retry_returns_to_port_controls_after_owned_exit():
     app.handle_event({"event": "exited", "returncode": 0})
     assert actions == ["fallback"]
     assert statuses[-1] == "startup_failed"
+
+
+@pytest.mark.parametrize("language", ["en", "zh-TW"])
+@pytest.mark.parametrize("port,auto", [(8030, True), (65534, True), (8030, False)])
+def test_port_failure_opens_manual_controls_and_one_dialog(monkeypatch, language, port, auto):
+    # Real Launcher methods with lightweight widgets; no display or real
+    # hardware needed. The child exit must precede the fallback and modal.
+    app, _requests, statuses, _button = launcher_fixture(ready=False)
+    dialogs, starts = [], []
+
+    class Variable:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+        def set(self, value):
+            self.value = value
+
+    class Widget:
+        def __init__(self):
+            self.state = "disabled"
+
+        def configure(self, **kwargs):
+            if "state" in kwargs:
+                self.state = kwargs["state"]
+
+        def grid(self):
+            pass
+
+    app.default = Variable(port == 8030)
+    app.port = Variable(str(port))
+    app.url = Variable("")
+    app.config = Widget()
+    app.start_button = Widget()
+    app.default_box = Widget()
+    app.port_entry = Widget()
+    app.url_link = Widget()
+    app.root.update_idletasks = lambda: None
+    app.root.lift = lambda: None
+    app.language = language
+    app.t = LauncherApp.t.__get__(app)
+    app._attempt_ports = candidate_ports(port, auto)
+    app._attempt_auto = auto
+    app._startup_failure = None
+    app._show_running = lambda: None
+    app._launch_browser = lambda: None
+    app._show_fallback = LauncherApp._show_fallback.__get__(app)
+    app.host_command = lambda selected, automatic: [str(selected), str(automatic)]
+    app.version = "fixture"
+
+    def factory(argv, allowed_ports, _version, _events):
+        starts.append((argv, list(allowed_ports)))
+        return SimpleNamespace(alive=True, port=9001, host_id="fixture")
+
+    app.host_factory = factory
+
+    def dialog(title, message, **_kwargs):
+        assert not app.host.alive or title == app.t("invalid_port_title")
+        dialogs.append((title, message))
+
+    monkeypatch.setattr("wavegen_tool_webui.launcher.messagebox.showerror", dialog)
+    app.handle_event({"event": "startup_failed", "code": "port_unavailable"})
+    assert dialogs == []
+    app.host.alive = False
+    app.handle_event({"event": "exited", "returncode": 1})
+    assert app.phase == "idle"
+    assert not app.default.get()
+    assert app.port_entry.state == "normal"
+    assert app.start_button.state == "normal"
+    assert len(dialogs) == 1
+    if auto:
+        assert dialogs[0][0] == app.t("port_range_title")
+        assert f"{port}..{min(65535, port + 99)}" in dialogs[0][1]
+        assert statuses[-1] == "port_range"
+    else:
+        assert dialogs[0][0] == app.t("port_fixed_title")
+        assert str(port) in dialogs[0][1]
+        assert statuses[-1] == "port_fixed"
+
+    app.port.set("65536")
+    app.start()
+    assert len(dialogs) == 2 and dialogs[-1][0] == app.t("invalid_port_title")
+    assert starts == []
+    app.port.set("9001")
+    app.update_url()
+    assert app.url.get() == "http://127.0.0.1:9001"
+    app.start()
+    assert starts == [(["9001", "False"], [9001])]
+    app.handle_event({"event": "ready"})
+    assert app.phase == "running"
+    assert app.url.get() == "http://127.0.0.1:9001"
+    assert app.port.get() == "9001"
+    assert len(dialogs) == 2
+
+
+def test_core_cleanup_unconfirmed_is_distinct_from_retryable_cleanup(monkeypatch):
+    app, requests, statuses, button = launcher_fixture()
+    dialogs = []
+    monkeypatch.setattr("wavegen_tool_webui.launcher.messagebox.showerror",
+                        lambda title, message, **_kwargs: dialogs.append((title, message)))
+    app.quit()
+    app.handle_event({"event": "shutdown_incomplete", "request_id": 1,
+                      "code": "core_cleanup_unconfirmed"})
+    assert app._core_cleanup_unconfirmed
+    assert app.phase == "incomplete"
+    assert statuses[-1] == "core_cleanup_unconfirmed"
+    assert dialogs == [("shutdown_incomplete_title", "core_cleanup_unconfirmed")]
+    assert button["state"] == "normal"
+    app.resume()
+    assert requests[-1] == ("resume", 2)
+    app.handle_event({"event": "resumed", "request_id": 2})
+    assert app.phase == "running"
+    assert app._core_cleanup_unconfirmed
+    assert not any(command == "shutdown" for command, _ in requests)

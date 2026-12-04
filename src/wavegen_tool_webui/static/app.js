@@ -600,9 +600,9 @@ function uncertainMutation(epoch) {
   return error;
 }
 
-// Bound the complete local GET, including body decoding. A timed-out read
-// cannot publish a late result or invalidate a newer Host observation.
-async function readReply(path, request) {
+// Bound the complete local reply, including body decoding. Abandoning a
+// POST reply does not prove that the server did not admit the operation.
+async function boundedReply(path, request, timeoutMs) {
   const controller = new window.AbortController();
   let timeout;
   try {
@@ -616,7 +616,7 @@ async function readReply(path, request) {
         timeout = window.setTimeout(() => {
           controller.abort();
           reject(new Error("requestFailed"));
-        }, 2000);
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -636,12 +636,14 @@ async function api(path, body, epoch = mutationEpoch) {
   } : { headers };
   let response, payload;
   try {
-    if (mutation) {
-      response = await fetch(path, request);
-      payload = await response.json();
-    } else {
-      ({response, payload} = await readReply(path, request));
-    }
+    // Admission replies are short; CSV inspection and offline workflow
+    // planning can legitimately take longer. Neither deadline cancels an
+    // admitted job or authorizes replay. The existing epoch fence reconciles
+    // an ambiguous POST before another action is allowed.
+    const timeoutMs = !mutation ? 2000
+      : fileInput || path === "/api/workflows/review" || path === "/api/workflows/import"
+        ? 120000 : 15000;
+    ({response, payload} = await boundedReply(path, request, timeoutMs));
   } catch (error) {
     if (mutation) throw uncertainMutation(epoch);
     throw error;
@@ -3034,9 +3036,9 @@ function requestSync() {
 // a full authoritative snapshot.
 let admissionPollInFlight = false;
 async function pollAdmission() {
-  // If a mutation fence is still unconfirmed, keep the existing explicit
-  // reconciliation path. Once fenced, retry only the lost read.
-  if (hostInvalid || pending || syncing || uncertainEpoch !== null || admissionPollInFlight) return;
+  // A local mutation has a bounded reply deadline. Do not race its owner.
+  // A lost fence reply may be confirmed by the same Host's later epoch.
+  if (hostInvalid || pending || syncing || admissionPollInFlight) return;
   admissionPollInFlight = true;
   try {
     const health = await api("/api/health");
@@ -3049,6 +3051,13 @@ async function pollAdmission() {
     // Pin the first observed Host even if models or observation later fails.
     hostId = health.host_id;
     if (!Number.isSafeInteger(health.mutation_epoch)) throw new Error("requestFailed");
+    // Never clear a fence while another local operation owns reconciliation.
+    if (pending || syncing) return;
+    if (uncertainEpoch !== null) {
+      if (health.mutation_epoch <= uncertainEpoch) return;
+      mutationEpoch = Math.max(mutationEpoch, health.mutation_epoch);
+      uncertainEpoch = null;
+    }
     if (!initialized) {
       mutationEpoch = Math.max(mutationEpoch, health.mutation_epoch);
       $("version").textContent = health.version;

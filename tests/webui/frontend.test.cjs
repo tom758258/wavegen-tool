@@ -123,19 +123,31 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   const localStorage = { getItem: () => null, setItem() {} };
   const openedPages = [];
   let admissionTick;
-  const readTimeouts = new Set();
+  const readTimeouts = new Map();
   const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
     open: (...args) => openedPages.push(args), setInterval: callback => { admissionTick = callback; },
     AbortController: class {
       constructor() { this.signal = {aborted: false}; }
       abort() { this.signal.aborted = true; }
     },
-    setTimeout: callback => { readTimeouts.add(callback); return callback; },
+    setTimeout: (callback, delay) => { readTimeouts.set(callback, delay); return callback; },
     clearTimeout: callback => { readTimeouts.delete(callback); },
   };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
     postMessage(message) { posted.push(message); }
+  }
+  async function heldReply(url, payload) {
+    if (heldRead?.url === url) {
+      const gate = heldRead;
+      heldRead = null;
+      if (gate.body) return {ok: true, json: async () => {
+        await gate.promise;
+        return payload;
+      }};
+      await gate.promise;
+    }
+    return {ok: true, json: async () => payload};
   }
   async function fetch(url, options = {}) {
     requests.push({ url, method: options.method ?? "GET", body: options.body });
@@ -151,8 +163,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         fenceLost = true;
         throw new Error("Fixture lost fence response");
       }
-      return { ok: true, json: async () => ({ host_id: context.host_id,
-        mutation_epoch: context.mutation_epoch }) };
+      return heldReply(url, { host_id: context.host_id, mutation_epoch: context.mutation_epoch });
     }
     if (options.method === "POST" && epoch !== context.mutation_epoch) {
       return { ok: false, status: 409, json: async () => ({ error: { code: "stale_mutation" } }) };
@@ -188,6 +199,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         currentJobs = [context.active_job];
       }
       responseLost = true;
+      if (lostResponse === "held") {
+        const accepted = url === "/api/jobs" || url.endsWith("/cancel")
+          ? currentJobs[0] : {...context};
+        return heldReply(url, accepted);
+      }
       if (lostResponse === "json") return { ok: true, status: 202, json: async () => { throw new Error("Fixture malformed JSON"); } };
       if (lostResponse === "shape") return { ok: true, status: 202, json: async () => ({}) };
       if (lostResponse === "server") return { ok: false, status: 503, json: async () => ({ error: { code: "internal_error" } }) };
@@ -291,21 +307,12 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       const resources = payload.result.resources;
       payload = { ...payload, scan_resources: resources, result: { resource_count: resources.length } };
     }
-    if (heldRead?.url === url) {
-      const gate = heldRead;
-      heldRead = null;
-      if (gate.body) return {ok: true, json: async () => {
-        await gate.promise;
-        return payload;
-      }};
-      await gate.promise;
-    }
     if (heldDetail?.url === url) {
       const gate = heldDetail;
       heldDetail = null;
       await gate.promise;
     }
-    return { ok: true, json: async () => payload };
+    return heldReply(url, payload);
   }
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
@@ -320,8 +327,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     pollAdmission: () => admissionTick(),
     expireAdmission: () => {
       assert.equal(readTimeouts.size, 1);
-      [...readTimeouts][0]();
+      [...readTimeouts.keys()][0]();
     },
+    replyDeadlines: () => [...readTimeouts.values()],
     holdRead: (url, body = false) => {
       let release;
       const promise = new Promise(resolve => { release = resolve; });
@@ -4690,4 +4698,137 @@ test("Launcher failed close invalidates CSV bindings and Review without replacin
   assert.equal(ui.get("workflow-run").disabled,true);
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(ui.get("workflow-run").disabled,false);
+});
+
+
+test("Launcher recovers from stalled mutation headers or body without replay", async () => {
+  const live = {mode:"live",resource:"TCPIP::fixture::INSTR",detected_model:"keysight-33521b",
+    authorized:true,availability:"ready"};
+  for (const body of [false,true]) {
+    for (const path of ["/api/context","/api/authorization","/api/jobs","/api/jobs/"+running.job_id+"/cancel"]) {
+      const cancelling = path.endsWith("/cancel");
+      const job = cancelling ? {...running,action:"read-status",mode:"live",cancellable:true} : null;
+      const ui = browser({selection:live,job,lostPath:path,lostResponse:"held",
+        fastTerminal:path==="/api/jobs"});
+      await settled();
+      const release = ui.holdRead(path,body);
+      if (path==="/api/context") {
+        ui.get("mode").value="simulate";
+        ui.get("mode").listeners.get("change")();
+      } else if (path==="/api/authorization") {
+        ui.get("authorized").checked=false;
+        ui.get("authorized").listeners.get("change")();
+      } else ui.get(cancelling?"cancel":"read-status").listeners.get("click")();
+      await settled();
+      assert.equal(ui.get("mode").disabled,true,path);
+      ui.context.availability="stopping";
+      ui.context.mutation_epoch++;
+      if (cancelling) {
+        const done={...job,status:"cancelled",revision:4};
+        ui.context.active_job=null;
+        ui.setJobs([done]);
+        ui.setDetail(job.job_id,{...done,result:{}});
+      }
+      ui.expireAdmission();
+      await settled();
+      assert.equal(ui.get("mode").disabled,true,path);
+      ui.context.availability="ready";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"ready",path);
+      assert.equal(ui.get("mode").disabled,false,path);
+      if (path==="/api/context") assert.equal(ui.get("mode").value,"simulate");
+      if (path==="/api/authorization") assert.equal(ui.get("authorized").checked,false);
+      const count=ui.requests.length;
+      release();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"ready",path);
+      assert.equal(ui.requests.length,count,path);
+      assert.equal(ui.requests.filter(r=>r.url===path&&r.method==="POST").length,1,path);
+      assert.equal(ui.requests.filter(r=>r.url==="/api/reconcile").length,1,path);
+    }
+  }
+});
+
+test("stalled mutation fence reply can be confirmed by the same Host epoch", async () => {
+  for (const body of [false,true]) {
+    const ui=browser({lostPath:"/api/jobs",lostResponse:"delayed"});
+    await settled();
+    const release=ui.holdRead("/api/reconcile",body);
+    ui.get("read-status").listeners.get("click")();
+    await settled();
+    assert.equal(ui.get("apply").disabled,true);
+    ui.expireAdmission();
+    await settled();
+    assert.equal(ui.get("apply").disabled,true);
+    await ui.pollAdmission();
+    await settled();
+    assert.equal(ui.get("apply").disabled,false);
+    assert.ok(ui.lateRejected());
+    const count=ui.requests.length;
+    release();
+    await settled();
+    assert.equal(ui.requests.length,count);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/reconcile").length,1);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,1);
+  }
+});
+
+
+test("slow CSV inspection and offline Review use a longer deadline and never install an abandoned reply", async () => {
+  for (const body of [false,true]) {
+    const stagedFile={file_token:"abandoned-token",inspection:{sample_count:8,min_sample:-1,max_sample:1,
+      allocation_points:128,source_id:"fixture-source",preview_representation:"samples",preview:[[0,-1],[7,1]]}};
+    const ui=browser({selection:{availability:"ready"},stagedFile,confirmGroupOn:()=>true,
+      workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[],
+        total_wait_seconds:1,writes:false,enables_output:false,steps:[]}});
+    await settled();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    const upload=()=>walk(ui.get("workspace-info")).find(n=>n.textContent==="Upload CSV"&&n.listeners?.has("click"));
+    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("command-arbitrary-waveform").listeners.get("click")();
+    const path="/api/arbitrary/files/csv/1?revision=1";
+    const release=ui.holdRead(path,body);
+    const input=ui.get("stage4-file-csv");
+    input.files=[{name:"fixture.csv"}];
+    const pending=input.listeners.get("change")();
+    await settled();
+    assert.deepEqual(ui.replyDeadlines(),[120000]);
+    assert.equal(upload().disabled,true);
+    ui.context.availability="stopping";
+    ui.context.mutation_epoch++;
+    ui.expireAdmission();
+    await pending;
+    ui.context.availability="ready";
+    ui.context.mutation_epoch++;
+    await ui.pollAdmission();await settled();
+    release();await settled();
+    assert.equal(upload().disabled,true);
+    assert.equal(ui.requests.filter(r=>r.url===path&&r.method==="POST").length,1);
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+    const category=ui.get("workflow-action-category");
+    category.value="wait";category.listeners.get("change")();
+    ui.get("workflow-add-wait").listeners.get("click")();
+    const reviewPath="/api/workflows/review";
+    const releaseReview=ui.holdRead(reviewPath,body);
+    const reviewing=ui.get("workflow-review").listeners.get("click")();
+    await settled();
+    assert.deepEqual(ui.replyDeadlines(),[120000]);
+    assert.equal(ui.get("workflow-run").disabled,true);
+    ui.context.availability="stopping";
+    ui.context.mutation_epoch++;
+    ui.expireAdmission();await reviewing;
+    ui.context.availability="ready";
+    ui.context.mutation_epoch++;
+    await ui.pollAdmission();await settled();
+    releaseReview();await settled();
+    assert.equal(ui.get("workflow-run").disabled,true);
+    assert.equal(ui.get("workflow-review").disabled,false);
+    assert.equal(ui.requests.filter(r=>r.url===reviewPath&&r.method==="POST").length,1);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,false);
+  }
 });

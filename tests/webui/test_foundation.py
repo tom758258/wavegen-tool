@@ -3620,10 +3620,19 @@ def test_launcher_cleanup_error_retains_host_and_does_not_replay():
             assert result["error"]["cleanup_failed"]
             writes = list(visa.writes)
             controller = ShutdownController(app)
-            assert await controller.prepare() == ("cleanup_error", [])
+            assert await controller.prepare() == ("core_cleanup_unconfirmed", [])
             assert controller.finish() == "not_prepared"
             assert controller.resume() is None
-            assert await controller.prepare() == ("cleanup_error", [])
+            assert await controller.prepare() == ("core_cleanup_unconfirmed", [])
+            assert visa.writes == writes
+            # A later, successful session cannot close the prior failed one.
+            assert controller.resume() is None
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+            visa.fail_write_cleanup = False
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert await controller.prepare() == ("core_cleanup_unconfirmed", [])
+            assert controller.finish() == "not_prepared"
             assert visa.writes == writes
 
     asyncio.run(scenario())

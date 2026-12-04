@@ -15,12 +15,15 @@ uv run --locked --extra webui wavegen-tool-webui-launcher
 The Launcher starts its own loopback Host on port 8030 by default, opens
 the default browser after verifying that Host, and retains a small control
 window. Auto port tries at most 100 consecutive ports, never above 65535.
-An occupied fixed port is not reused. A failed start permits changing the port
-and retrying. Select the URL to reopen the same owned Host. Closing the browser
+An occupied fixed port is not reused. Exhausting the automatic candidates
+shows the attempted range and enables manual Port entry before Start is retried. Select the URL to reopen the same owned Host. Closing the browser
 does not close the Launcher. Quit waits for admitted work and cleanup, warns
 about unconfirmed outputs, and never forces a hardware call or automatically
 replays an action. A timeout or cleanup failure keeps the control window
-available; use Retry or Return to controls after the work has drained.
+available; use Retry or the context menu (right-click or F10) to return to
+controls after work drains. Temporary-file cleanup can be retried; an
+unconfirmed earlier Core cleanup blocks normal closure because the completed
+session cannot safely be retried. A later successful job does not clear it.
 
 For a pip installation, run `python -m pip install ".[webui]"` and use
 `wavegen-tool-webui-launcher`. For direct server use without Tk, run

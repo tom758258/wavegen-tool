@@ -203,16 +203,23 @@ _STRINGS = {
         "running": "Running at {url}", "invalid_port": "Enter a port from 1 to 65535.",
         "startup_failed": "Unable to start WebUI. Check the port and try again.",
         "port_unavailable": "No available port. Select a different port and try again.",
+        "port_range": "No available port was found in {first}..{last}. Enter another port and select Start.",
+        "port_fixed": "Port {port} is unavailable or access is denied. Enter another port and select Start.",
+        "port_range_title": "No available port", "port_fixed_title": "Port unavailable",
+        "invalid_port_title": "Invalid port", "startup_failed_title": "Start failed",
+        "shutdown_incomplete_title": "Shutdown incomplete",
         "startup_timeout": "Startup incomplete. The owned Host is retained.",
         "identity_error": "Host identity could not be verified. Browser was not opened.",
         "protocol_error": "Host communication failed. Shutdown is not confirmed.",
         "browser_failed": "Browser could not be opened. Select the URL to retry.",
         "checking": "Checking owned Host…", "stopping": "Stopping WebUI jobs…",
-        "shutdown_incomplete": "Shutdown incomplete. The Host is retained. Retry Quit or return to controls.",
+        "shutdown_incomplete": "Shutdown incomplete. The Host is retained. Retry Quit or use the context menu (F10) to return to controls.",
         "control_unconfirmed": "Host reply unconfirmed. Retry checks the previous request; it does not repeat it. Return waits for confirmation.",
         "control_not_received": "Host did not receive the previous request. Retry Quit or return to controls.",
-        "cleanup_error": "Core cleanup remains unconfirmed. Normal closure is blocked; returning to controls or retrying does not clear the failure.",
-        "file_cleanup_error": "Temporary file cleanup failed. Retry Quit or return to controls.",
+        "cleanup_error": "Cleanup incomplete. Retry Quit or use the context menu (F10) to return to controls.",
+        "core_cleanup_unconfirmed": "Core cleanup cannot be confirmed or retried by this Host. Normal closure is blocked. Check the instrument; use the context menu (F10) to return to controls. Retry only checks the status.",
+        "running_cleanup_unconfirmed": "Running at {url}. Earlier Core cleanup remains unconfirmed; normal closure is blocked.",
+        "file_cleanup_error": "Temporary file cleanup failed. Retry Quit or use the context menu (F10) to return to controls.",
         "simulated_warning": "The simulated outputs are not confirmed OFF. Closing discards the virtual state. Close anyway?",
         "shutdown_ready": "Ready to close WebUI Host.",
         "output_warning": "One or more current or previous device outputs may be ON, unknown or stale. Closing does not turn them OFF. Check the instrument. Close anyway?",
@@ -228,16 +235,23 @@ _STRINGS = {
         "running": "執行中：{url}", "invalid_port": "請輸入 1 至 65535 的連接埠。",
         "startup_failed": "無法啟動 WebUI。請檢查連接埠並重試。",
         "port_unavailable": "沒有可用的連接埠。請選擇其他連接埠後重試。",
+        "port_range": "在 {first}..{last} 範圍內找不到可用連接埠。請輸入其他連接埠並按下啟動。",
+        "port_fixed": "連接埠 {port} 無法使用或存取遭拒。請輸入其他連接埠並按下啟動。",
+        "port_range_title": "沒有可用的連接埠", "port_fixed_title": "連接埠無法使用",
+        "invalid_port_title": "無效的連接埠", "startup_failed_title": "啟動失敗",
+        "shutdown_incomplete_title": "關閉尚未完成",
         "startup_timeout": "啟動尚未完成，保留自有 Host。",
         "identity_error": "無法確認 Host 身分，未開啟瀏覽器。",
         "protocol_error": "Host 通訊失敗，尚未確認關閉。",
         "browser_failed": "無法開啟瀏覽器。選取網址即可重試。",
         "checking": "正在確認自有 Host…", "stopping": "正在停止 WebUI 工作…",
-        "shutdown_incomplete": "關閉尚未完成，保留 Host。請重試關閉或返回操作。",
+        "shutdown_incomplete": "關閉尚未完成，保留 Host。請重試關閉或使用右鍵選單（F10）返回操作。",
         "control_unconfirmed": "尚未確認 Host 回覆。重試只查詢前一次請求，不會重送；返回操作須等待確認。",
         "control_not_received": "Host 未接收前一次請求。請重試關閉或返回操作。",
-        "cleanup_error": "Core 清理仍未確認，無法正常關閉。返回操作或重試不會清除該失敗。",
-        "file_cleanup_error": "暫存檔案清理失敗。請重試關閉或返回操作。",
+        "cleanup_error": "清理尚未完成。請重試關閉或使用右鍵選單（F10）返回操作。",
+        "core_cleanup_unconfirmed": "此 Host 無法確認或重試先前的 Core 清理，正常關閉已阻止。請檢查儀器；使用右鍵選單（F10）返回操作。重試只會再次確認狀態。",
+        "running_cleanup_unconfirmed": "執行中：{url}。先前 Core 清理仍未確認，無法正常關閉。",
+        "file_cleanup_error": "暫存檔案清理失敗。請重試關閉或使用右鍵選單（F10）返回操作。",
         "simulated_warning": "模擬輸出尚未確認關閉。關閉會捨棄虛擬狀態。仍要關閉嗎？",
         "shutdown_ready": "WebUI Host 已可關閉。",
         "output_warning": "目前或先前裝置的輸出可能為開啟、未知或已過時。關閉程式不會關閉輸出。請檢查儀器。仍要關閉嗎？",
@@ -277,6 +291,9 @@ class LauncherApp:
         self._retry_startup = False
         self._stopped_ack = False
         self._startup_failure: str | None = None
+        self._attempt_ports = candidate_ports(initial_port, False)
+        self._attempt_auto = False
+        self._core_cleanup_unconfirmed = False
         self._status = ("ready", {})
         self._closed = False
         self.default = tk.BooleanVar(root, value=initial_port == DEFAULT_PORT)
@@ -303,7 +320,7 @@ class LauncherApp:
         self.url_link.grid(row=1, column=1, sticky="ew", pady=(10, 0))
         for event in ("<Button-1>", "<Return>", "<space>"):
             self.url_link.bind(event, lambda _event: self.open_browser())
-        self.status_label = tk.Label(self.frame, textvariable=self.status, anchor="w", justify="left", wraplength=420)
+        self.status_label = tk.Label(self.frame, textvariable=self.status, anchor="w", justify="left")
         self.status_label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         self.buttons = tk.Frame(self.frame)
         self.buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(14, 0))
@@ -330,7 +347,17 @@ class LauncherApp:
         return _STRINGS[self.language][key].format(**values)
 
     def set_status(self, key: str, **values) -> None:
+        if key == "running" and self._core_cleanup_unconfirmed:
+            key = "running_cleanup_unconfirmed"
         self._status = (key, values)
+        # Match the reference tools' natural size for normal and port
+        # fallback views. Only Wavegen-specific recovery messages wrap.
+        recovery = key in {
+            "startup_timeout", "control_unconfirmed", "shutdown_incomplete",
+            "cleanup_error", "core_cleanup_unconfirmed", "file_cleanup_error",
+            "running_cleanup_unconfirmed",
+        }
+        self.status_label.configure(wraplength=420 if recovery else 0)
         self.status.set(self.t(key, **values))
 
     def set_language(self, language: str) -> None:
@@ -410,8 +437,8 @@ class LauncherApp:
         self.config.grid_remove()
         self.start_button.grid_remove()
         self.url_link.configure(cursor="hand2" if self._ready_seen else "arrow")
-        self.root.deiconify()
         self.root.update_idletasks()
+        self.root.deiconify()
 
     def _show_fallback(self) -> None:
         self.phase = "idle"
@@ -422,8 +449,29 @@ class LauncherApp:
         self.quit_button.configure(state="normal", text=self.t("quit"))
         self.url_link.configure(cursor="arrow")
         self.sync_port()
-        self.root.deiconify()
         self.root.update_idletasks()
+        self.root.deiconify()
+        self.root.lift()
+
+    def _show_start_failure(self) -> None:
+        # This is called only after the owned child exited or spawn failed.
+        # Open manual input before showing the standard error dialog.
+        code = self._startup_failure or "startup_failed"
+        if code == "port_unavailable":
+            self.default.set(False)
+            if self._attempt_auto:
+                key, title = "port_range", "port_range_title"
+                values = {"first": self._attempt_ports[0], "last": self._attempt_ports[-1]}
+            else:
+                key, title = "port_fixed", "port_fixed_title"
+                values = {"port": self._attempt_ports[0]}
+        else:
+            key = "startup_failed"
+            title = "startup_failed_title"
+            values = {}
+        self.set_status(key, **values)
+        self._show_fallback()
+        messagebox.showerror(self.t(title), self.t(key, **values), parent=self.root)
 
     def start(self, *, auto_port: bool = False) -> None:
         if self.phase != "idle" or (self.host is not None and self.host.alive):
@@ -432,7 +480,11 @@ class LauncherApp:
             port = self.selected_port()
         except ValueError:
             self.set_status("invalid_port")
+            messagebox.showerror(self.t("invalid_port_title"), self.t("invalid_port"), parent=self.root)
             return
+        self._attempt_ports = candidate_ports(port, auto_port)
+        self._attempt_auto = auto_port
+        self._core_cleanup_unconfirmed = False
         self.phase = "starting"
         self._recover_to_controls = False
         self._ready_seen = False
@@ -445,11 +497,10 @@ class LauncherApp:
         self.set_status("starting", port=port)
         try:
             self.host = self.host_factory(self.host_command(port, auto_port),
-                                          candidate_ports(port, auto_port), self.version, self.events)
+                                          self._attempt_ports, self.version, self.events)
         except OSError:
             self.exit_code = 1
-            self.set_status("startup_failed")
-            self._show_fallback()
+            self._show_start_failure()
             return
         self._startup_alarm = self.root.after(STARTUP_TIMEOUT_MS, self._startup_timeout)
 
@@ -606,6 +657,9 @@ class LauncherApp:
                 # A verified late ready does not erase the pending command,
                 # but Return can now reconcile its outcome.
                 self.phase = "incomplete"
+            if self.host.port != DEFAULT_PORT:
+                self.default.set(False)
+            self.port.set(str(self.host.port))
             self.url.set(local_url(self.host.port))
             self._show_running()
             # A late readiness result does not override a shutdown request.
@@ -643,8 +697,7 @@ class LauncherApp:
             if self._stopped_ack and event.get("returncode") == 0:
                 if self._retry_startup and not self._ready_seen:
                     self.exit_code = 1
-                    self.set_status(self._startup_failure or "startup_failed")
-                    self._show_fallback()
+                    self._show_start_failure()
                 else:
                     self._destroy()
             elif self._ready_seen:
@@ -652,8 +705,7 @@ class LauncherApp:
                 self._incomplete("host_lost")
             else:
                 self.exit_code = 1
-                self.set_status(self._startup_failure or "startup_failed")
-                self._show_fallback()
+                self._show_start_failure()
         elif self.pending is not None and event.get("request_id") == self.pending[1]:
             command = self.pending[0]
             if kind == "control_unknown":
@@ -665,9 +717,16 @@ class LauncherApp:
             elif kind == "shutdown_incomplete":
                 code = event.get("code")
                 return_requested = self._recover_to_controls and command == "prepare_shutdown"
-                self._incomplete(code if code in {"cleanup_error", "file_cleanup_error"} else "shutdown_incomplete")
+                if code == "core_cleanup_unconfirmed":
+                    self._core_cleanup_unconfirmed = True
+                status = code if code in {
+                    "cleanup_error", "core_cleanup_unconfirmed", "file_cleanup_error",
+                } else "shutdown_incomplete"
+                self._incomplete(status)
                 if return_requested and self._ready_seen:
                     self._send("resume")
+                else:
+                    messagebox.showerror(self.t("shutdown_incomplete_title"), self.t(status), parent=self.root)
             elif kind == "shutdown_ready" and command == "prepare_shutdown":
                 warnings = event.get("warnings")
                 if not isinstance(warnings, list) or any(

@@ -42,9 +42,17 @@ reconciliation, have a bounded deadline. A failed observation leaves controls
 uncertain until a later successful reconciliation. Initial loading also retries
 these bounded reads while controls remain unavailable. Once the first Host
 generation is pinned, an initialization retry cannot adopt a different Host;
-host/session loss still requires reloading the page. Once an ambiguous mutation
-has a confirmed fence, the tab may retry the remaining reads without replaying
-the mutation. These reads do not query the instrument.
+host/session loss still requires reloading the page. POST reply deadlines
+cover transport and response decoding as well: ordinary admission and fence
+replies have a 15-second deadline; file input, workflow import, and Offline
+Review have a longer 120-second deadline. These are client reply deadlines,
+not instrument or job execution limits. An abandoned reply is ambiguous;
+the tab must fence and reconcile rather than replay. A later local Health
+observation from the same pinned Host with a strictly newer epoch can confirm
+a lost fence reply. Otherwise the fence remains unconfirmed and controls
+remain locked. Once an ambiguous mutation has a confirmed fence, the tab
+may retry the remaining reads without replaying the mutation. These reads
+do not query the instrument.
 Context also includes the non-secret monotonic file generation
 (`file_generation`). A failed shutdown that revokes staged inputs advances
 this generation; tabs invalidate affected CSV bindings and their Reviews
@@ -72,10 +80,15 @@ scoped to the explicit connection, in process memory only. Only fresh OFF
 evidence for the same identified device discharges its channel risk. An
 unresolved observation without reliable identity remains a warning rather
 than being cleared by another device's OFF. Neither serials nor ledger
-entries appear in public results or lifecycle messages. A Core cleanup failure is not cleared merely by
-retrying shutdown or returning to controls; normal closure remains blocked
-while that failure is unconfirmed. File cleanup can be retried without
-replaying a job.
+entries appear in public results or lifecycle messages. A drain timeout or
+temporary-file cleanup failure can be retried without replaying a job.
+A completed Core call with unconfirmed cleanup has no retained session
+handle that the Host can safely retry. The private control reply distinguishes
+this condition (`core_cleanup_unconfirmed`) from retryable cleanup errors;
+normal closure remains blocked, even after returning to controls or a later
+successful operation. Retry checks the shutdown condition, not the failed
+instrument operation. No later output observation proves that an earlier
+session closed successfully.
 The Launcher reports successful closure only after its own Host exits.
 
 ## Device and job requests

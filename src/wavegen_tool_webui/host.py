@@ -64,8 +64,12 @@ class ShutdownController:
             return "timeout", []
         except Exception:
             return "cleanup_error", []
-        if self.jobs.active is not None or self.jobs.core_cleanup_failed:
+        if self.jobs.active is not None:
             return "cleanup_error", []
+        if self.jobs.core_cleanup_failed:
+            # Core's completed calls no longer expose the original session.
+            # Unlike a temporary-file error, there is no safe retry handle.
+            return "core_cleanup_unconfirmed", []
         try:
             self.files.retry_cleanup()
         except FileInputError:
@@ -91,7 +95,7 @@ class ShutdownController:
                 or self.files.receiving or self.files.reviewing):
             return "not_prepared"
         if self.jobs.core_cleanup_failed:
-            return "cleanup_error"
+            return "core_cleanup_unconfirmed"
         try:
             self.files.close()
         except FileInputError:

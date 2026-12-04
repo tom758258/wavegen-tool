@@ -13,10 +13,13 @@ uv run --locked --extra webui wavegen-tool-webui-launcher
 
 Launcher 預設從 Port 8030 啟動自己的 loopback Host，確認身分後開啟預設瀏覽器，
 並保留小型控制視窗。Auto Port 最多嘗試連續 100 個 Port，不超過 65535。
-固定 Port 被占用時不會接管原服務；啟動失敗後可調整 Port 並重試。選取 URL
+固定 Port 被占用時不會接管原服務；所有自動候選皆失敗時會顯示嘗試範圍，
+並直接開放手動輸入 Port，再按下啟動。選取 URL
 可重新開啟同一 Host。關閉瀏覽器不會關閉 Launcher。Quit 等待已接收的工作與清理，
 針對未確認的輸出發出警告，不會強制中斷硬體呼叫或自動重播操作。逾時或清理失敗時
-保留控制視窗；工作結束後可重試或返回控制。
+保留控制視窗；工作結束後可重試，或透過右鍵選單（右鍵或 F10）返回操作。
+暫存檔案清理可重試；若先前 Core 清理無法確認，已結束的 Session 無法安全重試，
+正常關閉仍被阻止，後續工作成功也不會解除此狀態。
 
 若使用 pip 安裝，執行 `python -m pip install ".[webui]"` 後使用
 `wavegen-tool-webui-launcher`。不使用 Tk 的直接伺服器模式可執行
