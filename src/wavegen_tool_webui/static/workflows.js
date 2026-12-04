@@ -118,7 +118,11 @@ const WorkflowEditor = (() => {
         });
         controls.push(units); row.append(el, units); wrap.append(title, row);
       } else wrap.append(title, el);
-      if (spec.range) el.title = spec.range.join(" – ");
+      if (spec.range) {
+        el.title = spec.range.join(" – ");
+        const help=node("small",tr("Range (base unit): ","範圍（基本單位）：")+el.title,"field-help");
+        help.id=id+"-help"; el.setAttribute("aria-label",text); el.setAttribute("aria-describedby",help.id); wrap.append(help);
+      }
       controls.push(el); parent.append(wrap); return el;
     }
     function num(parent, id, text, owner, key, units, integer = false, changed = change) {
@@ -875,6 +879,7 @@ const WorkflowEditor = (() => {
       controls=[];buttons=[];reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;
       panel=node("div",null,"stage4-panel workflow-panel");parent.append(panel);
       if(!model()) {note(panel,h.t("identify_required"));return;}
+      const operationRow=node("div",null,"row actions workflow-operation-bar");panel.append(operationRow);
       if(action===quick){
         const part=section(panel,tr("Fixed waveform preset","固定波形預設"));
         field(part,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
@@ -903,6 +908,7 @@ const WorkflowEditor = (() => {
       }else{
         if(!draft.steps.length && action===timed){const step=makeStep(h.entry("sine"),"configure-sine",ch());step.expanded=true;draft.steps.push(step);}
         const files=section(panel,tr("JSON document","JSON 文件"));
+        files.className += " workflow-document-toolbar";
         const documentError=node("p",null,"muted");
         documentError.id="workflow-document-error";documentError.setAttribute("role","alert");
         const showDocumentError=current=>{
@@ -951,7 +957,7 @@ const WorkflowEditor = (() => {
             if(draft===current)showDocumentError(current);
           }
         },()=>{}),()=>!documentForSave());
-        showDocumentError(draft);files.append(documentError);
+        showDocumentError(draft);files.append(node("p",draft.steps.length+" / "+limit()+" "+tr("steps","步驟"),"muted"),documentError);
         if(action===software){
           const loops=section(panel,tr("Loop","循環"));
           field(loops,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
@@ -972,7 +978,7 @@ const WorkflowEditor = (() => {
       });
       field(preview,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
       previewPanel=node("div");preview.append(previewPanel);
-      const row=node("div",null,"row actions");panel.append(row);
+      const row=operationRow;
       const reviewButton=button(row,"workflow-review",tr("Review","檢查"),()=>{
         const wasFocused=h.workspaceFocused();
         return h.perform(async()=>{

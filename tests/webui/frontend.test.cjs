@@ -59,7 +59,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   const posted = [];
   function element() {
     const node = {
-      value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      value: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      get textContent() { return (this._text ?? "") + this.children.map(child => child.textContent ?? "").join(""); },
+      set textContent(value) { this._text = String(value); this.children = []; },
       contains(target) {
         const contains = child => child === target || child.children?.some(contains);
         return Boolean(contains(this));
@@ -69,6 +71,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
             && this.children.some(child => child.contains?.(document.activeElement))) {
           document.activeElement = document.body;
         }
+        this._text = "";
         this.children = children;
         if (children[0]?.value !== undefined) this.value = children[0].value;
       },
@@ -212,7 +215,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     if (url === "/api/health") payload = { version: "fixture", host_id: context.host_id,
       mutation_epoch: context.mutation_epoch };
     else if (url === "/api/models") payload = [{
-      model_id: "keysight-33521b", display_name: "33521B",
+      model_id: "keysight-33521b", display_name: "33521B", product_live: true,
+      product_live_connections: {system:["usb","tcpip"],"@py":["tcpip"]},
       capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status"],
@@ -390,10 +394,8 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   await settled();
   const initialRequests = ui.requests.length;
   assert.equal(ui.get("apply").disabled, false);
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
-  ui.get("theme").value = "dark";
-  ui.get("theme").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
+  ui.get("theme").listeners.get("click")(); ui.get("theme").listeners.get("click")();
   const gear = ui.get("device-options");
   const collapse = ui.get("device-collapse");
   const device = ui.get("device-content");
@@ -425,6 +427,20 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   assert.equal(ui.requests.length, initialRequests);
   assert.equal(ui.sources.length, 0);
   assert.equal(ui.get("apply").disabled, false);
+  ui.get("theme").listeners.get("click")();
+  ui.get("language").listeners.get("click")();
+  ui.get("show-commands").listeners.get("click")();
+  ui.get("show-commands").listeners.get("click")();
+  assert.equal(ui.get("workbench-section").hidden, true);
+  ui.get("supported").listeners.get("click")();
+  assert.ok(ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
+  ui.get("support-py").listeners.get("click")();
+  assert.ok(!ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
+  assert.equal(ui.context.backend, "system");
+  let prevented = false;
+  ui.get("resource").listeners.get("keydown")({key:"Enter",isComposing:true,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.equal(ui.requests.length, initialRequests);
 });
 
 const running = {
@@ -447,7 +463,7 @@ test("terminal detail recovery retains history and never resubmits", async () =>
     assert.equal(source.closed, true);
     assert.equal(ui.requests.filter(r => r.url === "/api/jobs/fixture-job").length, 2);
     if (detailFailures === 2) {
-      ui.get("history").children[0].children[0].listeners.get("click")();
+      ui.get("history").children[0].children[0].children[0].listeners.get("click")();
       await settled();
     }
     assert.deepEqual(JSON.parse(ui.get("result").textContent), { executed: true });
@@ -607,7 +623,7 @@ test("current Scan resources recover without discovery or selecting a device", a
     await settled();
     if (detailFailures) {
       assert.deepEqual(choices(ui), [""]);
-      ui.get("history").children[0].children[0].listeners.get("click")();
+      ui.get("history").children[0].children[0].children[0].listeners.get("click")();
       await settled();
     }
     assert.deepEqual(choices(ui), ["", resource]);
@@ -629,7 +645,7 @@ test("current Scan resources recover without discovery or selecting a device", a
     ui.peer.get("focus")();
     await settled();
     assert.deepEqual(choices(ui), [""]);
-    ui.get("history").children[1].children[0].listeners.get("click")();
+    ui.get("history").children[1].children[0].children[0].listeners.get("click")();
     await settled();
     assert.deepEqual(choices(ui), [""]);
     assert.ok(ui.requests.every(r => r.method === "GET"));
@@ -644,7 +660,7 @@ test("current Scan resources recover without discovery or selecting a device", a
   // The newer Scan is present before initialization's history request.
   stale.setJobs([{ ...done, job_id: "newer-scan" }, done]);
   await settled();
-  stale.get("history").children[1].children[0].listeners.get("click")();
+  stale.get("history").children[1].children[0].children[0].listeners.get("click")();
   await settled();
   assert.deepEqual(choices(stale), [""]);
   assert.ok(stale.requests.every(r => r.method === "GET"));
@@ -718,7 +734,7 @@ test("latest terminal Scan reconciles peer and reload choices without stale reso
     assert.equal(ui.get("resources").value, "");
     assert.equal(ui.context.resource, "");
     const beforeHistory = choices(ui);
-    ui.get("history").children[1].children[0].listeners.get("click")();
+    ui.get("history").children[1].children[0].children[0].listeners.get("click")();
     await settled();
     assert.deepEqual(choices(ui), beforeHistory);
     if (outcome === "unavailable") {
@@ -972,23 +988,23 @@ test("history preserves safe provenance and order while browsing older results",
   ui.setDetail(old.job_id, { ...old, result: { executed: true } });
   ui.setDetail(recent.job_id, { ...recent, result: null, error: {code: "fixture_failure"} });
   await settled();
-  const labels = () => ui.get("history").children.map(row => row.children[0].textContent);
+  const labels = () => ui.get("history").children.map(row => row.textContent);
   const before = labels();
   assert.ok(before[0].includes(recent.model_id));
   assert.ok(before[1].includes(old.model_id));
-  const oldButton = ui.get("history").children[1].children[0];
+  const oldButton = ui.get("history").children[1].children[0].children[0];
   oldButton.focus();
   oldButton.listeners.get("click")();
   await settled();
   assert.deepEqual(labels(), before);
-  assert.equal(ui.document.activeElement, ui.get("history").children[1].children[0]);
+  assert.equal(ui.document.activeElement, ui.get("history").children[1].children[0].children[0]);
   const result = JSON.parse(ui.get("result").textContent);
   assert.equal(result.job.model_id, old.model_id);
   assert.equal(result.job.channel, null);
   assert.equal(result.job.action, "trigger");
   await ui.get("copy-result").listeners.get("click")();
   assert.deepEqual(JSON.parse(ui.clipboardWrites[0]), result);
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   const failed = JSON.parse(ui.get("result").textContent);
   assert.equal(failed.job.action, "output");
@@ -1048,7 +1064,7 @@ test("one authoritative observation reconciles every implemented action and curr
     const requests = ui.requests.slice(before);
     assert.equal(requests.filter(r => r.url === "/api/observation").length, 1);
     assert.ok(requests.every(r => r.method === "GET" && r.url !== "/api/jobs" && r.url !== "/api/context"));
-    ui.get("history").children.at(-1).children[0].listeners.get("click")();
+    ui.get("history").children.at(-1).children[0].children[0].listeners.get("click")();
     await settled();
     assert.deepEqual(choices(ui), outcome === "finished" ? ["", newResource] : [""]);
     assert.ok(ui.requests.every(r => r.method === "GET"));
@@ -1104,7 +1120,7 @@ test("a Scan detail invalidated after observation cannot retain or restore old c
   await settled();
   // The completed snapshot was valid when captured. A subsequent old detail
   // explicitly lacking selection data must invalidate the displayed choices.
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   assert.deepEqual(choices(ui), [""]);
   assert.equal(ui.get("resources").disabled, true);
@@ -1231,7 +1247,7 @@ test("confirmed channel relationships guide independent operations without repla
     assert.equal(ui.get("relationship-guidance").hidden, false);
     assert.ok(ui.get("relationship-guidance").textContent.includes("independent"));
     for (const ch of [1, 2]) {
-      const buttons = ui.get("readback").children[ch - 1].children[0].children;
+      const buttons = ui.get("readback").children[ch - 1].children.at(-1).children;
       buttons[0].listeners.get("click")();
       assert.equal(ui.get("workspace-relationship").hidden, false);
       assert.ok(ui.get("workspace-relationship-status").textContent.includes(label));
@@ -1247,8 +1263,7 @@ test("confirmed channel relationships guide independent operations without repla
     assert.equal(ui.get("workspace-title").textContent, "Dual Channel Status");
     assert.equal(ui.get("workspace-relationship").hidden, true);
     ui.get("categories").children[1].listeners.get("click")();
-    ui.get("language").value = "zh-TW";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(ui.get("workspace-relationship-status").textContent.includes("通道關係"));
     const previous = ui.context.readback;
     ui.context.readback = Object.fromEntries(Object.entries(previous).map(([key, entry]) =>
@@ -1334,7 +1349,7 @@ test("latest successful result is separate from history selection and current dr
   ui.field.value = "3333";
   ui.get("sine-form").listeners.get("input")();
   const initialLatest = ui.get("latest-result").textContent;
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   assert.ok(ui.get("result").textContent.includes("fixture_error"));
   assert.equal(ui.get("latest-result").textContent, initialLatest);
@@ -1365,11 +1380,10 @@ test("latest results wait for confirmed context and ignore late detail during re
     await settled();
     assert.equal(ui.get("apply").disabled, true);
     assert.equal(ui.get("latest-result").textContent, "Result context not confirmed.");
-    ui.get("language").value = "zh-TW";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     await settled();
     assert.ok(!ui.get("latest-result").textContent.includes("2222"));
-    ui.get("history").children[0].children[0].listeners.get("click")();
+    ui.get("history").children[0].children[0].children[0].listeners.get("click")();
     await settled();
     assert.ok(ui.get("result").textContent.includes("2222"));
     assert.ok(!ui.get("latest-result").textContent.includes("2222"));
@@ -1445,7 +1459,7 @@ test("channel shortcuts select the confirmed mode or a neutral choice and preser
       "2:advanced": available({advanced_mode: mode, settings}),
     }}});
     await settled();
-    const shortcuts = () => ui.get("readback").children[1].children[0].children;
+    const shortcuts = () => ui.get("readback").children[1].children.at(-1).children;
     shortcuts()[1].listeners.get("click")();
     assert.equal(ui.get("workspace-title").textContent, advancedTitle);
     assert.equal(ui.get("channel").value, "2");
@@ -1464,7 +1478,7 @@ test("channel shortcuts select the confirmed mode or a neutral choice and preser
     "1:advanced": {state: "stale", data: {advanced_mode: "AM", settings: {}}},
   }}});
   await settled();
-  unknown.get("readback").children[0].children[0].children[1].listeners.get("click")();
+  unknown.get("readback").children[0].children.at(-1).children[1].listeners.get("click")();
   assert.equal(unknown.get("workspace-title").textContent, "Select advanced mode");
   for (const state of ["running", "cancel_requested"]) {
     const activeJob = {...running, status: state, channel: 1, cancellable: false};
@@ -1473,7 +1487,7 @@ test("channel shortcuts select the confirmed mode or a neutral choice and preser
     await settled();
     ui.field.value = "3333";
     ui.get("sine-form").listeners.get("input")();
-    const shortcuts = ui.get("readback").children[1].children[0].children.slice(0, 3);
+    const shortcuts = ui.get("readback").children[1].children.at(-1).children.slice(0, 3);
     for (const button of shortcuts) {
       assert.equal(button.disabled, true);
       button.listeners.get("click")();
@@ -1520,15 +1534,14 @@ test("selected read marks the requested source reading and result labels reflect
     command.listeners.get("click")();
     await settled();
     assert.ok(ui.get("latest-result").textContent.startsWith(label + " ·"));
-    ui.get("history").children[0].children[0].listeners.get("click")();
+    ui.get("history").children[0].children[0].children[0].listeners.get("click")();
     await settled();
     assert.ok(ui.get("result-summary").textContent.includes(label));
     const json = ui.get("result").textContent;
     const before = ui.requests.length;
     await ui.get("copy-result").listeners.get("click")();
     assert.equal(ui.clipboardWrites.at(-1), json);
-    ui.get("language").value = "zh-TW";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     await settled();
     const localized = {Readback: "讀回", Planned: "已規劃", Executed: "已執行",
       "Drain result": "錯誤佇列讀取結果", Applied: "已套用"}[label];
@@ -1539,8 +1552,7 @@ test("selected read marks the requested source reading and result labels reflect
     assert.equal(ui.get("copy-status").textContent, "已複製");
     assert.equal(ui.get("result").textContent, json);
     assert.equal(ui.get("result-panel").open, true);
-    ui.get("language").value = "en";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(ui.get("result-summary").textContent.includes(label));
     assert.ok(ui.get("latest-result").textContent.startsWith(label + " · "
       + (mode === "dry-run" ? "Dry-run" : "Simulate")));
@@ -1581,7 +1593,7 @@ test("selected read preserves unaffected sources and stale companion is not conf
   assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: AM · Stale"));
   assert.equal(ui.get("live-state").textContent, "Partial");
   assert.equal(ui.get("relationship-guidance").hidden, true);
-  ui.get("readback").children[1].children[0].children[1].listeners.get("click")();
+  ui.get("readback").children[1].children.at(-1).children[1].listeners.get("click")();
   assert.equal(ui.get("workspace-title").textContent, "Select advanced mode");
   assert.equal(ui.get("channel").value, "2");
   assert.ok(ui.requests.every(r => r.method === "GET"));
@@ -1611,14 +1623,13 @@ test("empty copy and focused numeric wheel do not mutate data", async () => {
 test("selected detail copy failure relocalizes without refetching or changing JSON", async () => {
   const ui = browser({job: completed, activeJob: null, complete: completed, clipboardError: true});
   await settled();
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   const json = ui.get("result").textContent;
   const before = ui.requests.length;
   await ui.get("copy-result").listeners.get("click")();
   assert.equal(ui.get("copy-status").textContent, "Copy failed");
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(ui.get("copy-status").textContent, "複製失敗");
   assert.equal(ui.get("result").textContent, json);
   assert.equal(ui.requests.length, before);
@@ -2096,8 +2107,7 @@ test("sweep preview labels trigger delay separately from sweep time without issu
   ui.get("preview-source").value = "readback";
   ui.get("preview-source").listeners.get("change")();
   assert.ok(note().includes("Trigger delay (s): 2"));
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(note().includes("時間零點為掃頻開始"));
   assert.ok(note().includes("觸發延遲（秒）： 2"));
   assert.equal(ui.requests.length, before);
@@ -2109,7 +2119,7 @@ test("offline information lists registered models and preview range protects foc
   const before = ui.requests.length;
   ui.get("category-system").listeners.get("click")();
   ui.get("command-information").listeners.get("click")();
-  const data = JSON.parse(ui.get("workspace-info").children[0].textContent);
+  const data = JSON.parse(ui.get("workspace-info").children[1].children[1].textContent);
   assert.equal(data.manifest.tool_id, "wavegen");
   assert.equal(data.manifest.registered_models.length, 2);
   assert.equal(ui.requests.length, before);
@@ -2144,7 +2154,7 @@ test("Sync workspace shows the latest successful operation rather than an older 
     ui.get("category-trigger-sync").listeners.get("click")();
     ui.get("command-sync-output").listeners.get("click")();
     await settled();
-    assert.ok(ui.get("latest-result").textContent.includes('"sync_state": "off"'));
+    assert.ok(ui.get("latest-result").textContent.includes("off"));
   }
 });
 
@@ -2264,21 +2274,21 @@ test("list edits restore an editable row focus and localize the unit control", a
   ui.get("category-sweep").listeners.get("click")();
   ui.get("command-list-sweep").listeners.get("click")();
   const list = () => ui.get("editor-fields").children.find(node => node.className === "editor-full editor-list");
-  const button = list().children.at(-1);
+  const rows = () => list().children[1].children[0].children[1].children;
+  const button = list().children[0].children.at(-1);
   button.focus();
   button.listeners.get("click")();
   assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:3");
-  const move = list().children[1].children[3];
+  const move = rows()[0].children[2].children[0].children[1];
   move.focus();
   move.listeners.get("click")();
   assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
-  const remove = list().children[2].children[4];
+  const remove = rows()[1].children[2].children[0].children[2];
   remove.focus();
   remove.listeners.get("click")();
   assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
-  const unit = list().children[1].children[1].children[1];
+  ui.get("language").listeners.get("click")();
+  const unit = rows()[0].children[1].children[0].children[1];
   assert.equal(unit.attributes["aria-label"], "有序頻率清單 單位");
   assert.equal(ui.requests.length, before);
 });
@@ -2637,7 +2647,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     ui.get("categories").children[category].listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
-  const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
+  const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
   const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
   const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
   open(8,"group-output");
@@ -2820,7 +2830,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     }
     if (cross) {
       go("arbitrary-waveform");
-      const upload=descendants(delayed.get("workspace-info")).find(n=>n.textContent==="Upload CSV");
+      const upload=descendants(delayed.get("workspace-info")).find(n=>n.textContent==="Upload CSV" && typeof n.disabled === "boolean");
       assert.equal(upload.disabled,reject);
     }
   }
@@ -2949,7 +2959,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
     ui.get("categories").children[category].listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
-  const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
+  const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
   const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
   const strokes=[];
   const canvasContext={strokeStyle:"",clearRect(){},beginPath(){},moveTo(){},lineTo(){},
@@ -3460,7 +3470,7 @@ test("Live workflow Run shares explicit resource admission and explains authoriz
       await ui.get("workflow-run").listeners.get("click")();await settled();
       assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
     }
-    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     if(writes)assert.ok(ui.get("workflow-run-reason").textContent.includes("授權寫入實機"));
     ui.context.authorized=true;ui.context.revision++;
     ui.peer.get("focus")();await settled();
@@ -3490,7 +3500,7 @@ test("workflow invalid local draft explains the blocked review and recovers with
     assert.equal(ui.get("workflow-run").disabled,true);
     assert.ok(!reason.hidden && reason.textContent.includes("Step 1") && reason.textContent.includes("Frequency"));
   }
-  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(ui.get("workflow-run-reason").textContent.includes("步驟 1"));
   assert.ok(ui.get("workflow-run-reason").textContent.includes("頻率"));
   const corrected=ui.get("workflow-step-1-frequency_hz");
@@ -3518,7 +3528,7 @@ test("workflow nested editors retain shared Pulse duty, sample-rate units and lo
   const preview = ui.get("workflow-preview");
   assert.equal(preview.open, true);
   preview.open = false; preview.listeners.get("toggle")();
-  ui.get("language").value = "zh-TW"; ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(ui.get("workflow-preview").open, false);
   assert.ok(ui.get("workflow-step-2-duty").textContent.includes("20"));
   ui.get("command-software-sequence").listeners.get("click")();
@@ -3666,10 +3676,10 @@ test("nested workflow native import preserves review until confirmed replacement
   const text=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
   assert.ok(text().includes("Arbitrary waveform references and available memory are not verified"));
   const requests=ui.requests.length;
-  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(text().includes("尚未驗證任意波形參照及可用記憶體容量"));
   assert.equal(ui.get("workflow-run").disabled,false);
-  ui.get("language").value="en";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(ui.requests.length,requests);
   async function load(name){
     const file=ui.get("workflow-step-1-native-load");
@@ -3730,7 +3740,7 @@ test("workflow review rejection retains structured reason and translates on lang
     assert.ok(!texts().includes("differs from the expected model"));
     assert.equal(ui.get("workflow-run").disabled,true);
     const count=ui.requests.length;
-    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(texts().includes(chinese));
     if(limit)assert.ok(texts().includes(limit));
     assert.ok(texts().includes("步驟 2"));
@@ -4003,16 +4013,16 @@ test("Output Cycle uses available waveform evidence without issuing a query", as
   assert.equal(ui.requests.length,count);
   const waveform=()=>walk(ui.get("workspace-info")).find(n=>n.textContent?.startsWith("Current waveform:"))?.textContent;
   const review=ui.get("workflow-review").listeners.get("click")();
-  ui.get("theme").value="dark";ui.get("theme").listeners.get("change")();
+  ui.get("theme").listeners.get("click")(); ui.get("theme").listeners.get("click")();
   assert.equal(waveform(),"Current waveform: Unknown");
   await review;await settled();
   assert.equal(waveform(),"Current waveform: Square");
   assert.equal(ui.get("workflow-run").disabled,false);
   // A genuine loss of evidence must not be mistaken for the transient lock.
   ui.context.readback["1:waveform"].state="stale";
-  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent==="目前波形：未知"));
-  ui.get("language").value="en";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(waveform(),"Current waveform: Unknown");
   assert.equal(ui.get("workflow-run").disabled,false);
   assert.deepEqual(ui.requests.slice(count).filter(r=>r.method==="POST").map(r=>r.url),["/api/workflows/review"]);
@@ -4463,7 +4473,7 @@ test("workflow direct incomplete fields identify the parameter in both languages
     assert.equal(field.attributes["aria-invalid"],"true");
     assert.ok(ui.get("workflow-run-reason").textContent.includes(en),entry+" "+en);
     if(step)assert.ok(ui.get("workflow-run-reason").textContent.includes("Step 1"));
-    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(ui.get("workflow-run-reason").textContent.includes(zh),entry+" "+zh);
     if(step)assert.ok(ui.get("workflow-run-reason").textContent.includes("步驟 1"));
     const corrected=ui.get(id);
@@ -4496,10 +4506,8 @@ test("Launcher idle shutdown and resume reconcile existing tabs without focus or
   const before = ui.requests.length;
   ui.get("help").listeners.get("click")();
   assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.html?theme=system", "_blank", "noopener"]);
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
-  ui.get("theme").value = "dark";
-  ui.get("theme").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
+  ui.get("theme").listeners.get("click")(); ui.get("theme").listeners.get("click")();
   ui.get("help").listeners.get("click")();
   assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.zh-TW.html?theme=dark", "_blank", "noopener"]);
   assert.equal(ui.requests.length, before);

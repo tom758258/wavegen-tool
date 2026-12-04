@@ -614,7 +614,7 @@ const WavegenPreview = (() => {
     const xu = units(model.xUnit, range.end - range.start);
     const yu = units(model.yUnit, Math.max(Math.abs(range.low), Math.abs(range.high)));
     const format = n => Number(n.toPrecision(4)).toString();
-    ctx.font = "11px system-ui";
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.strokeStyle = colors.grid; ctx.fillStyle = colors.text;
     ctx.lineWidth = 1;
     for (let i = 0; i <= 5; i++) {

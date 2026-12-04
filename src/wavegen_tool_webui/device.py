@@ -30,10 +30,12 @@ from wavegen_tool_core import (
 )
 from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
+from wavegen_tool_core.backends import normalize_backend, validate_backend_transport
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
 from wavegen_tool_core.errors import (
     ProductLiveFeatureError, SoftwareSequenceCancelled, WaveformParameterError, WavegenError,
+    UnsupportedConnectionScopeError,
 )
 from wavegen_tool_core.software_sequence import (
     SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
@@ -46,6 +48,7 @@ from wavegen_tool_core.identity import (
     registered_model_ids,
 )
 from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
+from wavegen_tool_core.transport import TCPIP_TRANSPORT, USB_TRANSPORT
 
 from wavegen_tool_webui.settings import (
     SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, joint_action,
@@ -249,6 +252,17 @@ def record_output_failure(exc: WavegenError, *, channel: int | None,
 
 
 def models() -> list[dict]:
+    # Offline presentation metadata: reuse Core admission, without opening VISA.
+    connections = {}
+    for name in ("system", "@py"):
+        transports = []
+        for transport in (USB_TRANSPORT, TCPIP_TRANSPORT):
+            try:
+                validate_backend_transport(normalize_backend(name), transport)
+            except UnsupportedConnectionScopeError:
+                continue
+            transports.append(transport)
+        connections[name] = transports
     return [
         {
             **asdict(model_info_for_model_id(model_id)),
@@ -256,6 +270,9 @@ def models() -> list[dict]:
             "settings_metadata": settings_capability_metadata(model_id),
             "software_sequence_actions": sorted(SOFTWARE_SEQUENCE_ACTIONS),
             "product_live": product_live_model_supported(model_id),
+            "product_live_connections": (
+                connections if product_live_model_supported(model_id) else {name: [] for name in connections}
+            ),
         }
         for model_id in registered_model_ids()
     ]

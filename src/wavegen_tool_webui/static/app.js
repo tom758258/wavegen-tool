@@ -448,6 +448,86 @@ const groupLabels = {
   instrument: ["Instrument", "儀器資訊"], readback: ["Readback", "讀回"],
   modulation: ["Modulation", "調變"], signalAddition: ["Signal Addition", "訊號相加"],
 };
+Object.assign(en, {
+  "theme": "Appearance",
+  "unofficial": "Unofficial Tool",
+  "supported": "Supported Devices",
+  "liveResources": "Live Resource",
+  "selectResource": "Select a resource",
+  "waitingScan": "Waiting Scan",
+  "scanToLoad": "Scan to load live resources",
+  "noResources": "No resources found",
+  "scanning": "Scanning…",
+  "scanFailed": "Scan failed",
+  "scanReady": "Scan complete",
+  "notScanned": "Not scanned",
+  "resourceHelp": "Press Enter to identify a typed resource; changing focus does not submit.",
+  "modeHelp": "Choose Live, Simulate or Dry-run; only Live can access a physical instrument.",
+  "expectedHelp": "The expected model does not establish physical identity.",
+  "hardwareWrites": "Hardware writes",
+  "writesLocked": "Locked",
+  "writesAuthorized": "Authorized; Core policy applies",
+  "identityUnconfirmed": "Identity unconfirmed",
+  "identityConfirmed": "Identity confirmed; Core policy applies",
+  "noResource": "Not selected",
+  "supportStatus": "Support status",
+  "supportedHelp": "Connection display only; this does not select a backend or authorize an operation.",
+  "connection": "Connection",
+  "operationScope": "Operation scope",
+  "hideCommands": "Hide more commands",
+  "results": "Job History",
+  "command": "Command",
+  "statusHeading": "Status",
+  "modelHeading": "Model",
+  "timeHeading": "Time",
+  "toolState": "WebUI State",
+  "workflowPurpose": "Review the selected workflow and run only admitted actions.",
+  "settingsPurpose": "Edit and apply the selected settings; readback is separate from the draft.",
+  "readPurpose": "Read or inspect the selected instrument information.",
+  "controlPurpose": "Explicitly execute the selected control when admitted.",
+  "supportLimits": "Product Live is operation- and parameter-restricted.",
+  "readbackValue": "Value"
+});
+Object.assign(zh, {
+  "theme": "外觀",
+  "unofficial": "非官方工具",
+  "supported": "支援裝置",
+  "liveResources": "即時資源",
+  "selectResource": "選取資源",
+  "waitingScan": "等待掃描",
+  "scanToLoad": "掃描後載入即時資源",
+  "noResources": "找不到資源",
+  "scanning": "掃描中…",
+  "scanFailed": "掃描失敗",
+  "scanReady": "掃描完成",
+  "notScanned": "尚未掃描",
+  "resourceHelp": "輸入 VISA 資源後按 Enter 辨識；移開焦點不會送出。",
+  "modeHelp": "選擇實機、模擬或預演；僅實機模式可存取儀器。",
+  "expectedHelp": "預期型號不代表實機身分已確認。",
+  "hardwareWrites": "硬體寫入",
+  "writesLocked": "已鎖定",
+  "writesAuthorized": "已授權；仍受 Core 政策限制",
+  "identityUnconfirmed": "身分未確認",
+  "identityConfirmed": "身分已確認；仍受 Core 政策限制",
+  "noResource": "尚未選取",
+  "supportStatus": "支援狀態",
+  "supportedHelp": "僅顯示連線資訊；不會變更後端或授權操作。",
+  "connection": "連線方式",
+  "operationScope": "操作範圍",
+  "hideCommands": "隱藏更多指令",
+  "results": "工作紀錄",
+  "command": "指令",
+  "statusHeading": "狀態",
+  "modelHeading": "型號",
+  "timeHeading": "時間",
+  "toolState": "WebUI 狀態",
+  "workflowPurpose": "檢查所選工作流程，僅執行已接收的操作。",
+  "settingsPurpose": "編輯及套用所選設定；讀回與草稿分開。",
+  "readPurpose": "讀取或查看所選儀器資訊。",
+  "controlPurpose": "在符合條件時明確執行所選控制。",
+  "supportLimits": "實機支援受個別操作及參數限制。",
+  "readbackValue": "數值"
+});
 const $ = (id) => document.getElementById(id);
 const sine = $("sine-form");
 const terminal = new Set(["finished", "failed", "cancelled"]);
@@ -475,6 +555,189 @@ let models = [];
 let discovered = [];
 let scanJobId = null;
 let scanResourcesLoaded = false;
+let supportBackend = "system";
+const workspacePurposes = {
+  "information": [
+    "Inspect registered device information and explicitly identify the selected Live resource.",
+    "查看註冊裝置資訊並明確辨識選取的實機資源。"
+  ],
+  "capabilities": [
+    "Inspect model limits, channels and operation support.",
+    "查看型號限制、通道及操作支援。"
+  ],
+  "status": [
+    "Read waveform and output status for the selected channel.",
+    "讀取所選通道的波形及輸出狀態。"
+  ],
+  "readback-advanced": [
+    "Read active modulation, burst or sweep parameters.",
+    "讀取目前調變、突發或掃頻參數。"
+  ],
+  "diagnostics": [
+    "Explicitly drain a bounded number of instrument errors.",
+    "明確讀取並消耗指定上限的儀器錯誤佇列。"
+  ],
+  "sine": [
+    "Configure sinusoidal frequency, amplitude, offset and phase.",
+    "設定正弦波的頻率、振幅、偏移及相位。"
+  ],
+  "square": [
+    "Configure square-wave frequency and duty cycle.",
+    "設定方波頻率及占空比。"
+  ],
+  "ramp": [
+    "Configure ramp frequency and symmetry.",
+    "設定斜坡波頻率及對稱性。"
+  ],
+  "triangle": [
+    "Configure a triangular waveform.",
+    "設定三角波。"
+  ],
+  "pulse": [
+    "Configure pulse width, repetition and edge timing.",
+    "設定脈衝寬度、重複頻率及邊緣時間。"
+  ],
+  "dc": [
+    "Configure constant DC output voltage.",
+    "設定固定直流輸出電壓。"
+  ],
+  "noise": [
+    "Configure noise bandwidth and voltage.",
+    "設定雜訊頻寬與電壓。"
+  ],
+  "prbs": [
+    "Configure pseudo-random pattern and bit rate.",
+    "設定偽隨機二元序列樣式及位元率。"
+  ],
+  "am": [
+    "Vary carrier amplitude using amplitude modulation.",
+    "使用振幅調變改變載波振幅。"
+  ],
+  "fm": [
+    "Vary carrier frequency using frequency modulation.",
+    "使用頻率調變改變載波頻率。"
+  ],
+  "pm": [
+    "Vary carrier phase using phase modulation.",
+    "使用相位調變改變載波相位。"
+  ],
+  "fsk": [
+    "Switch between carrier and hop frequencies.",
+    "在載波與跳頻頻率間切換。"
+  ],
+  "bpsk": [
+    "Configure binary phase-shift keying.",
+    "設定二元相位移鍵控。"
+  ],
+  "pwm": [
+    "Vary pulse width using pulse-width modulation.",
+    "使用脈寬調變改變脈衝寬度。"
+  ],
+  "sum": [
+    "Add an applicable secondary signal to the carrier.",
+    "將適用次要訊號與載波相加。"
+  ],
+  "counted": [
+    "Configure a counted burst and its trigger timing.",
+    "設定計數突發及觸發時序。"
+  ],
+  "gated": [
+    "Configure a burst controlled by an external gate.",
+    "設定由外部閘控訊號控制的突發。"
+  ],
+  "frequency-sweep": [
+    "Sweep from start to stop frequency using the selected spacing and timing.",
+    "依選取的間隔與時序從起始頻率掃至終止頻率。"
+  ],
+  "list-sweep": [
+    "Configure an ordered frequency list and dwell.",
+    "設定有序頻率清單及停留時間。"
+  ],
+  "output": [
+    "Explicitly turn the selected channel output on or off.",
+    "明確開啟或關閉所選通道輸出。"
+  ],
+  "output-setup": [
+    "Apply only selected load, polarity, limit or autorange settings.",
+    "僅套用勾選的負載、極性、限制或自動量程設定。"
+  ],
+  "trigger": [
+    "Send an explicit bus trigger; playback completion is not implied.",
+    "明確發送匯流排觸發；不代表播放已完成。"
+  ],
+  "sync-output": [
+    "Inspect or configure admitted Sync settings and explicitly control its output.",
+    "查看或設定已接收的同步訊號參數並明確控制輸出。"
+  ],
+  "phase-sync": [
+    "Synchronize applicable phases without measuring physical alignment.",
+    "同步適用相位，不代表實際相位已量測對齊。"
+  ],
+  "arbitrary-waveform": [
+    "Inspect or upload a waveform file and configure playback separately.",
+    "檢查或上傳波形檔，再獨立設定播放。"
+  ],
+  "arbitrary-memory": [
+    "Read the memory catalog or explicitly clear arbitrary memory.",
+    "讀取記憶體目錄或明確清除任意波形記憶體。"
+  ],
+  "native-sequence": [
+    "Edit and apply an ordered native arbitrary sequence.",
+    "編輯並套用有序的儀器原生任意波形序列。"
+  ],
+  "frequency-coupling": [
+    "Configure the relationship between the two channel frequencies.",
+    "設定兩通道頻率的耦合關係。"
+  ],
+  "voltage-coupling": [
+    "Configure the relationship between the two channel voltages.",
+    "設定兩通道電壓的耦合關係。"
+  ],
+  "tracking": [
+    "Configure channel tracking or the tracked waveform.",
+    "設定通道追蹤或受追蹤波形。"
+  ],
+  "combine": [
+    "Configure applicable channel signal combination.",
+    "設定適用的通道訊號合併。"
+  ],
+  "group-output": [
+    "Explicitly control both outputs; simultaneous switching is not guaranteed.",
+    "明確控制兩通道輸出；不保證同時切換。"
+  ],
+  "dual-channel-status": [
+    "Read channel relationships and both channel states.",
+    "讀取通道關係及兩通道狀態。"
+  ],
+  "quick-output-preset": [
+    "Configure a fixed waveform preset while leaving output OFF.",
+    "設定固定波形預設並保持輸出 OFF。"
+  ],
+  "timed-output": [
+    "Review a waveform, enable it for a duration, then turn output OFF.",
+    "檢查波形、啟用指定時間後關閉輸出。"
+  ],
+  "output-cycle": [
+    "Cycle the current waveform output ON and OFF, including final OFF dwell.",
+    "循環開啟及關閉目前波形輸出，包含最後 OFF 停留。"
+  ],
+  "amplitude-ramp": [
+    "Review amplitude changes while output is ON; Simulate and Dry-run only.",
+    "檢查輸出 ON 時的振幅變化；僅適用模擬及規劃。"
+  ],
+  "frequency-step": [
+    "Review a single native frequency list, final dwell and OFF cleanup.",
+    "檢查單次原生頻率清單、最後停留及 OFF 清理。"
+  ],
+  "waveform-sequence": [
+    "Review ordered waveform-duration steps and output intent.",
+    "檢查有序波形與持續時間步驟及輸出意圖。"
+  ],
+  "software-sequence": [
+    "Review ordered software steps, loops, affected channels and cleanup.",
+    "檢查有序軟體步驟、循環、受影響通道及清理。"
+  ]
+};
 let draftKey;
 let editorDraft;
 let editorCarrier;
@@ -556,6 +819,7 @@ function invalidateHost() {
   ++latestRequest;
   latestPending = null;
   $("latest-result").textContent = "—";
+  $("latest-detail").hidden = true;
   hostInvalid = true;
   mutationUncertain = false;
   uncertainEpoch = null;
@@ -687,20 +951,51 @@ function replaceOptions(element, choices, selected) {
   if (choices.some(([key]) => key === selected)) element.value = selected;
 }
 
+function historyLabel(action) {
+  if (Object.hasOwn(en, action)) return t(action);
+  const exact = commandByKey.get(action);
+  if (exact) return localized(exact);
+  for (const suffix of ["-list-sweep", "-sweep"]) {
+    if (action.startsWith("configure-") && action.endsWith(suffix)) {
+      const carrier = commandByKey.get(action.slice(10, -suffix.length));
+      const mode = commandByKey.get(suffix === "-sweep" ? "frequency-sweep" : "list-sweep");
+      if (carrier) return localized(carrier) + " · " + localized(mode);
+    }
+  }
+  const direct = commandByKey.get(action.replace(/^configure-/, "").replace(/^run-/, ""));
+  if (direct) return localized(direct);
+  const entry = commandEntries.find(item => item.actions[0] === action && item.actions.length === 1);
+  return entry ? localized(entry) : action;
+}
+
 function renderHistory() {
   const focused = document.activeElement?.id;
   let restoreFocus;
   $("history").replaceChildren(...Array.from(history.values(), (job) => {
-    const item = document.createElement("li");
+    const row = document.createElement("tr");
     const button = document.createElement("button");
     button.id = "history-" + job.job_id;
     if (button.id === focused) restoreFocus = button;
-    button.textContent = [job.action, job.mode, job.status].map(t).concat([
-      job.model_id, job.channel ? "CH" + job.channel : null, job.created_at,
-    ].filter(Boolean)).join(" · ");
+    button.textContent = historyLabel(job.action);
+    button.title = job.action;
+    button.className = "history-command";
     button.addEventListener("click", () => showDetail(job.job_id).catch(showError));
-    item.append(button);
-    return item;
+    const command = document.createElement("td");
+    command.append(button);
+    row.append(command);
+    const stateCell = document.createElement("td");
+    const state = document.createElement("span");
+    state.className = "history-badge";
+    state.dataset.status = job.status;
+    state.textContent = t(job.status);
+    stateCell.append(state);
+    row.append(stateCell);
+    for (const value of [t(job.mode), job.model_id, job.channel ? "CH" + job.channel : null, job.created_at]) {
+      const cell = document.createElement("td");
+      cell.textContent = value ?? "—";
+      row.append(cell);
+    }
+    return row;
   }));
   restoreFocus?.focus?.({preventScroll: true});
 }
@@ -708,6 +1003,8 @@ function renderHistory() {
 function renderStatus() {
   $("job-status").textContent = statusKey ? t(statusKey) : t("idle");
   $("job-status").dataset.state = statusKey || "idle";
+  renderDeviceSummary();
+  renderResourceOptions();
   const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
   const reason = Object.hasOwn(en, errorReasonKey) && errorReasonKey.startsWith("reason_")
     ? " " + t(errorReasonKey) : "";
@@ -717,8 +1014,14 @@ function renderStatus() {
   const workflowProgress = $("workflow-progress");
   const isWorkflow = active && WorkflowEditor.actions.has(active.action);
   workflowProgress.hidden = !isWorkflow;
+  const bar = $("workflow-progress-bar");
+  bar.hidden = !isWorkflow;
   if (isWorkflow) {
     const progress = active.progress;
+    if (Number.isFinite(progress?.execution_units) && progress.execution_units > 0 && Number.isFinite(progress.completed_step_executions)) {
+      bar.max = progress.execution_units;
+      bar.value = Math.min(bar.max, Math.max(0, progress.completed_step_executions));
+    } else bar.removeAttribute?.("value");
     const parts = [t(active.status)];
     if (progress) {
       const phase={preflight:s4("Preflight","前置檢查"),execution:s4("Execution","執行"),cleanup:s4("Cleanup","清理")}[progress.phase]??progress.phase;
@@ -731,6 +1034,14 @@ function renderStatus() {
     } else parts.push(s4("Waiting for Core checkpoint","等待 Core 檢查點"));
     workflowProgress.textContent = parts.join(" · ");
   } else workflowProgress.textContent="";
+  $("workspace-progress").hidden = !isWorkflow;
+  const workspaceBar = $("workspace-progress-bar");
+  if (isWorkflow) {
+    $("workspace-progress-label").textContent = historyLabel(active.action) + " · " + workflowProgress.textContent;
+    if (Number.isFinite(active.progress?.execution_units) && active.progress.execution_units > 0 && Number.isFinite(active.progress.completed_step_executions)) {
+      workspaceBar.max = bar.max; workspaceBar.value = bar.value;
+    } else workspaceBar.removeAttribute?.("value");
+  } else $("workspace-progress-label").textContent = "";
 }
 
 function showError(error) {
@@ -900,6 +1211,10 @@ function updateButtons() {
   $("cancel").textContent = active && WorkflowEditor.actions.has(active.action) ? s4("Stop","停止") : t("cancel");
   $("cancel").hidden = !active?.cancellable;
   $("cancel").disabled = !initialized || pending || syncing || contextUncertain || hostInvalid;
+  $("workspace-stop").hidden = $("cancel").hidden;
+  $("workspace-stop").disabled = $("cancel").disabled;
+  $("workspace-stop").textContent = $("cancel").textContent;
+  renderDeviceSummary();
 }
 
 function sourceAffected(key) {
@@ -1124,7 +1439,19 @@ function renderReadback() {
       }
       summary.push(t("load") + ": " + displayValue(data.load));
     }
-    row.textContent = summary.join("\n");
+    const heading = document.createElement("strong");
+    heading.className = "channel-card-heading"; heading.textContent = summary[0]; row.append(heading);
+    for (const value of summary.slice(1)) {
+      const line = document.createElement("p"); line.className = "channel-value";
+      const separator = value.indexOf(": ");
+      if (separator < 0) { line.textContent = value; line.className += " muted"; }
+      else {
+        const label = document.createElement("span"); label.className = "muted"; label.textContent = value.slice(0, separator + 2);
+        const content = document.createElement("span"); content.textContent = value.slice(separator + 2);
+        line.append(label, content);
+      }
+      row.append(line);
+    }
     const actions = document.createElement("div");
     actions.className = "row";
     for (const [kind, key] of [
@@ -1161,8 +1488,7 @@ function renderReadback() {
   $("live-state").dataset.state = liveState;
   const dates = Object.values(sources).map(entry => entry.last_success_at).filter(Boolean).sort();
   $("last-read").textContent = dates.at(-1) ?? "—";
-  $("device-summary").textContent = context
-    ? [t(context.mode), currentModel()?.display_name ?? t("unknown")].join(" · ") : "—";
+  renderDeviceSummary();
   renderRelationship(count);
   renderWorkspaceRelationship();
   renderWorkspaceReadbackState();
@@ -1174,12 +1500,37 @@ function renderReadback() {
   renderLatest();
 }
 
+function renderDeviceSummary() {
+  const live = context?.mode === "live";
+  const trusted = initialized && !hostInvalid && !contextUncertain && !mutationUncertain;
+  const detected = trusted && context?.detected_model;
+  const write = trusted && live && context?.authorized ? t("writesAuthorized") : t("writesLocked");
+  const scan = active?.action === "scan" && !terminal.has(active.status) ? "scanning" : scanResourcesLoaded
+    ? discovered.length ? "scanReady" : "noResources" : scanJobId && history.get(scanJobId)?.status === "failed" ? "scanFailed" : "notScanned";
+  $("device-mode-badge").textContent = context ? t(context.mode) + (language === "zh-TW" && live ? " (Live)" : "") : "—";
+  $("device-summary").textContent = context ? [
+    t(context.mode),
+    t("resource") + ": " + (live ? context.resource || t("noResource") : "—"),
+    t("scan") + ": " + t(scan),
+    t("hardwareWrites") + ": " + write,
+    t("supportStatus") + ": " + (live ? t(detected ? "identityConfirmed" : "identityUnconfirmed") : t("planningOnly")),
+  ].join(" / ") : "—";
+  $("write-state").textContent = write;
+  $("expected-field").hidden = !live;
+  $("planning-field").hidden = live;
+}
+
 function toggleSection(buttonId, contentId, open = null) {
   const button = $(buttonId), content = $(contentId);
   const expanded = open ?? Boolean(content.hidden);
   content.hidden = !expanded;
   button.textContent = expanded ? "−" : "+";
   button.setAttribute("aria-expanded", String(expanded));
+  if (contentId === "workbench") {
+    $("workbench-section").hidden = !expanded;
+    $("show-commands").textContent = t(expanded ? "hideCommands" : "showCommands");
+    $("show-commands").setAttribute("aria-expanded", String(expanded));
+  }
 }
 
 function focusWorkspace() {
@@ -1342,8 +1693,56 @@ function latestContextReason() {
   return "";
 }
 
+function valueLabel(key) {
+  const evidence = {output_state:["Output state","輸出狀態"],sync_state:["Sync state","同步狀態"],off_confirmed:["OFF confirmed","已確認 OFF"],cleanup:["Cleanup","清理"],required:["Required","必要"],attempted:["Attempted","已嘗試"],error:["Error","錯誤"],reason:["Reason","原因"],executed:["Executed","已執行"],model_id:["Model ID","型號 ID"],channel:["Channel","通道"],last_success_at:["Last successful read","最近成功讀取"],refresh:["Refresh","更新"]};
+  if (evidence[key]) return evidence[key][language === "zh-TW" ? 1 : 0];
+  const label = SettingsEditor.label(key, language === "zh-TW");
+  if (label !== key) return label;
+  if (Object.hasOwn(en, key)) return t(key);
+  return key.replaceAll("_", " ");
+}
+
+// Keep the original detail and copy contract intact; render normal results as
+// labeled, nested values. Do not round, deduplicate or reinterpret evidence.
+function resultValues(value) {
+  const root = document.createElement("div");
+  root.className = "result-values";
+  function visit(data, path, depth) {
+    if (data !== null && typeof data === "object" && Object.keys(data).length && depth < 12) {
+      const entries = Object.entries(data);
+      for (const [key, val] of (Array.isArray(data) ? entries.slice(0, 100) : entries)) {
+        visit(val, path ? path + " / " + valueLabel(key) : valueLabel(key), depth + 1);
+      }
+      if (Array.isArray(data) && entries.length > 100) {
+        const note = document.createElement("p"); note.className = "muted";
+        note.textContent = path + " · " + s4("Showing first 100 of ","顯示前 100 筆，共 ") + entries.length + s4("; see full raw detail."," 筆；請查看完整原始資料。"); root.append(note);
+      }
+    } else {
+      const line = document.createElement("div");
+      line.className = "result-value";
+      const name = document.createElement("span");
+      name.className = "muted";
+      name.textContent = path || t("readbackValue");
+      const cell = document.createElement("span");
+      cell.textContent = typeof data === "object" ? JSON.stringify(data) : String(data);
+      line.append(name, cell);
+      root.append(line);
+    }
+  }
+  visit(value, "", 0);
+  return {root};
+}
+
+function rawValueDetails(value) {
+  const details = document.createElement("details");
+  const summary = document.createElement("summary"); summary.textContent = s4("Raw data", "原始資料");
+  const pre = document.createElement("pre"); pre.className = "result-json"; pre.textContent = JSON.stringify(value, null, 2);
+  details.append(summary, pre); return details;
+}
+
 function renderLatest() {
   const panel = $("latest-result");
+  $("latest-detail").hidden = true;
   const reason = latestContextReason();
   if (reason) {
     ++latestRequest;
@@ -1361,9 +1760,14 @@ function renderLatest() {
   const present = history.get(id);
   if (present?.result) {
     const prefix = t(resultKind(present));
-    panel.textContent = prefix + " · " + [t(present.mode), present.model_id,
-      present.channel ? "CH" + present.channel : null, present.completed_at].filter(Boolean).join(" · ")
-      + "\n" + JSON.stringify({...present.result, ...(present.error ? {error: present.error} : {})}, null, 2);
+    const summary = prefix + " · " + [t(present.mode), present.model_id,
+      present.channel ? "CH" + present.channel : null, present.completed_at].filter(Boolean).join(" · ");
+    const values = resultValues({...present.result, ...(present.error ? {error: present.error} : {})});
+    const heading = document.createElement("p");
+    heading.className = "muted";
+    heading.textContent = summary;
+    panel.replaceChildren(heading, values.root);
+    $("latest-detail").hidden = false;
     return;
   }
   if (latestPending === id) return;
@@ -1536,6 +1940,10 @@ function s4Field(parent, owner, key, title, options = {}) {
   if (unit) {
     const row = s4Node("div",null,"editor-number"); row.append(control,unit); label.append(row);
   } else label.append(control);
+  if (numeric && (min != null || max != null)) {
+    const help = s4Node("small",s4("Range (base unit): ","範圍（基本單位）：") + (min ?? "−∞") + " – " + (max ?? "∞"),"field-help");
+    help.id = id + "-help"; control.setAttribute("aria-label",title); control.setAttribute("aria-describedby",help.id); label.append(help);
+  }
   stage4Controls.push(control); parent.append(label); return control;
 }
 function s4Button(parent, label, action, args, valid = () => true, cls = "secondary", handler = null) {
@@ -1796,6 +2204,8 @@ function s4Native(panel,d,channel) {
     a.click(); setTimeout(()=>URL.revokeObjectURL(url),0);
   };
   s4Button(files,s4("Save JSON","儲存 JSON"),null,null,()=>s4ValidSequence(doc),"secondary",exportDoc);
+  files.className += " editor-list-toolbar";
+  files.append(s4Node("span",doc.steps.length+" / 512","muted"));
   const steps = s4Node("div",null,"stage4-panel"); panel.append(steps);
   const rebuild = () => { renderWorkspace(); updateButtons(); };
   const catalog = s4Catalog(channel), names = d.expanded.size ? s4KnownSegmentNames(catalog) : [];
@@ -1846,7 +2256,7 @@ function s4Native(panel,d,channel) {
     });
     steps.append(card);
   }
-  s4Button(steps,s4("Add step","新增步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
+  s4Button(files,s4("Add step","新增步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
     doc.steps.push({waveform:"",play_control:"once"}); rebuild();
     $("stage4-step-summary-"+(doc.steps.length-1))?.focus?.({preventScroll:true});
   });
@@ -2395,6 +2805,7 @@ function renderWorkspace() {
   if (!entry) {
     const advanced = choiceKind === "advancedMode";
     $("workspace-title").textContent = t(advanced ? "selectAdvancedMode" : "selectWaveform");
+    $("workspace-purpose").textContent = "";
     $("workspace-channel").hidden = false;
     sine.hidden = true;
     $("editor-readback").hidden = true;
@@ -2402,6 +2813,7 @@ function renderWorkspace() {
     $("workspace-output").hidden = true;
     $("diagnostic-fields").hidden = true;
     $("workspace-execute").hidden = true;
+    for (const id of ["editor-use", "editor-read", "editor-reset", "apply", "workspace-on", "workspace-off"]) $(id).hidden = true;
     $("workspace-readback-state").hidden = true;
     const note = document.createElement("p");
     note.textContent = t(advanced ? "chooseAdvanced" : "chooseWaveform");
@@ -2416,6 +2828,7 @@ function renderWorkspace() {
     return;
   }
   $("workspace-title").textContent = localized(entry);
+  $("workspace-purpose").textContent = workspacePurposes[entry.key]?.[language === "zh-TW" ? 1 : 0] ?? "";
   const selectedChannel = ["sine", "read", "output"].includes(entry.editor)
     || ["waveform", "modulation", "burst", "sweep"].includes(entry.category)
     || entry.category === "arbitrary" || ["output-setup", "tracking"].includes(entry.key)
@@ -2428,6 +2841,8 @@ function renderWorkspace() {
   $("diagnostic-fields").hidden = entry.editor !== "diagnostics";
   const executable = ["read", "trigger", "diagnostics", "dual"].includes(entry.editor) || entry.key === "information";
   $("workspace-execute").hidden = !executable;
+  for (const id of ["editor-use", "editor-read", "editor-reset", "apply"]) $(id).hidden = sine.hidden;
+  for (const id of ["workspace-on", "workspace-off"]) $(id).hidden = $("workspace-output").hidden;
   $("workspace-execute").textContent = t(entry.key === "information" ? "identify"
     : entry.editor === "trigger" ? "busTrigger" : entry.editor === "diagnostics" ? "drainErrors"
       : entry.editor === "dual" && context?.mode === "dry-run" ? "run" : "read");
@@ -2455,9 +2870,7 @@ function renderWorkspace() {
   if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
   if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
-    const pre = document.createElement("pre");
-    pre.textContent = JSON.stringify(data, null, 2);
-    $("workspace-info").append(pre);
+    $("workspace-info").append(resultValues(data).root, rawValueDetails(data));
   }
   if (stage4Keys.has(entry.key)) drawStage4Preview(entry);
   renderLatest();
@@ -2488,8 +2901,11 @@ function renderModelOptions() {
 
 function renderResourceOptions() {
   const selected = $("resources").value;
-  replaceOptions($("resources"), [["", t("selectResource")], ...discovered.map((entry) => [
-    entry.resource, entry.model ? entry.resource + " · " + entry.model : entry.resource,
+  const placeholder = active?.action === "scan" && !terminal.has(active.status) ? "scanning" : scanResourcesLoaded
+    ? discovered.length ? "selectResource" : "noResources" : scanJobId && history.get(scanJobId)?.status === "failed" ? "scanFailed" : "scanToLoad";
+  $("resource").placeholder = t("waitingScan");
+  replaceOptions($("resources"), [["", t(placeholder)], ...discovered.map((entry) => [
+    entry.resource, [entry.resource, entry.manufacturer, entry.model].filter(Boolean).join(" - "),
   ])], selected);
 }
 
@@ -2528,6 +2944,12 @@ function restoreScanResources(job) {
 function renderPreferences() {
   document.documentElement.lang = language;
   document.documentElement.dataset.theme = $("theme").value;
+  const theme = $("theme").value;
+  $("theme-icon").textContent = {system:"◐", light:"☀", dark:"☾"}[theme] ?? "◐";
+  $("theme-label").textContent = t(theme === "system" ? "systemTheme" : theme);
+  $("theme").setAttribute("aria-label", t("theme") + ": " + $("theme-label").textContent);
+  $("language-label").textContent = language === "zh-TW" ? "繁體中文" : "English";
+  $("language").setAttribute("aria-label", t("language") + ": " + $("language-label").textContent);
   for (const item of document.querySelectorAll("[data-text]")) item.textContent = t(item.dataset.text);
   for (const item of document.querySelectorAll("[data-label]")) item.setAttribute("aria-label", t(item.dataset.label));
   renderModelOptions();
@@ -2537,6 +2959,8 @@ function renderPreferences() {
   renderDetailSummary();
   renderWorkbench();
   updateButtons();
+  $("show-commands").textContent = t($("workbench").hidden === false ? "hideCommands" : "showCommands");
+  if ($("info").hidden === false) renderSupported();
 }
 
 function renderContext(next) {
@@ -2708,8 +3132,7 @@ function renderEditorEvidence() {
       + (record?.last_success_at ? " · " + t("lastRead") + ": " + record.last_success_at : "");
     panel.append(line);
     if (record?.data) {
-      const pre = document.createElement("pre"); pre.className = "result-json";
-      pre.textContent = JSON.stringify(record.data, null, 2); panel.append(pre);
+      panel.append(resultValues(record.data).root, rawValueDetails(record.data));
     }
   }
   drawEditorPreview();
@@ -2760,10 +3183,18 @@ function moveListPoint(from, to) {
 
 function renderEditorList(spec) {
   const wrap = document.createElement("div"); wrap.className = "editor-full editor-list";
-  const title = document.createElement("h4"); title.textContent = editorLabel(spec.key); wrap.append(title);
+  const title = document.createElement("h4"); title.textContent = editorLabel(spec.key);
   const values = editorDraft.values[spec.key];
+  const toolbar = document.createElement("div"); toolbar.className = "row editor-list-toolbar";
+  const count = document.createElement("span"); count.className = "muted"; count.textContent = values.length + " / " + spec.length[1];
+  toolbar.append(title, count); wrap.append(toolbar);
+  const table = document.createElement("table"); table.className = "editor-list-table";
+  const head = document.createElement("thead"); const header = document.createElement("tr");
+  for (const value of ["#", editorLabel(spec.key), s4("Actions","操作")]) { const cell = document.createElement("th"); cell.textContent = value; header.append(cell); }
+  head.append(header); table.append(head);
+  const body = document.createElement("tbody"); table.append(body);
   for (let i = 0; i < values.length; i++) {
-    const row = document.createElement("div"); row.className = "row editor-point";
+    const row = document.createElement("tr"); row.className = "editor-point";
     const index = document.createElement("span"); index.textContent = String(i + 1);
     const up = makeButton(t("moveUp"), () => moveListPoint(i, i - 1), "secondary");
     const down = makeButton(t("moveDown"), () => moveListPoint(i, i + 1), "secondary");
@@ -2773,9 +3204,12 @@ function renderEditorList(spec) {
       renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
       $("editor-frequencies_hz:" + Math.min(i, values.length - 1))?.focus?.({preventScroll: true});
     }, "secondary");
-    row.append(index, editorNumber(spec, values[i], i), up, down, remove);
+    const indexCell = document.createElement("td"); indexCell.append(index);
+    const valueCell = document.createElement("td"); valueCell.append(editorNumber(spec, values[i], i));
+    const actionCell = document.createElement("td"); const actions = document.createElement("div"); actions.className = "row"; actions.append(up, down, remove); actionCell.append(actions);
+    row.append(indexCell, valueCell, actionCell);
     editorListButtons.push([up, i === 0], [down, i === values.length - 1], [remove, values.length <= spec.length[0]]);
-    wrap.append(row);
+    body.append(row);
   }
   const add = makeButton(t("addPoint"), () => {
     if (lockReason() || values.length >= spec.length[1]) return;
@@ -2784,8 +3218,34 @@ function renderEditorList(spec) {
     $("editor-frequencies_hz:" + (values.length - 1))?.focus?.({preventScroll: true});
   }, "secondary");
   editorListButtons.push([add, values.length >= spec.length[1]]);
-  wrap.append(add);
+  toolbar.append(add);
+  const scroll = document.createElement("div"); scroll.className = "table-scroll"; scroll.append(table); wrap.append(scroll);
   return wrap;
+}
+
+function editorFieldHelp(spec) {
+  const descriptions = {
+    frequency_hz: ["Carrier repetition frequency.","載波的重複頻率。"],
+    amplitude_vpp: ["Peak-to-peak voltage at the selected load.","所選負載下的峰對峰電壓。"],
+    offset_v: ["DC component of the waveform.","波形的直流分量。"],
+    high_level_v: ["Programmed maximum voltage.","設定的最高電壓。"],
+    low_level_v: ["Programmed minimum voltage.","設定的最低電壓。"],
+    voltage_v: ["Constant output voltage.","固定輸出電壓。"],
+    phase_deg: ["Waveform phase relative to its reference.","相對於參考的波形相位。"],
+    duty_cycle_percent: ["Percentage of each period at the high level.","每個週期維持高電位的比例。"],
+    pulse_width_s: ["Time between the 50% points of the rising and falling edges.","上升與下降緣 50% 點之間的時間。"],
+    bandwidth_hz: ["Configured noise bandwidth.","設定的雜訊頻寬。"],
+    bit_rate_bps: ["Number of bits per second.","每秒位元數。"],
+    trigger_source: ["Select how the operation is triggered.","選擇操作的觸發方式。"],
+    dwell_s: ["Time spent at each frequency point.","各頻率點的停留時間。"],
+    count: ["Number of waveform cycles in a counted burst.","計數突發的波形週期數。"],
+    period_s: ["Start-to-start interval between bursts.","兩次突發開始之間的間隔。"],
+  };
+  const desc = descriptions[spec.key]?.[language === "zh-TW" ? 1 : 0] ?? "";
+  const range = spec.range?.map(x => Number.isFinite(x) ? String(x) : "∞").join(" – ");
+  const unit = spec.units?.find(([, factor]) => factor === 1)?.[0];
+  const rangeText = range ? s4("Range (base unit): ","範圍（基本單位）：") + range + (unit ? " " + unit : "") : "";
+  return [desc, rangeText].filter(Boolean).join(" ");
 }
 
 function renderSettingsEditor(entry) {
@@ -2821,6 +3281,13 @@ function renderSettingsEditor(entry) {
         label.append(caption, input);
       }
       editorControls.push({spec, input});
+    }
+    const guidance = editorFieldHelp(spec);
+    if (guidance && spec.type !== "check") {
+      const help = document.createElement("small"); help.className = "field-help"; help.id = "editor-help-" + spec.key; help.textContent = guidance;
+      const input = editorControls.at(-1)?.input;
+      if (input) { input.setAttribute("aria-label", caption.textContent); input.setAttribute("aria-describedby", help.id); }
+      label.append(help);
     }
     list.push(label);
   }
@@ -3400,18 +3867,30 @@ async function startJob(action, args) {
 }
 
 $("theme").value = localStorage.getItem("wavegen-theme") ?? "system";
-if (!$("theme").value) $("theme").value = "system";
+if (!["system", "light", "dark"].includes($("theme").value)) $("theme").value = "system";
 $("language").value = language;
-$("theme").addEventListener("change", () => {
+$("theme").addEventListener("click", () => {
+  const themes = ["system", "light", "dark"];
+  $("theme").value = themes[(themes.indexOf($("theme").value) + 1) % themes.length];
   localStorage.setItem("wavegen-theme", $("theme").value);
   renderPreferences();
 });
-$("language").addEventListener("change", () => {
-  language = $("language").value;
+$("language").addEventListener("click", () => {
+  language = language === "en" ? "zh-TW" : "en";
+  $("language").value = language;
   localStorage.setItem("wavegen-language", language);
   renderPreferences();
 });
+function setSupported(expanded) {
+  $("info").hidden = !expanded;
+  $("supported").setAttribute("aria-expanded", String(expanded));
+  if (expanded) {
+    setDeviceOptions(false);
+    renderSupported();
+  }
+}
 function setDeviceOptions(expanded) {
+  if (expanded) setSupported(false);
   $("options").hidden = !expanded;
   $("device-options").setAttribute("aria-expanded", String(expanded));
 }
@@ -3425,6 +3904,9 @@ $("device-options").addEventListener("click", () => {
 });
 $("resource").addEventListener("input", updateButtons);
 $("resource").addEventListener("change", updateButtons);
+$("resource").addEventListener("keydown", event => {
+  if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
+});
 
 for (const id of ["mode", "backend", "expected-model", "planning-model"]) {
   $(id).addEventListener("change", () => perform(async () => {
@@ -3446,6 +3928,7 @@ $("clear-resource").addEventListener("click", () => perform(async () => {
 }));
 $("device-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (context?.mode !== "live" || $("identify").disabled || event.isComposing) return;
   perform(async () => {
     await changeSelection($("resource").value);
     if (context.resource) await startJob("identify");
@@ -3587,14 +4070,15 @@ $("channel").addEventListener("change", () => {
 });
 $("device-collapse").addEventListener("click", () => {
   toggleSection("device-collapse", "device-content");
-  if ($("device-content").hidden) setDeviceOptions(false);
+  if ($("device-content").hidden) { setDeviceOptions(false); setSupported(false); }
 });
-$("workbench-toggle").addEventListener("click", () => toggleSection("workbench-toggle", "workbench"));
 $("show-commands").addEventListener("click", () => {
-  toggleSection("workbench-toggle", "workbench", true);
-  focusWorkspace();
+  const open = $("workbench").hidden !== false;
+  toggleSection("workbench-toggle", "workbench", open);
+  if (open) focusWorkspace();
 });
-$("history-toggle").addEventListener("click", () => toggleSection("history-toggle", "history"));
+$("channel-toggle").addEventListener("click", () => toggleSection("channel-toggle", "channel-body"));
+$("history-toggle").addEventListener("click", () => toggleSection("history-toggle", "history-scroll"));
 for (const id of ["manage-relationship", "workspace-manage-relationship"]) {
   $(id).addEventListener("click", () => {
     openCommand("dual-channel-status");
@@ -3635,6 +4119,10 @@ $("workspace-execute").addEventListener("click", () => {
   }
   if (["trigger", "dual"].includes(entry.editor)) return submitCommand(entry.actions[0]);
 });
+$("latest-detail").addEventListener("click", () => {
+  const id = latestJobId();
+  if (id && !latestContextReason()) showDetail(id).then(() => $("result-panel").scrollIntoView?.({block:"start"})).catch(showError);
+});
 $("copy-result").addEventListener("click", async () => {
   const detail = shownDetailSummary;
   if (!detail || !$("result").textContent) return;
@@ -3655,37 +4143,69 @@ sine.addEventListener("submit", (event) => {
   if (!request) { $("workspace-reason").textContent = t("draftInvalid"); return; }
   submitCommand(request.action, request.args);
 });
-$("cancel").addEventListener("click", () => perform(async () => {
-  const subscription = activeStream;
-  const next = await api("/api/jobs/" + active.job_id + "/cancel", {});
-  if (activeStream === subscription) await subscription?.receive(next);
-  notifyTabs();
-}));
-
-function openInfo(kind) {
-  $("info-title").textContent = t(kind);
-  $("info-content").replaceChildren();
-  if (kind === "supported") {
-    const list = document.createElement("ul");
-    for (const model of models) {
-      const item = document.createElement("li");
-      const scopes = model.settings_metadata?.operations ?? {};
-      const supported = Object.entries(scopes).filter(([, value]) =>
-        ["admitted", "parameter_restricted"].includes(value.product_live)).map(([action]) => action);
-      item.textContent = model.display_name + " · " + model.capabilities.channel_count
-        + " CH · " + t(model.product_live ? "liveSupported" : "planningOnly");
-      if (supported.length) {
-        const details = document.createElement("p");
-        details.textContent = supported.join(", ");
-        item.append(details);
-      }
-      list.append(item);
-    }
-    $("info-content").append(list);
-  }
-  $("info").showModal();
+function cancelActive() {
+  if (!active?.cancellable || $("cancel").disabled) return;
+  return perform(async () => {
+    const subscription = activeStream;
+    const next = await api("/api/jobs/" + active.job_id + "/cancel", {});
+    if (activeStream === subscription) await subscription?.receive(next);
+    notifyTabs();
+  });
 }
-$("supported").addEventListener("click", () => openInfo("supported"));
+for (const id of ["cancel", "workspace-stop"]) $(id).addEventListener("click", cancelActive);
+
+function renderSupported() {
+  $("support-system").setAttribute("aria-pressed", String(supportBackend === "system"));
+  $("support-py").setAttribute("aria-pressed", String(supportBackend === "@py"));
+  const table = document.createElement("table");
+  table.className = "supported-devices-table";
+  const head = document.createElement("thead");
+  const header = document.createElement("tr");
+  for (const key of ["modelHeading", "connection", "supportStatus"]) {
+    const cell = document.createElement("th");
+    cell.textContent = t(key);
+    header.append(cell);
+  }
+  head.append(header); table.append(head);
+  const body = document.createElement("tbody");
+  for (const model of models) {
+    const row = document.createElement("tr");
+    for (const value of [model.display_name, model.product_live_connections?.[supportBackend]?.map(x => ({usb:"USB",tcpip:"TCPIP (LAN)"}[x] ?? x)).join(" / ") || "—",
+      t(model.product_live ? "liveSupported" : "planningOnly")]) {
+      const cell = document.createElement("td");
+      cell.textContent = value; row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(body);
+  const note = document.createElement("p");
+  note.className = "muted"; note.textContent = t("supportLimits");
+  $("info-content").replaceChildren(table, note);
+}
+$("supported").addEventListener("click", () => setSupported($("info").hidden !== false));
+for (const [id, backend] of [["support-system","system"],["support-py","@py"]]) {
+  $(id).addEventListener("click", () => { supportBackend = backend; renderSupported(); });
+}
+document.addEventListener?.("keydown", event => {
+  if (event.key !== "Escape") return;
+  if ($("options").hidden === false) { setDeviceOptions(false); $("device-options").focus(); }
+  if ($("info").hidden === false) { setSupported(false); $("supported").focus(); }
+});
+document.addEventListener?.("pointerdown", event => {
+  for (const [panel, trigger, close] of [["options","device-options",setDeviceOptions],["info","supported",setSupported]]) {
+    if ($(panel).hidden === false && !$(panel).contains(event.target) && !$(trigger).contains(event.target)) close(false);
+  }
+});
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--header-height", $("page-header").getBoundingClientRect().height + 8 + "px");
+  }).observe($("page-header"));
+  let previewWidth = 0;
+  new ResizeObserver(entries => {
+    const width = entries[0]?.contentRect.width ?? 0;
+    if (width > 0 && width !== previewWidth) { previewWidth = width; drawEditorPreview(); }
+  }).observe($("editor-preview"));
+}
 $("help").addEventListener("click", () => {
   const page = language === "zh-TW" ? "webui.zh-TW.html" : "webui.html";
   window.open("/static/help/" + page + "?theme=" + encodeURIComponent($("theme").value), "_blank", "noopener");
