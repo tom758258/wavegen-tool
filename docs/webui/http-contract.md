@@ -115,6 +115,10 @@ The Launcher reports successful closure only after its own Host exits.
 - `GET /api/health` reports application identity, version, and foreground
   availability.
 - `GET /api/models` returns registered model data projected from Core.
+  `product_live_connections` lists admitted Product Live transports by WebUI
+  backend (`system` or `@py`); planning-only profiles have empty lists. This
+  offline display metadata does not select a backend, establish identity or
+  authorize an operation.
 - `GET /api/context` returns the current selection, latest readback, and
   foreground `availability` (`ready`, `busy`, or `stopping`).
   `POST /api/context` changes the selection. `POST /api/authorization` sets

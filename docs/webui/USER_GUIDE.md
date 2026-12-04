@@ -14,7 +14,7 @@ Quit stops new work and requests cooperative cancellation where available. Wait 
 - Simulate: choose a planning model and operate a virtual instrument.
 - Live: explicitly select the resource and backend, identify the device, and check admitted operations. Only registered, exactly identified Product Live devices and operations can execute. A planning-only model is not a Live device.
 
-Use Device Options to select mode and model. Scan lists resources; it does not authorize an arbitrary device. The page initially starts in Live with no selected resource. Write authorization is context-specific. Changing backend requires reauthorization. Do not infer physical state from a simulator or plan.
+Use the gear at the upper right of Device / Resource to select the mode, expected or planning model, backend and Live write authorization. Supported Devices shows registered models and connection types; its backend buttons are informational only. Scan Device lists resources with manufacturer and model when available. Select a resource explicitly, or type its VISA address and press Enter to identify it. Scan does not automatically select a resource. If you edit the resource without confirming it, commands for that resource remain locked; the summary and detected model refer explicitly to the previous confirmed selection until you confirm the edit or restore the confirmed resource. Clear Resource in Device Options clears the selection without identifying or scanning. The page initially starts in Live with no selected resource. Write authorization is context-specific. Changing backend requires reauthorization. Do not infer physical state from a simulator or plan.
 
 ## Channel controls and output
 
@@ -24,7 +24,7 @@ Output ON requires an explicit action and confirmation, plus write authorization
 
 ## Command Workbench
 
-Browse categories and filter commands. Open an available workspace; unavailable entries explain their restrictions. Select the carrier and edit applicable fields and units. The workspace distinguishes drafts, readback and successful results. Read Settings refreshes admitted sources; Use Readback Values copies compatible values into a draft without writing. Apply submits the current draft. Output Setup writes only checked fields. Preview is theoretical, not an acquisition or measurement.
+Use Show more commands to open the workbench, and Hide more commands to close it without discarding drafts or stopping jobs. Browse categories and filter commands. Open an available workspace; unavailable entries explain their restrictions. The main Read, Apply, Run and Stop controls are in the workspace header; desktop workspaces scroll independently, while narrow layouts use page scrolling. Select the carrier and edit applicable fields and units. The workspace distinguishes drafts, readback and successful results. Read Settings refreshes admitted sources; Use Readback Values copies compatible values into a draft without writing. Apply submits the current draft. Output Setup writes only checked fields. Preview is theoretical, not an acquisition or measurement.
 
 Waveform, modulation, burst, sweep, output and Sync editors depend on the selected model and mode. Sync configuration and Sync ON are simulated, with Dry-run configuration planning; admitted Live allows explicit Sync OFF. Bus Trigger does not wait for playback completion. Diagnostics explicitly drains a bounded number of error entries.
 
@@ -48,10 +48,10 @@ Load or save portable JSON without executing a job. Reselect each upload CSV; pa
 
 ## Jobs, results and Stop
 
-The Host admits one foreground job at a time across tabs. Stop requests cooperative cancellation; Quick Output Preset cannot be stopped after execution starts. Wait for the terminal result and per-channel cleanup evidence. Disconnecting from the browser stream does not stop execution. Progress comes from Core checkpoints. Failed, cancelled and completed results are distinct; attempted OFF is not confirmed OFF.
+The Host admits one foreground job at a time across tabs. Stop requests cooperative cancellation; Quick Output Preset cannot be stopped after execution starts. Wait for the terminal result and per-channel cleanup evidence. Disconnecting from the browser stream does not stop execution. Progress comes from Core checkpoints; a determinate bar counts completed execution units, not elapsed time. When no checkpoint is available, the bar is indeterminate. Failed, cancelled and completed results are distinct; attempted OFF is not confirmed OFF.
 
-History and results are bounded and session-local. Selecting an older result does not change the active instrument or draft. After Host replacement, reload the page; previous authorization and results do not carry over.
+Job History and results are bounded and session-local. Select a command in the table to open Result Detail and copy the original JSON. The latest successful result and readback show labeled values. Repeated data from the same confirmed observation may be shown once; separate observations are not merged merely because their values match. Long arrays preview the first 100 entries, with full raw detail available separately. Selecting an older result does not change the active instrument or draft. After Host replacement, reload the page; previous authorization and results do not carry over.
 
 ## Preferences and Help
 
-The browser supports English and Traditional Chinese, and System, Light and Dark themes. Help opens the local guide using the selected preferences. The Launcher provides its own language and appearance menu. Preferences do not modify the instrument. Use supported-model information and unavailable reasons to check which operations are admitted.
+The Appearance button cycles through System, Light and Dark themes. The Language button switches between English and Traditional Chinese. Help opens the local guide using the selected preferences. The Launcher provides its own language and appearance menu. Preferences do not modify the instrument. Use supported-model information and unavailable reasons to check which operations are admitted.

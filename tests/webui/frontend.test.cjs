@@ -20,7 +20,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   loseFence = false, clipboardError = false, stagedFile = null, rejectReason = null,
   rejectCsvName = null, stagedSequence = null, contextWarning = null,
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
-  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
+  fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, nativeDisabledFocus = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
   invalidDiscardTokens = [], initialRead = null } = {}) {
   const elements = new Map();
@@ -59,16 +59,19 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   const posted = [];
   function element() {
     const node = {
-      value: "", textContent: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      value: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      get textContent() { return (this._text ?? "") + this.children.map(child => child.textContent ?? "").join(""); },
+      set textContent(value) { this._text = String(value); this.children = []; },
       contains(target) {
         const contains = child => child === target || child.children?.some(contains);
         return Boolean(contains(this));
       },
       replaceChildren(...children) {
-        if (simulateFocusLoss && this.id === "workspace-info"
+        if (simulateFocusLoss && ["workspace-info","workspace-extra-actions","workspace-read-actions","editor-readback","editor-fields","readback"].includes(this.id)
             && this.children.some(child => child.contains?.(document.activeElement))) {
           document.activeElement = document.body;
         }
+        this._text = "";
         this.children = children;
         if (children[0]?.value !== undefined) this.value = children[0].value;
       },
@@ -82,6 +85,16 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       scrollIntoView() { this.scrolledIntoView = true; },
       querySelectorAll() { return []; },
     };
+    if (nativeDisabledFocus) {
+      let disabled=false;
+      Object.defineProperty(node,"disabled",{
+        get(){return disabled;},
+        set(value){
+          disabled=Boolean(value);
+          if (disabled && document.activeElement===node) document.activeElement=document.body;
+        },
+      });
+    }
     let id;
     Object.defineProperty(node, "id", {
       get() { return id; },
@@ -90,6 +103,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     return node;
   }
   const document = {
+    listeners: new Map(),
+    addEventListener(name, callback) { this.listeners.set(name, callback); },
     body: {},
     getElementById(id) {
       if (id === "stage4-sequence-preview" && !elements.has(id)) return null;
@@ -212,7 +227,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     if (url === "/api/health") payload = { version: "fixture", host_id: context.host_id,
       mutation_epoch: context.mutation_epoch };
     else if (url === "/api/models") payload = [{
-      model_id: "keysight-33521b", display_name: "33521B",
+      model_id: "keysight-33521b", display_name: "33521B", product_live: true,
+      product_live_connections: {system:["usb","tcpip"],"@py":["tcpip"]},
       capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status"],
@@ -390,10 +406,8 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   await settled();
   const initialRequests = ui.requests.length;
   assert.equal(ui.get("apply").disabled, false);
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
-  ui.get("theme").value = "dark";
-  ui.get("theme").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
+  ui.get("theme").listeners.get("click")(); ui.get("theme").listeners.get("click")();
   const gear = ui.get("device-options");
   const collapse = ui.get("device-collapse");
   const device = ui.get("device-content");
@@ -402,6 +416,7 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   options.hidden = true;
   gear.listeners.get("click")();
   assert.equal(options.hidden, false);
+  assert.equal(ui.document.activeElement, ui.get("mode"));
   assert.equal(gear.attributes["aria-expanded"], "true");
   collapse.listeners.get("click")();
   assert.equal(device.hidden, true);
@@ -425,6 +440,24 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   assert.equal(ui.requests.length, initialRequests);
   assert.equal(ui.sources.length, 0);
   assert.equal(ui.get("apply").disabled, false);
+  ui.get("theme").listeners.get("click")();
+  ui.get("language").listeners.get("click")();
+  ui.get("show-commands").listeners.get("click")();
+  ui.get("show-commands").listeners.get("click")();
+  assert.equal(ui.get("workbench-section").hidden, true);
+  ui.get("supported").listeners.get("click")();
+  assert.equal(ui.document.activeElement, ui.get("support-system"));
+  assert.ok(ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
+  ui.get("support-py").listeners.get("click")();
+  assert.ok(!ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
+  assert.equal(ui.context.backend, "system");
+  ui.document.listeners.get("keydown")({key:"Escape"});
+  assert.equal(ui.get("info").hidden,true);
+  assert.equal(ui.document.activeElement,ui.get("supported"));
+  let prevented = false;
+  ui.get("resource").listeners.get("keydown")({key:"Enter",isComposing:true,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.equal(ui.requests.length, initialRequests);
 });
 
 const running = {
@@ -447,7 +480,7 @@ test("terminal detail recovery retains history and never resubmits", async () =>
     assert.equal(source.closed, true);
     assert.equal(ui.requests.filter(r => r.url === "/api/jobs/fixture-job").length, 2);
     if (detailFailures === 2) {
-      ui.get("history").children[0].children[0].listeners.get("click")();
+      ui.get("history").children[0].children[0].children[0].listeners.get("click")();
       await settled();
     }
     assert.deepEqual(JSON.parse(ui.get("result").textContent), { executed: true });
@@ -607,7 +640,7 @@ test("current Scan resources recover without discovery or selecting a device", a
     await settled();
     if (detailFailures) {
       assert.deepEqual(choices(ui), [""]);
-      ui.get("history").children[0].children[0].listeners.get("click")();
+      ui.get("history").children[0].children[0].children[0].listeners.get("click")();
       await settled();
     }
     assert.deepEqual(choices(ui), ["", resource]);
@@ -629,7 +662,7 @@ test("current Scan resources recover without discovery or selecting a device", a
     ui.peer.get("focus")();
     await settled();
     assert.deepEqual(choices(ui), [""]);
-    ui.get("history").children[1].children[0].listeners.get("click")();
+    ui.get("history").children[1].children[0].children[0].listeners.get("click")();
     await settled();
     assert.deepEqual(choices(ui), [""]);
     assert.ok(ui.requests.every(r => r.method === "GET"));
@@ -640,11 +673,65 @@ test("current Scan resources recover without discovery or selecting a device", a
   assert.equal(raced.get("resources").disabled, false);
   assert.equal(raced.context.resource, "");
   assert.ok(raced.requests.every(r => r.method === "GET"));
+  // A rejected choice must be retryable without first selecting the placeholder.
+  const rejected = browser({ job: done, complete, activeJob: null, selection: { mode: "live" },
+    lostPath: "/api/context", rejectMutation: true, simulateFocusLoss: true, nativeDisabledFocus: true });
+  await settled();
+  const picker = rejected.get("resources");
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    assert.deepEqual(choices(rejected), ["", resource]);
+    assert.equal(picker.value, "");
+    assert.equal(picker.disabled, false);
+    picker.focus();
+    picker.value = resource;
+    picker.listeners.get("change")();
+    assert.equal(rejected.document.activeElement, rejected.get("device-heading"));
+    await settled();
+    assert.equal(picker.value, "");
+    assert.equal(rejected.get("resource").value, "");
+    assert.equal(rejected.context.resource, "");
+    assert.equal(rejected.document.activeElement, picker);
+    const posts = rejected.requests.filter(r => r.method === "POST");
+    assert.equal(posts.length, attempt);
+    assert.ok(posts.every(r => r.url === "/api/context" && JSON.parse(r.body).resource === resource));
+  }
+  // Uncertain context mutations must still fence and observe, never identify or replay.
+  for (const lostResponse of ["delayed", "network"]) {
+    const uncertain = browser({ job: done, complete, activeJob: null, selection: { mode: "live" },
+      lostPath: "/api/context", lostResponse });
+    await settled();
+    uncertain.get("resources").value = resource;
+    uncertain.get("resources").listeners.get("change")();
+    await settled();
+    assert.equal(uncertain.get("resources").value, "");
+    const committed = lostResponse === "network" ? resource : "";
+    assert.equal(uncertain.context.resource, committed);
+    assert.equal(uncertain.get("resource").value, committed);
+    assert.deepEqual(choices(uncertain), committed ? [""] : ["", resource]);
+    assert.deepEqual(uncertain.requests.filter(r => r.method === "POST").map(r => r.url),
+      ["/api/context", "/api/reconcile"]);
+  }
+  const admitted = browser({ job: done, complete, activeJob: null, selection: { mode: "live" },
+    lostPath: "/api/jobs", lostResponse: "held", simulateFocusLoss: true, nativeDisabledFocus: true });
+  await settled();
+  admitted.get("resources").focus();
+  admitted.get("resources").value = resource;
+  admitted.get("resources").listeners.get("change")();
+  await settled();
+  assert.equal(admitted.context.resource, resource);
+  assert.equal(admitted.get("resource").value, resource);
+  assert.deepEqual(choices(admitted), [""]);
+  assert.equal(admitted.get("resources").disabled, true);
+  assert.equal(admitted.document.activeElement, admitted.get("device-heading"));
+  const posts = admitted.requests.filter(r => r.method === "POST");
+  assert.deepEqual(posts.map(r => r.url), ["/api/context", "/api/jobs"]);
+  assert.equal(JSON.parse(posts[0].body).resource, resource);
+  assert.equal(JSON.parse(posts[1].body).action, "identify");
   const stale = browser({ job: done, complete, activeJob: null, selection: { mode: "live" } });
   // The newer Scan is present before initialization's history request.
   stale.setJobs([{ ...done, job_id: "newer-scan" }, done]);
   await settled();
-  stale.get("history").children[1].children[0].listeners.get("click")();
+  stale.get("history").children[1].children[0].children[0].listeners.get("click")();
   await settled();
   assert.deepEqual(choices(stale), [""]);
   assert.ok(stale.requests.every(r => r.method === "GET"));
@@ -718,7 +805,7 @@ test("latest terminal Scan reconciles peer and reload choices without stale reso
     assert.equal(ui.get("resources").value, "");
     assert.equal(ui.context.resource, "");
     const beforeHistory = choices(ui);
-    ui.get("history").children[1].children[0].listeners.get("click")();
+    ui.get("history").children[1].children[0].children[0].listeners.get("click")();
     await settled();
     assert.deepEqual(choices(ui), beforeHistory);
     if (outcome === "unavailable") {
@@ -972,23 +1059,23 @@ test("history preserves safe provenance and order while browsing older results",
   ui.setDetail(old.job_id, { ...old, result: { executed: true } });
   ui.setDetail(recent.job_id, { ...recent, result: null, error: {code: "fixture_failure"} });
   await settled();
-  const labels = () => ui.get("history").children.map(row => row.children[0].textContent);
+  const labels = () => ui.get("history").children.map(row => row.textContent);
   const before = labels();
   assert.ok(before[0].includes(recent.model_id));
   assert.ok(before[1].includes(old.model_id));
-  const oldButton = ui.get("history").children[1].children[0];
+  const oldButton = ui.get("history").children[1].children[0].children[0];
   oldButton.focus();
   oldButton.listeners.get("click")();
   await settled();
   assert.deepEqual(labels(), before);
-  assert.equal(ui.document.activeElement, ui.get("history").children[1].children[0]);
+  assert.equal(ui.document.activeElement, ui.get("history").children[1].children[0].children[0]);
   const result = JSON.parse(ui.get("result").textContent);
   assert.equal(result.job.model_id, old.model_id);
   assert.equal(result.job.channel, null);
   assert.equal(result.job.action, "trigger");
   await ui.get("copy-result").listeners.get("click")();
   assert.deepEqual(JSON.parse(ui.clipboardWrites[0]), result);
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   const failed = JSON.parse(ui.get("result").textContent);
   assert.equal(failed.job.action, "output");
@@ -1048,7 +1135,7 @@ test("one authoritative observation reconciles every implemented action and curr
     const requests = ui.requests.slice(before);
     assert.equal(requests.filter(r => r.url === "/api/observation").length, 1);
     assert.ok(requests.every(r => r.method === "GET" && r.url !== "/api/jobs" && r.url !== "/api/context"));
-    ui.get("history").children.at(-1).children[0].listeners.get("click")();
+    ui.get("history").children.at(-1).children[0].children[0].listeners.get("click")();
     await settled();
     assert.deepEqual(choices(ui), outcome === "finished" ? ["", newResource] : [""]);
     assert.ok(ui.requests.every(r => r.method === "GET"));
@@ -1104,7 +1191,7 @@ test("a Scan detail invalidated after observation cannot retain or restore old c
   await settled();
   // The completed snapshot was valid when captured. A subsequent old detail
   // explicitly lacking selection data must invalidate the displayed choices.
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   assert.deepEqual(choices(ui), [""]);
   assert.equal(ui.get("resources").disabled, true);
@@ -1231,7 +1318,7 @@ test("confirmed channel relationships guide independent operations without repla
     assert.equal(ui.get("relationship-guidance").hidden, false);
     assert.ok(ui.get("relationship-guidance").textContent.includes("independent"));
     for (const ch of [1, 2]) {
-      const buttons = ui.get("readback").children[ch - 1].children[0].children;
+      const buttons = ui.get("readback").children[ch - 1].children.at(-1).children;
       buttons[0].listeners.get("click")();
       assert.equal(ui.get("workspace-relationship").hidden, false);
       assert.ok(ui.get("workspace-relationship-status").textContent.includes(label));
@@ -1247,8 +1334,7 @@ test("confirmed channel relationships guide independent operations without repla
     assert.equal(ui.get("workspace-title").textContent, "Dual Channel Status");
     assert.equal(ui.get("workspace-relationship").hidden, true);
     ui.get("categories").children[1].listeners.get("click")();
-    ui.get("language").value = "zh-TW";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(ui.get("workspace-relationship-status").textContent.includes("通道關係"));
     const previous = ui.context.readback;
     ui.context.readback = Object.fromEntries(Object.entries(previous).map(([key, entry]) =>
@@ -1334,7 +1420,7 @@ test("latest successful result is separate from history selection and current dr
   ui.field.value = "3333";
   ui.get("sine-form").listeners.get("input")();
   const initialLatest = ui.get("latest-result").textContent;
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   assert.ok(ui.get("result").textContent.includes("fixture_error"));
   assert.equal(ui.get("latest-result").textContent, initialLatest);
@@ -1365,11 +1451,10 @@ test("latest results wait for confirmed context and ignore late detail during re
     await settled();
     assert.equal(ui.get("apply").disabled, true);
     assert.equal(ui.get("latest-result").textContent, "Result context not confirmed.");
-    ui.get("language").value = "zh-TW";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     await settled();
     assert.ok(!ui.get("latest-result").textContent.includes("2222"));
-    ui.get("history").children[0].children[0].listeners.get("click")();
+    ui.get("history").children[0].children[0].children[0].listeners.get("click")();
     await settled();
     assert.ok(ui.get("result").textContent.includes("2222"));
     assert.ok(!ui.get("latest-result").textContent.includes("2222"));
@@ -1445,7 +1530,7 @@ test("channel shortcuts select the confirmed mode or a neutral choice and preser
       "2:advanced": available({advanced_mode: mode, settings}),
     }}});
     await settled();
-    const shortcuts = () => ui.get("readback").children[1].children[0].children;
+    const shortcuts = () => ui.get("readback").children[1].children.at(-1).children;
     shortcuts()[1].listeners.get("click")();
     assert.equal(ui.get("workspace-title").textContent, advancedTitle);
     assert.equal(ui.get("channel").value, "2");
@@ -1464,7 +1549,7 @@ test("channel shortcuts select the confirmed mode or a neutral choice and preser
     "1:advanced": {state: "stale", data: {advanced_mode: "AM", settings: {}}},
   }}});
   await settled();
-  unknown.get("readback").children[0].children[0].children[1].listeners.get("click")();
+  unknown.get("readback").children[0].children.at(-1).children[1].listeners.get("click")();
   assert.equal(unknown.get("workspace-title").textContent, "Select advanced mode");
   for (const state of ["running", "cancel_requested"]) {
     const activeJob = {...running, status: state, channel: 1, cancellable: false};
@@ -1473,7 +1558,7 @@ test("channel shortcuts select the confirmed mode or a neutral choice and preser
     await settled();
     ui.field.value = "3333";
     ui.get("sine-form").listeners.get("input")();
-    const shortcuts = ui.get("readback").children[1].children[0].children.slice(0, 3);
+    const shortcuts = ui.get("readback").children[1].children.at(-1).children.slice(0, 3);
     for (const button of shortcuts) {
       assert.equal(button.disabled, true);
       button.listeners.get("click")();
@@ -1520,15 +1605,14 @@ test("selected read marks the requested source reading and result labels reflect
     command.listeners.get("click")();
     await settled();
     assert.ok(ui.get("latest-result").textContent.startsWith(label + " ·"));
-    ui.get("history").children[0].children[0].listeners.get("click")();
+    ui.get("history").children[0].children[0].children[0].listeners.get("click")();
     await settled();
     assert.ok(ui.get("result-summary").textContent.includes(label));
     const json = ui.get("result").textContent;
     const before = ui.requests.length;
     await ui.get("copy-result").listeners.get("click")();
     assert.equal(ui.clipboardWrites.at(-1), json);
-    ui.get("language").value = "zh-TW";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     await settled();
     const localized = {Readback: "讀回", Planned: "已規劃", Executed: "已執行",
       "Drain result": "錯誤佇列讀取結果", Applied: "已套用"}[label];
@@ -1539,8 +1623,7 @@ test("selected read marks the requested source reading and result labels reflect
     assert.equal(ui.get("copy-status").textContent, "已複製");
     assert.equal(ui.get("result").textContent, json);
     assert.equal(ui.get("result-panel").open, true);
-    ui.get("language").value = "en";
-    ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(ui.get("result-summary").textContent.includes(label));
     assert.ok(ui.get("latest-result").textContent.startsWith(label + " · "
       + (mode === "dry-run" ? "Dry-run" : "Simulate")));
@@ -1581,7 +1664,7 @@ test("selected read preserves unaffected sources and stale companion is not conf
   assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: AM · Stale"));
   assert.equal(ui.get("live-state").textContent, "Partial");
   assert.equal(ui.get("relationship-guidance").hidden, true);
-  ui.get("readback").children[1].children[0].children[1].listeners.get("click")();
+  ui.get("readback").children[1].children.at(-1).children[1].listeners.get("click")();
   assert.equal(ui.get("workspace-title").textContent, "Select advanced mode");
   assert.equal(ui.get("channel").value, "2");
   assert.ok(ui.requests.every(r => r.method === "GET"));
@@ -1611,14 +1694,13 @@ test("empty copy and focused numeric wheel do not mutate data", async () => {
 test("selected detail copy failure relocalizes without refetching or changing JSON", async () => {
   const ui = browser({job: completed, activeJob: null, complete: completed, clipboardError: true});
   await settled();
-  ui.get("history").children[0].children[0].listeners.get("click")();
+  ui.get("history").children[0].children[0].children[0].listeners.get("click")();
   await settled();
   const json = ui.get("result").textContent;
   const before = ui.requests.length;
   await ui.get("copy-result").listeners.get("click")();
   assert.equal(ui.get("copy-status").textContent, "Copy failed");
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(ui.get("copy-status").textContent, "複製失敗");
   assert.equal(ui.get("result").textContent, json);
   assert.equal(ui.requests.length, before);
@@ -2096,8 +2178,7 @@ test("sweep preview labels trigger delay separately from sweep time without issu
   ui.get("preview-source").value = "readback";
   ui.get("preview-source").listeners.get("change")();
   assert.ok(note().includes("Trigger delay (s): 2"));
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(note().includes("時間零點為掃頻開始"));
   assert.ok(note().includes("觸發延遲（秒）： 2"));
   assert.equal(ui.requests.length, before);
@@ -2109,7 +2190,7 @@ test("offline information lists registered models and preview range protects foc
   const before = ui.requests.length;
   ui.get("category-system").listeners.get("click")();
   ui.get("command-information").listeners.get("click")();
-  const data = JSON.parse(ui.get("workspace-info").children[0].textContent);
+  const data = JSON.parse(ui.get("workspace-info").children[1].children[1].textContent);
   assert.equal(data.manifest.tool_id, "wavegen");
   assert.equal(data.manifest.registered_models.length, 2);
   assert.equal(ui.requests.length, before);
@@ -2144,7 +2225,7 @@ test("Sync workspace shows the latest successful operation rather than an older 
     ui.get("category-trigger-sync").listeners.get("click")();
     ui.get("command-sync-output").listeners.get("click")();
     await settled();
-    assert.ok(ui.get("latest-result").textContent.includes('"sync_state": "off"'));
+    assert.ok(ui.get("latest-result").textContent.includes("off"));
   }
 });
 
@@ -2264,22 +2345,24 @@ test("list edits restore an editable row focus and localize the unit control", a
   ui.get("category-sweep").listeners.get("click")();
   ui.get("command-list-sweep").listeners.get("click")();
   const list = () => ui.get("editor-fields").children.find(node => node.className === "editor-full editor-list");
-  const button = list().children.at(-1);
+  const rows = () => list().children[1].children[0].children[1].children;
+  const button = list().children[0].children.at(-1);
   button.focus();
   button.listeners.get("click")();
   assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:3");
-  const move = list().children[1].children[3];
+  const move = rows()[0].children[2].children[0].children[1];
   move.focus();
   move.listeners.get("click")();
   assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
-  const remove = list().children[2].children[4];
+  const remove = rows()[1].children[2].children[0].children[2];
   remove.focus();
   remove.listeners.get("click")();
   assert.equal(ui.document.activeElement.id, "editor-frequencies_hz:1");
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
-  const unit = list().children[1].children[1].children[1];
+  ui.get("language").listeners.get("click")();
+  const unit = rows()[0].children[1].children[0].children[1];
   assert.equal(unit.attributes["aria-label"], "有序頻率清單 單位");
+  assert.ok(ui.get("editor-help-frequencies_hz").textContent.includes("有序頻率點清單"));
+  assert.equal(ui.get("editor-frequencies_hz:0").attributes["aria-describedby"],"editor-help-frequencies_hz");
   assert.equal(ui.requests.length, before);
 });
 
@@ -2437,10 +2520,14 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const descendants = node => [node,...(node.children??[]).flatMap(descendants)];
-  const button = label => descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const button = label => [...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const post = () => JSON.parse(ui.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST").at(-1).body);
   open(8,"frequency-coupling");
   assert.equal(button("Enable coupling").disabled,false);
+  for (const label of ["Enable coupling","Disable coupling","Update frequency"]) assert.ok(ui.get("workspace-extra-actions").contains(button(label)));
+  for (const label of ["Read CH1 settings","Read CH2 settings","Read dual-channel status"]) {
+    assert.ok(descendants(ui.get("workspace-read-actions")).some(n=>n.textContent===label&&n.listeners?.has("click")));
+  }
   await button("Enable coupling").listeners.get("click")();
   await settled();
   assert.deepEqual(post().arguments,{state:"on",mode:"ratio",reference_channel:1,ratio:1});
@@ -2464,6 +2551,8 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   assert.equal(prompts.length,2);
   assert.equal(ui.requests.filter(x=>x.url==="/api/jobs" && x.method==="POST").length,3);
   assert.deepEqual(post().arguments,{channel:"all",enabled:true,confirm_output:true});
+  assert.ok(ui.get("workspace-extra-actions").contains(button("Turn All ON")));
+  assert.ok(ui.get("workspace-extra-actions").contains(button("Turn All OFF")));
   await button("Turn All OFF").listeners.get("click")();
   await settled();
   assert.equal(prompts.length,2);
@@ -2474,7 +2563,7 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   await settled();
   simulate.get("categories").children[8].listeners.get("click")();
   simulate.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-group-output").listeners.get("click")();
-  const groupButton=label=>descendants(simulate.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const groupButton=label=>descendants(simulate.get("workspace-extra-actions")).find(n=>n.textContent===label&&n.listeners?.has("click"));
   accept=false;
   await groupButton("Turn All ON").listeners.get("click")();
   assert.equal(simulate.requests.filter(x=>x.method==="POST").length,0);
@@ -2491,11 +2580,20 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   open(7,"native-sequence");
   assert.equal(ui.get("stage4-sequence-name").value,"TEST_SEQ");
   assert.equal(ui.get("stage4-trigger_source").value,"bus");
+  assert.equal(ui.get("workspace-extra-actions").hidden,false);
+  assert.ok(descendants(ui.get("workspace-extra-actions")).some(n=>n.textContent==="Run"&&n.listeners?.has("click")));
+  assert.ok(descendants(ui.get("workspace-read-actions")).some(n=>n.textContent==="Read catalog"&&n.listeners?.has("click")));
   const count=ui.requests.length;
   button("Add step").listeners.get("click")();
   assert.ok(ui.get("stage4-step-summary-1").textContent.includes("Step 2"));
+  assert.equal(ui.document.activeElement,ui.get("stage4-step-summary-1"));
+  assert.equal(ui.get("stage4-step-summary-1").scrolledIntoView,true);
   assert.equal(ui.requests.length,count);
   open(7,"arbitrary-memory");
+  assert.equal(ui.get("workspace-read-actions").hidden,false);
+  assert.ok(descendants(ui.get("workspace-read-actions")).some(n=>n.textContent==="Read catalog"&&n.listeners?.has("click")));
+  assert.equal(ui.get("workspace-extra-actions").hidden,true);
+  assert.equal(ui.get("workspace-extra-actions").children.length,0);
   assert.equal(button("Clear all").disabled,true);
   ui.get("stage4-confirm-clear").checked=true;
   ui.get("stage4-confirm-clear").listeners.get("change")();
@@ -2578,14 +2676,25 @@ test("tracked editor and arbitrary previews preserve physical units, bounds and 
   const full=previewApi.arbitrary({...inspection,preview_representation:"samples",
     preview:[[0,0],[1,-1],[2,0],[3,0],[4,0],[5,0],[6,1],[7,0]]},playback,"normalized");
   const lines=[];
-  const ctx={clearRect(){},beginPath(){},moveTo(x,y){lines.push([x,y]);},lineTo(x,y){lines.push([x,y]);},
+  const transforms=[];
+  const ctx={setTransform(...args){transforms.push(args);},clearRect(){},beginPath(){},moveTo(x,y){lines.push([x,y]);},lineTo(x,y){lines.push([x,y]);},
     stroke(){},fillText(){},save(){},rect(){},clip(){},restore(){}};
-  const canvas={clientWidth:500,getContext:()=>ctx};
+  const canvas={clientWidth:500,ownerDocument:{defaultView:{devicePixelRatio:1}},getContext:()=>ctx};
   const draw=(m,start,end)=>previewApi.draw(canvas,m,{start,end,low:-2,high:2},{});
   for(const index of [0,1,7]){
     const g=draw(full,(index+.2)/1e6,(index+.8)/1e6);
     assert.ok(g);
     assert.equal(full.value((index+.5)/1e6),index===1?-1:0);
+    assert.equal(lines.at(-2)[0],g.left);
+    assert.equal(lines.at(-1)[0],g.right);
+  }
+  for (const dpr of [1,1.25,1.5,2]) {
+    canvas.ownerDocument.defaultView.devicePixelRatio=dpr;
+    const g=draw(full,.2e-6,.8e-6);
+    assert.equal(canvas.width,500*dpr);
+    assert.equal(canvas.height,240*dpr);
+    assert.deepEqual(transforms.at(-1),[dpr,0,0,dpr,0,0]);
+    assert.equal(g.width,500);
     assert.equal(lines.at(-2)[0],g.left);
     assert.equal(lines.at(-1)[0],g.right);
   }
@@ -2637,9 +2746,9 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     ui.get("categories").children[category].listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
-  const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
+  const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
   const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
-  const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const button=label=>[...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   open(8,"group-output");
   assert.ok(Math.abs(ui.inspect().stage4Preview().traces[0].value(.000125)-1.7071067811865475)<1e-12);
   open(8,"voltage-coupling");
@@ -2820,7 +2929,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     }
     if (cross) {
       go("arbitrary-waveform");
-      const upload=descendants(delayed.get("workspace-info")).find(n=>n.textContent==="Upload CSV");
+      const upload=descendants(delayed.get("workspace-info")).find(n=>n.textContent==="Upload CSV" && typeof n.disabled === "boolean");
       assert.equal(upload.disabled,reject);
     }
   }
@@ -2861,7 +2970,7 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   const change = (ui,id,value,event="change") => {
     const el=ui.get(id); el.value=String(value); el.listeners.get(event)();
   };
-  const button = (ui,label) => descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const button = (ui,label) => [...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const catalog = {state:"available",data:{names:["WAVE_A"],free_points:100,catalog_truncated:false}};
   const topology = {state:"available",data:{frequency_coupling:{enabled:false},
     voltage_coupling:false,channel_status:{"1":{output_state:"off"},"2":{output_state:"off"}}}};
@@ -2872,6 +2981,7 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   change(ui,"stage4-source","memory");
   change(ui,"stage4-memory","WAVE_A");
   assert.equal(button(ui,"Apply playback").disabled,false);
+  assert.ok(ui.get("workspace-extra-actions").contains(button(ui,"Apply playback")));
   await button(ui,"Apply playback").listeners.get("click")();
   await settled();
   assert.equal(ui.get("stage4-memory").value,"WAVE_A");
@@ -2949,10 +3059,10 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
     ui.get("categories").children[category].listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
-  const change=(id,value,event="change")=>{const el=ui.get(id);el.value=String(value);el.listeners.get(event)();};
-  const button=label=>descendants(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
+  const button=label=>[...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const strokes=[];
-  const canvasContext={strokeStyle:"",clearRect(){},beginPath(){},moveTo(){},lineTo(){},
+  const canvasContext={strokeStyle:"",setTransform(){},clearRect(){},beginPath(){},moveTo(){},lineTo(){},
     stroke(){strokes.push(this.strokeStyle)},fillText(){},save(){},rect(){},clip(){},restore(){}};
   ui.get("preview-canvas").getContext=()=>canvasContext;
   open(8,"combine"); change("stage4-combine","ch2"); change("preview-view","result");
@@ -3084,7 +3194,8 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   ui.inspect().refresh();
   change("stage4-step-wave-0","WAVE_A");
   change("stage4-sequence-sample-rate",160000001,"input");
-  assert.equal(button("Apply").disabled,true);
+  const nativeApply=()=>descendants(ui.get("workspace-extra-actions")).find(n=>n.textContent==="Apply"&&n.listeners?.has("click"));
+  assert.equal(nativeApply().disabled,true);
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Check the draft values"));
   assert.ok(!ui.get("stage4-sequence-preview").children[1].textContent.includes("0.000008"));
   const sequenceRate="stage4-sequence-sample-rate";
@@ -3094,13 +3205,13 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   assert.equal(Number(ui.get(sequenceRate).min),1e-12);
   assert.equal(Number(ui.get(sequenceRate).max),160);
   assert.equal(Number(ui.get(sequenceRate).value),1e-12);
-  assert.equal(button("Apply").disabled,false);
+  assert.equal(nativeApply().disabled,false);
   change(sequenceRate,5e-13,"input");
-  assert.equal(button("Apply").disabled,true);
+  assert.equal(nativeApply().disabled,true);
   change(sequenceRate,160,"input");
-  assert.equal(button("Apply").disabled,false);
+  assert.equal(nativeApply().disabled,false);
   change(sequenceRate,160.000001,"input");
-  assert.equal(button("Apply").disabled,true);
+  assert.equal(nativeApply().disabled,true);
   sequenceUnit.value="1"; sequenceUnit.listeners.get("change")();
   change(sequenceRate,1e6,"input");
   button("Add step").listeners.get("click")();
@@ -3386,6 +3497,8 @@ test("workflow review gates execution and ordered steps remain local until expli
   ui.get("category-workflows").listeners.get("click")();
   ui.get("command-software-sequence").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
+  assert.ok(ui.get("workspace-extra-actions").contains(ui.get("workflow-run")));
+  assert.ok(ui.get("workspace-extra-actions").contains(ui.get("workflow-review")));
   const category = ui.get("workflow-action-category");
   category.value="wait";category.listeners.get("change")();
   ui.get("workflow-add-wait").listeners.get("click")();
@@ -3460,7 +3573,7 @@ test("Live workflow Run shares explicit resource admission and explains authoriz
       await ui.get("workflow-run").listeners.get("click")();await settled();
       assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
     }
-    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     if(writes)assert.ok(ui.get("workflow-run-reason").textContent.includes("授權寫入實機"));
     ui.context.authorized=true;ui.context.revision++;
     ui.peer.get("focus")();await settled();
@@ -3490,7 +3603,7 @@ test("workflow invalid local draft explains the blocked review and recovers with
     assert.equal(ui.get("workflow-run").disabled,true);
     assert.ok(!reason.hidden && reason.textContent.includes("Step 1") && reason.textContent.includes("Frequency"));
   }
-  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(ui.get("workflow-run-reason").textContent.includes("步驟 1"));
   assert.ok(ui.get("workflow-run-reason").textContent.includes("頻率"));
   const corrected=ui.get("workflow-step-1-frequency_hz");
@@ -3518,7 +3631,7 @@ test("workflow nested editors retain shared Pulse duty, sample-rate units and lo
   const preview = ui.get("workflow-preview");
   assert.equal(preview.open, true);
   preview.open = false; preview.listeners.get("toggle")();
-  ui.get("language").value = "zh-TW"; ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(ui.get("workflow-preview").open, false);
   assert.ok(ui.get("workflow-step-2-duty").textContent.includes("20"));
   ui.get("command-software-sequence").listeners.get("click")();
@@ -3533,6 +3646,96 @@ test("workflow nested editors retain shared Pulse duty, sample-rate units and lo
   units.value = "1000000"; units.listeners.get("change")();
   assert.equal(rate.value, "1");
   assert.ok(ui.requests.every(r=>r.method==="GET"));
+});
+
+test("counted burst and nested LIST explain the actual units and keep workflow edits local", async () => {
+  const ui = browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
+    dualModelMetadata:{advanced_modes_by_waveform:{sine:["burst","list-sweep"],prbs:["burst"]}},
+    confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:3,step_count:3,
+      loop_count:1,channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();
+  ui.get("category-burst").listeners.get("click")();
+  ui.get("command-counted").listeners.get("click")();
+  const carrier = ui.get("editor-carrier");
+  carrier.value="prbs";carrier.listeners.get("change")();
+  function checkCount(input, bits, zh) {
+    const unit = zh ? (bits ? "位元" : "週期") : (bits ? "bits" : "cycles");
+    assert.ok(input.attributes["aria-label"].includes(unit));
+    const help = ui.get(input.attributes["aria-describedby"]);
+    assert.ok(help.textContent.includes(unit));
+    assert.ok(!help.textContent.includes(zh ? (bits ? "週期" : "位元") : (bits ? "cycles" : "bits")));
+  }
+  checkCount(ui.get("editor-count"),true,false);
+  ui.get("language").listeners.get("click")();
+  checkCount(ui.get("editor-count"),true,true);
+  ui.get("editor-carrier").value="sine";ui.get("editor-carrier").listeners.get("change")();
+  checkCount(ui.get("editor-count"),false,true);
+  ui.get("language").listeners.get("click")();
+  checkCount(ui.get("editor-count"),false,false);
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const burst={mode:"counted",count:100,start_phase_deg:0,trigger_source:"immediate",period_s:.02};
+  const doc={version:1,steps:[
+    {action:"configure-prbs",arguments:{channel:1,bit_rate_bps:1e6,pattern:"PN7",amplitude_vpp:.1,offset_v:0,load:"50",burst}},
+    {action:"configure-sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1,offset_v:0,load:"50",burst}},
+    {action:"configure-sine-list-sweep",arguments:{channel:1,frequencies_hz:[1000,2000],dwell_s:.001,
+      amplitude_vpp:.1,offset_v:0,load:"50",trigger_source:"immediate"}},
+  ]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:2000,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const cards=()=>walk(ui.get("workspace-info")).filter(n=>n.className==="stage4-step workflow-step");
+  const ids=cards().map(n=>n.id);
+  assert.equal(ids.length,3);
+  for(const card of cards()){card.open=true;card.listeners.get("toggle")();}
+  const get=(i,key)=>ui.get(ids[i]+(key?"-"+key:""));
+  function checkList(zh, count) {
+    const inputs=Array.from({length:count},(_,i)=>get(2,"frequencies_hz-"+i));
+    const table=walk(get(2)).find(n=>n.className==="editor-list-table");
+    assert.ok(table);
+    assert.equal(walk(table).filter(n=>n.className==="editor-point").length,count);
+    assert.ok(inputs.every(input=>table.contains(input)));
+    const id=inputs[0].attributes["aria-describedby"];
+    assert.ok(id);
+    const help=ui.get(id);
+    assert.ok(get(2).contains(help));
+    assert.ok(help.textContent.includes(zh?"點數":"Points"));
+    assert.ok(help.textContent.includes("1 – 128"));
+    assert.ok(help.textContent.includes(zh?"名義範圍":"Nominal range"));
+    assert.ok(help.textContent.includes("20000000 Hz"));
+    for(const input of inputs){
+      assert.equal(input.attributes["aria-describedby"],id);
+      assert.ok(input.attributes["aria-label"].includes(zh?"有序頻率清單":"Ordered frequencies"));
+    }
+  }
+  checkCount(get(0,"count"),true,false);checkCount(get(1,"count"),false,false);checkList(false,2);
+  const before=ui.requests.length;
+  ui.get("language").listeners.get("click")();
+  checkCount(get(0,"count"),true,true);checkCount(get(1,"count"),false,true);checkList(true,2);
+  assert.equal(ui.requests.length,before);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  get(2,"list-add").listeners.get("click")();
+  assert.equal(ui.document.activeElement,get(2,"frequencies_hz-2"));
+  assert.equal(get(2,"frequencies_hz-2").scrolledIntoView,true);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  checkList(true,3);
+  const input=get(2,"frequencies_hz-2"),units=get(2,"frequencies_hz-2-unit");
+  units.value="1000";units.listeners.get("change")();
+  assert.equal(input.value,"2");
+  input.value="3";input.listeners.get("input")();
+  get(2,"list-up-2").listeners.get("click")();
+  assert.equal(ui.document.activeElement,get(2,"frequencies_hz-1"));
+  assert.equal(get(2,"frequencies_hz-1").scrolledIntoView,true);
+  get(2,"list-remove-2").listeners.get("click")();
+  checkList(true,2);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const review=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.document;
+  assert.deepEqual(review.steps[2].arguments.frequencies_hz,[1000,3000]);
+  assert.equal(review.steps[0].arguments.burst.count,100);
+  assert.equal(review.steps[1].arguments.burst.count,100);
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
 test("workflow cleanup evidence displays only the confirmed output, not fresh waveform settings", async () => {
@@ -3666,10 +3869,10 @@ test("nested workflow native import preserves review until confirmed replacement
   const text=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
   assert.ok(text().includes("Arbitrary waveform references and available memory are not verified"));
   const requests=ui.requests.length;
-  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(text().includes("尚未驗證任意波形參照及可用記憶體容量"));
   assert.equal(ui.get("workflow-run").disabled,false);
-  ui.get("language").value="en";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(ui.requests.length,requests);
   async function load(name){
     const file=ui.get("workflow-step-1-native-load");
@@ -3730,7 +3933,7 @@ test("workflow review rejection retains structured reason and translates on lang
     assert.ok(!texts().includes("differs from the expected model"));
     assert.equal(ui.get("workflow-run").disabled,true);
     const count=ui.requests.length;
-    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(texts().includes(chinese));
     if(limit)assert.ok(texts().includes(limit));
     assert.ok(texts().includes("步驟 2"));
@@ -4003,16 +4206,16 @@ test("Output Cycle uses available waveform evidence without issuing a query", as
   assert.equal(ui.requests.length,count);
   const waveform=()=>walk(ui.get("workspace-info")).find(n=>n.textContent?.startsWith("Current waveform:"))?.textContent;
   const review=ui.get("workflow-review").listeners.get("click")();
-  ui.get("theme").value="dark";ui.get("theme").listeners.get("change")();
+  ui.get("theme").listeners.get("click")(); ui.get("theme").listeners.get("click")();
   assert.equal(waveform(),"Current waveform: Unknown");
   await review;await settled();
   assert.equal(waveform(),"Current waveform: Square");
   assert.equal(ui.get("workflow-run").disabled,false);
   // A genuine loss of evidence must not be mistaken for the transient lock.
   ui.context.readback["1:waveform"].state="stale";
-  ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent==="目前波形：未知"));
-  ui.get("language").value="en";ui.get("language").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
   assert.equal(waveform(),"Current waveform: Unknown");
   assert.equal(ui.get("workflow-run").disabled,false);
   assert.deepEqual(ui.requests.slice(count).filter(r=>r.method==="POST").map(r=>r.url),["/api/workflows/review"]);
@@ -4323,7 +4526,7 @@ test("workflow timeline retains independent output and carrier evidence across o
     ["CH1 · OFF · sine","CH2 · OFF · square"],
     ["CH1 · OFF · sine","CH2 · OFF · sine"],
   ]);
-  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="trigger · Communication / timing unknown"));
+  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="Bus Trigger · Communication / timing unknown"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
@@ -4463,7 +4666,7 @@ test("workflow direct incomplete fields identify the parameter in both languages
     assert.equal(field.attributes["aria-invalid"],"true");
     assert.ok(ui.get("workflow-run-reason").textContent.includes(en),entry+" "+en);
     if(step)assert.ok(ui.get("workflow-run-reason").textContent.includes("Step 1"));
-    ui.get("language").value="zh-TW";ui.get("language").listeners.get("change")();
+    ui.get("language").listeners.get("click")();
     assert.ok(ui.get("workflow-run-reason").textContent.includes(zh),entry+" "+zh);
     if(step)assert.ok(ui.get("workflow-run-reason").textContent.includes("步驟 1"));
     const corrected=ui.get(id);
@@ -4496,10 +4699,8 @@ test("Launcher idle shutdown and resume reconcile existing tabs without focus or
   const before = ui.requests.length;
   ui.get("help").listeners.get("click")();
   assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.html?theme=system", "_blank", "noopener"]);
-  ui.get("language").value = "zh-TW";
-  ui.get("language").listeners.get("change")();
-  ui.get("theme").value = "dark";
-  ui.get("theme").listeners.get("change")();
+  ui.get("language").listeners.get("click")();
+  ui.get("theme").listeners.get("click")(); ui.get("theme").listeners.get("click")();
   ui.get("help").listeners.get("click")();
   assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.zh-TW.html?theme=dark", "_blank", "noopener"]);
   assert.equal(ui.requests.length, before);
@@ -4831,4 +5032,264 @@ test("slow CSV inspection and offline Review use a longer deadline and never ins
     await ui.get("workflow-review").listeners.get("click")();await settled();
     assert.equal(ui.get("workflow-run").disabled,false);
   }
+});
+
+// Keep normal presentation aligned with the authoritative record and retain raw evidence.
+test("history labels, affected channels and same-observation results preserve provenance", async () => {
+  const result={function:"SIN",frequency_hz:7654321,amplitude:0.1,amplitude_unit:"VPP",offset_v:0,output_state:"off",load:50,
+    sample_rate_hz:250e6,voltage_limit_low:-1,voltage_limit_high:1,source:"internal",mode:"counted"};
+  const job={...completed,job_id:"status-record",sequence:1,action:"status",channel:1,mode:"simulate",
+    model_id:"keysight-33521b",context_revision:1,created_at:"2026-12-04T00:00:00.000001Z",
+    completed_at:"2026-12-04T00:00:01.000003Z",result};
+  const observation={state:"available",data:result,last_success_at:"2026-12-04T00:00:01.000002Z"};
+  const ui=browser({job,complete:job,activeJob:null,simulateFocusLoss:true,selection:{
+    readback:{"1:basic":observation,"1:waveform":observation},latest_results:{"status:1":job.job_id}}});
+  await settled();
+  ui.get("category-system").listeners.get("click")();
+  ui.get("command-status").listeners.get("click")();
+  await settled();
+  assert.ok(ui.get("workspace-info").textContent.includes("7654321"));
+  for (const label of ["Sample rate (Sa/s)","Voltage limit low (V)","Voltage limit high (V)","Frequency (Hz)"])
+    assert.ok(ui.get("workspace-info").textContent.includes(label));
+  assert.ok(ui.get("latest-result").textContent.includes("same readback observation"));
+  assert.ok(!ui.get("latest-result").textContent.includes("7654321"));
+  await ui.get("latest-detail").listeners.get("click")();
+  await settled();
+  assert.equal(JSON.parse(ui.get("result").textContent).frequency_hz,7654321);
+  const detail=ui.get("raw-workspace-source"); detail.open=true;
+  ui.get("raw-workspace-source-summary").focus();
+  ui.get("language").listeners.get("click")();
+  assert.equal(ui.get("raw-workspace-source").open,true);
+  assert.equal(ui.document.activeElement,ui.get("raw-workspace-source-summary"));
+  for (const label of ["取樣率 (Sa/s)","電壓下限 (V)","電壓上限 (V)","頻率 (Hz)","來源內部","模式計數突發"])
+    assert.ok(ui.get("workspace-info").textContent.includes(label));
+  assert.deepEqual(JSON.parse(ui.get("raw-workspace-source-data").textContent).data,result);
+  // A newer observation with identical numbers is distinct, including sub-ms precision.
+  ui.context.readback["1:basic"]={...observation,last_success_at:"2026-12-04T00:00:01.000004Z"};
+  ui.peer.get("message")();await settled();
+  assert.ok(ui.get("latest-result").textContent.includes("7654321"));
+  assert.equal(ui.get("raw-workspace-source").open,true);
+  ui.get("category-waveform").listeners.get("click")();
+  ui.get("command-sine").listeners.get("click")();
+  const raw=ui.get("raw-editor-1-waveform");raw.open=true;
+  ui.get("raw-editor-1-waveform-summary").focus();
+  ui.inspect().refresh();
+  assert.equal(ui.get("raw-editor-1-waveform").open,true);
+  assert.equal(ui.document.activeElement,ui.get("raw-editor-1-waveform-summary"));
+  ui.get("language").focus();ui.inspect().refresh();
+  assert.equal(ui.document.activeElement,ui.get("language"));
+  ui.get("raw-editor-1-waveform").children[1].scrollTop=80;
+  ui.get("category-system").listeners.get("click")();
+  ui.get("command-status").listeners.get("click")();
+  ui.get("category-waveform").listeners.get("click")();
+  ui.get("command-sine").listeners.get("click")();
+  assert.ok(!ui.get("raw-editor-1-waveform").open);
+  assert.equal(ui.get("raw-editor-1-waveform").children[1].scrollTop,0);
+  assert.deepEqual(JSON.parse(ui.get("raw-editor-1-waveform-data").textContent),result);
+  const labels=[
+    ["read-settings","讀取設定"],["readback-waveform","波形讀回"],["readback-output","輸出設定讀回"],
+    ["configure-sync","同步設定"],["readback-sync","同步讀回"],["configure-output","輸出設定"],
+    ["output","群組輸出"],["configure-sine","正弦波 · 計數突發"]
+  ];
+  ui.setJobs(labels.map(([action],i)=>({...job,job_id:"label-"+i,sequence:i+2,action,
+    ...(i===6?{variant:"all",channel:null,affected_channels:[1,2]}:i===7?{variant:"counted"}:{})})));
+  ui.peer.get("message")();await settled();
+  for(const [i,[,expected]] of labels.entries()){
+    const row=ui.get("history").children.find(n=>n.children[0].children[0].id==="history-label-"+i);
+    assert.equal(row.children[0].textContent,expected);
+    if(i===6)assert.equal(row.children[4].textContent,"CH1 / CH2");
+  }
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+});
+
+test("edited Live resource remains explicitly locked and checkbox guidance is bilingual", async () => {
+  const ui=browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",detected_model:"keysight-33521b",authorized:true}});
+  await settled();
+  const resource=ui.get("resource");
+  resource.value="TCPIP::different-fixture::INSTR";resource.listeners.get("input")();
+  assert.equal(ui.get("authorized").disabled,true);
+  assert.equal(ui.get("apply").disabled,true);
+  assert.ok(ui.get("write-state").textContent.includes("not confirmed"));
+  assert.ok(ui.get("device-summary").textContent.includes("Confirmed VISA resource"));
+  assert.ok(ui.get("device-summary").textContent.includes("Edited resource not confirmed"));
+  assert.ok(ui.get("detected-model-label").textContent.includes("previous selection"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(ui.get("write-state").textContent.includes("尚未確認"));
+  resource.value="TCPIP::fixture::INSTR";resource.listeners.get("input")();
+  assert.ok(ui.get("write-state").textContent.includes("已授權"));
+  assert.equal(ui.get("authorized").disabled,false);
+  assert.ok(!ui.get("detected-model-label").textContent.includes("先前選取"));
+  ui.get("category-output").listeners.get("click")();ui.get("command-output-setup").listeners.get("click")();
+  const checks=ui.get("editor-fields").children.filter(n=>n.className==="editor-check");
+  assert.ok(checks.length>0);
+  for(const label of checks){
+    const input=label.children[0], helpId=input.attributes["aria-describedby"];
+    assert.ok(helpId);
+    assert.ok(label.contains(ui.get(helpId)));
+    assert.ok(ui.get(helpId).textContent.includes("未勾選"));
+  }
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+});
+
+// Native disabled controls can lose focus before the POST settles; the
+// workspace landmark remains available even while a job is admitted.
+test("workspace read rejection restores focus without replay or stealing external focus", async () => {
+  const walk=node=>[node,...(node.children??[]).flatMap(walk)];
+  for (const [category,key,label,action] of [[7,"arbitrary-memory","Read catalog","list-arbitrary-memory"],[8,"frequency-coupling","Read CH1 settings","read-settings"]]) {
+    for (const moveFocus of [false,true]) {
+      const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+        simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",rejectMutation:true});
+      await settled();
+      ui.get("categories").children[category].listeners.get("click")();
+      ui.get("command-"+key).listeners.get("click")();
+      const read=()=>walk(ui.get("workspace-read-actions")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+      read().focus();
+      const pending=read().listeners.get("click")();
+      assert.equal(ui.document.activeElement,ui.get("workspace-title"));
+      if(moveFocus)ui.get("language").focus();
+      await pending; await settled();
+      assert.equal(read().disabled,false);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):read());
+      const posts=ui.requests.filter(r=>r.method==="POST");
+      assert.equal(posts.length,1);
+      assert.deepEqual(JSON.parse(posts[0].body),{revision:1,action,arguments:{channel:1}});
+    }
+  }
+});
+
+test("admitted workspace read retains a focus landmark through completion", async () => {
+  const walk=node=>[node,...(node.children??[]).flatMap(walk)];
+  for (const moveFocus of [false,true]) {
+    const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+      simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",lostResponse:"held"});
+    await settled();
+    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("command-arbitrary-memory").listeners.get("click")();
+    const read=()=>walk(ui.get("workspace-read-actions")).find(n=>n.textContent==="Read catalog"&&n.listeners?.has("click"));
+    read().focus();
+    await read().listeners.get("click")(); await settled();
+    assert.equal(ui.document.activeElement,ui.get("workspace-title"));
+    assert.equal(read().disabled,true);
+    if(moveFocus)ui.get("language").focus();
+    const job={...ui.context.active_job,status:"finished",revision:3,cancellable:false};
+    ui.context.active_job=null;ui.setJobs([job]);ui.setDetail(job.job_id,{...job,result:{executed:true}});
+    ui.sources[0].emit("finished",job);await settled();
+    assert.equal(read().disabled,false);
+    assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):ui.get("workspace-title"));
+    assert.equal(ui.requests.filter(r=>r.method==="POST").length,1);
+  }
+});
+
+test("form and resource operations retain keyboard focus without replay or stealing focus", async () => {
+  for (const target of ["frequency","apply","scan","resource","read-status","channel-1-output-off"]) {
+    for (const moveFocus of [false,true]) {
+      const live = ["scan","resource"].includes(target);
+      const ui = browser({selection:{mode:live?"live":"simulate",planning_model:"keysight-33512b"},
+        simulateFocusLoss:true,nativeDisabledFocus:true,
+        lostPath:target==="resource"?"/api/context":"/api/jobs",rejectMutation:true});
+      await settled();
+      if (["frequency","apply"].includes(target)) {
+        ui.get("category-waveform").listeners.get("click")();
+        ui.get("command-sine").listeners.get("click")();
+      }
+      const control=()=>target==="frequency"?ui.field:ui.get(target);
+      if (target==="resource") {
+        control().value="TCPIP::fixture::INSTR";
+        control().listeners.get("input")();
+      }
+      const heading=live?"device-heading":["frequency","apply"].includes(target)?"workspace-title":"channel-heading";
+      control().focus();
+      if (["frequency","apply","resource"].includes(target)) {
+        ui.get(target==="resource"?"device-form":"sine-form").listeners.get("submit")({preventDefault(){}});
+      } else control().listeners.get("click")();
+      assert.equal(ui.document.activeElement,ui.get(heading));
+      if (moveFocus) ui.get("language").focus();
+      await settled();
+      assert.equal(control().disabled,false);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):control());
+      const posts=ui.requests.filter(r=>r.method==="POST");
+      assert.equal(posts.length,1);
+      const body=JSON.parse(posts[0].body);
+      if (target==="resource") {
+        assert.equal(posts[0].url,"/api/context");
+        assert.equal(body.resource,"TCPIP::fixture::INSTR");
+      } else {
+        assert.equal(posts[0].url,"/api/jobs");
+        assert.equal(body.action,({frequency:"configure-sine",apply:"configure-sine",scan:"scan",
+          "read-status":"read-status","channel-1-output-off":"output"})[target]);
+        if (target==="channel-1-output-off") assert.deepEqual(body.arguments,{channel:1,enabled:false,confirm_output:false});
+      }
+    }
+  }
+});
+
+test("admitted form and resource jobs retain a landmark until completion", async () => {
+  for (const target of ["frequency","scan","resource"]) {
+    for (const moveFocus of [false,true]) {
+      const live=target!=="frequency";
+      const ui=browser({selection:{mode:live?"live":"simulate",planning_model:"keysight-33512b"},
+        simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",lostResponse:"held"});
+      await settled();
+      if (!live) {
+        ui.get("category-waveform").listeners.get("click")();
+        ui.get("command-sine").listeners.get("click")();
+      }
+      const control=()=>target==="frequency"?ui.field:ui.get(target);
+      if (target==="resource") {
+        control().value="TCPIP::fixture::INSTR";control().listeners.get("input")();
+      }
+      const heading=ui.get(live?"device-heading":"workspace-title");
+      control().focus();
+      if(target==="scan")control().listeners.get("click")();
+      else ui.get(live?"device-form":"sine-form").listeners.get("submit")({preventDefault(){}});
+      assert.equal(ui.document.activeElement,heading);
+      if (moveFocus) ui.get("language").focus();
+      await settled();
+      assert.ok(ui.context.active_job);
+      assert.equal(control().disabled,true);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):heading);
+      const job={...ui.context.active_job,status:"finished",revision:3,cancellable:false};
+      ui.context.active_job=null;ui.setJobs([job]);
+      ui.setDetail(job.job_id,{...job,result:target==="scan"?{resource_count:0}:{executed:true}});
+      ui.sources[0].emit("finished",job);await settled();
+      assert.equal(control().disabled,false);
+      assert.equal(ui.document.activeElement,moveFocus?ui.get("language"):heading);
+      const posts=ui.requests.filter(r=>r.method==="POST");
+      assert.equal(posts.length,target==="resource"?2:1);
+      assert.equal(JSON.parse(posts.at(-1).body).action,({frequency:"configure-sine",scan:"scan",resource:"identify"})[target]);
+      if(target==="resource")assert.equal(JSON.parse(posts[0].body).resource,"TCPIP::fixture::INSTR");
+    }
+  }
+});
+
+test("focus recovery does not restore an operation from a departed workspace or context", async () => {
+  const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+    simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",rejectMutation:true});
+  await settled();
+  ui.get("category-waveform").listeners.get("click")();
+  ui.get("command-sine").listeners.get("click")();
+  ui.field.focus();
+  ui.get("sine-form").listeners.get("submit")({preventDefault(){}});
+  assert.equal(ui.document.activeElement,ui.get("workspace-title"));
+  ui.get("command-square").focus();
+  ui.get("command-square").listeners.get("click")();
+  await settled();
+  assert.equal(ui.document.activeElement,ui.get("command-square"));
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,1);
+
+  // The uncertain POST is fenced and reconciled with a different context.
+  // A matching ID is not authority to restore the old action.
+  const changed=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
+    simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",lostResponse:"delayed"});
+  await settled();
+  changed.get("category-waveform").listeners.get("click")();
+  changed.get("command-sine").listeners.get("click")();
+  changed.field.focus();
+  changed.get("sine-form").listeners.get("submit")({preventDefault(){}});
+  assert.equal(changed.document.activeElement,changed.get("workspace-title"));
+  changed.context.revision++;
+  await settled();
+  assert.equal(changed.document.activeElement,changed.get("workspace-title"));
+  assert.equal(changed.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,1);
+  assert.equal(changed.requests.filter(r=>r.method==="POST"&&r.url==="/api/reconcile").length,1);
 });

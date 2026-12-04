@@ -1368,6 +1368,10 @@ def test_extended_waveform_planners_and_advanced_mapping():
             await select(client, mode="dry-run")
             models = (await client.get("/api/models")).json()
             for model in models:
+                expected = {"system": ["usb", "tcpip"], "@py": ["tcpip"]}
+                if not model["product_live"]:
+                    expected = {"system": [], "@py": []}
+                assert model["product_live_connections"] == expected
                 limits = model["settings_metadata"]["limits"]
                 assert limits["counted_burst_max_sine_square_frequency_hz"] == 6e6
                 assert limits["counted_burst_min_timed_carrier_rate_hz"] == 0.002001

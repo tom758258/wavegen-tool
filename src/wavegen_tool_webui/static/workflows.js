@@ -119,6 +119,11 @@ const WorkflowEditor = (() => {
         controls.push(units); row.append(el, units); wrap.append(title, row);
       } else wrap.append(title, el);
       if (spec.range) el.title = spec.range.join(" – ");
+      const guidance=h.fieldHelp({...spec,key});
+      if (guidance) {
+        const help=node("small",guidance,"field-help");
+        help.id="help-"+id; el.setAttribute("aria-label",text); el.setAttribute("aria-describedby",help.id); wrap.append(help);
+      }
       controls.push(el); parent.append(wrap); return el;
     }
     function num(parent, id, text, owner, key, units, integer = false, changed = change) {
@@ -230,12 +235,12 @@ const WorkflowEditor = (() => {
     function stepTitle(record) {
       const desc = lookup(record);
       const item = desc?.entry;
-      const direct = h.entries().find(e=>e.actions.includes(record.action) && !["waveform","modulation","burst","sweep","workflows"].includes(e.category));
       const a = record.arguments;
-      const title = item ? h.localized(item) + (item.category !== "waveform" && desc.carrier ? " · " + desc.carrier : "")
+      const carrier = desc?.carrier && h.entry(desc.carrier);
+      const title = item ? h.localized(item) + (item.category !== "waveform" && desc.carrier ? " · " + (carrier?h.localized(carrier):desc.carrier) : "")
         : record.action === "wait" ? tr("Wait","等待")
           : record.action === "output" ? (a.enabled ? h.t("turnOn") : h.t("turnOff"))
-            : h.t(record.action) !== record.action ? h.t(record.action) : direct ? h.localized(direct) + " · " + record.action : record.action;
+            : h.actionLabel(record.action);
       const channel = a.channel ?? a.arguments?.channel ?? (channelActions.has(record.action) || item ? 1 : null);
       return title + (action === software && channel != null ? " · " + (channel === "all" ? tr("All","全部") : "CH"+channel) : "")
         + (action !== software ? " · " + record.duration_s + " s" : record.action === "wait" ? " · " + a.seconds + " s" : "");
@@ -260,20 +265,33 @@ const WorkflowEditor = (() => {
       for (const spec of SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),action === software ? f.channel : ch())) {
         if (spec.key === "verify_waveform_readback") continue;
         if (spec.type === "list") {
-          const list = f.values[spec.key], part = node("div",null,"editor-full stage4-section");
-          part.append(node("strong",label(spec.key)));
+          const list = f.values[spec.key], part = node("div",null,"editor-full editor-list");
+          const toolbar = node("div",null,"row editor-list-toolbar");
+          toolbar.append(node("h4",label(spec.key)),node("span",list.length+" / "+spec.length[1],"muted"));
+          const table = node("table",null,"editor-list-table");
+          const head = node("thead"), header = node("tr"), body = node("tbody");
+          for (const title of ["#",label(spec.key),tr("Actions","操作")]) header.append(node("th",title));
+          head.append(header); table.append(head,body);
+          const scroll = node("div",null,"table-scroll"); scroll.append(table);
+          const help = node("p",h.fieldHelp(spec),"field-help");
+          help.id = prefix+"-"+spec.key+"-help";
           for (const [i] of list.entries()) {
-            const row = node("div",null,"row");
-            num(row,prefix+"-"+spec.key+"-"+i,label(spec.key)+" "+(i+1),list,i,spec.units,false,changed);
-            button(row,prefix+"-list-up-"+i,h.t("moveUp"),()=>{[list[i-1],list[i]]=[list[i],list[i-1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i-1));},()=>i===0);
-            button(row,prefix+"-list-down-"+i,h.t("moveDown"),()=>{[list[i+1],list[i]]=[list[i],list[i+1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i+1));},()=>i===list.length-1);
-            button(row,prefix+"-list-remove-"+i,h.t("removePoint"),()=>{list.splice(i,1);commitForm(record);change(prefix+"-list-add");},()=>list.length<=spec.length[0]);
-            part.append(row);
+            const row = node("tr",null,"editor-point");
+            const cell = node("td"), actionCell = node("td"), actions = node("div",null,"row");
+            const title = label(spec.key)+" "+(i+1);
+            const input = num(cell,prefix+"-"+spec.key+"-"+i,title,list,i,spec.units,false,changed);
+            input.setAttribute("aria-label",title);
+            input.setAttribute("aria-describedby",help.id);
+            button(actions,prefix+"-list-up-"+i,h.t("moveUp"),()=>{[list[i-1],list[i]]=[list[i],list[i-1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i-1));},()=>i===0);
+            button(actions,prefix+"-list-down-"+i,h.t("moveDown"),()=>{[list[i+1],list[i]]=[list[i],list[i+1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i+1));},()=>i===list.length-1);
+            button(actions,prefix+"-list-remove-"+i,h.t("removePoint"),()=>{list.splice(i,1);commitForm(record);change(prefix+"-list-add");},()=>list.length<=spec.length[0]);
+            actionCell.append(actions); row.append(node("td",String(i+1)),cell,actionCell); body.append(row);
           }
-          button(part,prefix+"-list-add",h.t("addPoint"),()=>{list.push(list.at(-1)??1000);commitForm(record);change(prefix+"-"+spec.key+"-"+(list.length-1));},()=>list.length>=spec.length[1]);
-          parent.append(part); continue;
+          button(toolbar,prefix+"-list-add",h.t("addPoint"),()=>{list.push(list.at(-1)??1000);commitForm(record);change(prefix+"-"+spec.key+"-"+(list.length-1));},()=>list.length>=spec.length[1]);
+          part.append(toolbar,scroll,help); parent.append(part); continue;
         }
-        const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7)) : label(spec.key);
+        const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7))
+          : spec.bits ? tr("Count (bits)","計數（位元）") : label(spec.key);
         field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
       }
       if (mode() === "live" && f.values.delay_enabled &&
@@ -378,34 +396,38 @@ const WorkflowEditor = (() => {
     function native(parent,record,prefix,refresh) {
       const a=record.arguments, doc=a.document;
       const part=section(parent,tr("Native sequence playback","原生序列播放"));
-      field(part,prefix+"-native-name",tr("Name","名稱"),doc,"name",{},refresh);
-      playback(part,doc,prefix+"-native",refresh,prefix+"-native-load-value");
-      field(part,prefix+"-native-trigger",tr("Trigger source","觸發來源"),doc,"trigger_source",{options:["bus","external"],conditional:true},focus=>{
+      part.className += " editor-full";
+      const fields=node("div",null,"fields"); part.append(fields);
+      field(fields,prefix+"-native-name",tr("Name","名稱"),doc,"name",{},refresh);
+      playback(fields,doc,prefix+"-native",refresh,prefix+"-native-load-value");
+      field(fields,prefix+"-native-trigger",tr("Trigger source","觸發來源"),doc,"trigger_source",{options:["bus","external"],conditional:true},focus=>{
         if(doc.trigger_source==="external")doc.trigger_slope??="positive";else delete doc.trigger_slope;refresh(focus);
       });
-      if(doc.trigger_source==="external")field(part,prefix+"-native-slope",tr("Trigger slope","觸發邊緣"),doc,"trigger_slope",{defaultValue:"positive",options:["positive","negative"]},refresh);
-      fileInput(part,prefix+"-native-load",tr("Load native JSON","載入原生 JSON"),".json,application/json",async (file,source)=>{
+      if(doc.trigger_source==="external")field(fields,prefix+"-native-slope",tr("Trigger slope","觸發邊緣"),doc,"trigger_slope",{defaultValue:"positive",options:["positive","negative"]},refresh);
+      const toolbar=node("div",null,"row editor-list-toolbar"); part.append(toolbar);
+      fileInput(toolbar,prefix+"-native-load",tr("Load native JSON","載入原生 JSON"),".json,application/json",async (file,source)=>{
         const result=await h.api("/api/arbitrary/files/sequence/"+(a.channel??1)+"?revision="+source.revision,file);
         if(ctx()?.revision!==source.revision)return false;
         if(!window.confirm(tr("Replace the current native sequence draft with this document?",
           "以此文件取代目前原生序列草稿？")))return false;
         a.document=result.document;
       });
+      toolbar.append(node("span",doc.steps.length+" / 512","muted"));
       for(const [i,step] of doc.steps.entries()){
-        const row=node("div",null,"stage4-step");
-        field(row,prefix+"-native-wave-"+i,tr("Waveform name","波形名稱")+" "+(i+1),step,"waveform",{},refresh);
-        field(row,prefix+"-native-control-"+i,tr("Play control","播放控制"),step,"play_control",
+        const row=node("div",null,"stage4-step"), stepFields=node("div",null,"fields"); row.append(stepFields);
+        field(stepFields,prefix+"-native-wave-"+i,tr("Waveform name","波形名稱")+" "+(i+1),step,"waveform",{},refresh);
+        field(stepFields,prefix+"-native-control-"+i,tr("Play control","播放控制"),step,"play_control",
           {options:["once","repeat","onceWaitTrig","repeatTilTrig"],conditional:true},focus=>{
             if(step.play_control==="repeat")step.repeat_count??=2;else delete step.repeat_count;refresh(focus);
           });
-        if(step.play_control==="repeat")num(row,prefix+"-native-repeat-"+i,tr("Repeat count","重複次數"),step,"repeat_count",null,true,refresh);
+        if(step.play_control==="repeat")num(stepFields,prefix+"-native-repeat-"+i,tr("Repeat count","重複次數"),step,"repeat_count",null,true,refresh);
         const buttonsRow=node("div",null,"row");
         button(buttonsRow,prefix+"-native-up-"+i,h.t("moveUp"),()=>{[doc.steps[i-1],doc.steps[i]]=[doc.steps[i],doc.steps[i-1]];refresh(prefix+"-native-wave-"+(i-1));},()=>i===0);
         button(buttonsRow,prefix+"-native-down-"+i,h.t("moveDown"),()=>{[doc.steps[i+1],doc.steps[i]]=[doc.steps[i],doc.steps[i+1]];refresh(prefix+"-native-wave-"+(i+1));},()=>i===doc.steps.length-1);
         button(buttonsRow,prefix+"-native-remove-"+i,h.t("removePoint"),()=>{doc.steps.splice(i,1);refresh(prefix+"-native-add");},()=>doc.steps.length<=1);
         row.append(buttonsRow);part.append(row);
       }
-      button(part,prefix+"-native-add",tr("Add native step","新增原生步驟"),()=>{doc.steps.push({waveform:"",play_control:"once"});refresh(prefix+"-native-wave-"+(doc.steps.length-1));},()=>doc.steps.length>=512);
+      button(toolbar,prefix+"-native-add",tr("Add native step","新增原生步驟"),()=>{doc.steps.push({waveform:"",play_control:"once"});refresh(prefix+"-native-wave-"+(doc.steps.length-1));},()=>doc.steps.length>=512);
       note(part,tr("Native sequence creation requires one software loop; names may refer to an earlier upload step.","建立原生序列須使用一次軟體循環；名稱可參照前面的上傳步驟。"));
     }
 
@@ -489,7 +511,9 @@ const WorkflowEditor = (() => {
       return "";
     }
     function chooser(parent,single=false){
-      const part=section(parent,tr(single?"Choose waveform":"Add step",single?"選擇波形":"新增步驟"));
+      const part=node("div",null,"workflow-step-chooser");
+      part.append(node("h3",tr(single?"Choose waveform":"Add step",single?"選擇波形":"新增步驟")));
+      parent.append(part);
       const options=choiceList();
       const cats=[...new Set(options.map(item=>item.category))];
       if(!cats.includes(draft.category))draft.category=cats[0]??"waveform";
@@ -770,7 +794,7 @@ const WorkflowEditor = (() => {
         for(const step of steps){
           const output=step.action==="output"?(step.channel==="all"?step.requested_output_state:
             typeof step.enabled==="boolean"?(step.enabled?"on":"off"):null):null;
-          const fields=[step.step,step.action,output?output.toUpperCase():null,
+          const fields=[step.step,h.actionLabel({action:step.action,channel:step.channel}),output?output.toUpperCase():null,
             step.channel==="all"?tr("All channels","全部通道"):step.channel!=null?"CH"+step.channel:null,
             step.seconds!==undefined?step.seconds+" s":null,
             step.frequency_hz!==undefined?step.frequency_hz+" Hz":null,
@@ -836,7 +860,7 @@ const WorkflowEditor = (() => {
               ||step.action==="upload-arbitrary"||step.action==="phase-sync"||step.action.startsWith("update-coupled-")){
             // Trigger/communication timing is unknown, not the programmed
             // main-output state or previously selected carrier.
-            previewPanel.append(node("div",step.action+" · "+tr("Communication / timing unknown","通訊／時間未知"),"muted workflow-preview-step"));
+            previewPanel.append(node("div",h.actionLabel({action:step.action,channel:step.channel})+" · "+tr("Communication / timing unknown","通訊／時間未知"),"muted workflow-preview-step"));
           }
         }
         if(!steps.length)note(previewPanel,tr("No scheduled segments.","沒有排程區間。"));
@@ -875,6 +899,8 @@ const WorkflowEditor = (() => {
       controls=[];buttons=[];reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;
       panel=node("div",null,"stage4-panel workflow-panel");parent.append(panel);
       if(!model()) {note(panel,h.t("identify_required"));return;}
+      const operationRow=h.headerActions();
+      operationRow.hidden=false;
       if(action===quick){
         const part=section(panel,tr("Fixed waveform preset","固定波形預設"));
         field(part,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
@@ -903,6 +929,7 @@ const WorkflowEditor = (() => {
       }else{
         if(!draft.steps.length && action===timed){const step=makeStep(h.entry("sine"),"configure-sine",ch());step.expanded=true;draft.steps.push(step);}
         const files=section(panel,tr("JSON document","JSON 文件"));
+        files.className += " workflow-document-toolbar";
         const documentError=node("p",null,"muted");
         documentError.id="workflow-document-error";documentError.setAttribute("role","alert");
         const showDocumentError=current=>{
@@ -951,14 +978,14 @@ const WorkflowEditor = (() => {
             if(draft===current)showDocumentError(current);
           }
         },()=>{}),()=>!documentForSave());
-        showDocumentError(draft);files.append(documentError);
+        showDocumentError(draft);files.append(node("p",draft.steps.length+" / "+limit()+" "+tr("steps","步驟"),"muted"),documentError);
+        chooser(files,action===timed);
         if(action===software){
           const loops=section(panel,tr("Loop","循環"));
           field(loops,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
           if(draft.loop)num(loops,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
           note(loops,tr("1–250 steps, 1–10,000 loops, maximum 1,000,000 execution units. Creation steps require one loop.","1–250 步、1–10,000 次循環、最多 1,000,000 執行單位。建立波形或序列須為一次循環。"));
         }
-        chooser(panel,action===timed);
         renderSteps(panel);
       }
       const review=section(panel,tr("Execution Review","執行檢查"));
@@ -972,7 +999,7 @@ const WorkflowEditor = (() => {
       });
       field(preview,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
       previewPanel=node("div");preview.append(previewPanel);
-      const row=node("div",null,"row actions");panel.append(row);
+      const row=operationRow;
       const reviewButton=button(row,"workflow-review",tr("Review","檢查"),()=>{
         const wasFocused=h.workspaceFocused();
         return h.perform(async()=>{
@@ -1026,11 +1053,11 @@ const WorkflowEditor = (() => {
       runMessage.id="workflow-run-reason";runMessage.setAttribute("role","status");
       reviewButton.setAttribute("aria-describedby",runMessage.id);
       runButton.setAttribute("aria-describedby",runMessage.id);
-      panel.append(runMessage);
+      operationRow.append(runMessage);
       if(action!==quick)note(panel,tr("Stop is cooperative; wait for cleanup. It is not an emergency stop.","停止為合作式取消，須等候清理；不是緊急停止。"));
       renderReview();renderPreview();update();
     }
-    function clear(){panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;controls=[];buttons=[];draft=null;action=null;}
+    function clear(){const header=h.headerActions();header.replaceChildren();header.hidden=true;panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;controls=[];buttons=[];draft=null;action=null;}
     return {render,update,clear,actions};
   }
   return {create,actions};
