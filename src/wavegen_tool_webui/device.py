@@ -32,7 +32,9 @@ from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
-from wavegen_tool_core.errors import SoftwareSequenceCancelled, WaveformParameterError, WavegenError
+from wavegen_tool_core.errors import (
+    ProductLiveFeatureError, SoftwareSequenceCancelled, WaveformParameterError, WavegenError,
+)
 from wavegen_tool_core.software_sequence import (
     SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
 )
@@ -172,26 +174,39 @@ class Outcome:
     session_cleanup_unconfirmed: bool | None = None
     # Actual Core workflow targets and cleanup verification, independently of
     # bounded/redacted summaries and of the later refresh. Never publish these.
-    workflow_output_observations: tuple[tuple[str, str, int, str | None], ...] = field(
+    workflow_output_observations: tuple[tuple[str | None, str | None, int | None, str | None], ...] = field(
         default=(), repr=False,
     )
     # Private per-operation evidence. Never place this in result/readback.
-    output_observations: tuple[tuple[str, str, int | None, str | None], ...] = field(
+    output_observations: tuple[tuple[str | None, str | None, int | None, str | None], ...] = field(
         default=(), repr=False,
     )
 
 
-_output_observations: ContextVar[list[tuple[str, str, int | None, str | None]] | None] = (
+_output_observations: ContextVar[list[tuple[str | None, str | None, int | None, str | None]] | None] = (
     ContextVar("output_observations", default=None)
 )
 
 
 def capture_output_observations(operation, *args) -> Outcome:
     """Collect existing Core identity evidence inside one foreground worker."""
-    observations: list[tuple[str, str, int | None, str | None]] = []
+    observations: list[tuple[str | None, str | None, int | None, str | None]] = []
     token = _output_observations.set(observations)
     try:
-        outcome = operation(*args)
+        try:
+            outcome = operation(*args)
+        except WavegenError as exc:
+            action, _context, arguments, *_ = args
+            channel = selected_channel(arguments)
+            preflight = isinstance(exc, ProductLiveFeatureError)
+            if not preflight:
+                # Direct failures may still carry the actual Core identity.
+                # Preserve it before public_error removes private fields.
+                related = action in WAVEFORM_ACTIONS | {"output", "configure-output", "status"}
+                record_output_failure(exc, channel=channel if related else None,
+                                      output_related=related or action == "identify")
+            outcome = Outcome(error=public_error(exc, channel=channel),
+                              preflight_rejected=preflight)
         outcome.output_observations = tuple(observations)
         return outcome
     finally:
@@ -213,6 +228,24 @@ def record_output_observation(result, *, readback: bool = False, identify: bool 
         # A write identifies the actual device it reached, but only fresh
         # readback can discharge that device's previously unresolved risk.
         observations.append((model, serial, channel, state if readback or state != "off" else None))
+    else:
+        observations.append((model, serial, None, "seen"))
+
+
+def record_output_failure(exc: WavegenError, *, channel: int | None,
+                          output_related: bool) -> None:
+    observations = _output_observations.get()
+    if observations is None:
+        return
+    identity = exc.identity
+    if identity is not None:
+        observations.append((identity.canonical_model_id, identity.serial,
+                             channel if output_related else None,
+                             None if output_related else "seen"))
+    elif not isinstance(exc, (ProductLiveFeatureError, WaveformParameterError)) and (
+        output_related or exc.code in {"unsupported_instrument", "malformed_idn", "idn_query_error"}
+    ):
+        observations.append((None, None, channel, None))
 
 
 def models() -> list[dict]:
@@ -377,13 +410,14 @@ def public_result(value) -> dict:
     return {key: field for key, field in fields.items() if key not in {"resource", "identity"}}
 
 
-def read_source(query, *, channel: int | None = None) -> dict:
+def read_source(query, *, channel: int | None = None, output_related: bool = False) -> dict:
     stamp = datetime.now(timezone.utc).isoformat()
     try:
         result = query()
         record_output_observation(result, readback=True)
         data = public_result(result)
     except WavegenError as exc:
+        record_output_failure(exc, channel=channel, output_related=output_related)
         return {
             "state": "error",
             "error": public_error(exc, channel=channel, stage="readback"),
@@ -413,6 +447,7 @@ def read_status(
                 return sources, True
             sources[f"{selected}:{name}"] = read_source(
                 lambda: query(channel=selected, **connection), channel=selected,
+                output_related=name == "basic",
             )
     if topology and capabilities.channel_count == 2:
         if stop is not None and stop.is_set():
@@ -546,7 +581,8 @@ class Device:
                     else ("advanced", query_advanced_mode)
                 )
                 key = f"{channel}:{name}"
-                entry = read_source(lambda: query(channel=channel, **connection), channel=channel)
+                entry = read_source(lambda: query(channel=channel, **connection), channel=channel,
+                                    output_related=name == "basic")
             return Outcome(
                 result=entry.get("data"),
                 error=entry.get("error"),
@@ -555,6 +591,7 @@ class Device:
 
         if action == "read-errors":
             result = read_error_queue(**connection, max_reads=arguments.max_reads)
+            record_output_observation(result)
             # Instrument-provided text may contain private command or identity data.
             # Keep diagnostic codes and bounded drain evidence in generic job results.
             data = public_result(result)
@@ -564,6 +601,7 @@ class Device:
 
         if action == "trigger":
             triggered = send_bus_trigger(**connection)
+            record_output_observation(triggered)
             return Outcome(result={**public_result(triggered), "executed": True})
 
         if action == "output":
@@ -608,10 +646,12 @@ class Device:
         session_cleanup_unconfirmed = None
         # Coalesce the latest evidence per actual identity and channel. Do not
         # grow this with the number of loop iterations or expose it to clients.
-        workflow_outputs: dict[tuple[str, str, int], str | None] = {}
+        workflow_outputs: dict[tuple[str | None, str | None, int | None], str | None] = {}
 
-        def observe_output(identity: InstrumentIdentity, channel: int, state: str | None) -> None:
-            workflow_outputs[(identity.canonical_model_id, identity.serial, channel)] = state
+        def observe_output(identity: InstrumentIdentity | None, channel: int | None,
+                           state: str | None) -> None:
+            key = (identity.canonical_model_id, identity.serial, channel) if identity else (None, None, channel)
+            workflow_outputs[key] = state
 
         output_observer = observe_output if selection.mode == "live" else None
         # Collect only verified upload completions, independently of the
@@ -827,7 +867,8 @@ class Device:
                             "data", {}
                         ).get("function") in {"ARB", "ARBITRARY"}:
                             continue
-                        sources[key] = read_source(lambda: query(channel=channel, **connection), channel=channel)
+                        sources[key] = read_source(lambda: query(channel=channel, **connection),
+                                                   channel=channel, output_related=kind == "basic")
             if "topology" in refresh:
                 sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
             if "sync" in refresh:
@@ -1002,6 +1043,7 @@ class Device:
             args = {"channel": selected} if selected is not None else {}
             sources[key] = read_source(
                 lambda: query(**connection, **args), channel=selected,
+                output_related=name == "basic",
             )
 
         if action in {"readback-waveform", "readback-output", "readback-sync"}:

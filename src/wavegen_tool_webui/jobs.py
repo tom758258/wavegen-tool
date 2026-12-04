@@ -729,14 +729,18 @@ class Jobs:
 
     def _remember_output_risk(self, job: Job, outcome: Outcome) -> None:
         selection = job.context.selection
-        if (selection.mode != "live" or not selection.resource or job.action == "scan"
-                or outcome.preflight_rejected):
+        if selection.mode != "live" or not selection.resource or job.action == "scan":
+            return
+        if outcome.preflight_rejected and not (
+            outcome.workflow_output_observations or outcome.output_observations
+        ):
             return
         if (outcome.cancelled and not outcome.readback and outcome.error is None
                 and not isinstance(job.arguments, WorkflowArguments)):
             return
         scope = (selection.backend, selection.resource)
-        if isinstance(job.arguments, WorkflowArguments) and job.arguments.writes:
+        if (isinstance(job.arguments, WorkflowArguments) and job.arguments.writes
+                and not outcome.preflight_rejected):
             # A refresh or a prior selection is not execution identity.
             # If an affected channel has no actual Core target evidence, keep
             # its risk unresolved even when the later readback reports OFF.
@@ -752,37 +756,26 @@ class Jobs:
             if channels - identified:
                 self._unconfirmed_live_outputs[(*scope, job.context.detected_model, None)] = {0}
 
-        observed = set()
+        # Use only evidence attributed to an actual identity/channel. The
+        # public readback combines several independent sessions and cannot
+        # identify which device failed or which device confirmed OFF.
         for model, serial, channel, state in (*outcome.workflow_output_observations, *outcome.output_observations):
-            caps = capabilities_for_model_id(model)
-            if caps is None:
+            caps = capabilities_for_model_id(model) if model else None
+            if caps is None or not serial:
+                key = (*scope, model or job.context.detected_model, None)
+                self._unconfirmed_live_outputs.setdefault(key, set()).add(channel or 0)
                 continue
             key = (*scope, model, serial)
             all_channels = set(range(1, caps.channel_count + 1))
             risks = self._unconfirmed_live_outputs.setdefault(key, all_channels.copy())
-            observed.add(key)
             if channel is None:
-                risks.update(all_channels)
+                if state != "seen":
+                    risks.update(all_channels)
             elif channel in all_channels:
                 if state == "off":
                     risks.discard(channel)
                 else:
                     risks.add(channel)
-
-        model = self.context.detected_model
-        if not self._outputs_confirmed_off(model):
-            if not observed:
-                # No reliable identity for an unresolved observation. Never
-                # discharge this warning using another device's OFF result.
-                key = (*scope, model or job.context.detected_model, None)
-                self._unconfirmed_live_outputs[key] = {0}
-            else:
-                for key in observed:
-                    caps = capabilities_for_model_id(key[2])
-                    self._unconfirmed_live_outputs[key].update(
-                        ch for ch in range(1, caps.channel_count + 1)
-                        if not self._channel_confirmed_off(ch)
-                    )
         # Entries with no unresolved channels retain only local evidence for
         # subsequent selected-channel reads; they do not produce a warning.
 

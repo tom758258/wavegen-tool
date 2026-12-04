@@ -31,7 +31,9 @@ Before shutdown preparation the Host fences delayed mutations by advancing
 the existing mutation epoch, closes admission, requests cooperative cancellation
 where supported, and waits for admitted work, file inspection, and Offline
 Review background readers to drain. A cancelled HTTP request does not
-release a Review reader's ownership before its thread finishes.
+release a Review reader's ownership before its thread finishes. Discard,
+context replacement and terminal Job cleanup still revoke tokens normally,
+but defer physical deletion of a path until its last Review reader finishes.
 A non-cancellable call is allowed to complete. Timeout does not cancel the
 underlying task or permit new work. Returning to controls is allowed only
 after drain and advances the epoch again. Existing browser tabs periodically
@@ -66,8 +68,11 @@ processed, a new explicit operator action is required. Return to controls
 must wait for a confirmed outcome and completed drain; it cannot undo a
 committed shutdown. An unresponsive Host remains
 unconfirmed, not force-terminated. Browser reopening requires verified owned
-Host identity and does not block the Launcher event loop. An initial valid
-child readiness message permits bounded Health verification retries; if
+Host identity and does not block the Launcher event loop. Each Health check
+has one absolute deadline for both the session and health HTTP exchanges,
+including headers and body, so a slowly replying peer cannot indefinitely
+block the private control reader. An initial valid child readiness message
+permits bounded Health verification retries; if
 verification remains unsuccessful, safely stopping that child permits another
 startup attempt from the Launcher. No unverified child URL is opened.
 
@@ -78,7 +83,11 @@ Warnings derive from existing local observations, not extra instrument reads.
 The ledger uses existing Core model/serial and per-channel output evidence,
 scoped to the explicit connection, in process memory only. An opt-in,
 in-process Core workflow observer records the actual identified operation
-targets and independent cleanup OFF verification, before the later refresh.
+targets, Status observations (including failed reads), and independent OFF
+verification, before the later refresh. Direct operations also preserve
+known identity on failed output reads or writes before public error
+redaction. Evidence belongs to the device and channel that actually supplied
+it, not to the aggregate readback from multiple sessions.
 The evidence is coalesced per identity and channel, independently of the
 bounded, redacted workflow summary. It does not change instrument commands,
 session handling, or public workflow results. Neither a prior candidate

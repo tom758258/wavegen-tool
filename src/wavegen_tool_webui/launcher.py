@@ -3,21 +3,19 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
-from http.client import HTTPException
-from http.cookiejar import CookieJar
+from http.client import HTTPConnection, HTTPException
+from http.cookies import CookieError, SimpleCookie
 from importlib.metadata import version
 import json
 from pathlib import Path
 from queue import Empty, Queue
+import socket
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import messagebox
-from urllib.request import (
-    HTTPCookieProcessor, HTTPRedirectHandler, ProxyHandler, build_opener,
-)
 import webbrowser
 
 HOST = "127.0.0.1"
@@ -26,6 +24,7 @@ AUTO_PORT_ATTEMPTS = 100
 APPLICATION = "wavegen-tool-webui"
 STARTUP_TIMEOUT_MS = 12000
 STARTUP_HEALTH_ATTEMPTS = 3
+HEALTH_TIMEOUT_S = 1.0
 CONTROL_TIMEOUT_MS = 15000
 MAX_EVENT_BYTES = 8192
 
@@ -52,37 +51,71 @@ def local_url(port: int) -> str:
     return f"http://{HOST}:{port}"
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+def _health_request(port: int, path: str, deadline: float, cookie: str = ""):
+    # http.client has no proxy or redirect handling. A watchdog shuts down
+    # the actual connected socket at the absolute deadline, even if a peer
+    # keeps sending bytes before every individual socket timeout.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Host health deadline")
+    connection = HTTPConnection(HOST, port, timeout=remaining)
+    timer = None
+    try:
+        connection.connect()
+        peer = connection.sock
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Host health deadline")
+
+        def interrupt():
+            try:
+                peer.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        timer = threading.Timer(remaining, interrupt)
+        timer.daemon = True
+        timer.start()
+        connection.request("GET", path, headers={"Cookie": cookie} if cookie else {})
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise ValueError("Host health response")
+            if path == "/":
+                cookies = SimpleCookie()
+                for value in response.headers.get_all("Set-Cookie", []):
+                    cookies.load(value)
+                session = cookies.get(f"wavegen_session_{port}")
+                result = session.OutputString().split(";", 1)[0] if session else ""
+            else:
+                data = response.read(MAX_EVENT_BYTES + 1)
+                if len(data) > MAX_EVENT_BYTES or response.length not in (None, 0):
+                    raise ValueError("Invalid Host health body")
+                result = json.loads(data)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Host health deadline")
+        return result
+    finally:
+        if timer is not None:
+            timer.cancel()
+        connection.close()
 
 
 def verify_health(port: int, host_id: str, expected_version: str) -> bool:
-    """Verify the exact child identity, without weakening the session API."""
+    """Verify the exact child identity within one absolute local deadline."""
     if not isinstance(host_id, str) or not host_id or not expected_version:
         return False
     try:
-        url = local_url(port)
-        opener = build_opener(ProxyHandler({}), _NoRedirect(), HTTPCookieProcessor(CookieJar()))
-        with opener.open(url + "/", timeout=1.0) as response:
-            if response.status != 200:
-                return False
-        with opener.open(url + "/api/health", timeout=1.0) as response:
-            if response.status != 200:
-                return False
-            data = response.read(MAX_EVENT_BYTES + 1)
-            # A bounded read can return a short non-chunked body without
-            # raising IncompleteRead. Do not accept a truncated JSON response.
-            if len(data) > MAX_EVENT_BYTES or response.length not in (None, 0):
-                return False
-            payload = json.loads(data)
+        local_url(port)
+        deadline = time.monotonic() + HEALTH_TIMEOUT_S
+        cookie = _health_request(port, "/", deadline)
+        payload = _health_request(port, "/api/health", deadline, cookie)
         return isinstance(payload, dict) and (
             payload.get("application") == APPLICATION
             and payload.get("host_id") == host_id
             and payload.get("version") == expected_version
             and payload.get("status") in {"ready", "busy", "stopping"}
         )
-    except (OSError, HTTPException, ValueError, TypeError):
+    except (OSError, HTTPException, CookieError, ValueError, TypeError):
         return False
 
 

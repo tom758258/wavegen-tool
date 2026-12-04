@@ -823,10 +823,13 @@ def test_workflow_progress_reports_completed_steps_and_loops(fake_instrument, mo
     assert writes == baseline_writes
     assert queries == baseline_queries
     assert outputs
-    assert all(model == MODEL and serial and channel == 1 for model, serial, channel, _ in outputs)
+    assert all(model == MODEL and serial for model, serial, _, _ in outputs)
     assert len({serial for _, serial, _, _ in outputs}) == 1
-    assert outputs[0][-1] is None and outputs[-1][-1] == "off"
-    assert outputs[-1][:3] == outputs[0][:3]
+    assert outputs[0][2:] == (None, "seen")
+    channel_outputs = [output for output in outputs if output[2] is not None]
+    assert all(output[2] == 1 for output in channel_outputs)
+    assert channel_outputs[0][-1] == channel_outputs[-1][-1] == "off"
+    assert any(output[-1] is None for output in channel_outputs)
     assert all(isinstance(e, WorkflowProgress) and e.execution_units == 8 for e in events)
     assert [(e.phase, e.checkpoint) for e in events[:2]] == [
         ("preflight", "started"), ("preflight", "completed"),
@@ -1065,3 +1068,24 @@ def test_cancel_after_final_step_does_not_replace_completed_result(fake_instrume
     assert result["status"] == "completed"
     assert result["cleanup"]["confirmed_off_channels"] == [1]
     assert not state.ch1.output_enabled
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_workflow_observer_records_status_before_result_redaction_and_cap(fake_instrument, mixed):
+    state, writes, queries = fake_instrument
+    status = _step("status", channel=1)
+    state.ch1.output_enabled = not mixed
+    document = _document(ON, status, loops=1) if mixed else _document(status, loops=201)
+    outputs = []
+    result = run_software_sequence(
+        document, resource=state.resource_name, output_observer=lambda *event: outputs.append(event),
+    )
+    reads = [(identity, channel, output) for identity, channel, output in outputs if output == "on"]
+    assert len(reads) == (1 if mixed else 201)
+    assert all(identity.serial and channel == 1 for identity, channel, _ in reads)
+    assert len(result["results"]) == (2 if mixed else 200)
+    assert all("identity" not in step for step in result["results"])
+    if mixed:
+        assert outputs[-1][2] == "off" and not state.ch1.output_enabled
+    else:
+        assert not writes and state.ch1.output_enabled
+        assert queries.count("OUTPut1?") == 201

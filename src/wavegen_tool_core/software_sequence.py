@@ -520,13 +520,16 @@ def _check_output_off(session: visa.VisaSession, channel: int) -> None:
         raise WaveformVerificationError(f"Channel {channel} output must be confirmed OFF.")
 
 
-# Opt-in in-process evidence only: None marks an actual operation target,
-# and "off" marks independent OFF verification on that same identity.
-WorkflowOutputObserver = Callable[[InstrumentIdentity, int, str | None], None]
+# Opt-in in-process evidence only. A channel with None state is unresolved;
+# "on"/"off" are existing observations, and "seen" with no channel records
+# identity without claiming that any output was read. Missing identity is
+# unresolved, never attributed to a later refresh on another device.
+WorkflowOutputObserver = Callable[[InstrumentIdentity | None, int | None, str | None], None]
 
 
 def _notify_output_observer(observer: WorkflowOutputObserver | None,
-                            identity: InstrumentIdentity, channel: int, state: str | None) -> None:
+                            identity: InstrumentIdentity | None, channel: int | None,
+                            state: str | None) -> None:
     if observer is not None:
         try:
             observer(identity, channel, state)
@@ -616,8 +619,9 @@ def run_software_sequence(
     A callback must be fast, nonblocking and must not perform instrument I/O
     or reenter Core. Ordinary observer exceptions are isolated. The result or
     exception, not an observation, establishes the terminal outcome.
-    The optional output observer receives already identified operation targets
-    and independent cleanup OFF evidence, with no extra instrument I/O.
+    The optional output observer receives actual operation identities,
+    output-related observations and independent OFF evidence, with no extra
+    instrument I/O. Unresolved observations have no confirmed output state.
     Identity evidence is private to the caller; never serialize it into
     progress, result, or error summaries. Planning emits no output evidence.
     """
@@ -676,7 +680,10 @@ def run_software_sequence(
         try:
             identity = visa.identify_instrument(resource, backend, **options).identity
         except WavegenError as exc:
+            _notify_output_observer(output_observer, exc.identity, None,
+                                    "seen" if exc.identity else None)
             raise SoftwareSequenceError(exc, counts) from exc
+        _notify_output_observer(output_observer, identity, None, "seen")
         model = options["expected_model_id"] = identity.canonical_model_id
     model_info, capabilities = visa._require_hardware_free_model(model, "software sequence")
     all_channels = set(range(1, capabilities.channel_count + 1))
@@ -745,6 +752,7 @@ def run_software_sequence(
                 _require_sample_rate_uncoupled(session)
             for channel in sorted(guarded_channels):
                 _check_output_off(session, channel)
+                _notify_output_observer(output_observer, context.identity, channel, "off")
 
         try:
             _check_cancellation(cancel_event)
@@ -787,8 +795,29 @@ def run_software_sequence(
                         ) else (step.arguments["channel"],)
                         if step.action in _CHANNEL_WRITE_ACTIONS else ()
                     )
-                    with _observe_output_targets(output_observer, targets):
-                        result = _execute_step(step, resource, backend, options, cancel_event)
+                    try:
+                        with _observe_output_targets(output_observer, targets):
+                            result = _execute_step(step, resource, backend, options, cancel_event)
+                    except WavegenError as exc:
+                        # Status uses its own read session, not the write
+                        # identity hook. Preserve failed read evidence too.
+                        if step.action == "status":
+                            _notify_output_observer(output_observer, exc.identity,
+                                                    step.arguments["channel"], None)
+                        elif step.action in {"read-errors", "readback-advanced", "trigger"}:
+                            _notify_output_observer(output_observer, exc.identity, None,
+                                                    "seen" if exc.identity else None)
+                        elif targets and exc.identity is None and not isinstance(
+                            exc, (SoftwareSequenceCancelled, WaveformParameterError)
+                        ):
+                            for channel in targets:
+                                _notify_output_observer(output_observer, None, channel, None)
+                        raise
+                    if step.action == "status":
+                        _notify_output_observer(output_observer, result.identity,
+                                                result.channel, result.output_state)
+                    elif step.action in {"read-errors", "readback-advanced", "trigger"}:
+                        _notify_output_observer(output_observer, result.identity, None, "seen")
                 if len(results) < _MAX_RESULTS:
                     results.append(
                         {

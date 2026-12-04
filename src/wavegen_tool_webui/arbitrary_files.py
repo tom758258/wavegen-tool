@@ -44,17 +44,37 @@ class InputFiles:
         self.close_pending = False
         self.generation = 0
         self._review_tasks: set[asyncio.Task] = set()
+        self._review_paths: dict[Path, int] = {}
+        self._deferred_cleanup: set[Path] = set()
 
     @property
     def reviewing(self) -> bool:
         return bool(self._review_tasks)
 
-    async def review(self, operation, *args):
-        # HTTP cancellation must not release a background reader's ownership.
+    async def review(self, operation, *args, paths=()):
+        # Retain each input until every background reader finishes, even if
+        # a different tab revokes its token or completes a job using it.
+        paths = tuple(set(paths))
+        for path in paths:
+            self._review_paths[path] = self._review_paths.get(path, 0) + 1
         task = asyncio.create_task(asyncio.to_thread(operation, *args))
         self._review_tasks.add(task)
 
         def completed(done):
+            for path in paths:
+                remaining = self._review_paths[path] - 1
+                if remaining:
+                    self._review_paths[path] = remaining
+                else:
+                    del self._review_paths[path]
+                    if path in self._deferred_cleanup:
+                        self._deferred_cleanup.discard(path)
+                        try:
+                            self.cleanup_path(path)
+                        except FileInputError:
+                            # The token is already revoked; retain the existing
+                            # non-authorizing cleanup record for retry.
+                            pass
             self._review_tasks.discard(done)
             if not done.cancelled():
                 done.exception()
@@ -159,6 +179,9 @@ class InputFiles:
 
     def cleanup_path(self, path: Path) -> None:
         """Release an input after its receiving or Job owner is finished."""
+        if path in self._review_paths:
+            self._deferred_cleanup.add(path)
+            return
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:

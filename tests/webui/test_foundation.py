@@ -193,6 +193,8 @@ class FakeVisa:
         self.fail_workflow_cleanup_read = None
         self.workflow_replacement = None
         self.workflow_switch_after_on = None
+        self.workflow_switch_after_read = None
+        self.read_switch_pending = False
         self.fail_write_cleanup = False
         self.fail_write = False
         self.block_idn = False
@@ -201,6 +203,11 @@ class FakeVisa:
 
     def __call__(self, library):
         owner = self
+        if self.read_switch_pending:
+            self.simulator, self.idn = self.workflow_switch_after_read
+            self.workflow_switch_after_read = None
+            self.read_switch_pending = False
+            self.fail_read = False
         if self.workflow_switch_after_on is not None and "OUTPut1 ON" in self.writes:
             self.simulator, self.idn = self.workflow_switch_after_on
             self.workflow_switch_after_on = None
@@ -227,6 +234,8 @@ class FakeVisa:
                             return owner.idn
                         if command == "OUTPut1?":
                             self.read_output = True
+                            if owner.workflow_switch_after_read is not None and not self.wrote:
+                                owner.read_switch_pending = True
                         if owner.block_read and command == "OUTPut1?":
                             owner.read_started.set()
                             if not owner.release_read.wait(5):
@@ -3948,5 +3957,196 @@ def test_launcher_waits_for_offline_review_file_reader(monkeypatch, disconnect):
             assert await controller.prepare() == (None, [])
             assert controller.finish() is None
             assert not path.exists()
+
+    asyncio.run(scenario())
+
+@pytest.mark.parametrize("scenario", [
+    "workflow-status", "known-failed-status", "known-failed-on", "dual-partial-read",
+])
+def test_launcher_output_risk_uses_actual_read_identity(scenario):
+    async def exercise():
+        visa = FakeVisa()
+        model = "keysight-33512b" if scenario == "dual-partial-read" else "keysight-33521b"
+        original = SimulatedResourceManagerFactory(Simulated33521BState(model_id=model))
+        replacement = SimulatedResourceManagerFactory(Simulated33521BState(model_id=model))
+        original_idn = original.state.idn_response
+        replacement_idn = original_idn.split(",")
+        replacement_idn[2] = "fixture-read-replacement"
+        replacement_idn = ",".join(replacement_idn)
+        visa.simulator, visa.idn = original, original_idn
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert app.state.jobs.shutdown_warnings() == []
+            original.state.ch1.output_enabled = True
+            writes = list(visa.writes)
+            if scenario == "workflow-status":
+                visa.workflow_switch_after_read = (replacement, replacement_idn)
+                result = await run(client, "run-software-sequence", document={
+                    "version": 1, "steps": [{"action": "status", "arguments": {"channel": 1}}],
+                })
+                assert result["status"] == "finished"
+                assert result["result"]["results"][0]["output_state"] == "on"
+                assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+            elif scenario == "known-failed-status":
+                visa.fail_read = True
+                assert (await run(client, "status", channel=1))["status"] == "failed"
+                visa.fail_read = False
+            elif scenario == "known-failed-on":
+                visa.fail_write = True
+                assert (await run(client, "output", channel=1, enabled=True,
+                                  confirm_output=True))["status"] == "failed"
+                visa.fail_write = False
+                writes = list(visa.writes)
+            else:
+                visa.fail_read = True
+                visa.workflow_switch_after_read = (replacement, replacement_idn)
+                await run(client, "read-status")
+                snapshot = await context(client)
+                assert snapshot["readback"]["1:basic"]["state"] == "stale"
+                assert snapshot["readback"]["2:basic"]["data"]["output_state"] == "off"
+            assert visa.writes == writes
+            assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+            if scenario in {"workflow-status", "dual-partial-read"}:
+                assert (await run(client, "read-status"))["status"] == "finished"
+                assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+                assert "fixture-read-replacement" not in json.dumps(await context(client))
+            await select(client, mode="dry-run")
+            assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            visa.simulator, visa.idn = original, original_idn
+            original.state.ch1.output_enabled = False
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await run(client, "read-status"))["status"] == "finished"
+            queries = list(visa.queries)
+            controller = ShutdownController(app)
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+            assert visa.writes == writes and visa.queries == queries
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+@pytest.mark.parametrize("revocation", ["discard", "context", "job"])
+def test_review_retains_input_until_last_reader_finishes(monkeypatch, disconnect, revocation):
+    from wavegen_tool_webui import server
+
+    original = server.review_workflow
+
+    async def scenario():
+        async with browser(never_open) as (client, app):
+            before = await select(client, mode="dry-run")
+            revision = before["revision"]
+            staged = await client.post(f"/api/arbitrary/files/workflow-csv/1?revision={revision}",
+                                       content=b"0\n" * 8, headers={"content-type": "application/octet-stream"})
+            assert staged.status_code == 200
+            token = staged.json()["file_token"]
+            path = app.state.files.workflow_staged[token].path
+            request = {"revision": revision, "action": "run-software-sequence", "arguments": {
+                "document": {"version": 1, "steps": [{"action": "upload-arbitrary",
+                    "arguments": {"channel": 1, "name": "WAVE_A", "path": "portable.csv"}}]},
+                "file_bindings": {"1": token},
+            }}
+            entered, release = Event(), Event()
+            read_finished = []
+
+            def delayed(*args):
+                entered.set()
+                assert release.wait(5)
+                assert path.exists()
+                result = original(*args)
+                read_finished.append(True)
+                return result
+
+            monkeypatch.setattr(server, "review_workflow", delayed)
+            task = asyncio.create_task(client.post("/api/workflows/review", json=request))
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                if disconnect:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                if revocation == "discard":
+                    reply = await client.post("/api/arbitrary/discard", json={
+                        "revision": revision, "channel": 1, "file_token": token,
+                    })
+                    assert reply.status_code == 200
+                elif revocation == "context":
+                    await select(client, mode="simulate")
+                else:
+                    reply = await client.post("/api/jobs", json=request)
+                    assert reply.status_code == 202
+                    job = await detail(client, reply.json()["job_id"])
+                    assert job["status"] == "finished"
+                assert token not in app.state.files.workflow_staged
+                assert path.exists() and app.state.files.reviewing
+            finally:
+                release.set()
+                if not disconnect:
+                    response = await asyncio.wait_for(task, 5)
+                    if revocation == "context":
+                        assert response.status_code == 409
+                        assert response.json()["error"]["code"] == "stale_context"
+                    else:
+                        assert response.status_code == 400
+                        assert response.json()["error"]["code"] == "invalid_file_token"
+                await asyncio.wait_for(app.state.files.wait_reviews(), 5)
+            assert read_finished == [True] and not path.exists()
+            assert not app.state.files.pending_cleanup
+            controller = ShutdownController(app)
+            assert await controller.prepare() == (None, [])
+            assert controller.finish() is None
+
+    asyncio.run(scenario())
+
+def test_review_shared_path_defers_failed_deletion_until_last_reader(monkeypatch):
+    from pathlib import Path
+    from wavegen_tool_webui.arbitrary_files import InputFiles
+
+    async def scenario():
+        files = InputFiles()
+        path = Path(files.directory.name) / "fixture"
+        path.write_bytes(b"0\n")
+        entered = [Event(), Event()]
+        released = [Event(), Event()]
+
+        def read(index):
+            entered[index].set()
+            assert released[index].wait(5)
+            return path.read_bytes()
+
+        original = Path.unlink
+        failed = False
+
+        def unlink(target, *args, **kwargs):
+            nonlocal failed
+            if target == path and not failed:
+                failed = True
+                raise PermissionError("Fixture deferred deletion failed")
+            return original(target, *args, **kwargs)
+
+        tasks = [asyncio.create_task(files.review(read, index, paths=(path,))) for index in range(2)]
+        try:
+            for event in entered:
+                assert await asyncio.to_thread(event.wait, 3)
+            monkeypatch.setattr(Path, "unlink", unlink)
+            files.cleanup_path(path)
+            assert path.exists() and not failed
+            released[0].set()
+            assert await tasks[0] == b"0\n"
+            assert path.exists() and not failed
+            released[1].set()
+            assert await tasks[1] == b"0\n"
+            await files.wait_reviews()
+            assert failed and path.exists() and path in files.pending_cleanup
+            files.retry_cleanup()
+            assert not path.exists() and not files.pending_cleanup
+        finally:
+            for event in released:
+                event.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await files.wait_reviews()
+            files.close()
 
     asyncio.run(scenario())

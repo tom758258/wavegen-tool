@@ -243,6 +243,16 @@ def health_server():
             data = json.dumps(dict(application="wavegen-tool-webui",
                                    host_id=state.host_id, version=state.version,
                                    status="ready")).encode()
+            if mode == "slow-headers":
+                # Each byte arrives before the socket inactivity timeout.
+                try:
+                    for byte in b"HTTP/1.1 200 OK\r\n":
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        time.sleep(0.12)
+                except OSError:
+                    pass
+                return
             self.send_response(200)
             self.send_header("Connection", "close")
             if mode == "chunked":
@@ -252,7 +262,16 @@ def health_server():
             else:
                 self.send_header("Content-Length", str(len(data) + (5 if mode == "length" else 0)))
                 self.end_headers()
-                self.wfile.write(data)
+                if mode == "slow-body":
+                    try:
+                        for byte in data:
+                            self.wfile.write(bytes([byte]))
+                            self.wfile.flush()
+                            time.sleep(0.12)
+                    except OSError:
+                        pass
+                else:
+                    self.wfile.write(data)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         state.port = server.server_port
@@ -505,3 +524,15 @@ def test_core_cleanup_unconfirmed_is_distinct_from_retryable_cleanup(monkeypatch
     assert app.phase == "running"
     assert app._core_cleanup_unconfirmed
     assert not any(command == "shutdown" for command, _ in requests)
+
+@pytest.mark.parametrize("slow", ["slow-headers", "slow-body"])
+def test_health_deadline_bounds_continuous_slow_reply_and_recovers(health_server, monkeypatch, slow):
+    from wavegen_tool_webui import launcher
+
+    server = health_server
+    monkeypatch.setattr(launcher, "HEALTH_TIMEOUT_S", 0.4)
+    server.modes = [slow, "valid"]
+    started = time.monotonic()
+    assert not verify_health(server.port, server.host_id, server.version)
+    assert time.monotonic() - started < 1.5
+    assert verify_health(server.port, server.host_id, server.version)

@@ -471,7 +471,8 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
                 files.resolve(item.token, data.revision, item.channel, workflow=True)
 
         try:
-            result = await files.review(review_workflow, data.action, arguments, model, selection.mode)
+            result = await files.review(review_workflow, data.action, arguments, model, selection.mode,
+                                        paths=arguments.file_paths)
         except WavegenError as exc:
             # A delayed refusal belongs to the same generation as a successful plan.
             check_review_current()
