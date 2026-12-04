@@ -301,7 +301,10 @@ class Jobs:
                     # An unexpected failure cannot establish successful cleanup.
                     self.core_cleanup_failed = True
 
-        if (outcome.error or {}).get("cleanup_failed") or any(
+        session_cleanup_unconfirmed = outcome.session_cleanup_unconfirmed
+        if session_cleanup_unconfirmed is None:
+            session_cleanup_unconfirmed = bool((outcome.error or {}).get("cleanup_failed"))
+        if session_cleanup_unconfirmed or any(
             (entry.get("error") or {}).get("cleanup_failed")
             for entry in (outcome.readback or {}).values()
         ):

@@ -166,6 +166,9 @@ class Outcome:
     preflight_rejected: bool = False
     # None retains conservative invalidation for an unclassified failure.
     workflow_invalidations: set[str] | None = None
+    # Private workflow classification; None retains the ordinary Core error
+    # handling. Public cleanup_failed still describes every cleanup failure.
+    session_cleanup_unconfirmed: bool | None = None
     # Private per-operation evidence. Never place this in result/readback.
     output_observations: tuple[tuple[str, str, int | None, str | None], ...] = field(
         default=(), repr=False,
@@ -341,6 +344,26 @@ def public_error(
         "channel": channel,
         "output_state": exc.output_state if exc.output_state in ("on", "off", "unknown") else None,
     }
+
+
+def workflow_session_cleanup_unconfirmed(exc: SoftwareSequenceError) -> bool:
+    """Distinguish Core's output-cleanup aggregate from session cleanup."""
+    errors = (exc.details.get("cleanup") or {}).get("errors", ())
+    # Core attaches session/manager cleanup failures to the primary error
+    # or to an individual cleanup error. Unknown cleanup codes fail closed.
+    if exc.cleanup_errors or any(
+        entry.get("cleanup_errors") or entry.get("code") not in {
+            "status_query_error", "waveform_verification_error", "visa_write_error",
+        }
+        for entry in errors
+    ):
+        return True
+    # Core uses visa_cleanup_error as an aggregate when only the final
+    # output cleanup failed. A failed execution step or preflight with
+    # that code is not the aggregate and must remain unconfirmed.
+    return exc.cause.code == "visa_cleanup_error" and (
+        not errors or "failed_step" in exc.details
+    )
 
 
 def public_result(value) -> dict:
@@ -576,6 +599,7 @@ class Device:
         error = None
         cancelled = False
         read_failure = None
+        session_cleanup_unconfirmed = None
         # Collect only verified upload completions, independently of the
         # public result detail cap. Creation steps can execute only once.
         completed_uploads: set[int] = set()
@@ -607,6 +631,7 @@ class Device:
             result = dict(exc.details)
             cleanup = result.get("cleanup") or {}
             cleanup_failed = bool(cleanup.get("errors") or exc.cleanup_errors)
+            session_cleanup_unconfirmed = workflow_session_cleanup_unconfirmed(exc)
             cancelled = isinstance(exc.cause, SoftwareSequenceCancelled) and not cleanup_failed
             result.update(status="cancelled" if cancelled else "failed",
                           executed=result.get("cleanup") is not None)
@@ -664,7 +689,8 @@ class Device:
                     if any(step.action == "configure-tracking" for step in arguments.sequence.steps):
                         invalidations.add("sync")
             return Outcome(result=result, error=error, cancelled=cancelled,
-                           preflight_rejected=unchanged, workflow_invalidations=invalidations)
+                           preflight_rejected=unchanged, workflow_invalidations=invalidations,
+                           session_cleanup_unconfirmed=session_cleanup_unconfirmed)
         sources = {}
         invalidations: set[str] = set()
         if not (error and error["code"] in {
@@ -797,7 +823,8 @@ class Device:
         if sources:
             result["refresh"] = refresh_details(sources)
         return Outcome(result=result, error=error or readback_cleanup_error(sources),
-                       readback=sources, cancelled=cancelled, workflow_invalidations=invalidations)
+                       readback=sources, cancelled=cancelled, workflow_invalidations=invalidations,
+                       session_cleanup_unconfirmed=session_cleanup_unconfirmed)
 
     def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
         selection = context.selection

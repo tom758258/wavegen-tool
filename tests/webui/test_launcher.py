@@ -347,20 +347,44 @@ def test_late_verified_ready_preserves_return_after_control_timeout():
     assert not any(command == "shutdown" for command, _ in requests)
     app.handle_event({"event": "resumed", "request_id": 2})
     assert app.phase == "running" and statuses[-1] == "running"
+    actions = []
+    app._destroy = lambda: actions.append("destroy")
+    app._show_fallback = lambda: actions.append("fallback")
+    # Return abandoned the startup retry. The next ordinary Quit exits.
+    app.quit()
+    app.handle_event({"event": "shutdown_ready", "request_id": 3, "warnings": []})
+    assert requests[-1] == ("shutdown", 4)
+    app.handle_event({"event": "stopped", "request_id": 4})
+    app.handle_event({"event": "exited", "returncode": 0})
+    assert actions == ["destroy"]
 
 
-def test_failed_startup_retry_returns_to_port_controls_after_owned_exit(monkeypatch):
+@pytest.mark.parametrize("ready_timing", ["never", "pending", "not_received"])
+def test_failed_startup_retry_returns_to_port_controls_after_owned_exit(monkeypatch, ready_timing):
     monkeypatch.setattr("wavegen_tool_webui.launcher.messagebox.showerror", lambda *args, **kwargs: None)
     app, requests, statuses, _button = launcher_fixture(ready=False)
     actions = []
     app._startup_failure = None
     app._show_fallback = lambda: actions.append("fallback")
     app._destroy = lambda: actions.append("destroy")
+    app._launch_browser = lambda: pytest.fail("Startup retry must not open a browser")
     app._startup_timeout()
     app.quit()
-    app.handle_event({"event": "shutdown_ready", "request_id": 1, "warnings": []})
-    assert requests[-1] == ("shutdown", 2)
-    app.handle_event({"event": "stopped", "request_id": 2})
+    if ready_timing == "not_received":
+        app._control_timeout()
+        app.quit()
+        app.handle_event({"event": "control_not_received", "request_id": 1})
+        assert app.pending is None
+    if ready_timing != "never":
+        app.host.port, app.host.host_id = 8030, "fixture"
+        app.handle_event({"event": "ready"})
+    if ready_timing == "not_received":
+        assert app.phase == "incomplete"
+        app.quit()
+    prepare_id = app.pending[1]
+    app.handle_event({"event": "shutdown_ready", "request_id": prepare_id, "warnings": []})
+    assert requests[-1] == ("shutdown", prepare_id + 1)
+    app.handle_event({"event": "stopped", "request_id": prepare_id + 1})
     app.handle_event({"event": "exited", "returncode": 0})
     assert actions == ["fallback"]
     assert statuses[-1] == "startup_failed"

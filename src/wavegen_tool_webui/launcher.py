@@ -217,8 +217,8 @@ _STRINGS = {
         "control_unconfirmed": "Host reply unconfirmed. Retry checks the previous request; it does not repeat it. Return waits for confirmation.",
         "control_not_received": "Host did not receive the previous request. Retry Quit or return to controls.",
         "cleanup_error": "Cleanup incomplete. Retry Quit or use the context menu (F10) to return to controls.",
-        "core_cleanup_unconfirmed": "Core cleanup cannot be confirmed or retried by this Host. Normal closure is blocked. Check the instrument; use the context menu (F10) to return to controls. Retry only checks the status.",
-        "running_cleanup_unconfirmed": "Running at {url}. Earlier Core cleanup remains unconfirmed; normal closure is blocked.",
+        "core_cleanup_unconfirmed": "Core session cleanup cannot be confirmed or retried by this Host. Normal closure is blocked. Check the instrument; use the context menu (F10) to return to controls. Retry only checks the status.",
+        "running_cleanup_unconfirmed": "Running at {url}. Earlier Core session cleanup remains unconfirmed; normal closure is blocked.",
         "file_cleanup_error": "Temporary file cleanup failed. Retry Quit or use the context menu (F10) to return to controls.",
         "simulated_warning": "The simulated outputs are not confirmed OFF. Closing discards the virtual state. Close anyway?",
         "shutdown_ready": "Ready to close WebUI Host.",
@@ -249,8 +249,8 @@ _STRINGS = {
         "control_unconfirmed": "尚未確認 Host 回覆。重試只查詢前一次請求，不會重送；返回操作須等待確認。",
         "control_not_received": "Host 未接收前一次請求。請重試關閉或返回操作。",
         "cleanup_error": "清理尚未完成。請重試關閉或使用右鍵選單（F10）返回操作。",
-        "core_cleanup_unconfirmed": "此 Host 無法確認或重試先前的 Core 清理，正常關閉已阻止。請檢查儀器；使用右鍵選單（F10）返回操作。重試只會再次確認狀態。",
-        "running_cleanup_unconfirmed": "執行中：{url}。先前 Core 清理仍未確認，無法正常關閉。",
+        "core_cleanup_unconfirmed": "此 Host 無法確認或重試先前的 Core Session 清理，正常關閉已阻止。請檢查儀器；使用右鍵選單（F10）返回操作。重試只會再次確認狀態。",
+        "running_cleanup_unconfirmed": "執行中：{url}。先前 Core Session 清理仍未確認，無法正常關閉。",
         "file_cleanup_error": "暫存檔案清理失敗。請重試關閉或使用右鍵選單（F10）返回操作。",
         "simulated_warning": "模擬輸出尚未確認關閉。關閉會捨棄虛擬狀態。仍要關閉嗎？",
         "shutdown_ready": "WebUI Host 已可關閉。",
@@ -653,9 +653,10 @@ class LauncherApp:
             if self.host is None or self.host.port is None:
                 return
             self._ready_seen = True
-            if self.phase == "startup_incomplete" and self.pending is not None:
-                # A verified late ready does not erase the pending command,
-                # but Return can now reconcile its outcome.
+            if self.phase == "startup_incomplete" and (self.pending is not None or self._retry_startup):
+                # Verified readiness does not erase an outstanding startup
+                # retry, even if its first control request was not received.
+                # Return to controls can now reconcile or resume this Host.
                 self.phase = "incomplete"
             if self.host.port != DEFAULT_PORT:
                 self.default.set(False)
@@ -695,7 +696,7 @@ class LauncherApp:
             self._clear_alarm("_control_alarm")
             self.pending = None
             if self._stopped_ack and event.get("returncode") == 0:
-                if self._retry_startup and not self._ready_seen:
+                if self._retry_startup:
                     self.exit_code = 1
                     self._show_start_failure()
                 else:
@@ -752,6 +753,9 @@ class LauncherApp:
                 self.pending = None
                 self._recover_to_controls = False
                 if self._ready_seen:
+                    # Explicit Return cancels a startup retry. A subsequent
+                    # ordinary Quit must close rather than restart the Launcher.
+                    self._retry_startup = False
                     self.phase = "running"
                     self.quit_button.configure(state="normal", text=self.t("quit"))
                     self.set_status("running", url=self.url.get())

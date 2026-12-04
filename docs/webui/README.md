@@ -21,9 +21,11 @@ does not close the Launcher. Quit waits for admitted work and cleanup, warns
 about unconfirmed outputs, and never forces a hardware call or automatically
 replays an action. A timeout or cleanup failure keeps the control window
 available; use Retry or the context menu (right-click or F10) to return to
-controls after work drains. Temporary-file cleanup can be retried; an
-unconfirmed earlier Core cleanup blocks normal closure because the completed
-session cannot safely be retried. A later successful job does not clear it.
+controls after work drains. Temporary-file cleanup can be retried. A known
+output-only cleanup failure retains the failed job and output warnings; it
+does not establish a session closure failure. An unconfirmed earlier Core
+session cleanup blocks normal closure because the completed session cannot
+safely be retried. A later successful job does not clear it.
 
 For a pip installation, run `python -m pip install ".[webui]"` and use
 `wavegen-tool-webui-launcher`. For direct server use without Tk, run

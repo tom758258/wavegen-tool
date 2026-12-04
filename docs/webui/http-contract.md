@@ -82,12 +82,16 @@ unresolved observation without reliable identity remains a warning rather
 than being cleared by another device's OFF. Neither serials nor ledger
 entries appear in public results or lifecycle messages. A drain timeout or
 temporary-file cleanup failure can be retried without replaying a job.
-A completed Core call with unconfirmed cleanup has no retained session
-handle that the Host can safely retry. The private control reply distinguishes
-this condition (`core_cleanup_unconfirmed`) from retryable cleanup errors;
-normal closure remains blocked, even after returning to controls or a later
-successful operation. Retry checks the shutdown condition, not the failed
-instrument operation. No later output observation proves that an earlier
+Workflow output-cleanup errors remain failed job results. A known output-only
+write or verification failure without session-cleanup evidence does not
+permanently block shutdown: existing output evidence and warnings determine
+whether operator acknowledgment is needed. Unclassified cleanup errors and
+unconfirmed Core session cleanup still fail closed. A completed Core call has
+no retained session handle that the Host can safely retry. The private control
+reply distinguishes this condition (`core_cleanup_unconfirmed`) from retryable
+cleanup errors; normal closure remains blocked, even after returning to controls
+or a later successful operation. Retry checks the shutdown condition, not the
+failed instrument operation. No later output observation proves that an earlier
 session closed successfully.
 The Launcher reports successful closure only after its own Host exits.
 

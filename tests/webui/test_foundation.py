@@ -190,6 +190,7 @@ class FakeVisa:
         self.fail_read = False
         self.fail_read_after = None
         self.fail_read_cleanup = False
+        self.fail_workflow_cleanup_read = None
         self.fail_write_cleanup = False
         self.fail_write = False
         self.block_idn = False
@@ -209,6 +210,7 @@ class FakeVisa:
                     timeout = None
                     read_output = False
                     wrote = False
+                    fail_cleanup_close = False
 
                     def query(self, command):
                         owner.queries.append(command)
@@ -225,6 +227,16 @@ class FakeVisa:
                             if not owner.release_read.wait(5):
                                 raise RuntimeError("Timed out waiting for the test to release VISA")
                         if command == "OUTPut1?":
+                            # Fail the read-only OFF confirmation after output
+                            # was enabled and explicitly turned OFF, not preflight.
+                            if (owner.fail_workflow_cleanup_read and not self.wrote
+                                    and "OUTPut1 ON" in owner.writes
+                                    and owner.writes[-1] == "OUTPut1 OFF"):
+                                failure = owner.fail_workflow_cleanup_read
+                                owner.fail_workflow_cleanup_read = None
+                                self.fail_cleanup_close = failure == "session"
+                                owner.fail_read = failure == "query_and_refresh"
+                                raise RuntimeError("Fixture workflow OFF confirmation failure")
                             if owner.fail_read or owner.fail_read_after == 0:
                                 raise RuntimeError("Fixture read failure")
                             if owner.fail_read_after is not None:
@@ -240,7 +252,7 @@ class FakeVisa:
 
                     def close(self):
                         real.close()
-                        if owner.fail_read_cleanup and self.read_output and not self.wrote:
+                        if self.fail_cleanup_close or (owner.fail_read_cleanup and self.read_output and not self.wrote):
                             raise RuntimeError("Fixture read session cleanup failure")
                         if owner.fail_write_cleanup and self.wrote:
                             raise RuntimeError("Fixture write session cleanup failure")
@@ -3634,6 +3646,52 @@ def test_launcher_cleanup_error_retains_host_and_does_not_replay():
             assert await controller.prepare() == ("core_cleanup_unconfirmed", [])
             assert controller.finish() == "not_prepared"
             assert visa.writes == writes
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["query", "query_and_refresh", "session"])
+def test_launcher_workflow_output_and_session_cleanup_are_distinct(failure):
+    async def scenario():
+        visa = FakeVisa()
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            visa.fail_workflow_cleanup_read = failure
+            result = await run(client, "run-timed-output", channel=1, waveform={
+                "action": "configure-sine",
+                "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1},
+            }, duration_s=0.001, confirm_output=True)
+            assert visa.fail_workflow_cleanup_read is None
+            assert result["status"] == "failed" and result["error"]["cleanup_failed"]
+            cleanup = result["result"]["cleanup"]
+            assert cleanup["attempted_channels"] == [1]
+            assert cleanup["confirmed_off_channels"] == []
+            assert len(cleanup["errors"]) == 1
+            assert cleanup["errors"][0]["code"] == "status_query_error"
+            assert bool(cleanup["errors"][0].get("cleanup_error_count")) == (failure == "session")
+            controller = ShutdownController(app)
+            writes, queries = list(visa.writes), list(visa.queries)
+            expected = (("core_cleanup_unconfirmed", []) if failure == "session"
+                        else (None, ["live_output_unconfirmed"] if failure == "query_and_refresh" else []))
+            assert await controller.prepare() == expected
+            assert visa.writes == writes and visa.queries == queries
+            assert controller.resume() is None
+            health = (await client.get("/api/health")).json()
+            client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
+            visa.fail_read = False
+            assert (await run(client, "output", channel=1, enabled=False))["status"] == "finished"
+            assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+            # The original job remains failed; later success cannot establish
+            # closure of a failed session or identify an unobserved device.
+            assert (await detail(client, result["job_id"]))["status"] == "failed"
+            writes, queries = list(visa.writes), list(visa.queries)
+            assert await controller.prepare() == expected
+            assert visa.writes == writes and visa.queries == queries
+            if failure == "session":
+                assert controller.finish() == "not_prepared"
+            elif failure == "query":
+                assert controller.finish() is None
 
     asyncio.run(scenario())
 
