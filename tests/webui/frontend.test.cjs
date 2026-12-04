@@ -22,7 +22,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
-  invalidDiscardTokens = [] } = {}) {
+  invalidDiscardTokens = [], initialRead = null } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -53,6 +53,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   let lateEpoch = null;
   let fenceLost = false;
   let heldDetail = null;
+  let heldRead = initialRead;
   const jobDetails = new Map();
   const peer = new Map();
   const posted = [];
@@ -120,10 +121,33 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     emit(name, data) { this.listeners.get(name)({ data: JSON.stringify(data) }); }
   }
   const localStorage = { getItem: () => null, setItem() {} };
-  const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn };
+  const openedPages = [];
+  let admissionTick;
+  const readTimeouts = new Map();
+  const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
+    open: (...args) => openedPages.push(args), setInterval: callback => { admissionTick = callback; },
+    AbortController: class {
+      constructor() { this.signal = {aborted: false}; }
+      abort() { this.signal.aborted = true; }
+    },
+    setTimeout: (callback, delay) => { readTimeouts.set(callback, delay); return callback; },
+    clearTimeout: callback => { readTimeouts.delete(callback); },
+  };
   class BroadcastChannel {
     addEventListener(name, fn) { peer.set(name, fn); }
     postMessage(message) { posted.push(message); }
+  }
+  async function heldReply(url, payload) {
+    if (heldRead?.url === url) {
+      const gate = heldRead;
+      heldRead = null;
+      if (gate.body) return {ok: true, json: async () => {
+        await gate.promise;
+        return payload;
+      }};
+      await gate.promise;
+    }
+    return {ok: true, json: async () => payload};
   }
   async function fetch(url, options = {}) {
     requests.push({ url, method: options.method ?? "GET", body: options.body });
@@ -139,8 +163,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         fenceLost = true;
         throw new Error("Fixture lost fence response");
       }
-      return { ok: true, json: async () => ({ host_id: context.host_id,
-        mutation_epoch: context.mutation_epoch }) };
+      return heldReply(url, { host_id: context.host_id, mutation_epoch: context.mutation_epoch });
     }
     if (options.method === "POST" && epoch !== context.mutation_epoch) {
       return { ok: false, status: 409, json: async () => ({ error: { code: "stale_mutation" } }) };
@@ -176,6 +199,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
         currentJobs = [context.active_job];
       }
       responseLost = true;
+      if (lostResponse === "held") {
+        const accepted = url === "/api/jobs" || url.endsWith("/cancel")
+          ? currentJobs[0] : {...context};
+        return heldReply(url, accepted);
+      }
       if (lostResponse === "json") return { ok: true, status: 202, json: async () => { throw new Error("Fixture malformed JSON"); } };
       if (lostResponse === "shape") return { ok: true, status: 202, json: async () => ({}) };
       if (lostResponse === "server") return { ok: false, status: 503, json: async () => ({ error: { code: "internal_error" } }) };
@@ -284,7 +312,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       heldDetail = null;
       await gate.promise;
     }
-    return { ok: true, json: async () => payload };
+    return heldReply(url, payload);
   }
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
@@ -294,8 +322,20 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     {randomUUID: (()=>{let n=0;return ()=>String(++n).padStart(32,"0");})()}
   );
   return {
-    get: id => document.getElementById(id), downloads,
+    get: id => document.getElementById(id), downloads, openedPages,
     document, context, requests, sources, peer, posted, get field() { return inspect().field; }, inspect, clipboardWrites,
+    pollAdmission: () => admissionTick(),
+    expireAdmission: () => {
+      assert.equal(readTimeouts.size, 1);
+      [...readTimeouts.keys()][0]();
+    },
+    replyDeadlines: () => [...readTimeouts.values()],
+    holdRead: (url, body = false) => {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      heldRead = {url, body, promise};
+      return release;
+    },
     setJobs: jobs => { currentJobs = jobs; },
     setDetail: (id, detail) => { jobDetails.set("/api/jobs/" + id, detail); },
     beforeObservation: callback => { beforeObservation = callback; },
@@ -413,6 +453,26 @@ test("terminal detail recovery retains history and never resubmits", async () =>
     assert.deepEqual(JSON.parse(ui.get("result").textContent), { executed: true });
     assert.ok(ui.requests.every(r => r.method === "GET"));
   }
+});
+
+test("stalled terminal detail releases controls after bounded read-only recovery", async () => {
+  const ui = browser({job:running, complete:completed});
+  await settled();
+  ui.context.active_job = null;
+  ui.setJobs([finished]);
+  const release = ui.holdDetail(running.job_id);
+  ui.sources[0].emit("finished",finished);
+  await settled();
+  assert.equal(ui.get("apply").disabled,true);
+  ui.expireAdmission();
+  await settled();
+  assert.equal(ui.get("apply").disabled,false);
+  assert.equal(ui.get("history").children.length,1);
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),{executed:true});
+  release();
+  await settled();
+  assert.equal(ui.get("history").children.length,1);
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
 });
 
 test("same revision reconnect and completion during initialization", async () => {
@@ -675,6 +735,39 @@ test("latest terminal Scan reconciles peer and reload choices without stale reso
     assert.equal(ui.get("resources").disabled, true);
     assert.ok(ui.requests.every(r => r.method === "GET"));
   }
+});
+
+test("stalled Scan detail cannot retain old choices or block Launcher resume", async () => {
+  const scan = {...finished,action:"scan",mode:"live"};
+  const oldResource = "TCPIP::fixture-old::INSTR";
+  const newResource = "TCPIP::fixture-new::INSTR";
+  const ui = browser({job:scan,activeJob:null,selection:{mode:"live",availability:"ready"},
+    complete:{...scan,result:{resources:[{resource:oldResource}]}}});
+  const choices = () => ui.get("resources").children.map(option=>option.value);
+  await settled();
+  assert.deepEqual(choices(),["",oldResource]);
+  const newer = {...scan,job_id:"newer-scan"};
+  ui.setJobs([newer,scan]);
+  ui.setDetail(newer.job_id,{...newer,result:{resources:[{resource:newResource}]}});
+  ui.context.availability="stopping";
+  ui.context.mutation_epoch++;
+  const release=ui.holdDetail(newer.job_id);
+  await ui.pollAdmission();
+  await settled();
+  ui.expireAdmission();
+  await settled();
+  assert.deepEqual(choices(),[""]);
+  assert.equal(ui.get("resources").disabled,true);
+  ui.context.availability="ready";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();
+  await settled();
+  assert.deepEqual(choices(),["",newResource]);
+  assert.equal(ui.get("resources").disabled,false);
+  release();
+  await settled();
+  assert.deepEqual(choices(),["",newResource]);
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
 });
 
 test("ambiguous Job admission reconciles all actions without replay, including fast completion", async () => {
@@ -4383,5 +4476,359 @@ test("workflow direct incomplete fields identify the parameter in both languages
     await ui.get("workflow-review").listeners.get("click")();await settled();
     assert.equal(ui.get("workflow-run").disabled,false);
     assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+  }
+});
+
+
+test("Launcher idle shutdown and resume reconcile existing tabs without focus or instrument requests", async () => {
+  const ui = browser({selection: {availability: "ready"}});
+  await settled();
+  assert.equal(ui.get("read-status").disabled, false);
+  const initialRequests = ui.requests.length;
+  await ui.pollAdmission();
+  assert.deepEqual(ui.requests.slice(initialRequests).map(r=>r.url), ["/api/health"]);
+  ui.context.availability = "stopping";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();
+  await settled();
+  assert.equal(ui.get("tool-state").dataset.state, "cancel_requested");
+  assert.equal(ui.get("read-status").disabled, true);
+  const before = ui.requests.length;
+  ui.get("help").listeners.get("click")();
+  assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.html?theme=system", "_blank", "noopener"]);
+  ui.get("language").value = "zh-TW";
+  ui.get("language").listeners.get("change")();
+  ui.get("theme").value = "dark";
+  ui.get("theme").listeners.get("change")();
+  ui.get("help").listeners.get("click")();
+  assert.deepEqual(ui.openedPages.at(-1), ["/static/help/webui.zh-TW.html?theme=dark", "_blank", "noopener"]);
+  assert.equal(ui.requests.length, before);
+  ui.context.availability = "ready";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();
+  await settled();
+  assert.equal(ui.get("tool-state").dataset.state, "ready");
+  assert.equal(ui.get("read-status").disabled, false);
+  assert.deepEqual(ui.requests.slice(before).map(r=>r.url), ["/api/health", "/api/observation"]);
+  assert.ok(ui.requests.slice(initialRequests).every(r=>r.method === "GET"));
+});
+
+test("initial Launcher reads recover without replay or accepting an abandoned snapshot", async () => {
+  for (const url of ["/api/health", "/api/models", "/api/observation"]) {
+    for (const body of [false, true]) {
+      let release;
+      const promise = new Promise(resolve => { release = resolve; });
+      const ui = browser({selection:{availability:"ready"}, initialRead:{url,body,promise}});
+      await settled();
+      assert.equal(ui.get("read-status").disabled,true);
+      assert.equal(ui.get("apply").disabled,true);
+      const before = ui.requests.length;
+      await ui.pollAdmission(); // The existing initial read still owns the poll.
+      ui.peer.get("focus")();
+      await settled();
+      assert.equal(ui.requests.length,before);
+      ui.expireAdmission();
+      await settled();
+      assert.equal(ui.get("read-status").disabled,true);
+      // Retry must observe the current shutdown fence, not the abandoned reply.
+      ui.context.availability = "stopping";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
+      assert.equal(ui.get("read-status").disabled,true);
+      assert.equal(ui.get("apply").disabled,true);
+      release();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
+      assert.equal(ui.get("read-status").disabled,true);
+      ui.context.availability = "ready";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"ready");
+      assert.equal(ui.get("read-status").disabled,false);
+      assert.equal(ui.get("apply").disabled,false);
+      assert.equal(ui.get("error").textContent,"");
+      assert.ok(ui.requests.every(r=>r.method==="GET"));
+    }
+  }
+});
+
+test("initial Launcher retry cannot replace an already pinned Host", async () => {
+  for (const url of ["/api/models", "/api/observation"]) {
+    let release;
+    const promise = new Promise(resolve => { release = resolve; });
+    const ui = browser({initialRead:{url,body:true,promise}});
+    await settled();
+    ui.expireAdmission();
+    await settled();
+    ui.context.host_id = "replacement-host";
+    await ui.pollAdmission();
+    await settled();
+    assert.equal(ui.get("read-status").disabled,true);
+    assert.equal(ui.get("apply").disabled,true);
+    assert.equal(ui.get("authorized").checked,false);
+    assert.ok(ui.get("error").textContent.includes("Reload"));
+    assert.equal(ui.sources.length,0);
+    const before = ui.requests.length;
+    release();
+    await settled();
+    ui.peer.get("focus")();
+    await ui.pollAdmission();
+    await settled();
+    assert.equal(ui.requests.length,before);
+    assert.equal(ui.get("apply").disabled,true);
+    assert.ok(ui.requests.every(r=>r.method==="GET"));
+  }
+});
+
+
+test("stalled Launcher health or observation read locks controls and allows later recovery", async () => {
+  for (const path of ["/api/health", "/api/observation"]) {
+    for (const body of [false, true]) {
+      const ui = browser({selection:{availability:"ready"}});
+      await settled();
+      assert.equal(ui.get("read-status").disabled,false);
+      ui.context.availability = "stopping";
+      ui.context.mutation_epoch++;
+      const release = ui.holdRead(path, body);
+      const stalled = ui.pollAdmission();
+      await settled();
+      ui.expireAdmission();
+      await stalled;
+      await settled();
+      assert.equal(ui.get("read-status").disabled,true);
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"cancel_requested");
+      ui.context.availability = "ready";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("read-status").disabled,false);
+      release(); // The abandoned response must not undo the newer snapshot.
+      await settled();
+      assert.equal(ui.get("read-status").disabled,false);
+      assert.ok(ui.requests.every(r=>r.method==="GET"));
+    }
+  }
+});
+
+
+test("Launcher reconciliation retries the read after a confirmed mutation fence without replay", async () => {
+  const ui = browser({lostPath:"/api/jobs"});
+  await settled();
+  const release = ui.holdRead("/api/observation", true);
+  ui.get("read-status").listeners.get("click")();
+  await settled();
+  ui.expireAdmission();
+  await settled();
+  assert.equal(ui.get("read-status").disabled,true);
+  assert.equal(ui.sources.length,0);
+  await ui.pollAdmission();
+  await settled();
+  assert.equal(ui.sources.length,1);
+  assert.equal(ui.get("read-status").disabled,true);
+  release();
+  await settled();
+  assert.equal(ui.sources.length,1);
+  assert.equal(ui.requests.filter(r=>r.method==="POST" && r.url==="/api/jobs").length,1);
+  assert.equal(ui.requests.filter(r=>r.method==="POST" && r.url==="/api/reconcile").length,1);
+});
+
+
+test("Launcher failed close invalidates CSV bindings and Review without replacing drafts", async () => {
+  const stagedFile={file_token:"standalone-token",inspection:{sample_count:8,min_sample:-1,max_sample:1,
+    allocation_points:128,source_id:"fixture-source",preview_representation:"samples",preview:[[0,-1],[7,1]]}};
+  const ui=browser({selection:{availability:"ready",file_generation:0},stagedFile,confirmGroupOn:()=>true,
+    workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,
+      channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const button=label=>walk(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const openArbitrary=()=>{
+    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("command-arbitrary-waveform").listeners.get("click")();
+  };
+  const openWorkflow=()=>{
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+  };
+  openArbitrary();
+  const csv=ui.get("stage4-file-csv");
+  csv.files=[{name:"standalone.csv"}];
+  await csv.listeners.get("change")();await settled();
+  const name=ui.get("stage4-csv-name");name.value="KEEP_NAME";name.listeners.get("input")();
+  assert.equal(button("Upload CSV").disabled,false);
+  openWorkflow();
+  const doc={version:1,steps:[{action:"upload-arbitrary",arguments:{channel:1,name:"WAVE_A",path:"portable.csv"}}]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:200,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+  stagedFile.file_token="workflow-token";
+  const select=async()=>{const input=ui.get("workflow-step-1-csv");input.files=[{name:"workflow.csv"}];
+    await input.listeners.get("change")();await settled();};
+  await select();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  const before=ui.requests.length;
+  ui.context.availability="stopping";
+  ui.context.mutation_epoch++;
+  ui.context.file_generation++;
+  const releaseObservation=ui.holdRead("/api/observation",true);
+  await ui.pollAdmission();await settled();
+  ui.expireAdmission();await settled();
+  assert.equal(ui.get("workflow-run").disabled,true);
+  ui.context.availability="ready";
+  ui.context.mutation_epoch++;
+  await ui.pollAdmission();await settled();
+  releaseObservation();await settled();
+  assert.equal(ui.get("workflow-review").disabled,true);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  openArbitrary();
+  assert.equal(ui.get("stage4-csv-name").value,"KEEP_NAME");
+  assert.equal(button("Upload CSV").disabled,true);
+  assert.ok(ui.requests.slice(before).every(r=>r.method==="GET"));
+  openWorkflow();
+  stagedFile.file_token="fresh-workflow-token";
+  await select();
+  assert.equal(ui.get("workflow-review").disabled,false);
+  assert.equal(ui.get("workflow-run").disabled,true);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+});
+
+
+test("Launcher recovers from stalled mutation headers or body without replay", async () => {
+  const live = {mode:"live",resource:"TCPIP::fixture::INSTR",detected_model:"keysight-33521b",
+    authorized:true,availability:"ready"};
+  for (const body of [false,true]) {
+    for (const path of ["/api/context","/api/authorization","/api/jobs","/api/jobs/"+running.job_id+"/cancel"]) {
+      const cancelling = path.endsWith("/cancel");
+      const job = cancelling ? {...running,action:"read-status",mode:"live",cancellable:true} : null;
+      const ui = browser({selection:live,job,lostPath:path,lostResponse:"held",
+        fastTerminal:path==="/api/jobs"});
+      await settled();
+      const release = ui.holdRead(path,body);
+      if (path==="/api/context") {
+        ui.get("mode").value="simulate";
+        ui.get("mode").listeners.get("change")();
+      } else if (path==="/api/authorization") {
+        ui.get("authorized").checked=false;
+        ui.get("authorized").listeners.get("change")();
+      } else ui.get(cancelling?"cancel":"read-status").listeners.get("click")();
+      await settled();
+      assert.equal(ui.get("mode").disabled,true,path);
+      ui.context.availability="stopping";
+      ui.context.mutation_epoch++;
+      if (cancelling) {
+        const done={...job,status:"cancelled",revision:4};
+        ui.context.active_job=null;
+        ui.setJobs([done]);
+        ui.setDetail(job.job_id,{...done,result:{}});
+      }
+      ui.expireAdmission();
+      await settled();
+      assert.equal(ui.get("mode").disabled,true,path);
+      ui.context.availability="ready";
+      ui.context.mutation_epoch++;
+      await ui.pollAdmission();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"ready",path);
+      assert.equal(ui.get("mode").disabled,false,path);
+      if (path==="/api/context") assert.equal(ui.get("mode").value,"simulate");
+      if (path==="/api/authorization") assert.equal(ui.get("authorized").checked,false);
+      const count=ui.requests.length;
+      release();
+      await settled();
+      assert.equal(ui.get("tool-state").dataset.state,"ready",path);
+      assert.equal(ui.requests.length,count,path);
+      assert.equal(ui.requests.filter(r=>r.url===path&&r.method==="POST").length,1,path);
+      assert.equal(ui.requests.filter(r=>r.url==="/api/reconcile").length,1,path);
+    }
+  }
+});
+
+test("stalled mutation fence reply can be confirmed by the same Host epoch", async () => {
+  for (const body of [false,true]) {
+    const ui=browser({lostPath:"/api/jobs",lostResponse:"delayed"});
+    await settled();
+    const release=ui.holdRead("/api/reconcile",body);
+    ui.get("read-status").listeners.get("click")();
+    await settled();
+    assert.equal(ui.get("apply").disabled,true);
+    ui.expireAdmission();
+    await settled();
+    assert.equal(ui.get("apply").disabled,true);
+    await ui.pollAdmission();
+    await settled();
+    assert.equal(ui.get("apply").disabled,false);
+    assert.ok(ui.lateRejected());
+    const count=ui.requests.length;
+    release();
+    await settled();
+    assert.equal(ui.requests.length,count);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/reconcile").length,1);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,1);
+  }
+});
+
+
+test("slow CSV inspection and offline Review use a longer deadline and never install an abandoned reply", async () => {
+  for (const body of [false,true]) {
+    const stagedFile={file_token:"abandoned-token",inspection:{sample_count:8,min_sample:-1,max_sample:1,
+      allocation_points:128,source_id:"fixture-source",preview_representation:"samples",preview:[[0,-1],[7,1]]}};
+    const ui=browser({selection:{availability:"ready"},stagedFile,confirmGroupOn:()=>true,
+      workflowReview:{status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[],
+        total_wait_seconds:1,writes:false,enables_output:false,steps:[]}});
+    await settled();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    const upload=()=>walk(ui.get("workspace-info")).find(n=>n.textContent==="Upload CSV"&&n.listeners?.has("click"));
+    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("command-arbitrary-waveform").listeners.get("click")();
+    const path="/api/arbitrary/files/csv/1?revision=1";
+    const release=ui.holdRead(path,body);
+    const input=ui.get("stage4-file-csv");
+    input.files=[{name:"fixture.csv"}];
+    const pending=input.listeners.get("change")();
+    await settled();
+    assert.deepEqual(ui.replyDeadlines(),[120000]);
+    assert.equal(upload().disabled,true);
+    ui.context.availability="stopping";
+    ui.context.mutation_epoch++;
+    ui.expireAdmission();
+    await pending;
+    ui.context.availability="ready";
+    ui.context.mutation_epoch++;
+    await ui.pollAdmission();await settled();
+    release();await settled();
+    assert.equal(upload().disabled,true);
+    assert.equal(ui.requests.filter(r=>r.url===path&&r.method==="POST").length,1);
+    ui.get("category-workflows").listeners.get("click")();
+    ui.get("command-software-sequence").listeners.get("click")();
+    const category=ui.get("workflow-action-category");
+    category.value="wait";category.listeners.get("change")();
+    ui.get("workflow-add-wait").listeners.get("click")();
+    const reviewPath="/api/workflows/review";
+    const releaseReview=ui.holdRead(reviewPath,body);
+    const reviewing=ui.get("workflow-review").listeners.get("click")();
+    await settled();
+    assert.deepEqual(ui.replyDeadlines(),[120000]);
+    assert.equal(ui.get("workflow-run").disabled,true);
+    ui.context.availability="stopping";
+    ui.context.mutation_epoch++;
+    ui.expireAdmission();await reviewing;
+    ui.context.availability="ready";
+    ui.context.mutation_epoch++;
+    await ui.pollAdmission();await settled();
+    releaseReview();await settled();
+    assert.equal(ui.get("workflow-run").disabled,true);
+    assert.equal(ui.get("workflow-review").disabled,false);
+    assert.equal(ui.requests.filter(r=>r.url===reviewPath&&r.method==="POST").length,1);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,false);
   }
 });

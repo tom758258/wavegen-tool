@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import re
 from threading import Event
@@ -31,12 +32,15 @@ from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
-from wavegen_tool_core.errors import SoftwareSequenceCancelled, WaveformParameterError, WavegenError
+from wavegen_tool_core.errors import (
+    ProductLiveFeatureError, SoftwareSequenceCancelled, WaveformParameterError, WavegenError,
+)
 from wavegen_tool_core.software_sequence import (
     SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
 )
 from wavegen_tool_core.basic_workflows import run_basic_workflow
 from wavegen_tool_core.identity import (
+    InstrumentIdentity,
     model_info_for_model_id,
     product_live_model_supported,
     registered_model_ids,
@@ -165,6 +169,83 @@ class Outcome:
     preflight_rejected: bool = False
     # None retains conservative invalidation for an unclassified failure.
     workflow_invalidations: set[str] | None = None
+    # Private workflow classification; None retains the ordinary Core error
+    # handling. Public cleanup_failed still describes every cleanup failure.
+    session_cleanup_unconfirmed: bool | None = None
+    # Actual Core workflow targets and cleanup verification, independently of
+    # bounded/redacted summaries and of the later refresh. Never publish these.
+    workflow_output_observations: tuple[tuple[str | None, str | None, int | None, str | None], ...] = field(
+        default=(), repr=False,
+    )
+    # Private per-operation evidence. Never place this in result/readback.
+    output_observations: tuple[tuple[str | None, str | None, int | None, str | None], ...] = field(
+        default=(), repr=False,
+    )
+
+
+_output_observations: ContextVar[list[tuple[str | None, str | None, int | None, str | None]] | None] = (
+    ContextVar("output_observations", default=None)
+)
+
+
+def capture_output_observations(operation, *args) -> Outcome:
+    """Collect existing Core identity evidence inside one foreground worker."""
+    observations: list[tuple[str | None, str | None, int | None, str | None]] = []
+    token = _output_observations.set(observations)
+    try:
+        try:
+            outcome = operation(*args)
+        except WavegenError as exc:
+            action, _context, arguments, *_ = args
+            channel = selected_channel(arguments)
+            preflight = isinstance(exc, ProductLiveFeatureError)
+            if not preflight:
+                # Direct failures may still carry the actual Core identity.
+                # Preserve it before public_error removes private fields.
+                related = action in WAVEFORM_ACTIONS | {"output", "configure-output", "status"}
+                record_output_failure(exc, channel=channel if related else None,
+                                      output_related=related or action == "identify")
+            outcome = Outcome(error=public_error(exc, channel=channel),
+                              preflight_rejected=preflight)
+        outcome.output_observations = tuple(observations)
+        return outcome
+    finally:
+        _output_observations.reset(token)
+
+
+def record_output_observation(result, *, readback: bool = False, identify: bool = False) -> None:
+    observations = _output_observations.get()
+    identity = getattr(result, "identity", None)
+    model = getattr(identity, "canonical_model_id", None)
+    serial = getattr(identity, "serial", None)
+    state = getattr(result, "output_state", None)
+    channel = getattr(result, "channel", None)
+    if observations is None or not model or not serial:
+        return
+    if identify:
+        observations.append((model, serial, None, None))
+    elif type(channel) is int and state in {"on", "off", "unknown"}:
+        # A write identifies the actual device it reached, but only fresh
+        # readback can discharge that device's previously unresolved risk.
+        observations.append((model, serial, channel, state if readback or state != "off" else None))
+    else:
+        observations.append((model, serial, None, "seen"))
+
+
+def record_output_failure(exc: WavegenError, *, channel: int | None,
+                          output_related: bool) -> None:
+    observations = _output_observations.get()
+    if observations is None:
+        return
+    identity = exc.identity
+    if identity is not None:
+        observations.append((identity.canonical_model_id, identity.serial,
+                             channel if output_related else None,
+                             None if output_related else "seen"))
+    elif not isinstance(exc, (ProductLiveFeatureError, WaveformParameterError)) and (
+        output_related or exc.code in {"unsupported_instrument", "malformed_idn", "idn_query_error"}
+    ):
+        observations.append((None, None, channel, None))
 
 
 def models() -> list[dict]:
@@ -304,16 +385,39 @@ def public_error(
     }
 
 
+def workflow_session_cleanup_unconfirmed(exc: SoftwareSequenceError) -> bool:
+    """Distinguish Core's output-cleanup aggregate from session cleanup."""
+    errors = (exc.details.get("cleanup") or {}).get("errors", ())
+    # Core attaches session/manager cleanup failures to the primary error
+    # or to an individual cleanup error. Unknown cleanup codes fail closed.
+    if exc.cleanup_errors or any(
+        entry.get("cleanup_errors") or entry.get("code") not in {
+            "status_query_error", "waveform_verification_error", "visa_write_error",
+        }
+        for entry in errors
+    ):
+        return True
+    # Core uses visa_cleanup_error as an aggregate when only the final
+    # output cleanup failed. A failed execution step or preflight with
+    # that code is not the aggregate and must remain unconfirmed.
+    return exc.cause.code == "visa_cleanup_error" and (
+        not errors or "failed_step" in exc.details
+    )
+
+
 def public_result(value) -> dict:
     fields = value if isinstance(value, dict) else asdict(value)
     return {key: field for key, field in fields.items() if key not in {"resource", "identity"}}
 
 
-def read_source(query, *, channel: int | None = None) -> dict:
+def read_source(query, *, channel: int | None = None, output_related: bool = False) -> dict:
     stamp = datetime.now(timezone.utc).isoformat()
     try:
-        data = public_result(query())
+        result = query()
+        record_output_observation(result, readback=True)
+        data = public_result(result)
     except WavegenError as exc:
+        record_output_failure(exc, channel=channel, output_related=output_related)
         return {
             "state": "error",
             "error": public_error(exc, channel=channel, stage="readback"),
@@ -343,6 +447,7 @@ def read_status(
                 return sources, True
             sources[f"{selected}:{name}"] = read_source(
                 lambda: query(channel=selected, **connection), channel=selected,
+                output_related=name == "basic",
             )
     if topology and capabilities.channel_count == 2:
         if stop is not None and stop.is_set():
@@ -420,6 +525,7 @@ class Device:
             connection = self.connection(context)
             connection["expected_model_id"] = selection.expected_model
             result = identify_instrument(**connection)
+            record_output_observation(result, identify=True)
             model = result.identity.canonical_model_id
             connection["expected_model_id"] = model
             readback, _ = read_status(connection, model)
@@ -475,7 +581,8 @@ class Device:
                     else ("advanced", query_advanced_mode)
                 )
                 key = f"{channel}:{name}"
-                entry = read_source(lambda: query(channel=channel, **connection), channel=channel)
+                entry = read_source(lambda: query(channel=channel, **connection), channel=channel,
+                                    output_related=name == "basic")
             return Outcome(
                 result=entry.get("data"),
                 error=entry.get("error"),
@@ -484,6 +591,7 @@ class Device:
 
         if action == "read-errors":
             result = read_error_queue(**connection, max_reads=arguments.max_reads)
+            record_output_observation(result)
             # Instrument-provided text may contain private command or identity data.
             # Keep diagnostic codes and bounded drain evidence in generic job results.
             data = public_result(result)
@@ -493,6 +601,7 @@ class Device:
 
         if action == "trigger":
             triggered = send_bus_trigger(**connection)
+            record_output_observation(triggered)
             return Outcome(result={**public_result(triggered), "executed": True})
 
         if action == "output":
@@ -504,6 +613,7 @@ class Device:
             configured = configure_sine(**connection, **asdict(arguments))
         else:
             raise ValueError("Unsupported action")
+        record_output_observation(configured)
         readback, _ = read_status(
             connection, model, channel=arguments.channel, basic_only=action == "output",
         )
@@ -533,6 +643,17 @@ class Device:
         error = None
         cancelled = False
         read_failure = None
+        session_cleanup_unconfirmed = None
+        # Coalesce the latest evidence per actual identity and channel. Do not
+        # grow this with the number of loop iterations or expose it to clients.
+        workflow_outputs: dict[tuple[str | None, str | None, int | None], str | None] = {}
+
+        def observe_output(identity: InstrumentIdentity | None, channel: int | None,
+                           state: str | None) -> None:
+            key = (identity.canonical_model_id, identity.serial, channel) if identity else (None, None, channel)
+            workflow_outputs[key] = state
+
+        output_observer = observe_output if selection.mode == "live" else None
         # Collect only verified upload completions, independently of the
         # public result detail cap. Creation steps can execute only once.
         completed_uploads: set[int] = set()
@@ -553,17 +674,18 @@ class Device:
             if action == "run-software-sequence":
                 result = run_software_sequence(
                     arguments.values["document"], **options, cancel_event=stop,
-                    progress_callback=observe,
+                    progress_callback=observe, output_observer=output_observer,
                 )
             else:
                 result = run_basic_workflow(
                     action, arguments.values, **options, cancel_event=stop,
-                    progress_callback=observe,
+                    progress_callback=observe, output_observer=output_observer,
                 )
         except SoftwareSequenceError as exc:
             result = dict(exc.details)
             cleanup = result.get("cleanup") or {}
             cleanup_failed = bool(cleanup.get("errors") or exc.cleanup_errors)
+            session_cleanup_unconfirmed = workflow_session_cleanup_unconfirmed(exc)
             cancelled = isinstance(exc.cause, SoftwareSequenceCancelled) and not cleanup_failed
             result.update(status="cancelled" if cancelled else "failed",
                           executed=result.get("cleanup") is not None)
@@ -621,7 +743,9 @@ class Device:
                     if any(step.action == "configure-tracking" for step in arguments.sequence.steps):
                         invalidations.add("sync")
             return Outcome(result=result, error=error, cancelled=cancelled,
-                           preflight_rejected=unchanged, workflow_invalidations=invalidations)
+                           preflight_rejected=unchanged, workflow_invalidations=invalidations,
+                           session_cleanup_unconfirmed=session_cleanup_unconfirmed,
+                           workflow_output_observations=tuple((*key, state) for key, state in workflow_outputs.items()))
         sources = {}
         invalidations: set[str] = set()
         if not (error and error["code"] in {
@@ -743,7 +867,8 @@ class Device:
                             "data", {}
                         ).get("function") in {"ARB", "ARBITRARY"}:
                             continue
-                        sources[key] = read_source(lambda: query(channel=channel, **connection), channel=channel)
+                        sources[key] = read_source(lambda: query(channel=channel, **connection),
+                                                   channel=channel, output_related=kind == "basic")
             if "topology" in refresh:
                 sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
             if "sync" in refresh:
@@ -754,7 +879,9 @@ class Device:
         if sources:
             result["refresh"] = refresh_details(sources)
         return Outcome(result=result, error=error or readback_cleanup_error(sources),
-                       readback=sources, cancelled=cancelled, workflow_invalidations=invalidations)
+                       readback=sources, cancelled=cancelled, workflow_invalidations=invalidations,
+                       session_cleanup_unconfirmed=session_cleanup_unconfirmed,
+                       workflow_output_observations=tuple((*key, state) for key, state in workflow_outputs.items()))
 
     def execute_joint(self, action: Action, context: Context, values: dict) -> Outcome:
         selection = context.selection
@@ -916,6 +1043,7 @@ class Device:
             args = {"channel": selected} if selected is not None else {}
             sources[key] = read_source(
                 lambda: query(**connection, **args), channel=selected,
+                output_related=name == "basic",
             )
 
         if action in {"readback-waveform", "readback-output", "readback-sync"}:
@@ -949,6 +1077,7 @@ class Device:
             result = set_sync_output(**connection, state=values["state"])
         else:
             result = configure(action, values, connection=connection)
+        record_output_observation(result)
         if action in WAVEFORM_ACTIONS:
             read("basic", query_status)
             read("advanced", query_advanced_mode)

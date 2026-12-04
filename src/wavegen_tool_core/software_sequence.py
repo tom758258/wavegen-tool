@@ -35,7 +35,7 @@ from .errors import (
     WaveformVerificationError,
     WavegenError,
 )
-from .identity import SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION
+from .identity import InstrumentIdentity, SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION
 from .simulator import SimulatedResourceManagerFactory
 
 SOFTWARE_SEQUENCE_ACTION = "run-software-sequence"
@@ -520,15 +520,43 @@ def _check_output_off(session: visa.VisaSession, channel: int) -> None:
         raise WaveformVerificationError(f"Channel {channel} output must be confirmed OFF.")
 
 
+# Opt-in in-process evidence only. A channel with None state is unresolved;
+# "on"/"off" are existing observations, and "seen" with no channel records
+# identity without claiming that any output was read. Missing identity is
+# unresolved, never attributed to a later refresh on another device.
+WorkflowOutputObserver = Callable[[InstrumentIdentity | None, int | None, str | None], None]
+
+
+def _notify_output_observer(observer: WorkflowOutputObserver | None,
+                            identity: InstrumentIdentity | None, channel: int | None,
+                            state: str | None) -> None:
+    if observer is not None:
+        try:
+            observer(identity, channel, state)
+        except Exception:
+            # Observation is not a control or cancellation authority.
+            pass
+
+
+def _observe_output_targets(observer: WorkflowOutputObserver | None, channels):
+    def observe(identity):
+        for channel in channels:
+            _notify_output_observer(observer, identity, channel, None)
+
+    return visa._observe_runtime_identity(observe if observer is not None and channels else None)
+
+
 def _cleanup(
-    resource: str, backend: str | None, options: dict, channels: set[int], *, group: bool = False
+    resource: str, backend: str | None, options: dict, channels: set[int], *, group: bool = False,
+    output_observer: WorkflowOutputObserver | None = None,
 ) -> tuple[dict, bool]:
     cleanup = {"attempted_channels": sorted(channels), "confirmed_off_channels": [], "errors": []}
     interrupted = False
     if group and channels:
         try:
-            run_dual_channel("output", {"channel": "all", "enabled": False},
-                             resource=resource, backend=backend, **options)
+            with _observe_output_targets(output_observer, channels):
+                run_dual_channel("output", {"channel": "all", "enabled": False},
+                                 resource=resource, backend=backend, **options)
         except (Exception, KeyboardInterrupt) as exc:
             interrupted = isinstance(exc, KeyboardInterrupt)
             cause = exc if isinstance(exc, WavegenError) else VisaCleanupError(
@@ -539,7 +567,8 @@ def _cleanup(
     for channel in cleanup["attempted_channels"]:
         try:
             if not group:
-                visa.set_output(resource, "off", backend, channel=channel, **options)
+                with _observe_output_targets(output_observer, (channel,)):
+                    visa.set_output(resource, "off", backend, channel=channel, **options)
         except (Exception, KeyboardInterrupt) as exc:
             interrupted = interrupted or isinstance(exc, KeyboardInterrupt)
             cause = (
@@ -549,12 +578,13 @@ def _cleanup(
             )
             cleanup["errors"].append({"channel": channel, **_error_summary(cause)})
         try:
-            visa._run_on_supported_instrument(
-                resource,
-                backend,
-                lambda session, _: _check_output_off(session, channel),
-                **options,
-            )
+            with _observe_output_targets(output_observer, (channel,)):
+                context, _ = visa._run_on_supported_instrument(
+                    resource,
+                    backend,
+                    lambda session, _: _check_output_off(session, channel),
+                    **options,
+                )
         except (Exception, KeyboardInterrupt) as exc:
             interrupted = interrupted or isinstance(exc, KeyboardInterrupt)
             cause = (
@@ -565,6 +595,7 @@ def _cleanup(
             cleanup["errors"].append({"channel": channel, **_error_summary(cause)})
         else:
             cleanup["confirmed_off_channels"].append(channel)
+            _notify_output_observer(output_observer, context.identity, channel, "off")
     return cleanup, interrupted
 
 
@@ -579,6 +610,7 @@ def run_software_sequence(
     resource_manager_factory: visa.ResourceManagerFactory | None = None,
     cancel_event: Event | None = None,
     progress_callback: Callable[[WorkflowProgress], None] | None = None,
+    output_observer: WorkflowOutputObserver | None = None,
     _workflow_action: str | None = None,
     _product_live_plan: bool = False,
 ) -> dict[str, object]:
@@ -587,6 +619,11 @@ def run_software_sequence(
     A callback must be fast, nonblocking and must not perform instrument I/O
     or reenter Core. Ordinary observer exceptions are isolated. The result or
     exception, not an observation, establishes the terminal outcome.
+    The optional output observer receives actual operation identities,
+    output-related observations and independent OFF evidence, with no extra
+    instrument I/O. Unresolved observations have no confirmed output state.
+    Identity evidence is private to the caller; never serialize it into
+    progress, result, or error summaries. Planning emits no output evidence.
     """
     if (model is None) == (resource is None):
         raise WaveformParameterError(
@@ -643,7 +680,10 @@ def run_software_sequence(
         try:
             identity = visa.identify_instrument(resource, backend, **options).identity
         except WavegenError as exc:
+            _notify_output_observer(output_observer, exc.identity, None,
+                                    "seen" if exc.identity else None)
             raise SoftwareSequenceError(exc, counts) from exc
+        _notify_output_observer(output_observer, identity, None, "seen")
         model = options["expected_model_id"] = identity.canonical_model_id
     model_info, capabilities = visa._require_hardware_free_model(model, "software sequence")
     all_channels = set(range(1, capabilities.channel_count + 1))
@@ -712,11 +752,15 @@ def run_software_sequence(
                 _require_sample_rate_uncoupled(session)
             for channel in sorted(guarded_channels):
                 _check_output_off(session, channel)
+                _notify_output_observer(output_observer, context.identity, channel, "off")
 
         try:
             _check_cancellation(cancel_event)
             visa._run_on_supported_instrument(resource, backend, preflight, **options)
         except WavegenError as exc:
+            if exc.identity is not None:
+                for channel in guarded_channels:
+                    _notify_output_observer(output_observer, exc.identity, channel, None)
             raise SoftwareSequenceError(exc, details) from exc
 
     report(details, "preflight", "completed")
@@ -740,7 +784,40 @@ def run_software_sequence(
                         attempted.update(all_channels)
                     else:
                         attempted.add(step.arguments["channel"])
-                result = _execute_step(step, resource, backend, options, cancel_event)
+                if output_observer is None:
+                    result = _execute_step(step, resource, backend, options, cancel_event)
+                else:
+                    targets = (
+                        all_channels if (
+                            is_dual_action(step.action, step.arguments)
+                            and step.action != "dual-channel-status"
+                            or uses_other_channel_modulation(step.arguments)
+                        ) else (step.arguments["channel"],)
+                        if step.action in _CHANNEL_WRITE_ACTIONS else ()
+                    )
+                    try:
+                        with _observe_output_targets(output_observer, targets):
+                            result = _execute_step(step, resource, backend, options, cancel_event)
+                    except WavegenError as exc:
+                        # Status uses its own read session, not the write
+                        # identity hook. Preserve failed read evidence too.
+                        if step.action == "status":
+                            _notify_output_observer(output_observer, exc.identity,
+                                                    step.arguments["channel"], None)
+                        elif step.action in {"read-errors", "readback-advanced", "trigger"}:
+                            _notify_output_observer(output_observer, exc.identity, None,
+                                                    "seen" if exc.identity else None)
+                        elif targets and exc.identity is None and not isinstance(
+                            exc, (SoftwareSequenceCancelled, WaveformParameterError)
+                        ):
+                            for channel in targets:
+                                _notify_output_observer(output_observer, None, channel, None)
+                        raise
+                    if step.action == "status":
+                        _notify_output_observer(output_observer, result.identity,
+                                                result.channel, result.output_state)
+                    elif step.action in {"read-errors", "readback-advanced", "trigger"}:
+                        _notify_output_observer(output_observer, result.identity, None, "seen")
                 if len(results) < _MAX_RESULTS:
                     results.append(
                         {
@@ -777,7 +854,8 @@ def run_software_sequence(
             observer_interrupted = True
         finally:
             cleanup, cleanup_interrupted = _cleanup(
-                resource, backend, options, all_channels if group else attempted, group=group
+                resource, backend, options, all_channels if group else attempted, group=group,
+                output_observer=output_observer,
             )
             details["cleanup"] = cleanup
         try:

@@ -27,6 +27,8 @@ webui = [
 
 [project.scripts]
 wavegen-tool = "wavegen_tool_cli.cli:main"
+wavegen-tool-webui = "wavegen_tool_webui.server:main"
+wavegen-tool-webui-launcher = "wavegen_tool_webui.launcher:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -40,7 +42,7 @@ include = [
 ]
 
 [tool.setuptools.package-data]
-wavegen_tool_webui = ["static/*.html", "static/*.css", "static/*.js"]
+wavegen_tool_webui = ["static/*.html", "static/*.css", "static/*.js", "static/*.ico", "static/*.png", "static/help/*.html", "static/help/*.css", "static/help/*.js"]
 
 [tool.pytest.ini_options]
 addopts = "--basetemp=.tmp_pytest"

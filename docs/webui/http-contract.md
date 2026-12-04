@@ -23,12 +23,100 @@ job nor changes context revision or instrument state. A delayed POST from a
 fenced epoch cannot subsequently be admitted. It also invalidates any other
 unadmitted requests from that epoch; affected tabs reconcile rather than replay.
 
+## Launcher-owned Host lifecycle
+
+The optional Launcher owns a separate loopback Host process. Its private
+control pipes carry lifecycle messages; no HTTP shutdown endpoint is exposed.
+Before shutdown preparation the Host fences delayed mutations by advancing
+the existing mutation epoch, closes admission, requests cooperative cancellation
+where supported, and waits for admitted work, file inspection, and Offline
+Review background readers to drain. A cancelled HTTP request does not
+release a Review reader's ownership before its thread finishes. Discard,
+context replacement and terminal Job cleanup still revoke tokens normally,
+but defer physical deletion of a path until its last Review reader finishes.
+A non-cancellable call is allowed to complete. Timeout does not cancel the
+underlying task or permit new work. Returning to controls is allowed only
+after drain and advances the epoch again. Existing browser tabs periodically
+observe the local health epoch and reconcile from the authoritative observation
+when it changes, including idle Launcher transitions. Local GET requests,
+including response decoding and the observation/job-detail reads needed for
+reconciliation, have a bounded deadline. A failed observation leaves controls
+uncertain until a later successful reconciliation. Initial loading also retries
+these bounded reads while controls remain unavailable. Once the first Host
+generation is pinned, an initialization retry cannot adopt a different Host;
+host/session loss still requires reloading the page. POST reply deadlines
+cover transport and response decoding as well: ordinary admission and fence
+replies have a 15-second deadline; file input, workflow import, and Offline
+Review have a longer 120-second deadline. These are client reply deadlines,
+not instrument or job execution limits. An abandoned reply is ambiguous;
+the tab must fence and reconcile rather than replay. A later local Health
+observation from the same pinned Host with a strictly newer epoch can confirm
+a lost fence reply. Otherwise the fence remains unconfirmed and controls
+remain locked. Once an ambiguous mutation has a confirmed fence, the tab
+may retry the remaining reads without replaying the mutation. These reads
+do not query the instrument.
+Context also includes the non-secret monotonic file generation
+(`file_generation`). A failed shutdown that revokes staged inputs advances
+this generation; tabs invalidate affected CSV bindings and their Reviews
+without clearing unrelated drafts. New staging cannot bypass an unresolved
+whole-directory cleanup.
+
+If the Launcher has not received a private control acknowledgment, Retry
+checks the recorded outcome for that request ID without repeating the
+command. If the ordered control channel confirms that the request was not
+processed, a new explicit operator action is required. Return to controls
+must wait for a confirmed outcome and completed drain; it cannot undo a
+committed shutdown. An unresponsive Host remains
+unconfirmed, not force-terminated. Browser reopening requires verified owned
+Host identity and does not block the Launcher event loop. Each Health check
+has one absolute deadline for both the session and health HTTP exchanges,
+including headers and body, so a slowly replying peer cannot indefinitely
+block the private control reader. An initial valid child readiness message
+permits bounded Health verification retries; if
+verification remains unsuccessful, safely stopping that child permits another
+startup attempt from the Launcher. No unverified child URL is opened.
+
+Only successful cleanup and explicit acknowledgment of any unconfirmed output
+permit a normal Launcher shutdown. Unknown, stale or ON output, including
+unconfirmed Live output from earlier contexts, is not treated as OFF.
+Warnings derive from existing local observations, not extra instrument reads.
+The ledger uses existing Core model/serial and per-channel output evidence,
+scoped to the explicit connection, in process memory only. An opt-in,
+in-process Core workflow observer records the actual identified operation
+targets, Status observations (including failed reads), and independent OFF
+verification, before the later refresh. Direct operations also preserve
+known identity on failed output reads or writes before public error
+redaction. Evidence belongs to the device and channel that actually supplied
+it, not to the aggregate readback from multiple sessions.
+The evidence is coalesced per identity and channel, independently of the
+bounded, redacted workflow summary. It does not change instrument commands,
+session handling, or public workflow results. Neither a prior candidate
+nor a later refresh identifies the execution target. Even successful
+cleanup on another device cannot discharge that target's risk. Only fresh
+OFF evidence for the same identified device discharges its channel risk.
+An affected channel without reliable execution evidence remains a warning.
+Neither serials nor ledger entries appear in public results or lifecycle messages. A drain timeout or
+temporary-file cleanup failure can be retried without replaying a job.
+Workflow output-cleanup errors remain failed job results. A known output-only
+write or verification failure without session-cleanup evidence does not
+permanently block shutdown: existing output evidence and warnings determine
+whether operator acknowledgment is needed. Unclassified cleanup errors and
+unconfirmed Core session cleanup still fail closed. A completed Core call has
+no retained session handle that the Host can safely retry. The private control
+reply distinguishes this condition (`core_cleanup_unconfirmed`) from retryable
+cleanup errors; normal closure remains blocked, even after returning to controls
+or a later successful operation. Retry checks the shutdown condition, not the
+failed instrument operation. No later output observation proves that an earlier
+session closed successfully.
+The Launcher reports successful closure only after its own Host exits.
+
 ## Device and job requests
 
 - `GET /api/health` reports application identity, version, and foreground
   availability.
 - `GET /api/models` returns registered model data projected from Core.
-- `GET /api/context` returns the current selection and latest readback.
+- `GET /api/context` returns the current selection, latest readback, and
+  foreground `availability` (`ready`, `busy`, or `stopping`).
   `POST /api/context` changes the selection. `POST /api/authorization` sets
   Live write authorization. Mutating requests include the current revision.
 - `POST /api/jobs` submits a supported foreground action and returns HTTP 202

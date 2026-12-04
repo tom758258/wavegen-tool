@@ -20,7 +20,6 @@ const en = {
   output: "Output", off: "OFF", on: "ON", stale: "Stale", unknown: "Unknown",
   liveSupported: "Live supported", planningOnly: "Simulate / Dry-run",
   refreshFailed: "Operation completed. Status readback could not be fully refreshed.",
-  helpText: "Choose Dry-run to see a Sine command plan or Simulate to apply settings to a virtual instrument. Live requires an explicit resource and recognized device. Sine configuration leaves the selected output off.",
   requestFailed: "Request failed", busy: "Another job is active.", stopping: "Waiting for the active job to stop.",
   stale_context: "Device settings changed in another tab. Check the current selection and retry.",
   stale_mutation: "Request admission changed. Check the current status before retrying.",
@@ -51,7 +50,6 @@ const zh = {
   reconnecting: "重新連線中", output: "輸出", off: "關閉", on: "開啟", stale: "已過期",
   unknown: "未知", liveSupported: "支援實機", planningOnly: "模擬／僅規劃",
   refreshFailed: "操作已完成，但未能完整更新讀回狀態。",
-  helpText: "選擇「僅規劃」查看正弦波指令計畫，或選擇「模擬」將設定套用至虛擬儀器。實機操作需明確指定資源並完成辨識。設定正弦波後，所選通道的輸出維持關閉。",
   requestFailed: "請求失敗", busy: "已有作業在執行。", stopping: "正在等待作業停止。",
   stale_context: "其他分頁已變更裝置設定。請確認目前選項後重試。",
   stale_mutation: "請求受理狀態已變更。請確認目前狀態後再試。",
@@ -99,7 +97,6 @@ Object.assign(en, {
   unsupported_channel: "Channel is not supported.", operation_not_admitted: "Operation is not admitted.",
   "status": "Channel Status", "readback-advanced": "Advanced Mode Readback", "read-errors": "Read Errors",
   "trigger": "Bus Trigger", "dual-channel-status": "Dual Channel Status",
-  helpText: "Select an explicit Live resource or a planning model. Read Status refreshes the channel summary. Use Command Workbench for commands; only implemented and supported operations can execute. Output ON is explicit. Sine configuration leaves the selected output OFF.",
 });
 Object.assign(zh, {
   channelControls: "通道控制", toolState: "工具狀態", commandState: "指令狀態",
@@ -133,7 +130,6 @@ Object.assign(zh, {
   unsupported_channel: "不支援此通道。", operation_not_admitted: "尚未允許此操作。",
   "status": "通道狀態", "readback-advanced": "進階模式讀回", "read-errors": "讀取錯誤",
   "trigger": "匯流排觸發", "dual-channel-status": "雙通道狀態",
-  helpText: "明確選取實機資源或規劃型號。讀取狀態會更新通道摘要。使用指令工作區選取功能；僅能執行已實作且支援的操作。開啟輸出須明確操作；設定正弦波後所選通道輸出維持關閉。",
 });
 
 
@@ -165,7 +161,6 @@ Object.assign(en, {
   waveform_parameter_error: "The instrument parameter combination is invalid.",
   draftInvalid: "Check the draft values and selected fields.", noAutomaticDelay: "Stored delay is not copied into the draft.",
   syncTurnOn: "Turn Sync on", syncTurnOff: "Turn Sync off",
-  helpText: "Select an explicit Live resource or a planning model. Read Status refreshes the channel summary. Use Command Workbench to edit waveform, modulation, burst, sweep, output and Sync settings. Read settings does not overwrite drafts. Apply leaves the applicable output OFF; output ON is explicit. Preview is theoretical."
 });
 Object.assign(zh, {
   carrier: "載波", readSettings: "讀取設定", useReadback: "使用讀回值",
@@ -195,7 +190,6 @@ Object.assign(zh, {
   waveform_parameter_error: "儀器參數組合無效。",
   draftInvalid: "請檢查草稿數值與已選欄位。", noAutomaticDelay: "已儲存的延遲不會自動帶入草稿。",
   syncTurnOn: "開啟 Sync", syncTurnOff: "關閉 Sync",
-  helpText: "明確選取實機資源或規劃型號。讀取狀態會更新通道摘要。使用指令工作區編輯波形、調變、突發、掃頻、輸出與同步設定。讀取設定不會覆蓋草稿。套用後相關輸出保持關閉；開啟輸出須明確操作。預覽為理論值。"
 });
 
 Object.assign(en,{
@@ -471,6 +465,7 @@ let latestPending = null;
 
 let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
 let context;
+let initialized = false;
 let hostId;
 let hostInvalid = false;
 let mutationUncertain = false;
@@ -605,6 +600,30 @@ function uncertainMutation(epoch) {
   return error;
 }
 
+// Bound the complete local reply, including body decoding. Abandoning a
+// POST reply does not prove that the server did not admit the operation.
+async function boundedReply(path, request, timeoutMs) {
+  const controller = new window.AbortController();
+  let timeout;
+  try {
+    return await Promise.race([
+      (async () => {
+        const response = await fetch(path, {...request, signal: controller.signal});
+        const payload = await response.json();
+        return {response, payload};
+      })(),
+      new Promise((_, reject) => {
+        timeout = window.setTimeout(() => {
+          controller.abort();
+          reject(new Error("requestFailed"));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 async function api(path, body, epoch = mutationEpoch) {
   if (hostInvalid) throw new Error("stale_host");
   const mutation = body !== undefined;
@@ -617,8 +636,14 @@ async function api(path, body, epoch = mutationEpoch) {
   } : { headers };
   let response, payload;
   try {
-    response = await fetch(path, request);
-    payload = await response.json();
+    // Admission replies are short; CSV inspection and offline workflow
+    // planning can legitimately take longer. Neither deadline cancels an
+    // admitted job or authorizes replay. The existing epoch fence reconciles
+    // an ambiguous POST before another action is allowed.
+    const timeoutMs = !mutation ? 2000
+      : fileInput || path === "/api/workflows/review" || path === "/api/workflows/import"
+        ? 120000 : 15000;
+    ({response, payload} = await boundedReply(path, request, timeoutMs));
   } catch (error) {
     if (mutation) throw uncertainMutation(epoch);
     throw error;
@@ -761,8 +786,8 @@ function entryReason(entry) {
 function lockReason() {
   if (hostInvalid) return "stale_host";
   if (mutationUncertain) return "mutation_outcome_unknown";
-  if (active?.status === "cancel_requested") return "stopping";
-  if (syncing || contextUncertain || !context) return "checkingContext";
+  if (active?.status === "cancel_requested" || context?.availability === "stopping") return "stopping";
+  if (!initialized || syncing || contextUncertain || !context) return "checkingContext";
   if (active) return "busy";
   if (pending) return "requestPending";
   return "";
@@ -866,15 +891,15 @@ function updateButtons() {
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
     : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason) : "";
-  const toolState = hostInvalid || mutationUncertain || !context ? "unknown"
-    : active?.status === "cancel_requested" ? "cancel_requested"
+  const toolState = hostInvalid || mutationUncertain || !initialized || !context ? "unknown"
+    : active?.status === "cancel_requested" || context.availability === "stopping" ? "cancel_requested"
       : contextUncertain || syncing ? "unknown" : locked ? "running" : "ready";
   $("tool-state").textContent = t(toolState);
   $("tool-state").dataset.state = toolState;
   // Editor controls use the same foreground lock; preview remains local.
   $("cancel").textContent = active && WorkflowEditor.actions.has(active.action) ? s4("Stop","停止") : t("cancel");
   $("cancel").hidden = !active?.cancellable;
-  $("cancel").disabled = pending || syncing || contextUncertain || hostInvalid;
+  $("cancel").disabled = !initialized || pending || syncing || contextUncertain || hostInvalid;
 }
 
 function sourceAffected(key) {
@@ -2518,6 +2543,35 @@ function renderContext(next) {
   const previous = context, previousChannel = $("channel").value;
   context = next;
   mutationEpoch = Math.max(mutationEpoch, next.mutation_epoch ?? 0);
+  if (previous && (previous.file_generation ?? 0) !== (next.file_generation ?? 0)) {
+    let revoked = false;
+    // Shutdown may revoke staged paths without changing the device context.
+    // Preserve parameter drafts and non-file reviews across the transition.
+    for (const [key, draft] of drafts) {
+      if (key.startsWith("stage4:") && draft.file?.file_token) {
+        draft.file = null;
+        revoked = true;
+      } else if (key.startsWith("workflow:")) {
+        let changed = false;
+        for (const step of draft.steps ?? []) {
+          if (step.file) {
+            step.file = null;
+            changed = true;
+          }
+        }
+        if (changed) {
+          draft.review = null;
+          draft.reviewError = null;
+          revoked = true;
+        }
+      }
+    }
+    if (revoked) {
+      errorKey = "invalid_file_token";
+      errorReasonKey = "";
+      renderStatus();
+    }
+  }
   if (previous && (previous.revision !== next.revision || previous.backend !== next.backend
     || previous.mode !== next.mode)) selectScan(null);
   $("mode").value = next.mode;
@@ -2967,13 +3021,69 @@ function notifyTabs() {
 function requestSync() {
   if (hostInvalid) return;
   syncRequested = true;
-  if (!context) return;
+  if (!initialized || !context) return;
   contextUncertain = true;
   renderReadback();
   updateButtons();
   if (!pending && !syncing) {
     syncRequested = false;
     refreshContext(null, mutationUncertain).catch(showError);
+  }
+}
+
+// Use the same bounded, read-only poll for initial loading and idle Launcher
+// transitions. After startup, only a changed epoch or lost observation needs
+// a full authoritative snapshot.
+let admissionPollInFlight = false;
+async function pollAdmission() {
+  // A local mutation has a bounded reply deadline. Do not race its owner.
+  // A lost fence reply may be confirmed by the same Host's later epoch.
+  if (hostInvalid || pending || syncing || admissionPollInFlight) return;
+  admissionPollInFlight = true;
+  try {
+    const health = await api("/api/health");
+    if (hostInvalid) return;
+    if (hostId && health?.host_id !== hostId) {
+      invalidateHost();
+      return;
+    }
+    if (typeof health?.host_id !== "string" || !health.host_id) throw new Error("requestFailed");
+    // Pin the first observed Host even if models or observation later fails.
+    hostId = health.host_id;
+    if (!Number.isSafeInteger(health.mutation_epoch)) throw new Error("requestFailed");
+    // Never clear a fence while another local operation owns reconciliation.
+    if (pending || syncing) return;
+    if (uncertainEpoch !== null) {
+      if (health.mutation_epoch <= uncertainEpoch) return;
+      mutationEpoch = Math.max(mutationEpoch, health.mutation_epoch);
+      uncertainEpoch = null;
+    }
+    if (!initialized) {
+      mutationEpoch = Math.max(mutationEpoch, health.mutation_epoch);
+      $("version").textContent = health.version;
+      const nextModels = await api("/api/models");
+      if (!Array.isArray(nextModels)) throw new Error("requestFailed");
+      models = nextModels;
+      errorKey = "";
+      errorReasonKey = "";
+      renderStatus();
+      await refreshContext();
+      if (hostInvalid) return;
+      initialized = true;
+      updateButtons();
+      if (syncRequested) requestSync();
+      return;
+    }
+    if (health.mutation_epoch > (context?.mutation_epoch ?? 0) || contextUncertain) requestSync();
+  } catch (error) {
+    if (!hostInvalid) {
+      contextUncertain = true;
+      if (!initialized) showError(error);
+      renderReadback();
+      updateButtons();
+    }
+  } finally {
+    admissionPollInFlight = false;
   }
 }
 
@@ -3235,7 +3345,7 @@ function watch(job, showResult = true) {
 }
 
 async function perform(operation, onRejected = null) {
-  if (pending || syncing || contextUncertain || hostInvalid) return;
+  if (!initialized || pending || syncing || contextUncertain || hostInvalid) return;
   pending = true;
   errorKey = "";
   errorReasonKey = "";
@@ -3572,26 +3682,18 @@ function openInfo(kind) {
       list.append(item);
     }
     $("info-content").append(list);
-  } else {
-    const content = document.createElement("p");
-    content.textContent = t("helpText");
-    $("info-content").append(content);
   }
   $("info").showModal();
 }
-for (const kind of ["help", "supported"]) $(kind).addEventListener("click", () => openInfo(kind));
+$("supported").addEventListener("click", () => openInfo("supported"));
+$("help").addEventListener("click", () => {
+  const page = language === "zh-TW" ? "webui.zh-TW.html" : "webui.html";
+  window.open("/static/help/" + page + "?theme=" + encodeURIComponent($("theme").value), "_blank", "noopener");
+});
 
 renderPreferences();
 updateButtons();
 tabs?.addEventListener("message", requestSync);
 window.addEventListener("focus", requestSync);
-api("/api/health")
-  .then(async (health) => {
-    hostId = health.host_id;
-    mutationEpoch = health.mutation_epoch ?? 0;
-    if (!hostId) throw new Error("stale_host");
-    $("version").textContent = health.version;
-    models = await api("/api/models");
-    await refreshContext();
-  })
-  .catch(showError);
+window.setInterval(pollAdmission, 1000);
+pollAdmission();

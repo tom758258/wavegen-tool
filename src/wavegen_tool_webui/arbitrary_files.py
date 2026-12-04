@@ -41,6 +41,53 @@ class InputFiles:
         self.pending_cleanup: set[Path] = set()
         self.receiving = False
         self.closed = False
+        self.close_pending = False
+        self.generation = 0
+        self._review_tasks: set[asyncio.Task] = set()
+        self._review_paths: dict[Path, int] = {}
+        self._deferred_cleanup: set[Path] = set()
+
+    @property
+    def reviewing(self) -> bool:
+        return bool(self._review_tasks)
+
+    async def review(self, operation, *args, paths=()):
+        # Retain each input until every background reader finishes, even if
+        # a different tab revokes its token or completes a job using it.
+        paths = tuple(set(paths))
+        for path in paths:
+            self._review_paths[path] = self._review_paths.get(path, 0) + 1
+        task = asyncio.create_task(asyncio.to_thread(operation, *args))
+        self._review_tasks.add(task)
+
+        def completed(done):
+            for path in paths:
+                remaining = self._review_paths[path] - 1
+                if remaining:
+                    self._review_paths[path] = remaining
+                else:
+                    del self._review_paths[path]
+                    if path in self._deferred_cleanup:
+                        self._deferred_cleanup.discard(path)
+                        try:
+                            self.cleanup_path(path)
+                        except FileInputError:
+                            # The token is already revoked; retain the existing
+                            # non-authorizing cleanup record for retry.
+                            pass
+            self._review_tasks.discard(done)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(completed)
+        return await asyncio.shield(task)
+
+    async def wait_reviews(self) -> None:
+        while self._review_tasks:
+            await asyncio.gather(
+                *(asyncio.shield(task) for task in self._review_tasks),
+                return_exceptions=True,
+            )
 
     async def receive(
         self, chunks: AsyncIterable[bytes], *, revision: int, channel: int,
@@ -59,7 +106,6 @@ class InputFiles:
             raise FileInputError("file_receive_busy")
         self.receiving = True
         token = secrets.token_urlsafe(32)
-        path = Path(self.directory.name) / token
         keep = False
         created = False
         try:
@@ -69,6 +115,7 @@ class InputFiles:
                 self._discard(channel)
             # Never allocate another input while a previous deletion is unresolved.
             self._retry_cleanup()
+            path = Path(self.directory.name) / token
             size = 0
             limit = MAX_SEQUENCE_BYTES if sequence else MAX_CSV_BYTES
             with path.open("xb") as stream:
@@ -132,6 +179,9 @@ class InputFiles:
 
     def cleanup_path(self, path: Path) -> None:
         """Release an input after its receiving or Job owner is finished."""
+        if path in self._review_paths:
+            self._deferred_cleanup.add(path)
+            return
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
@@ -140,6 +190,17 @@ class InputFiles:
         self.pending_cleanup.discard(path)
 
     def _retry_cleanup(self) -> None:
+        if self.close_pending:
+            # A failed whole-directory deletion may include paths already
+            # revoked from staging, or the directory itself. Do not allocate
+            # new inputs until that entire cleanup is resolved.
+            try:
+                self.directory.cleanup()
+                self.directory = TemporaryDirectory(prefix="wavegen-input-")
+            except OSError as exc:
+                raise FileInputError("file_cleanup_error") from exc
+            self.pending_cleanup.clear()
+            self.close_pending = False
         failed = False
         for path in tuple(self.pending_cleanup):
             try:
@@ -215,8 +276,38 @@ class InputFiles:
             raise FileInputError("file_cleanup_error")
 
     def close(self) -> None:
-        self.closed = True
-        self.directory.cleanup()
+        if self.closed:
+            return
+        if self.receiving or self.reviewing:
+            raise FileInputError("file_receive_busy")
+        # Revoke tokens, not ownership of the paths that still need deletion.
+        if not self.close_pending:
+            self.generation += 1
+        self.close_pending = True
+        self.pending_cleanup.update(item.path for item in self.staged.values())
+        self.pending_cleanup.update(item.path for item in self.workflow_staged.values())
         self.staged.clear()
         self.workflow_staged.clear()
+        try:
+            self.directory.cleanup()
+        except OSError as exc:
+            raise FileInputError("file_cleanup_error") from exc
         self.pending_cleanup.clear()
+        self.close_pending = False
+        self.closed = True
+
+    def retry_cleanup(self) -> None:
+        self._retry_cleanup()
+
+    def resume_after_failed_close(self) -> None:
+        if self.closed:
+            raise FileInputError("file_storage_error")
+        if self.close_pending:
+            # Other controls may resume, but _retry_cleanup still fences new
+            # file allocations until deletion of the old directory succeeds.
+            return
+        try:
+            if not Path(self.directory.name).exists():
+                self.directory = TemporaryDirectory(prefix="wavegen-input-")
+        except OSError as exc:
+            raise FileInputError("file_storage_error") from exc

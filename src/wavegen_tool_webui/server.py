@@ -184,10 +184,27 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             try:
                 await jobs.close()
             finally:
+                await files.wait_reviews()
                 files.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.jobs = jobs
+    app.state.files = files
+    app.state.host_id = host_id
+    app.state.application_version = application_version
+
+    def fence_shutdown(closing: bool) -> None:
+        # Called only on the owning ASGI loop by the private Host. Fence
+        # delayed mutations at both transitions, without changing selection.
+        nonlocal mutation_epoch
+        if jobs.closing != closing:
+            mutation_epoch += 1
+        if closing:
+            jobs.begin_shutdown()
+        else:
+            jobs.closing = False
+
+    app.state.fence_shutdown = fence_shutdown
 
     @app.middleware("http")
     async def local_session(request: Request, call_next):
@@ -256,6 +273,8 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             "readback": jobs.readback,
             "latest_results": jobs.latest_results(),
             "active_job": jobs.active.snapshot() if jobs.active else None,
+            "availability": jobs.availability,
+            "file_generation": files.generation,
         }
 
     @app.get("/")
@@ -452,7 +471,8 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
                 files.resolve(item.token, data.revision, item.channel, workflow=True)
 
         try:
-            result = await asyncio.to_thread(review_workflow, data.action, arguments, model, selection.mode)
+            result = await files.review(review_workflow, data.action, arguments, model, selection.mode,
+                                        paths=arguments.file_paths)
         except WavegenError as exc:
             # A delayed refusal belongs to the same generation as a successful plan.
             check_review_current()
@@ -551,6 +571,7 @@ class ForegroundServer(uvicorn.Server):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the local Wavegen WebUI.")
+    parser.add_argument("--version", action="version", version=version("wavegen-tool"))
     parser.add_argument("--port", type=int, default=PORT)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:

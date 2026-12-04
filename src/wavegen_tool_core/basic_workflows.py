@@ -13,6 +13,7 @@ from .simulator import SimulatedResourceManagerFactory
 from .software_sequence import (
     SoftwareSequence,
     WorkflowProgress,
+    WorkflowOutputObserver,
     _AMPLITUDE_UPDATE,
     _FREQUENCY_LIST_ONCE,
     run_software_sequence,
@@ -208,6 +209,7 @@ def run_basic_workflow(
     resource_manager_factory: visa.ResourceManagerFactory | None = None,
     cancel_event: Event | None = None,
     progress_callback: Callable[[WorkflowProgress], None] | None = None,
+    output_observer: WorkflowOutputObserver | None = None,
 ) -> dict[str, object]:
     """Plan or run a named workflow with the standard sequence safety checks."""
     if (
@@ -220,7 +222,8 @@ def run_basic_workflow(
         basic_workflow_document(action, arguments), model=model, resource=resource,
         backend=backend, support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id, resource_manager_factory=resource_manager_factory,
-        cancel_event=cancel_event, progress_callback=progress_callback, _workflow_action=action,
+        cancel_event=cancel_event, progress_callback=progress_callback, output_observer=output_observer,
+        _workflow_action=action,
     )
     return dict(result, channel=arguments.get("channel", 1))
 

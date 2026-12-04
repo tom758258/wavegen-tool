@@ -22,6 +22,7 @@ from wavegen_tool_webui.device import (
     Outcome,
     OutputSettings,
     Selection,
+    capture_output_observations,
     public_error,
     selected_channel,
 )
@@ -131,6 +132,12 @@ class Jobs:
         self.active: Job | None = None
         self.task: asyncio.Task | None = None
         self.closing = False
+        # Private, session-local safety evidence. Never publish resource names
+        # or use this ledger to authorize a hardware operation.
+        self._unconfirmed_live_outputs: dict[tuple[str, str, str | None, str | None], set[int]] = {}
+        # A prior Core cleanup failure has no reusable session handle.
+        # Do not discharge it using a later job's unrelated success or OFF.
+        self.core_cleanup_failed = False
         self.sequence = 0
         self.live_generation = 0
         self.scan_job_id: str | None = None
@@ -280,7 +287,8 @@ class Jobs:
                     outcome = await self.run_workflow(job)
                 else:
                     outcome = await asyncio.to_thread(
-                        self.device.execute, job.action, job.context, job.arguments, job.stop
+                        capture_output_observations, self.device.execute,
+                        job.action, job.context, job.arguments, job.stop
                     )
             except WavegenError as exc:
                 outcome = Outcome(
@@ -289,6 +297,18 @@ class Jobs:
                 )
             except Exception:
                 outcome = Outcome(error={"code": "internal_error"})
+                if job.context.selection.mode != "dry-run":
+                    # An unexpected failure cannot establish successful cleanup.
+                    self.core_cleanup_failed = True
+
+        session_cleanup_unconfirmed = outcome.session_cleanup_unconfirmed
+        if session_cleanup_unconfirmed is None:
+            session_cleanup_unconfirmed = bool((outcome.error or {}).get("cleanup_failed"))
+        if session_cleanup_unconfirmed or any(
+            (entry.get("error") or {}).get("cleanup_failed")
+            for entry in (outcome.readback or {}).values()
+        ):
+            self.core_cleanup_failed = True
 
         paths = (job.arguments.file_paths if isinstance(job.arguments, WorkflowArguments)
                  else (Path(job.arguments.values["path"]),) if job.action == "upload-arbitrary" else ())
@@ -301,6 +321,7 @@ class Jobs:
         # A host-file cleanup error cannot imply an unstarted job touched Core.
         if not cancelled_before_execution:
             self.update_readback(job, outcome)
+            self._remember_output_risk(job, outcome)
         if self.context.revision != job.context.revision:
             self.clear_scan()
         if job.job_id == self.scan_job_id and not outcome.error:
@@ -339,7 +360,7 @@ class Jobs:
 
         try:
             return await asyncio.to_thread(
-                self.device.execute_workflow, job.action, job.context,
+                capture_output_observations, self.device.execute_workflow, job.action, job.context,
                 job.arguments, job.stop, observe,
             )
         finally:
@@ -688,6 +709,87 @@ class Jobs:
                 key += ":" + variant
             latest.setdefault(key, job.job_id)
         return latest
+
+    def _channel_confirmed_off(self, channel: int) -> bool:
+        entries = (
+            self.readback.get(f"{channel}:basic", {}),
+            self.readback.get(f"{channel}:output-evidence", {}),
+        )
+        states = {
+            entry.get("data", {}).get("output_state")
+            for entry in entries if entry.get("state") == "available"
+        }
+        return states == {"off"}
+
+    def _outputs_confirmed_off(self, model: str | None) -> bool:
+        caps = capabilities_for_model_id(model) if model else None
+        return caps is not None and all(
+            self._channel_confirmed_off(channel) for channel in range(1, caps.channel_count + 1)
+        )
+
+    def _remember_output_risk(self, job: Job, outcome: Outcome) -> None:
+        selection = job.context.selection
+        if selection.mode != "live" or not selection.resource or job.action == "scan":
+            return
+        if outcome.preflight_rejected and not (
+            outcome.workflow_output_observations or outcome.output_observations
+        ):
+            return
+        if (outcome.cancelled and not outcome.readback and outcome.error is None
+                and not isinstance(job.arguments, WorkflowArguments)):
+            return
+        scope = (selection.backend, selection.resource)
+        if (isinstance(job.arguments, WorkflowArguments) and job.arguments.writes
+                and not outcome.preflight_rejected):
+            # A refresh or a prior selection is not execution identity.
+            # If an affected channel has no actual Core target evidence, keep
+            # its risk unresolved even when the later readback reports OFF.
+            if outcome.workflow_invalidations is not None:
+                channels = {ch for ch in job.arguments.affected_channels
+                            if f"{ch}:basic" in outcome.workflow_invalidations}
+            elif outcome.result is None:
+                channels = set(job.arguments.affected_channels)
+            else:
+                channels = set()
+            identified = {ch for model, serial, ch, _ in outcome.workflow_output_observations
+                          if model and serial}
+            if channels - identified:
+                self._unconfirmed_live_outputs[(*scope, job.context.detected_model, None)] = {0}
+
+        # Use only evidence attributed to an actual identity/channel. The
+        # public readback combines several independent sessions and cannot
+        # identify which device failed or which device confirmed OFF.
+        for model, serial, channel, state in (*outcome.workflow_output_observations, *outcome.output_observations):
+            caps = capabilities_for_model_id(model) if model else None
+            if caps is None or not serial:
+                key = (*scope, model or job.context.detected_model, None)
+                self._unconfirmed_live_outputs.setdefault(key, set()).add(channel or 0)
+                continue
+            key = (*scope, model, serial)
+            all_channels = set(range(1, caps.channel_count + 1))
+            risks = self._unconfirmed_live_outputs.setdefault(key, all_channels.copy())
+            if channel is None:
+                if state != "seen":
+                    risks.update(all_channels)
+            elif channel in all_channels:
+                if state == "off":
+                    risks.discard(channel)
+                else:
+                    risks.add(channel)
+        # Entries with no unresolved channels retain only local evidence for
+        # subsequent selected-channel reads; they do not produce a warning.
+
+    def shutdown_warnings(self) -> list[str]:
+        selection = self.context.selection
+        warnings = []
+        if any(self._unconfirmed_live_outputs.values()) or (
+            selection.mode == "live" and selection.resource
+            and not self._outputs_confirmed_off(self.context.detected_model)
+        ):
+            warnings.append("live_output_unconfirmed")
+        if selection.mode == "simulate" and not self._outputs_confirmed_off(selection.planning_model):
+            warnings.append("simulated_output_unconfirmed")
+        return warnings
 
     def begin_shutdown(self) -> None:
         self.closing = True

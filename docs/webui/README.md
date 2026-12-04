@@ -2,20 +2,48 @@
 
 [繁體中文](README.zh-TW.md)
 
-The WebUI requires Python 3.10 or later. From a repository checkout, sync
-the locked WebUI dependencies and start the server:
+See the [User Guide](USER_GUIDE.md) for operation and safety.
+
+The WebUI requires Python 3.10 or later, with Tk available for the Launcher.
+From a checkout:
 
 ```sh
 uv sync --locked --extra webui
-uv run --locked --extra webui python -m wavegen_tool_webui.server
+uv run --locked --extra webui wavegen-tool-webui-launcher
 ```
 
-For a pip installation from the checkout, run `python -m pip install ".[webui]"`
-and start it with `python -m wavegen_tool_webui.server`. The Python distribution
-includes the browser assets.
+The Launcher starts its own loopback Host on port 8030 by default, opens
+the default browser after verifying that Host, and retains a small control
+window. Auto port tries at most 100 consecutive ports, never above 65535.
+An occupied fixed port is not reused. Exhausting the automatic candidates
+shows the attempted range and enables manual Port entry before Start is retried. Select the URL to reopen the same owned Host. Closing the browser
+does not close the Launcher. Quit waits for admitted work and cleanup, warns
+about unconfirmed outputs, and never forces a hardware call or automatically
+replays an action. A timeout or cleanup failure keeps the control window
+available; use Retry or the context menu (right-click or F10) to return to
+controls after work drains. Temporary-file cleanup can be retried. A known
+output-only cleanup failure retains the failed job and output warnings; it
+does not establish a session closure failure. An unconfirmed earlier Core
+session cleanup blocks normal closure because the completed session cannot
+safely be retried. A later successful job does not clear it.
 
-Open the loopback URL printed by Uvicorn. The default port is 8030 and
-`--port` can select another local port. The page starts in Live mode with no
+For a pip installation, run `python -m pip install ".[webui]"` and use
+`wavegen-tool-webui-launcher`. For direct server use without Tk, run
+`wavegen-tool-webui --port 8030` (or `python -m wavegen_tool_webui.server`).
+The direct server is not managed by the Launcher.
+
+Offline Help is generated from the two User Guide Markdown files. After
+editing a guide or the Help template/assets, regenerate the checked-in bundle
+from the repository root:
+
+```sh
+python scripts/generate_help.py --output-dir src/wavegen_tool_webui/static/help
+```
+
+The distribution includes the generated assets; generation needs no extra
+dependency. Help uses the current WebUI language and theme.
+
+The page starts in Live mode with no
 resource selected. For hardware-free operation, choose Dry-run or Simulate
 in Device Options and select a planning model. Channel Controls shows the
 applicable channels, programmed waveform and active mode, readback validity,
