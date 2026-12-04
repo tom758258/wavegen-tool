@@ -267,9 +267,15 @@ const WorkflowEditor = (() => {
         if (spec.type === "list") {
           const list = f.values[spec.key], part = node("div",null,"editor-full stage4-section");
           part.append(node("strong",label(spec.key)));
+          const help = node("p",h.fieldHelp(spec),"field-help");
+          help.id = prefix+"-"+spec.key+"-help";
+          part.append(help);
           for (const [i] of list.entries()) {
             const row = node("div",null,"row");
-            num(row,prefix+"-"+spec.key+"-"+i,label(spec.key)+" "+(i+1),list,i,spec.units,false,changed);
+            const title = label(spec.key)+" "+(i+1);
+            const input = num(row,prefix+"-"+spec.key+"-"+i,title,list,i,spec.units,false,changed);
+            input.setAttribute("aria-label",title);
+            input.setAttribute("aria-describedby",help.id);
             button(row,prefix+"-list-up-"+i,h.t("moveUp"),()=>{[list[i-1],list[i]]=[list[i],list[i-1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i-1));},()=>i===0);
             button(row,prefix+"-list-down-"+i,h.t("moveDown"),()=>{[list[i+1],list[i]]=[list[i],list[i+1]];commitForm(record);change(prefix+"-"+spec.key+"-"+(i+1));},()=>i===list.length-1);
             button(row,prefix+"-list-remove-"+i,h.t("removePoint"),()=>{list.splice(i,1);commitForm(record);change(prefix+"-list-add");},()=>list.length<=spec.length[0]);
@@ -278,7 +284,8 @@ const WorkflowEditor = (() => {
           button(part,prefix+"-list-add",h.t("addPoint"),()=>{list.push(list.at(-1)??1000);commitForm(record);change(prefix+"-"+spec.key+"-"+(list.length-1));},()=>list.length>=spec.length[1]);
           parent.append(part); continue;
         }
-        const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7)) : label(spec.key);
+        const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7))
+          : spec.bits ? tr("Count (bits)","計數（位元）") : label(spec.key);
         field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
       }
       if (mode() === "live" && f.values.delay_enabled &&

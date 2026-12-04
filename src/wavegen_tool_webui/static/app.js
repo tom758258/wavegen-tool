@@ -3397,7 +3397,9 @@ function editorFieldHelp(spec) {
     "seconds": ["Time to wait before the next step.", "下一步驟前的等待時間。"],
     "max_reads": ["Maximum number of error-queue entries to read.", "錯誤佇列讀取筆數上限。"],
   };
-  const desc = Object.hasOwn(descriptions,spec.key) ? descriptions[spec.key][language === "zh-TW" ? 1 : 0] : "";
+  const desc = spec.key === "count" && spec.bits
+    ? s4("Number of bits in a counted PRBS burst.","PRBS 計數突發的位元數。")
+    : Object.hasOwn(descriptions,spec.key) ? descriptions[spec.key][language === "zh-TW" ? 1 : 0] : "";
   const range = spec.range?.map(x => Number.isFinite(x) ? String(x) : "∞").join(" – ");
   const unit = spec.units?.find(([, factor]) => factor === 1)?.[0];
   const rangeText = range ? s4("Nominal range (base unit): ","名義範圍（基本單位）：") + range + (unit ? " " + unit : "") : "";

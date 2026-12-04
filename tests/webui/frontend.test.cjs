@@ -3556,6 +3556,88 @@ test("workflow nested editors retain shared Pulse duty, sample-rate units and lo
   assert.ok(ui.requests.every(r=>r.method==="GET"));
 });
 
+test("counted burst and nested LIST explain the actual units and keep workflow edits local", async () => {
+  const ui = browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
+    dualModelMetadata:{advanced_modes_by_waveform:{sine:["burst","list-sweep"],prbs:["burst"]}},
+    confirmGroupOn:()=>true,workflowReview:{status:"planned",execution_units:3,step_count:3,
+      loop_count:1,channels:[1],total_wait_seconds:0,writes:true,enables_output:false,steps:[]}});
+  await settled();
+  ui.get("category-burst").listeners.get("click")();
+  ui.get("command-counted").listeners.get("click")();
+  const carrier = ui.get("editor-carrier");
+  carrier.value="prbs";carrier.listeners.get("change")();
+  function checkCount(input, bits, zh) {
+    const unit = zh ? (bits ? "位元" : "週期") : (bits ? "bits" : "cycles");
+    assert.ok(input.attributes["aria-label"].includes(unit));
+    const help = ui.get(input.attributes["aria-describedby"]);
+    assert.ok(help.textContent.includes(unit));
+    assert.ok(!help.textContent.includes(zh ? (bits ? "週期" : "位元") : (bits ? "cycles" : "bits")));
+  }
+  checkCount(ui.get("editor-count"),true,false);
+  ui.get("language").listeners.get("click")();
+  checkCount(ui.get("editor-count"),true,true);
+  ui.get("editor-carrier").value="sine";ui.get("editor-carrier").listeners.get("change")();
+  checkCount(ui.get("editor-count"),false,true);
+  ui.get("language").listeners.get("click")();
+  checkCount(ui.get("editor-count"),false,false);
+  ui.get("category-workflows").listeners.get("click")();
+  ui.get("command-software-sequence").listeners.get("click")();
+  const burst={mode:"counted",count:100,start_phase_deg:0,trigger_source:"immediate",period_s:.02};
+  const doc={version:1,steps:[
+    {action:"configure-prbs",arguments:{channel:1,bit_rate_bps:1e6,pattern:"PN7",amplitude_vpp:.1,offset_v:0,load:"50",burst}},
+    {action:"configure-sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1,offset_v:0,load:"50",burst}},
+    {action:"configure-sine-list-sweep",arguments:{channel:1,frequencies_hz:[1000,2000],dwell_s:.001,
+      amplitude_vpp:.1,offset_v:0,load:"50",trigger_source:"immediate"}},
+  ]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:2000,text:async()=>JSON.stringify(doc)}];
+  await file.listeners.get("change")();await settled();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const cards=()=>walk(ui.get("workspace-info")).filter(n=>n.className==="stage4-step workflow-step");
+  const ids=cards().map(n=>n.id);
+  assert.equal(ids.length,3);
+  for(const card of cards()){card.open=true;card.listeners.get("toggle")();}
+  const get=(i,key)=>ui.get(ids[i]+(key?"-"+key:""));
+  function checkList(zh, count) {
+    const inputs=Array.from({length:count},(_,i)=>get(2,"frequencies_hz-"+i));
+    const id=inputs[0].attributes["aria-describedby"];
+    assert.ok(id);
+    const help=ui.get(id);
+    assert.ok(get(2).contains(help));
+    assert.ok(help.textContent.includes(zh?"點數":"Points"));
+    assert.ok(help.textContent.includes("1 – 128"));
+    assert.ok(help.textContent.includes(zh?"名義範圍":"Nominal range"));
+    assert.ok(help.textContent.includes("20000000 Hz"));
+    for(const input of inputs){
+      assert.equal(input.attributes["aria-describedby"],id);
+      assert.ok(input.attributes["aria-label"].includes(zh?"有序頻率清單":"Ordered frequencies"));
+    }
+  }
+  checkCount(get(0,"count"),true,false);checkCount(get(1,"count"),false,false);checkList(false,2);
+  const before=ui.requests.length;
+  ui.get("language").listeners.get("click")();
+  checkCount(get(0,"count"),true,true);checkCount(get(1,"count"),false,true);checkList(true,2);
+  assert.equal(ui.requests.length,before);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false);
+  get(2,"list-add").listeners.get("click")();
+  assert.equal(ui.get("workflow-run").disabled,true);
+  checkList(true,3);
+  const input=get(2,"frequencies_hz-2"),units=get(2,"frequencies_hz-2-unit");
+  units.value="1000";units.listeners.get("change")();
+  assert.equal(input.value,"2");
+  input.value="3";input.listeners.get("input")();
+  get(2,"list-up-2").listeners.get("click")();
+  get(2,"list-remove-2").listeners.get("click")();
+  checkList(true,2);
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  const review=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.document;
+  assert.deepEqual(review.steps[2].arguments.frequencies_hz,[1000,3000]);
+  assert.equal(review.steps[0].arguments.burst.count,100);
+  assert.equal(review.steps[1].arguments.burst.count,100);
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
 test("workflow cleanup evidence displays only the confirmed output, not fresh waveform settings", async () => {
   const ui = browser({selection:{planning_model:"keysight-33512b",readback:{
     "1:basic": {state:"stale",data:{function:"SIN",output_state:"on"}},
