@@ -38,12 +38,26 @@ Wavegen Tool is one distribution with three import packages:
   request validation, SCPI/VISA behavior, simulation, and instrument safety.
 - `wavegen_tool_cli` owns argument parsing, CLI rendering, exit behavior, and
   the Direct CLI and Worker adapters.
-- `wavegen_tool_webui` is reserved for a future adapter.
+- `wavegen_tool_webui` owns the optional local web interface and its adapter.
 
 Core must not import CLI or WebUI. Adapters must use Core rather than copying a
 model registry, capability decision, SCPI path, VISA session, or safety rule.
 Read the relevant files in [`docs/contracts/`](contracts/) before changing
 Worker, subprocess orchestration, JSON/JSONL, or HTTP control/status behavior.
+
+Validation runners and their Python helpers live in `scripts/`. They own
+case selection, fixtures, observations, acceptance checks, and evidence. The
+confirmed Real Live Full runner coordinates the bounded reset and records the
+outcomes. Core owns the VISA session, instrument identity, SCPI primitives, and
+output readback and safety checks. Product Live and Contributor Validation use
+the same Core implementation for equivalent operations under their admitted
+support scope. Use representative case parameters within the product's
+supported capabilities.
+
+The product works independently of these runners and external instrument
+tools. Use an oscilloscope or another appropriate measurement setup when a
+validation case requires physical evidence. Each case must still meet its
+documented acceptance criteria.
 
 ## Testing Expectations
 

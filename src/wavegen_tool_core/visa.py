@@ -1924,6 +1924,10 @@ def _parse_status_output(response: object) -> str:
         ) from exc
 
 
+def _read_main_output_state(session: VisaSession, channel: int) -> str:
+    return _parse_status_output(session.query(f"OUTPut{channel}?"))
+
+
 def _parse_status_function(response: object) -> str:
     return _parse_status_text(response, "function").upper()
 
@@ -7999,7 +8003,7 @@ def update_sine_amplitude(
         output = f"OUTPut{selected}"
         try:
             if (
-                _parse_status_output(session.query(f"{output}?")) != "on"
+                _read_main_output_state(session, selected) != "on"
                 or _parse_status_function(session.query(f"{source}:FUNCtion?")) not in {"SIN", "SINUSOID"}
                 or _parse_status_unit(session.query(f"{source}:VOLTage:UNIT?")) != "VPP"
             ):
@@ -8014,7 +8018,7 @@ def update_sine_amplitude(
         session.write(f"{source}:VOLTage {_format_scpi_number(amplitude)}")
         try:
             actual = _parse_status_number(session.query(f"{source}:VOLTage?"), "amplitude")
-            state = _parse_status_output(session.query(f"{output}?"))
+            state = _read_main_output_state(session, selected)
         except Exception as exc:
             raise StatusQueryError("Could not verify the Amplitude Ramp update.") from exc
         if state != "on" or not math.isclose(actual, amplitude, rel_tol=1e-5, abs_tol=1e-9):
@@ -8224,80 +8228,11 @@ def set_sync_output(
     )
 
 
-class FullValidationOutputOnError(WaveformVerificationError):
-    """A main output was read back ON at a Full validation reset boundary."""
-
-    def __init__(self, channel: int, *, after_reset: bool) -> None:
-        phase = "after" if after_reset else "before"
-        super().__init__(
-            f"CH{channel} output was ON {phase} Full validation reset.",
-            output_state="on",
-        )
-        self.channel = channel
-        self.after_reset = after_reset
-
-
-def reset_for_live_full_validation(
-    resource: str,
-    backend: str | None = None,
-    *,
-    expected_model_id: str,
-    resource_manager_factory: ResourceManagerFactory | None = None,
-    record_sync_off: Callable[[str, bool], None] | None = None,
-) -> None:
-    """Reset one explicitly selected instrument and optionally record Sync OFF checks."""
-
-    if not isinstance(expected_model_id, str) or not expected_model_id.strip():
-        raise WaveformParameterError("Full validation reset requires an expected model.")
-
-    def reset_and_verify(
-        session: VisaSession,
-        context: IdentificationResult,
-    ) -> None:
-        channel_count = _capabilities_for_identity(context.identity).channel_count
-
-        def verify_main_outputs_off(*, after_reset: bool) -> None:
-            for channel in range(1, channel_count + 1):
-                if _parse_status_output(session.query(f"OUTPut{channel}?")) == "on":
-                    raise FullValidationOutputOnError(channel, after_reset=after_reset)
-
-        def verify_sync_off(stage: str) -> None:
-            confirmed = False
-            try:
-                _set_sync_off(session)
-                confirmed = True
-            finally:
-                if record_sync_off is not None:
-                    record_sync_off(stage, confirmed)
-
-        verify_main_outputs_off(after_reset=False)
-        try:
-            verify_sync_off("before_reset")
-            session.write("*RST")
-            if str(session.query("*OPC?")).strip() != "1":
-                raise WaveformVerificationError("Full validation reset did not complete.")
-            verify_sync_off("after_reset")
-        except (Exception, KeyboardInterrupt) as exc:
-            if isinstance(exc, (WavegenError, KeyboardInterrupt)):
-                error = exc
-            else:
-                error = WaveformVerificationError("Failed to complete the Full validation reset.")
-            confirmed = _attempt_sync_off(session, error)
-            if record_sync_off is not None:
-                record_sync_off("failure_cleanup", confirmed)
-            if error is exc:
-                raise
-            raise error from exc
-        verify_main_outputs_off(after_reset=True)
-
-    _run_on_supported_instrument(
-        resource,
-        backend,
-        reset_and_verify,
-        support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
-        expected_model_id=expected_model_id,
-        resource_manager_factory=resource_manager_factory,
-    )
+def _reset_and_wait(session: VisaSession) -> None:
+    """Reset the selected device and require completion within its VISA timeout."""
+    session.write("*RST")
+    if str(session.query("*OPC?")).strip() != "1":
+        raise WaveformVerificationError("Instrument reset did not complete.")
 
 
 def _normalize_finite_number(

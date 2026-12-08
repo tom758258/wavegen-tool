@@ -118,6 +118,14 @@ on a private lab resource, and never
 commit the real resource, serial, raw IDN, private address, hostname, or local
 path.
 
+## Product Independence
+
+For changes to the product and validation boundary, build a distribution
+and install its wheel in a clean environment outside the source tree. Exercise
+Core imports, the installed CLI in dry-run and simulation, a simulated Worker
+job, and the WebUI with its published extra. Use fake VISA for instrument
+control checks. This environment needs only the product's published dependencies.
+
 ## Validation Suite Contracts
 
 Both CLI runners default to `-Suite smoke`; the only other suite is `full`.

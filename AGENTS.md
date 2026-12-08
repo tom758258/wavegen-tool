@@ -94,6 +94,18 @@ planning, simple and surgical changes, and text-file hygiene.
   requirement. Keep test complexity and maintenance cost proportional to risk.
 - Run pytest from the repository root. Run the narrowest relevant checks first,
   then broader no-hardware tests when practical.
+- Keep validation cases, fixtures, trial parameters, sampling and observation,
+  acceptance checks, and reporting in `scripts/`, including Python helpers.
+  These are optional contributor tools. The installed product must run without
+  them, external measurement instruments, or other instrument tools.
+- Use normal CLI commands or shared Core operations within the authorized
+  scope. Product Live and Contributor Validation use the same Core execution,
+  required readback, and cleanup for equivalent operations. Contributor
+  authorization still requires the normal parameter, detected identity, and
+  safety checks.
+- Use representative values in validation cases. Product limits follow Core
+  capabilities and safety rules. Sharing the execution path lets the same
+  validation procedure run when Product Live support is granted.
 - Use `.tmp_tests/` for intentional test and validation artifacts.
 - Real-instrument validation must be explicit, opt-in, bounded, and use a VISA
   resource supplied by the user. Never infer, scan for, or guess a resource for

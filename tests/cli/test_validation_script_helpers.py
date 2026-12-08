@@ -6,9 +6,15 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import Mock, call
 
+from pyvisa.constants import RENLineOperation
 import pytest
 
+from scripts._full_validation_reset import reset_for_live_full_validation
+from wavegen_tool_core.errors import (
+    StatusQueryError, UnsupportedInstrumentError, WaveformVerificationError,
+)
 from wavegen_tool_core.identity import model_info_for_model_id, registered_model_ids
 
 
@@ -660,3 +666,129 @@ def test_joint_sequence_assertion_rejects_mismatched_nested_result():
         + "catch { Write-Output 'rejected'; exit 0 }; exit 1"
     )
     assert result.stdout.strip() == "rejected"
+
+
+_RESET_RESOURCE = "USB0::0x0957::0x0000::SYNTHETIC::INSTR"
+_RESET_MODEL = "keysight-33512b"
+_QUERY_CH1 = call.query("OUTPut1?")
+_QUERY_CH2 = call.query("OUTPut2?")
+_SYNC_OFF = [call.write("OUTPut:SYNC OFF"), call.query("OUTPut:SYNC?")]
+_RESET = [call.write("*RST"), call.query("*OPC?")]
+_CLOSE = [call.control_ren(RENLineOperation.address_gtl), call.close()]
+
+
+def _fake_reset_visa(responses, *, reset_error=None):
+    manager = Mock()
+    session = manager.open_resource.return_value
+    session.query.side_effect = iter(["Keysight Technologies,33512B,MY00000000,1.00", *responses])
+
+    def write(command):
+        if command == "*RST" and reset_error is not None:
+            raise reset_error
+
+    session.write.side_effect = write
+    return manager, session
+
+
+@pytest.mark.parametrize(
+    "responses,operations,evidence,error",
+    [
+        pytest.param(
+            ["0", "0", "0", "1", "0", "0", "0"],
+            [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF, _QUERY_CH1, _QUERY_CH2],
+            {"before_reset": True, "after_reset": True},
+            None,
+            id="all-outputs-off-before-and-after",
+        ),
+        pytest.param(
+            ["0", "1"],
+            [_QUERY_CH1, _QUERY_CH2],
+            {"main_output_on_channel": 2, "main_output_on_after_reset": False},
+            WaveformVerificationError,
+            id="second-output-on-before",
+        ),
+        pytest.param(
+            ["0", "unknown"],
+            [_QUERY_CH1, _QUERY_CH2],
+            {},
+            StatusQueryError,
+            id="unconfirmed-output-before",
+        ),
+        pytest.param(
+            ["0", "0", "1", "1"],
+            [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_SYNC_OFF],
+            {"before_reset": False, "failure_cleanup": False},
+            WaveformVerificationError,
+            id="sync-on-before",
+        ),
+        pytest.param(
+            ["0", "0", "0", "0", "0"],
+            [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF],
+            {"before_reset": True, "failure_cleanup": True},
+            WaveformVerificationError,
+            id="reset-completion-unconfirmed",
+        ),
+        pytest.param(
+            ["0", "0", "0", "1", "1", "1"],
+            [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF, *_SYNC_OFF],
+            {"before_reset": True, "after_reset": False, "failure_cleanup": False},
+            WaveformVerificationError,
+            id="sync-on-after",
+        ),
+        pytest.param(
+            ["0", "0", "0", "1", "0", "0", "1"],
+            [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF, _QUERY_CH1, _QUERY_CH2],
+            {
+                "before_reset": True, "after_reset": True,
+                "main_output_on_channel": 2, "main_output_on_after_reset": True,
+            },
+            WaveformVerificationError,
+            id="second-output-on-after",
+        ),
+    ],
+)
+def test_full_validation_reset_visa_order_and_evidence(responses, operations, evidence, error):
+    manager, session = _fake_reset_visa(responses)
+    factory = Mock(return_value=manager)
+    recorded = {}
+    if error is None:
+        reset_for_live_full_validation(
+            _RESET_RESOURCE, "system", _RESET_MODEL, recorded, resource_manager_factory=factory,
+        )
+    else:
+        with pytest.raises(error) as caught:
+            reset_for_live_full_validation(
+                _RESET_RESOURCE, "system", _RESET_MODEL, recorded, resource_manager_factory=factory,
+            )
+        if evidence.get("failure_cleanup") is False:
+            assert "Sync OFF was not confirmed" in caught.value.cleanup_errors[0]
+    assert recorded == evidence
+    assert session.mock_calls == [call.query("*IDN?"), *operations, *_CLOSE]
+    manager.open_resource.assert_called_once_with(_RESET_RESOURCE)
+    manager.close.assert_called_once()
+
+
+def test_full_validation_reset_cleans_up_after_failed_write():
+    manager, session = _fake_reset_visa(["0", "0", "0", "0"], reset_error=OSError("write failed"))
+    evidence = {}
+    with pytest.raises(WaveformVerificationError):
+        reset_for_live_full_validation(
+            _RESET_RESOURCE, "system", _RESET_MODEL, evidence, resource_manager_factory=Mock(return_value=manager),
+        )
+    assert session.mock_calls == [
+        call.query("*IDN?"), _QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, call.write("*RST"), *_SYNC_OFF, *_CLOSE,
+    ]
+    assert evidence == {"before_reset": True, "failure_cleanup": True}
+    manager.close.assert_called_once()
+
+
+def test_full_validation_reset_rejects_mismatched_identity_before_write():
+    manager, session = _fake_reset_visa([])
+    evidence = {}
+    with pytest.raises(UnsupportedInstrumentError):
+        reset_for_live_full_validation(
+            _RESET_RESOURCE, "system", "keysight-33521b", evidence, resource_manager_factory=Mock(return_value=manager),
+        )
+    assert session.mock_calls == [call.query("*IDN?"), *_CLOSE]
+    assert evidence == {}
+    manager.close.assert_called_once()
