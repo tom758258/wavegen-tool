@@ -796,10 +796,10 @@ const WorkflowEditor = (() => {
             typeof step.enabled==="boolean"?(step.enabled?"on":"off"):null):null;
           const fields=[step.step,h.actionLabel({action:step.action,channel:step.channel}),output?output.toUpperCase():null,
             step.channel==="all"?tr("All channels","全部通道"):step.channel!=null?"CH"+step.channel:null,
-            step.seconds!==undefined?step.seconds+" s":null,
-            step.frequency_hz!==undefined?step.frequency_hz+" Hz":null,
-            step.amplitude_vpp!==undefined?step.amplitude_vpp+" Vpp":null,
-            step.frequencies_hz?.length?step.frequencies_hz.length+" "+tr("points","點")+" · "+step.frequencies_hz[0]+" → "+step.frequencies_hz.at(-1)+" Hz":null];
+            step.seconds!==undefined?h.engineeringValue(step.seconds,"s"):null,
+            step.frequency_hz!==undefined?h.engineeringValue(step.frequency_hz,"Hz"):null,
+            step.amplitude_vpp!==undefined?h.engineeringValue(step.amplitude_vpp,"Vpp"):null,
+            step.frequencies_hz?.length?step.frequencies_hz.length+" "+tr("points","點")+" · "+h.engineeringValue(step.frequencies_hz[0],"Hz")+" → "+h.engineeringValue(step.frequencies_hz.at(-1),"Hz"):null];
           previewPanel.append(node("div",fields.filter(v=>v!=null).join(" · "),"workflow-preview-step"));
         }
       } else {
@@ -824,7 +824,7 @@ const WorkflowEditor = (() => {
           } else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
             for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:waveLabel(step.action.replace("configure-",""))});
           } else if(step.action==="update-sine-amplitude"){
-            for(const c of selected)if(state.has(c))state.get(c).wave=waveLabel("sine")+" · "+step.amplitude_vpp+" Vpp";
+            for(const c of selected)if(state.has(c))state.get(c).wave=waveLabel("sine")+" · "+h.engineeringValue(step.amplitude_vpp,"Vpp");
           } else if(step.action==="configure-output" || step.action==="upload-arbitrary"){
             // Output settings and memory upload do not select another waveform.
             // Successful upload requires the selected output to be OFF.

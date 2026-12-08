@@ -794,6 +794,7 @@ function focusVisible(id) {
 }
 const workflowEditor = WorkflowEditor.create({
   headerActions:()=> $("workspace-extra-actions"), fieldHelp:editorFieldHelp, actionLabel:historyLabel,
+  engineeringValue,
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
@@ -1405,19 +1406,23 @@ function makeButton(label, handler, cls = "") {
   return button;
 }
 
+function frequencyCouplingValue(settings) {
+  if (!["ratio","offset"].includes(settings?.mode)) return t("unknown");
+  const key = settings.mode === "ratio" ? "ratio" : "offset_hz";
+  return operatorValue("coupling_mode",settings.mode) + " " + operatorValue(key,settings[key]);
+}
 function relationshipDescriptions(topology, advanced) {
   const relations = [];
   const data = topology?.data;
   if (data?.frequency_coupling?.enabled === true) {
     const f = data.frequency_coupling;
-    relations.push(t("frequencyCoupling") + ": " + f.mode + " " +
-      displayValue(f.mode === "ratio" ? f.ratio : f.offset_hz, f.mode === "ratio" ? "" : "Hz"));
+    relations.push(t("frequencyCoupling") + ": " + frequencyCouplingValue(f));
   }
   if (data?.voltage_coupling === true) relations.push(t("voltageCoupling"));
   for (const ch of [1, 2]) {
     const state = data?.channel_status?.[String(ch)];
-    if (state?.tracking && state.tracking !== "off") relations.push("CH" + ch + " " + t("tracking") + ": " + state.tracking);
-    if (state?.combine_source && state.combine_source !== "none") relations.push("CH" + ch + " " + t("combine") + ": " + state.combine_source);
+    if (state?.tracking && state.tracking !== "off") relations.push("CH" + ch + " " + t("tracking") + ": " + operatorValue("tracking",state.tracking));
+    if (state?.combine_source && state.combine_source !== "none") relations.push("CH" + ch + " " + t("combine") + ": " + operatorValue("combine_source",state.combine_source));
     const source = advanced[ch - 1]?.data?.settings?.source;
     if (typeof source === "string" && /^ch[12]$/i.test(source)) {
       relations.push(source.toUpperCase() + " → CH" + ch + " " + t("otherChannel"));
@@ -1531,7 +1536,7 @@ function renderReadback() {
         else if (waveform === "arbitrary-waveform") summary.push(t("sampleRate") + ": " + engineeringValue(data.sample_rate_hz, "Sa/s"));
         else summary.push(t("frequency").replace(" (Hz)", "") + ": " + engineeringValue(data.frequency_hz, "Hz"));
         summary.push(t("amplitude").replace(" (Vpp)", "") + ": " + engineeringValue(data.amplitude, voltageUnit(data.amplitude_unit)));
-        summary.push(t("offset") + ": " + displayValue(data.offset_v, "V"));
+        summary.push(operatorField("offset_v") + ": " + engineeringValue(data.offset_v, "V"));
       }
       summary.push(t("load") + ": " + loadLabel(data.load));
     }
@@ -1921,11 +1926,7 @@ function valueLabel(key) {
   if (pair) return pair[language === "zh-TW" ? 1 : 0];
   const label = SettingsEditor.label(key, language === "zh-TW");
   if (label !== key) {
-    const units = {hz:"Hz",vpp:"Vpp",v:"V",s:"s",bps:"bps"};
-    const unit = key==="sample_rate_hz" ? "Sa/s"
-      : ["voltage_limit_low","voltage_limit_high"].includes(key) ? "V"
-      : units[key.split("_").at(-1)];
-    return unit && !label.endsWith(")") ? label+" ("+unit+")" : label;
+    return label;
   }
   if (Object.hasOwn(en, key)) return t(key);
   return null;
@@ -1965,7 +1966,10 @@ const presentationLabels = {
   empty_confirmed:["Queue confirmed empty","已確認佇列清空"], limit_reached:["Read limit reached","已達讀取上限"],
   results_truncated:["Results truncated","結果已截斷"],
   carrier:["Carrier","載波"], waveform:["Waveform","波形"], waveform_name:["Waveform name","波形名稱"],
-  burst_mode:["Burst mode","突發模式"], channel_count:["Channels","通道數"], ratio:["Ratio","比例"],
+  burst_mode:["Burst mode","突發模式"], gate_polarity:["Gate polarity","閘控極性"],
+  internal_function:["Internal waveform","內部波形"], internal_frequency_hz:["Internal frequency","內部頻率"],
+  phase_unit:["Instrument phase unit","儀器相位單位"], coupling_mode:["Coupling mode","耦合模式"],
+  channel_count:["Channels","通道數"], ratio:["Ratio","比例"],
   offset_hz:["Frequency offset","頻率偏移"], reference_channel:["Reference channel","參考通道"],
   receiver:["Receiver channel","接收通道"], combine_source:["Combine source","合併來源"],
   free_points:["Free points","剩餘點數"], point_count:["Points","點數"], segment_count:["Segments","片段數"],
@@ -1980,21 +1984,38 @@ const presentationLabels = {
   steps:["Steps","步驟"], names:["Waveforms","波形名稱"], channels:["Channels","通道"],
   voltage_coupling:["Voltage coupling","電壓耦合"], frequency_coupling:["Frequency coupling","頻率耦合"]
 };
-function operatorField(key) {
-  return Object.hasOwn(presentationLabels,key) ? s4(...presentationLabels[key]) : valueLabel(key);
+// Result labels do not carry a fixed unit: the formatted value owns its unit.
+function operatorField(key, owner = {}) {
+  if (key === "internal_frequency_hz" && String(owner.internal_function).toUpperCase() === "PRBS")
+    return s4("Internal bit rate","內部位元率");
+  const label = Object.hasOwn(presentationLabels,key) ? s4(...presentationLabels[key]) : valueLabel(key);
+  return label?.replace(/\s*\((?:Hz|Sa\/s|bps|Vpp|Vrms|V|s|Ω|°|%)\)$/, "") ?? null;
 }
-function operatorValue(key,value,owner) {
+function operatorValue(key,value,owner = {}) {
   if (value == null) return "—";
   if (key === "function" || key === "waveform" || key === "carrier") return waveformLabel(value);
   if (key === "advanced_mode") return advancedLabel(value,owner.settings);
+  if (key === "internal_function") {
+    const shape = String(value).toUpperCase();
+    if (["NRAMP","DOWNRAMP","UPRAMP"].includes(shape))
+      return SettingsEditor.option(shape === "UPRAMP" ? "up-ramp" : "down-ramp",language === "zh-TW");
+    return waveformLabel(value);
+  }
+  if (key === "amplitude_unit") return voltageUnit(value) || t("unknown");
+  if (key === "phase_unit") return ({DEG:s4("Degrees","度"),RAD:s4("Radians","弧度")})[String(value).toUpperCase()] ?? t("unknown");
+  if (key === "count" && value === "infinite") return s4("Infinite cycles","無限週期");
   if (key === "load" || key === "load_ohm") return loadLabel(value);
   if (key === "amplitude") return engineeringValue(value,voltageUnit(owner.amplitude_unit));
   if (key === "amplitude_vpp") return engineeringValue(value,"Vpp");
   if (key === "channel" || key.endsWith("_channel")) return Number.isInteger(value) ? "CH"+value : value === "all" ? s4("All channels","全部通道") : t("unknown");
   if (key === "output_state" || key === "sync_state" || key.endsWith("_output_state")) return ["on","off"].includes(value) ? t(value) : t("unknown");
-  if (typeof value === "boolean") return s4(value ? "Yes" : "No",value ? "是" : "否");
+  if (typeof value === "boolean") {
+    if (key.endsWith("_enabled") || key === "enabled") return SettingsEditor.option(String(value),language === "zh-TW");
+    return s4(value ? "Yes" : "No",value ? "是" : "否");
+  }
   if (typeof value === "number") {
-    const unit = key === "sample_rate_hz" ? "Sa/s" : key.endsWith("_hz") ? "Hz" : key.endsWith("_bps") ? "bps"
+    const unit = key === "internal_frequency_hz" && String(owner.internal_function).toUpperCase() === "PRBS" ? "bps"
+      : key === "sample_rate_hz" ? "Sa/s" : key.endsWith("_hz") ? "Hz" : key.endsWith("_bps") ? "bps"
       : key.endsWith("_vpp") ? "Vpp" : key.endsWith("_v") || ["voltage_limit_low","voltage_limit_high"].includes(key) ? "V"
       : key.endsWith("_s") || key.endsWith("_seconds") || key === "seconds" ? "s" : key.endsWith("_deg") ? "°"
       : key.endsWith("_percent") ? "%" : "";
@@ -2007,8 +2028,10 @@ function operatorValue(key,value,owner) {
     const label=historyLabel(value);
     return label === value && !Object.hasOwn(en,value) ? s4("See Result Detail","請查看結果明細") : label;
   }
-  if (Object.hasOwn(en,value)) return t(value);
   const normalized=value.toLowerCase();
+  // Result enum labels must not reuse input captions such as Offset (V).
+  if (normalized === "offset") return s4("Offset","偏移");
+  if (Object.hasOwn(en,value)) return t(value);
   const option=SettingsEditor.option(normalized,language === "zh-TW");
   if (option !== normalized) return option;
   if (["ch1","ch2"].includes(normalized)) return normalized.toUpperCase();
@@ -2066,7 +2089,7 @@ function resultValues(value,job = null) {
     for(const [key,val] of Object.entries(data)) {
       if(presentationHidden.has(key) && !(["empty_confirmed","limit_reached"].includes(key) && Object.hasOwn(data,"error_codes"))) continue;
       if(val == null && !["output_state","sync_state","confirmed_output_state","off_confirmed"].includes(key)) continue;
-      const label=operatorField(key);
+      const label=operatorField(key,data);
       if(key==="refresh" || key==="sources") {
         const sources=key==="refresh"?val?.sources:val;
         if(key==="refresh" && val?.ok===false) resultMessage(root,t("refreshFailed"),"error");
@@ -2085,7 +2108,9 @@ function resultValues(value,job = null) {
       if(!label && !presentationGroups.has(key)) {omitted=true;continue;}
       let title=group ? group+" / "+(label??s4("Settings","設定")) : (label??s4("Settings","設定"));
       if(job?.mode==="dry-run" && ["output_state","sync_state","requested_output_state"].includes(key)) title=s4("Planned ","規劃")+title;
-      if(key==="count" && job?.action?.startsWith("configure-prbs")) title=s4("Count (bits)","計數（位元）");
+      if(key==="count" && data.burst_mode==="counted")
+        title=(group?group+" / ":"")+s4("Cycle count","週期數");
+      else if(key==="count" && job?.action?.startsWith("configure-prbs") && !group) title=s4("Count (bits)","計數（位元）");
       if(Array.isArray(val)) {
         if(!val.length) {if(key==="errors") resultLine(root,title,s4("None","無"));continue;}
         if(key==="frequencies_hz") {
@@ -2603,21 +2628,19 @@ function s4DualStatus(panel) {
   const table = s4Node("table",null,"stage4-table");
   const head = s4Node("tr");
   head.append(s4Node("th",sourceLabel(record,"topology")),s4Node("th","CH1"),s4Node("th","CH2")); table.append(head);
-  for (const [key,label,unit] of [
-    ["output_state",t("output"),""],["function",t("waveform"),""],["frequency_hz",t("frequency"),"Hz"],
-    ["amplitude_vpp",t("amplitude"),"Vpp"],["offset_v",t("offset"),"V"],["phase_deg",t("phase"),"°"],
-    ["load",t("load"),""],["amplitude_unit",s4("Amplitude unit","振幅單位"),""],
-    ["polarity",s4("Polarity","極性"),""],["autorange_enabled",s4("Autorange","自動量程"),""],
-    ["tracking",t("tracking"),""],["combine_source",t("combine"),""],
-  ]) {
-    const row = s4Node("tr"); row.append(s4Node("th",label));
-    for (const ch of [1,2]) row.append(s4Node("td",displayValue(data?.channel_status?.[ch]?.[key],unit)));
+  for (const key of ["output_state","function","frequency_hz","amplitude_vpp","offset_v","phase_deg",
+    "load","amplitude_unit","polarity","autorange_enabled","tracking","combine_source"]) {
+    const row = s4Node("tr"); row.append(s4Node("th",operatorField(key)));
+    for (const ch of [1,2]) {
+      const state = data?.channel_status?.[ch];
+      row.append(s4Node("td",operatorValue(key,state?.[key],state)));
+    }
     table.append(row);
   }
   panel.append(table);
   if (data) {
     panel.append(s4Node("p",t("frequencyCoupling")+": "+(data.frequency_coupling?.enabled
-      ? data.frequency_coupling.mode+" "+displayValue(data.frequency_coupling[data.frequency_coupling.mode === "ratio" ? "ratio" : "offset_hz"])
+      ? frequencyCouplingValue(data.frequency_coupling)
       : data.frequency_coupling?.enabled === false ? t("off") : t("unknown"))+" · CH1 "+s4("basis","基準")));
     panel.append(s4Node("p",t("voltageCoupling")+": "+(typeof data.voltage_coupling === "boolean"
       ? t(data.voltage_coupling ? "on":"off") : t("unknown"))));
@@ -2777,12 +2800,12 @@ function s4SequencePreview() {
     if (summary) summary.textContent=s4("Step ","步驟 ")+(i+1)+" · "+(step.waveform || "—")+" · "+step.play_control;
     return s4Node("p",(i+1)+". "+(step.waveform||"—")+" · "+step.play_control+
       (step.play_control==="repeat"?" × "+step.repeat_count:"")+
-      (d.timing?" · "+(info?.duration==null?t("unknown"):displayValue(info.duration,"s")):"")+
+      (d.timing?" · "+(info?.duration==null?t("unknown"):engineeringValue(info.duration,"s")):"")+
       (["onceWaitTrig","repeatTilTrig"].includes(step.play_control)
         ?" · "+s4("Wait for trigger (unknown)","等待觸發（未知）"):""));
   });
   if (d.timing) lines.unshift(s4Node("p",s4("Total programmed duration: ","總設定時間：")
-    +(!valid?t("draftInvalid"):timing?.total==null?t("unknown"):displayValue(timing.total,"s"))));
+    +(!valid?t("draftInvalid"):timing?.total==null?t("unknown"):engineeringValue(timing.total,"s"))));
   target.replaceChildren(...lines);
 }
 function renderStage4(entry) {
@@ -3234,9 +3257,9 @@ function drawStage4Preview(entry) {
     } // full Arbitrary playback readback is not a supported Core source
     const timing=$("stage4-arb-timing");
     if(timing)timing.textContent=info&&valid
-      ? s4("Duration: ","長度：")+displayValue(info.sample_count/d.playback.sample_rate_hz,"s")+" · "+
-        s4("Sample interval: ","樣本間隔：")+displayValue(1/d.playback.sample_rate_hz,"s")+" · "+
-        s4("Nominal repetition: ","名義重複率：")+displayValue(d.playback.sample_rate_hz/info.sample_count,"Hz")
+      ? s4("Duration: ","長度：")+engineeringValue(info.sample_count/d.playback.sample_rate_hz,"s")+" · "+
+        s4("Sample interval: ","樣本間隔：")+engineeringValue(1/d.playback.sample_rate_hz,"s")+" · "+
+        s4("Nominal repetition: ","名義重複率：")+engineeringValue(d.playback.sample_rate_hz/info.sample_count,"Hz")
       : state.source==="draft"&&!valid ? t("draftInvalid")
         : s4("Sample count and duration unknown.","樣本數與長度未知。");
     if(model?.decimated)extra=s4("Min/max retained points only; missing samples cannot be resolved by zoom.","僅保留極值點；放大不能還原缺少的樣本。");

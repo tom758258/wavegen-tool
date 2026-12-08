@@ -3168,7 +3168,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   const timing=button("Timing");
   timing.focus(); timing.listeners.get("click")();
   assert.equal(ui.document.activeElement,button("Timing"));
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("8 µs"));
   catalog.data.names=["WAVE_A","WAVE_A","UNIQUE"];
   catalog.data.catalog_truncated=true;
   catalog.data.known_segments.UNIQUE={sample_count:16};
@@ -3177,13 +3177,13 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   assert.ok(ui.get("stage4-step-wave-0").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
   assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Unknown"));
   change("stage4-step-wave-0","UNIQUE");
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000016"));
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("16 µs"));
   catalog.data.names=["WAVE_A"];
   catalog.data.catalog_truncated=false;
   delete catalog.data.known_segments.UNIQUE;
   ui.inspect().refresh();
   change("stage4-step-wave-0","WAVE_A");
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("0.000008"));
+  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("8 µs"));
   const structure=button("Structure");
   structure.focus(); structure.listeners.get("click")();
   assert.equal(ui.document.activeElement,button("Structure"));
@@ -5064,7 +5064,7 @@ test("history labels, affected channels and same-observation results preserve pr
   ui.get("command-status").listeners.get("click")();
   await settled();
   assert.ok(ui.get("workspace-info").textContent.includes("7.654321 MHz"));
-  for (const label of ["Sample rate (Sa/s)","Voltage limit low (V)","Voltage limit high (V)","Frequency (Hz)"])
+  for (const label of ["Sample rate","Voltage limit low","Voltage limit high","Frequency"])
     assert.ok(ui.get("workspace-info").textContent.includes(label));
   assert.ok(ui.get("latest-result").textContent.includes("same readback observation"));
   assert.ok(!ui.get("latest-result").textContent.includes("7.654321 MHz"));
@@ -5078,7 +5078,7 @@ test("history labels, affected channels and same-observation results preserve pr
   ui.get("language").listeners.get("click")();
   assert.equal(ui.get("result-panel").open,true);
   assert.deepEqual(JSON.parse(ui.get("result").textContent).data,result);
-  for (const label of ["取樣率 (Sa/s)","電壓下限 (V)","電壓上限 (V)","頻率 (Hz)","來源內部","模式計數突發"])
+  for (const label of ["取樣率","電壓下限","電壓上限","頻率","來源內部","模式計數突發"])
     assert.ok(ui.get("workspace-info").textContent.includes(label),label);
   // A newer observation with identical numbers is distinct, including sub-ms precision.
   ui.context.readback["1:basic"]={...observation,last_success_at:"2026-12-04T00:00:01.000004Z"};
@@ -5338,7 +5338,7 @@ test("operator result summaries hide engineering fields, keep detail explicit an
 
 test("operator summaries cover waveform, modulation, dry-run and workflow cleanup without losing exact evidence",async()=>{
   const cases=[
-    ["configure-sine","sine",1,"simulate","configure-sine:1",{executed:true,frequency_hz:1000000,amplitude_vpp:0.1,load:"50",output_state:"off",backend:"system",transport:"usb"},["1 MHz","100 mVpp","50 Ω","OFF"]],
+    ["configure-sine","sine",1,"simulate","configure-sine:1",{executed:true,frequency_hz:1000000,amplitude_vpp:0.1,offset_v:0.1,load:"50",output_state:"off",backend:"system",transport:"usb"},["1 MHz","100 mVpp","50 Ω","OFF"]],
     ["configure-sine","am",2,"simulate","configure-sine:1:am",{executed:true,frequency_hz:1000,am:{source:"internal",depth_percent:20,modulation_frequency_hz:100}},["1 kHz","20 %","100 Hz"]],
     ["configure-sine","sine",1,"dry-run","configure-sine:1",{executed:false,frequency_hz:1000,output_state:"off",commands:["fixture_scpi"]},["Planned","1 kHz","Planned Output state"]],
     ["run-timed-output","timed-output",9,"simulate","run-timed-output:1",{status:"completed",executed:true,step_count:3,execution_units:3,completed_step_executions:3,cleanup:{attempted_channels:[1],confirmed_off_channels:[1],errors:[]}},["Workflow result","Confirmed OFF","CH1"]]
@@ -5350,7 +5350,52 @@ test("operator summaries cover waveform, modulation, dry-run and workflow cleanu
     const visible=ui.get("latest-result").textContent;
     for(const fragment of expected)assert.ok(visible.includes(fragment),key+": "+fragment+" in "+visible);
     assert.ok(!visible.includes("fixture_scpi")&&!visible.includes("keysight-")&&!visible.includes("usb"));
+    assert.ok(!visible.includes("Frequency (Hz)")&&!visible.includes("Amplitude (Vpp)")&&!visible.includes("Offset (V)"));
     await ui.get("latest-detail").listeners.get("click")();await settled();
     for(const [name,value] of Object.entries(result))assert.deepEqual(JSON.parse(ui.get("result").textContent)[name],value);
   }
+});
+
+test("operator readback shows Core Burst and PRBS modulation settings with their actual units in both languages",async()=>{
+  const cases=[
+    [{advanced_mode:"BURST",settings:{burst_mode:"counted",count:"infinite",period_s:0.02,trigger_source:"immediate",phase_deg:0,trigger_delay_s:0}},
+      ["Cycle count","Infinite cycles","20 ms"],["週期數","無限週期","20 ms"]],
+    [{advanced_mode:"BURST",settings:{burst_mode:"gated",gate_polarity:"inverted",phase_deg:0}},
+      ["Gate polarity","Inverted"],["閘控極性","反相"]],
+    [{advanced_mode:"AM",settings:{source:"internal",internal_function:"prbs",internal_frequency_hz:1000000,depth_percent:20}},
+      ["Internal waveform","PRBS","Internal bit rate","1 Mbps"],["內部波形","PRBS","內部位元率","1 Mbps"]],
+    [{advanced_mode:"FM",settings:{source:"internal",internal_function:"sinusoid",shape:"sine",internal_frequency_hz:1000,deviation_hz:100}},
+      ["Internal frequency","1 kHz"],["內部頻率","1 kHz"]]
+  ];
+  for(const [value,enExpected,zhExpected] of cases){
+    const data={channel:1,...value};
+    const ui=browser({selection:{mode:"simulate",readback:{"1:advanced":{state:"available",data}}}});
+    await settled();ui.get("category-system").listeners.get("click")();ui.get("command-readback-advanced").listeners.get("click")();
+    for(const [locale,expected] of [["en",enExpected],["zh",zhExpected]]){
+      const visible=ui.get("workspace-info").textContent;
+      for(const fragment of expected)assert.ok(visible.includes(fragment),fragment+" in "+visible);
+      assert.ok(!visible.includes("See Result Detail")&&!visible.includes("請查看結果明細"));
+      if(locale==="en")ui.get("language").listeners.get("click")();
+    }
+    ui.get("raw-workspace-source").listeners.get("click")();
+    assert.deepEqual(JSON.parse(ui.get("result").textContent).data,data);
+    assert.ok(ui.requests.every(r=>r.method==="GET"));
+  }
+});
+
+test("dual-channel readback and relationship use shared operator labels without changing evidence",async()=>{
+  const topology={frequency_coupling:{enabled:true,mode:"ratio",ratio:2,offset_hz:0},voltage_coupling:false,
+    channel_status:{"1":{function:"SIN",frequency_hz:1000000,amplitude_vpp:0.1,offset_v:0.1,load:"50",output_state:"off",amplitude_unit:"VPP",tracking:"inv",combine_source:"ch2",autorange_enabled:true,polarity:"normal"},
+      "2":{function:"SQU",frequency_hz:2000000,amplitude_vpp:0.1,offset_v:0,load:"INF",output_state:"off",amplitude_unit:"VPP",tracking:"off",combine_source:"none",autorange_enabled:false,polarity:"inverted"}}};
+  const ui=browser({selection:{planning_model:"keysight-33512b",readback:{topology:{state:"available",data:topology}}}});
+  await settled();ui.get("category-dual-channel").listeners.get("click")();ui.get("command-dual-channel-status").listeners.get("click")();
+  for(const [locale,expected] of [["en",["Sine","Square","1 MHz","2 MHz","100 mVpp","100 mV","50 Ω","High Z","Enabled","Disabled","Inverted","Ratio 2","CH2","Partial"]],
+    ["zh",["正弦波","方波","1 MHz","2 MHz","100 mVpp","100 mV","50 Ω","High Z","啟用","停用","反相","比例 2","CH2","部分可用"]]]){
+    const visible=ui.get("workspace-info").textContent+" "+ui.get("relationship-status").textContent;
+    for(const fragment of expected)assert.ok(visible.includes(fragment),fragment+" in "+visible);
+    assert.ok(!visible.includes("1000000 Hz")&&!visible.includes("ratio 2")&&!visible.includes(": inv")&&!visible.includes(": ch2")&&!visible.includes("truefalse"));
+    if(locale==="en")ui.get("language").listeners.get("click")();
+  }
+  assert.deepEqual(ui.context.readback.topology.data,topology);
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
 });
