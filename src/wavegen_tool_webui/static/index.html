@@ -8,76 +8,71 @@
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
-  <header class="page-head">
-    <div><h1>Wavegen Tool</h1> <span id="version"></span></div>
-    <div class="row">
-      <label><span data-text="theme">Theme</span>
-        <select id="theme">
-          <option value="system" data-text="systemTheme">System</option>
-          <option value="light" data-text="light">Light</option>
-          <option value="dark" data-text="dark">Dark</option>
-        </select>
-      </label>
-      <label><span data-text="language">Language</span>
-        <select id="language"><option value="en">English</option><option value="zh-TW">繁體中文</option></select>
-      </label>
-      <button id="help" class="secondary" type="button" data-text="help">Help</button>
+  <header class="page-head" id="page-header">
+    <div class="page-head-top">
+      <div class="brand"><h1>Wavegen Tool</h1><p class="brand-subtitle"><span data-text="unofficial">Unofficial Tool</span> v<span id="version">—</span></p></div>
+      <div class="page-head-actions">
+        <div class="page-head-setting"><span class="page-head-setting-label" data-text="theme">Appearance</span>
+          <button id="theme" value="system" class="secondary toolbar-toggle" type="button"><span id="theme-icon" aria-hidden="true">◐</span><span id="theme-label">System</span></button>
+        </div>
+        <div class="page-head-setting"><span class="page-head-setting-label" data-text="language">Language</span>
+          <button id="language" value="en" class="secondary toolbar-toggle" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span id="language-label">English</span></button>
+        </div>
+        <button id="help" class="secondary" type="button" data-text="help">Help</button>
+      </div>
     </div>
   </header>
   <main>
-    <section aria-labelledby="device-heading">
-      <div class="section-head">
-        <h2 id="device-heading" data-text="device">Device / Resource</h2>
-        <div class="row">
-          <button id="supported" class="secondary" type="button" data-text="supported">Supported devices</button>
-          <button id="device-options" class="icon" type="button" aria-controls="options" aria-expanded="false"
-            aria-label="Device options" data-label="options">⚙</button>
-          <button id="device-collapse" class="icon" type="button" aria-controls="device-content"
-            aria-expanded="true" aria-label="Device / Resource" data-label="device">−</button>
+    <section class="device-resource-section" aria-labelledby="device-heading">
+      <div class="section-head device-resource-header">
+        <div class="device-resource-heading">
+          <div class="device-resource-title-row"><h2 id="device-heading" tabindex="-1" data-text="device">Device / Resource</h2><span id="device-mode-badge" class="execution-mode-badge">Live</span></div>
+          <p id="device-summary" class="muted" aria-live="polite"></p>
+        </div>
+        <div class="row device-resource-actions">
+          <button id="supported" class="secondary" type="button" data-text="supported" aria-controls="info" aria-expanded="false">Supported Devices</button>
+          <button id="device-options" class="icon" type="button" aria-controls="options" aria-expanded="false" aria-label="Device options" data-label="options">⚙</button>
+          <button id="device-collapse" class="icon collapse-icon" type="button" aria-controls="device-content" aria-expanded="true" aria-label="Device / Resource" data-label="device">−</button>
+          <div class="options device-options-panel" id="options" role="dialog" tabindex="-1" aria-labelledby="options-heading" hidden>
+            <h3 id="options-heading" data-text="options">Device options</h3>
+            <label><span data-text="mode">Execution mode</span>
+              <select id="mode"><option value="live" data-text="live">Live</option><option value="simulate" data-text="simulate">Simulate</option><option value="dry-run" data-text="dry-run">Dry-run</option></select>
+              <small class="field-help" data-text="modeHelp">Only Live can access a physical instrument.</small>
+            </label>
+            <label id="expected-field"><span data-text="expectedModel">Expected model</span><select id="expected-model"></select><small class="field-help" data-text="expectedHelp">Expected model is not confirmed identity.</small></label>
+            <label id="planning-field" hidden><span data-text="planningModel">Planning model</span><select id="planning-model"></select></label>
+            <label><span data-text="backend">VISA backend</span><select id="backend"><option value="system">System VISA</option><option value="@py">PyVISA-py (@py)</option></select></label>
+            <div class="readonly-field"><span id="detected-model-label" data-text="detectedModel">Detected model</span><output id="detected-model" class="value">—</output></div>
+            <div class="readonly-field"><span data-text="hardwareWrites">Hardware writes</span><output id="write-state" class="value">—</output></div>
+            <label class="checkbox"><input id="authorized" type="checkbox"><span data-text="authorized">Authorize Live writes</span></label>
+            <button type="button" id="clear-resource" class="secondary" data-text="clearResource">Clear resource</button>
+          </div>
+          <div id="info" class="device-options-panel supported-devices-panel" role="dialog" tabindex="-1" aria-labelledby="info-title" hidden>
+            <div class="row supported-devices-header"><h3 id="info-title" data-text="supported">Supported Devices</h3><div class="supported-devices-tabs" role="group" aria-label="VISA backend" data-label="backend"><button id="support-system" type="button" class="secondary" aria-pressed="true">System VISA</button><button id="support-py" type="button" class="secondary" aria-pressed="false">PyVISA-py</button></div></div>
+            <p class="muted" data-text="supportedHelp">Connection display only; this does not select a backend or authorize an operation.</p>
+            <div id="info-content"></div>
+          </div>
         </div>
       </div>
       <div id="device-content">
-      <div class="options" id="options" hidden>
-        <label><span data-text="mode">Execution mode</span>
-          <select id="mode">
-            <option value="live" data-text="live">Live</option>
-            <option value="simulate" data-text="simulate">Simulate</option>
-            <option value="dry-run" data-text="dry-run">Dry-run</option>
-          </select>
-        </label>
-        <label><span data-text="backend">VISA backend</span>
-          <select id="backend"><option value="system">System VISA</option><option value="@py">PyVISA-py (@py)</option></select>
-        </label>
-        <label><span data-text="planningModel">Planning model</span><select id="planning-model"></select></label>
-        <label class="checkbox"><input id="authorized" type="checkbox"><span data-text="authorized">Authorize Live writes</span></label>
-      </div>
-      <form id="device-form">
-        <div class="fields">
-          <label><span data-text="resource">VISA resource</span>
-            <input id="resource" type="text" maxlength="1024" autocomplete="off" spellcheck="false">
-          </label>
-          <label><span data-text="liveResources">Discovered resources</span><select id="resources"></select></label>
-          <label><span data-text="expectedModel">Expected model</span><select id="expected-model"></select></label>
-          <div><span data-text="detectedModel">Detected model</span><output id="detected-model">—</output></div>
-        </div>
-        <div class="row actions">
-          <button type="submit" id="identify" class="secondary" data-text="identify">Identify</button>
-          <button type="button" id="clear-resource" class="secondary" data-text="clearResource">Clear resource</button>
-          <button type="button" id="scan" class="secondary" data-text="scan">Scan device</button>
-        </div>
-      </form>
-      <p id="device-summary" class="muted"></p>
+        <form id="device-form" class="device-resource-body">
+          <label><span data-text="resource">VISA resource</span><input id="resource" type="text" maxlength="1024" autocomplete="off" spellcheck="false" aria-describedby="resource-help"></label>
+          <small id="resource-help" class="sr-only" data-text="resourceHelp">Press Enter to identify a typed resource; changing focus does not submit.</small>
+          <div class="live-resource-field"><label><span data-text="liveResources">Live resource</span><select id="resources"></select></label><button type="button" id="scan" class="secondary" data-text="scan">Scan Device</button></div>
+          <button type="submit" id="identify" class="sr-only" tabindex="-1" data-text="identify">Identify</button>
+        </form>
       </div>
     </section>
     <section aria-labelledby="channel-heading">
       <div class="section-head">
-        <h2 id="channel-heading" data-text="channelControls">Channel Controls</h2>
-        <button type="button" class="primary" id="read-status" data-text="read-status">Read status</button>
+        <h2 id="channel-heading" tabindex="-1" data-text="channelControls">Live Data</h2>
+        <div class="row"><button type="button" class="primary" id="read-status" data-text="read-status">Read live data</button><button type="button" id="show-commands" class="secondary" aria-controls="workbench-section" aria-expanded="false" data-text="showCommands">Show more commands</button><button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button><button id="channel-toggle" class="icon collapse-icon" type="button" aria-controls="channel-body" aria-expanded="true" aria-label="Live Data" data-label="channelControls">−</button></div>
       </div>
+      <div id="channel-body">
       <div class="state-grid" aria-live="polite">
-        <div><span data-text="toolState">Tool State</span><output id="tool-state">—</output></div>
+        <div><span data-text="toolState">WebUI State</span><output id="tool-state">—</output></div>
         <div><span data-text="commandState">Command State</span><output id="job-status" role="status">—</output></div>
-        <div><span data-text="liveState">Live State</span><output id="live-state">—</output></div>
+        <div><span data-text="liveState">Device State</span><output id="live-state">—</output></div>
       </div>
       <p id="unknown-channels" class="muted" data-text="unknownChannels">No identified model.</p>
       <div id="readback" class="channel-grid" aria-live="polite"></div>
@@ -92,35 +87,54 @@
       <div class="row channel-footer">
         <button id="main-trigger" class="secondary" type="button" data-text="busTrigger">Bus Trigger</button>
         <span><span data-text="lastRead">Last Read</span>: <span id="last-read">—</span></span>
-        <button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button>
-        <button type="button" id="show-commands" class="secondary" data-text="showCommands">Show more commands</button>
+      </div>
       </div>
       <p id="workflow-progress" class="muted" role="status" hidden></p>
+      <progress id="workflow-progress-bar" aria-labelledby="workflow-progress" hidden></progress>
       <p id="error" role="alert" hidden></p>
     </section>
-    <section aria-labelledby="workbench-heading">
+    <section id="workbench-section" aria-labelledby="workbench-heading" hidden>
       <div class="section-head">
         <h2 id="workbench-heading" data-text="workbench">Command Workbench</h2>
-        <button id="workbench-toggle" class="icon" type="button" aria-expanded="false"
-          aria-controls="workbench" data-label="workbench" aria-label="Command Workbench">+</button>
+        <span id="workbench-toggle" hidden aria-expanded="false">+</span>
       </div>
       <div id="workbench" class="command-workbench" hidden>
         <div class="command-browser">
+          <div class="command-rail-head"><strong data-text="commandsHeading">Commands</strong>
+            <label class="filter-field"><span class="sr-only" data-text="filter">Filter commands</span>
+              <input id="command-filter" type="search" placeholder="Filter commands" aria-label="Filter commands" data-label="filter" autocomplete="off">
+            </label>
+          </div>
           <nav id="categories" class="category-rail" aria-label="Categories" data-label="categories"></nav>
           <div class="command-list-panel">
-            <label><span data-text="filter">Filter commands</span>
-              <input id="command-filter" type="search" autocomplete="off">
-            </label>
-            <div id="command-list"></div>
+            <div id="command-list" class="command-list-scroll"></div>
           </div>
         </div>
         <div class="workspace-panel">
-          <div class="section-head">
-            <h3 id="workspace-title" tabindex="-1">Sine</h3>
+          <div class="workspace-head">
+            <div class="workspace-heading"><h3 id="workspace-title" tabindex="-1">Sine</h3><p id="workspace-purpose" class="muted"></p></div>
+            <div class="workspace-actions">
             <label id="workspace-channel"><span data-text="channel">Channel</span>
               <select id="channel" name="channel"><option value="1">CH1</option></select>
             </label>
+            <div class="row workspace-operation-actions">
+              <div id="workspace-read-actions" class="row" hidden></div>
+               <div id="workspace-extra-actions" class="row" hidden></div>
+              <button id="editor-use" type="button" class="secondary" data-text="useReadback" hidden>Use readback values</button>
+              <button id="editor-read" type="button" class="secondary" data-text="readSettings" hidden>Read settings</button>
+              <button id="editor-reset" type="button" class="secondary" data-text="resetDraft" hidden>Reset draft</button>
+              <button type="submit" form="sine-form" class="primary" id="apply" data-text="apply" hidden>Apply</button>
+              <div id="editor-sync-controls" class="row" hidden>
+              <button id="sync-on" type="button" class="primary" data-text="syncTurnOn">Turn Sync on</button>
+              <button id="sync-off" type="button" class="danger" data-text="syncTurnOff">Turn Sync off</button>
+            </div>
+               <button id="workspace-on" type="button" class="primary" data-text="turnOn" hidden>Turn on</button>
+              <button id="workspace-off" type="button" class="danger" data-text="turnOff" hidden>Turn off</button>
+              <button id="workspace-execute" type="button" class="primary" hidden>Read</button><button id="workspace-stop" type="button" class="danger" hidden data-text="cancel">Cancel</button>
+            </div></div>
           </div>
+          <div id="workspace-progress" class="workspace-progress" hidden><p id="workspace-progress-label" class="muted"></p><progress id="workspace-progress-bar" aria-labelledby="workspace-progress-label"></progress></div>
+          <div class="workspace-content">
           <p id="workspace-reason" class="muted" role="status"></p>
           <div id="workspace-relationship" hidden>
             <p id="workspace-relationship-status" class="muted"></p>
@@ -138,17 +152,7 @@
             <div id="editor-fields" class="fields"></div>
             <p id="editor-other-note" class="muted" data-text="otherSourceWarning" hidden></p>
             <p id="editor-delay-note" class="muted" data-text="delayNote" hidden></p>
-            <div class="row actions">
-              <button id="editor-read" type="button" class="secondary" data-text="readSettings">Read settings</button>
-              <button id="editor-use" type="button" class="secondary" data-text="useReadback">Use readback values</button>
-              <button id="editor-reset" type="button" class="secondary" data-text="resetDraft">Reset draft</button>
-              <button type="submit" class="primary" id="apply" data-text="apply">Apply</button>
-            </div>
             <p id="editor-copy-note" class="muted" role="status"></p>
-            <div id="editor-sync-controls" class="row" hidden>
-              <button id="sync-on" type="button" class="primary" data-text="syncTurnOn">Turn Sync on</button>
-              <button id="sync-off" type="button" class="danger" data-text="syncTurnOff">Turn Sync off</button>
-            </div>
           </form>
           <details id="editor-preview" open hidden>
             <summary data-text="preview">Waveform preview</summary>
@@ -180,31 +184,26 @@
             </div>
             <button id="preview-set" class="secondary" type="button" data-text="setRange">Set range</button>
           </details>
-          <div id="workspace-output" class="row" hidden>
-            <button id="workspace-on" type="button" class="primary" data-text="turnOn">Turn on</button>
-            <button id="workspace-off" type="button" class="danger" data-text="turnOff">Turn off</button>
-          </div>
+          <div id="workspace-output" hidden></div>
           <div id="diagnostic-fields" hidden>
             <label><span data-text="maxReads">Maximum reads</span>
               <input id="max-reads" type="number" min="1" max="100" step="1" value="20">
             </label>
             <p data-text="drainWarning">Reading drains the instrument error queue.</p>
           </div>
-          <div class="row actions">
-            <button id="workspace-execute" type="button" class="primary" hidden>Read</button>
+          <div class="row latest-result-heading"><h3 data-text="latestResult">Latest Successful Result</h3><button id="latest-detail" type="button" class="secondary" data-text="resultDetail" hidden>Result detail</button></div>
+          <div id="latest-result" class="result-values" tabindex="0">—</div>
           </div>
-          <h3 data-text="latestResult">Latest Successful Result</h3>
-          <pre id="latest-result" class="result-json" tabindex="0">—</pre>
         </div>
       </div>
     </section>
     <section aria-labelledby="results-heading">
       <div class="section-head">
         <h2 id="results-heading" data-text="results">Result History</h2>
-        <button id="history-toggle" class="icon" type="button" aria-expanded="true"
-          aria-controls="history" data-label="results" aria-label="Result History">−</button>
+        <button id="history-toggle" class="icon collapse-icon" type="button" aria-expanded="true"
+          aria-controls="history-scroll" data-label="results" aria-label="Result History">−</button>
       </div>
-      <ul id="history"></ul>
+      <div id="history-scroll" class="history-scroll"><table class="history-table"><thead><tr><th data-text="command">Command</th><th data-text="statusHeading">Status</th><th data-text="mode">Mode</th><th data-text="modelHeading">Model</th><th data-text="channel">Channel</th><th data-text="timeHeading">Time</th></tr></thead><tbody id="history"></tbody></table></div>
     </section>
     <section aria-labelledby="result-detail-heading">
       <h2 id="result-detail-heading" class="sr-only" data-text="resultDetail">Result Detail</h2>
@@ -217,10 +216,5 @@
       </details>
     </section>
   </main>
-  <dialog id="info">
-    <h2 id="info-title"></h2>
-    <div id="info-content"></div>
-    <form method="dialog"><button class="secondary" data-text="close">Close</button></form>
-  </dialog>
 </body>
 </html>
