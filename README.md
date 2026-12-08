@@ -33,7 +33,6 @@ is a separate, bounded reset exception described below.
   and instrument commands
 - Local browser channel controls, command workbench, status, explicit output and
   trigger controls, finite workflows and software sequences, and session-local results through the optional WebUI
-- Hardware-free preflight and separately approved real-instrument validation
 
 See the [CLI guide](docs/cli/README.md) for exact commands, parameters, safety
 rules, and practical examples.
@@ -68,7 +67,9 @@ tests/                 Hardware-free Core, CLI, Worker, and script tests
 ```
 
 Core does not import CLI or WebUI. Adapters use Core for instrument commands,
-model-specific decisions, capabilities, and safety checks.
+model-specific decisions, capabilities, and safety checks. The installed
+product works independently of the optional validation tools in `scripts/`
+and external measurement equipment.
 
 ## Key Dependencies
 

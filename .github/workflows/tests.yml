@@ -68,6 +68,7 @@ jobs:
               - '.github/workflows/tests.yml'
             validation:
               - 'scripts/*.ps1'
+              - 'scripts/_full_validation_reset.py'
               - 'tests/cli/test_validation_scripts.py'
               - 'tests/cli/test_validation_script_helpers.py'
               - 'src/wavegen_tool_core/**'

@@ -26,7 +26,7 @@ def test_package_import_boundaries():
             assert not any(
                 imported == prefix or imported.startswith(f"{prefix}.")
                 for imported in imports
-                for prefix in forbidden_prefixes
+                for prefix in (*forbidden_prefixes, "scripts")
             ), f"{path} violates package import boundaries"
 
 

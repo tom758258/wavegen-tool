@@ -346,17 +346,11 @@ function Invoke-FullValidationReset {
     $code = @'
 import json
 import sys
-from wavegen_tool_core.visa import FullValidationOutputOnError, reset_for_live_full_validation
+from scripts._full_validation_reset import reset_for_live_full_validation
 
 evidence = {}
 try:
-    reset_for_live_full_validation(
-        sys.argv[1], sys.argv[2], expected_model_id=sys.argv[3], record_sync_off=evidence.__setitem__
-    )
-except FullValidationOutputOnError as exc:
-    evidence["main_output_on_channel"] = exc.channel
-    evidence["main_output_on_after_reset"] = exc.after_reset
-    raise
+    reset_for_live_full_validation(sys.argv[1], sys.argv[2], sys.argv[3], evidence)
 finally:
     print(json.dumps(evidence))
 '@
