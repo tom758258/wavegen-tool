@@ -369,7 +369,6 @@ const waveActions = [...carrierActions, "configure-pulse", "configure-dc", "conf
 const categories = [
   ["system", "System", "系統", [
     ["information", "System Information", "系統資訊", ["identify"], "offline", "instrument"],
-    ["capabilities", "Capabilities", "能力規格", [], "offline", "instrument"],
     ["status", "Channel Status", "通道狀態", ["status"], "read", "readback"],
     ["readback-advanced", "Advanced Mode Readback", "進階模式讀回", ["readback-advanced"], "read", "readback"],
     ["diagnostics", "Diagnostics", "診斷", ["read-errors"], "diagnostics"],
@@ -528,6 +527,20 @@ Object.assign(zh, {
   "supportLimits": "實機支援受個別操作及參數限制。",
   "readbackValue": "數值"
 });
+Object.assign(en, {
+  channelControls: "Live Data", "read-status": "Read live data", liveState: "Device State",
+  commandsHeading: "Commands", selectCommand: "Select a command", checking: "Checking",
+  hostError: "Connection error", rawReadback: "Readback detail",
+  informationRead: "Identify instrument", noIdentifiedDevice: "No identified instrument",
+  readbackUnavailable: "No confirmed readback", operationDetails: "Additional information is available in Result Detail."
+});
+Object.assign(zh, {
+  channelControls: "即時資料", "read-status": "讀取即時資料", liveState: "裝置狀態",
+  commandsHeading: "指令", selectCommand: "選取指令", checking: "檢查中",
+  hostError: "連線異常", rawReadback: "讀回明細",
+  informationRead: "辨識儀器", noIdentifiedDevice: "尚未辨識儀器",
+  readbackUnavailable: "尚無已確認的讀回", operationDetails: "其他資訊請查看結果明細。"
+});
 const $ = (id) => document.getElementById(id);
 const sine = $("sine-form");
 const terminal = new Set(["finished", "failed", "cancelled"]);
@@ -558,12 +571,8 @@ let scanResourcesLoaded = false;
 let supportBackend = "system";
 const workspacePurposes = {
   "information": [
-    "Inspect registered device information and explicitly identify the selected Live resource.",
-    "查看註冊裝置資訊並明確辨識選取的實機資源。"
-  ],
-  "capabilities": [
-    "Inspect model limits, channels and operation support.",
-    "查看型號限制、通道及操作支援。"
+    "View the selected instrument and connection information. Identify the selected instrument in Live mode.",
+    "查看所選儀器及連線資訊。實機模式可辨識所選儀器。"
   ],
   "status": [
     "Read waveform and output status for the selected channel.",
@@ -1023,7 +1032,7 @@ function renderHistory() {
     button.id = "history-" + job.job_id;
     if (button.id === focused) restoreFocus = button;
     button.textContent = historyLabel(job);
-    button.title = job.action;
+    button.title = historyLabel(job);
     button.className = "history-command";
     button.addEventListener("click", () => showDetail(job.job_id).catch(showError));
     const command = document.createElement("td");
@@ -1036,7 +1045,7 @@ function renderHistory() {
     state.textContent = t(job.status);
     stateCell.append(state);
     row.append(stateCell);
-    for (const value of [t(job.mode), job.model_id, jobChannelLabel(job), job.created_at]) {
+    for (const value of [t(job.mode), displayModel(job.model_id), jobChannelLabel(job), displayTime(job.created_at)]) {
       const cell = document.createElement("td");
       cell.textContent = value ?? "—";
       row.append(cell);
@@ -1046,12 +1055,20 @@ function renderHistory() {
   restoreFocus?.focus?.({preventScroll: true});
 }
 
+function stateIndicator(id, state, tone, label = t(state)) {
+  const node = $(id);
+  node.textContent = label;
+  node.dataset.state = state;
+  node.className = "state-indicator state-" + tone;
+}
 function renderStatus() {
-  $("job-status").textContent = statusKey ? t(statusKey) : t("idle");
-  $("job-status").dataset.state = statusKey || "idle";
+  const state = statusKey || "idle";
+  stateIndicator("job-status", state, state === "failed" ? "error"
+    : ["queued","running","cancel_requested","reconnecting","unknown"].includes(state) ? "warning"
+    : state === "finished" ? "ok" : "idle");
   renderDeviceSummary();
   renderResourceOptions();
-  const message = en[errorKey] ? t(errorKey) : t("requestFailed") + " (" + errorKey + ")";
+  const message = en[errorKey] ? t(errorKey) : t("requestFailed");
   const reason = Object.hasOwn(en, errorReasonKey) && errorReasonKey.startsWith("reason_")
     ? " " + t(errorReasonKey) : "";
   $("error").textContent = errorKey
@@ -1248,11 +1265,11 @@ function updateButtons() {
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
     : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason) : "";
-  const toolState = hostInvalid || mutationUncertain || !initialized || !context ? "unknown"
-    : active?.status === "cancel_requested" || context.availability === "stopping" ? "cancel_requested"
-      : contextUncertain || syncing ? "unknown" : locked ? "running" : "ready";
-  $("tool-state").textContent = t(toolState);
-  $("tool-state").dataset.state = toolState;
+  const toolState = hostInvalid ? "hostError" : !initialized || !context ? "checking"
+    : context.availability === "stopping" ? "cancel_requested"
+      : mutationUncertain || contextUncertain || syncing ? "unknown" : "ready";
+  stateIndicator("tool-state", toolState, toolState === "hostError" ? "error"
+    : toolState === "ready" ? "ok" : "warning");
   // Editor controls use the same foreground lock; preview remains local.
   $("cancel").textContent = active && WorkflowEditor.actions.has(active.action) ? s4("Stop","停止") : t("cancel");
   $("cancel").hidden = !active?.cancellable;
@@ -1342,6 +1359,39 @@ function advancedEntry(data) {
   if (mode === "AM-DSSC") return "am";
   return ["am", "fm", "pm", "fsk", "bpsk", "pwm", "sum"].includes(mode.toLowerCase())
     ? mode.toLowerCase() : null;
+}
+function displayModel(id) {
+  if (!id) return "—";
+  return models.find(item => item.model_id === id)?.display_name ?? s4("Unknown model","未知型號");
+}
+function displayTime(stamp) {
+  if (!stamp) return "—";
+  const date = new Date(stamp);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(language === "zh-TW" ? "zh-TW" : "en-GB", {hour12:false}) : "—";
+}
+function engineeringValue(value, unit = "") {
+  if (typeof value !== "number" || !Number.isFinite(value)) return displayValue(value,unit);
+  const scales = {
+    Hz:[[1e9,"GHz"],[1e6,"MHz"],[1e3,"kHz"],[1,"Hz"],[1e-3,"mHz"],[1e-6,"µHz"]],
+    "Sa/s":[[1e9,"GSa/s"],[1e6,"MSa/s"],[1e3,"kSa/s"],[1,"Sa/s"]],
+    bps:[[1e9,"Gbps"],[1e6,"Mbps"],[1e3,"kbps"],[1,"bps"]],
+    s:[[1,"s"],[1e-3,"ms"],[1e-6,"µs"],[1e-9,"ns"]],
+    V:[[1,"V"],[1e-3,"mV"],[1e-6,"µV"]],
+    Vpp:[[1,"Vpp"],[1e-3,"mVpp"],[1e-6,"µVpp"]],
+    Vrms:[[1,"Vrms"],[1e-3,"mVrms"],[1e-6,"µVrms"]]
+  };
+  const scale = value !== 0 && scales[unit]?.find(([factor]) => Math.abs(value) >= factor);
+  return scale ? displayValue(SettingsEditor.scaleDecimal(value,scale[0],true),scale[1]) : displayValue(value,unit);
+}
+function waveformLabel(value) {
+  const key = functionKeys[String(value ?? "").toUpperCase()];
+  return key ? localized(commandByKey.get(key)) : value == null ? "—" : t("unknown");
+}
+function advancedLabel(value,settings) {
+  if (String(value).toUpperCase() === "CW") return s4("Continuous","連續");
+  if (String(value).toUpperCase() === "AM-DSSC") return "AM-DSSC";
+  const key = advancedEntry({advanced_mode:value,settings});
+  return key ? localized(commandByKey.get(key)) : value == null ? "—" : t("unknown");
 }
 function displayValue(value, unit = "") {
   return value === undefined || value === null ? "—" : String(value) + (unit ? " " + unit : "");
@@ -1465,8 +1515,8 @@ function renderReadback() {
     row.dataset.state = outputKnown ? actualOutput : "unknown";
     const summary = [
       "CH" + ch + "  " + (functionSymbols[waveform] ?? "") + "  " + t("output") + ": " + state,
-      t("waveform") + ": " + (data?.function ?? "—") + " · " + sourceLabel(basic, ch + ":basic"),
-      t("advancedMode") + ": " + (mode ?? "—") + " · " + sourceLabel(advanced, ch + ":advanced"),
+      t("waveform") + ": " + waveformLabel(data?.function) + " · " + sourceLabel(basic, ch + ":basic"),
+      t("advancedMode") + ": " + advancedLabel(mode,advanced?.data?.settings) + " · " + sourceLabel(advanced, ch + ":advanced"),
     ];
     if (evidenceKnown) summary.push(t({
       workflow_cleanup: "workflowCleanupEvidence", topology: "topology",
@@ -1474,16 +1524,16 @@ function renderReadback() {
     }[outputEvidence.data.source] ?? "available"));
     if (!outputKnown && ["on", "off"].includes(actualOutput)) summary.push(t("stale") + ": " + t(actualOutput));
     if (data) {
-      if (waveform === "dc") summary.push("DC: " + displayValue(data.offset_v, "V"));
+      if (waveform === "dc") summary.push("DC: " + engineeringValue(data.offset_v, "V"));
       else {
-        if (waveform === "noise") summary.push(t("bandwidth") + ": " + displayValue(data.bandwidth_hz, "Hz"));
-        else if (waveform === "prbs") summary.push(t("bitRate") + ": " + displayValue(data.bit_rate_bps, "bps"));
-        else if (waveform === "arbitrary-waveform") summary.push(t("sampleRate") + ": " + displayValue(data.sample_rate_hz, "Sa/s"));
-        else summary.push(t("frequency").replace(" (Hz)", "") + ": " + displayValue(data.frequency_hz, "Hz"));
-        summary.push(t("amplitude").replace(" (Vpp)", "") + ": " + displayValue(data.amplitude, data.amplitude_unit ?? ""));
+        if (waveform === "noise") summary.push(t("bandwidth") + ": " + engineeringValue(data.bandwidth_hz, "Hz"));
+        else if (waveform === "prbs") summary.push(t("bitRate") + ": " + engineeringValue(data.bit_rate_bps, "bps"));
+        else if (waveform === "arbitrary-waveform") summary.push(t("sampleRate") + ": " + engineeringValue(data.sample_rate_hz, "Sa/s"));
+        else summary.push(t("frequency").replace(" (Hz)", "") + ": " + engineeringValue(data.frequency_hz, "Hz"));
+        summary.push(t("amplitude").replace(" (Vpp)", "") + ": " + engineeringValue(data.amplitude, voltageUnit(data.amplitude_unit)));
         summary.push(t("offset") + ": " + displayValue(data.offset_v, "V"));
       }
-      summary.push(t("load") + ": " + displayValue(data.load));
+      summary.push(t("load") + ": " + loadLabel(data.load));
     }
     const heading = document.createElement("strong");
     heading.className = "channel-card-heading"; heading.textContent = summary[0]; row.append(heading);
@@ -1530,10 +1580,15 @@ function renderReadback() {
   const liveState = context?.mode === "dry-run" ? "unavailable"
     : available && available === expected.length ? "available"
       : available ? "partial" : expected.some(([, entry]) => entry?.data) ? "stale" : "unknown";
-  $("live-state").textContent = t(liveState);
-  $("live-state").dataset.state = liveState;
+  const liveLabel = context?.mode === "simulate" ? t("simulate") + " · " + t(liveState)
+    : context?.mode === "dry-run" ? t("dry-run") : context?.mode==="live" && !context?.resource ? t("noResource")
+      : context?.mode==="live" && !context?.detected_model ? t("identityUnconfirmed") : t(liveState);
+  const readError = expected.some(([,entry]) => entry?.state === "error");
+  stateIndicator("live-state", liveState, liveState === "available" ? "ok"
+    : ["partial","stale"].includes(liveState) ? "warning" : readError && context?.mode === "live" ? "error"
+    : context?.mode === "live" && (!context?.resource || !context?.detected_model) ? "warning" : "idle", liveLabel);
   const dates = Object.values(sources).map(entry => entry.last_success_at).filter(Boolean).sort();
-  $("last-read").textContent = dates.at(-1) ?? "—";
+  $("last-read").textContent = displayTime(dates.at(-1));
   renderDeviceSummary();
   renderRelationship(count);
   renderWorkspaceRelationship();
@@ -1602,11 +1657,10 @@ function focusWorkspace() {
 function selectWorkspace(category, key, channel = null, choice = null) {
   if (channel !== null && (lockReason() || !Number.isInteger(channel)
       || channel < 1 || channel > (currentModel()?.capabilities.channel_count ?? 0))) return;
-  const changedCategory = selectedCategory !== category;
   selectedCategory = category;
   selectedCommand = key;
   choiceKind = choice;
-  if (changedCategory || channel !== null || choice) $("command-filter").value = "";
+  if (channel !== null || choice) $("command-filter").value = "";
   if (channel !== null) {
     $("channel").value = String(channel);
     restoreDraft();
@@ -1621,7 +1675,11 @@ function selectWorkspace(category, key, channel = null, choice = null) {
 
 function openCommand(key, channel = null) {
   const entry = commandByKey.get(key);
-  if (entry) selectWorkspace(entry.category, entry.key, channel);
+  if (entry) {
+    const category = categories.find(item => item.id === entry.category);
+    if (!matchingCommands(category).some(item => item.key === key)) $("command-filter").value = "";
+    selectWorkspace(entry.category, entry.key, channel);
+  }
 }
 
 function openChoice(kind, channel) {
@@ -1629,18 +1687,33 @@ function openChoice(kind, channel) {
   selectWorkspace(category, null, channel, kind);
 }
 
+function matchingCommands(category) {
+  const query = $("command-filter").value.trim().toLowerCase();
+  return category.entries.filter(entry =>
+    [entry.title, entry.titleZh, entry.key].some(x => x.toLowerCase().includes(query)));
+}
+function selectCategory(category) {
+  const matches = matchingCommands(category);
+  const key = matches.some(entry => entry.key === selectedCommand) ? selectedCommand : matches[0]?.key ?? null;
+  selectWorkspace(category.id, key);
+}
+function filterCommands() {
+  const category = categories.find(item => item.id === selectedCategory);
+  const matches = matchingCommands(category);
+  if (matches.some(entry => entry.key === selectedCommand)) renderBrowser();
+  else selectWorkspace(category.id, matches[0]?.key ?? null);
+}
 function renderBrowser() {
   const focused = document.activeElement?.id;
   const category = categories.find(item => item.id === selectedCategory);
   $("categories").replaceChildren(...categories.map(item => {
-    const button = makeButton(localized(item) + " (" + item.entries.length + ")", () => openCommand(item.entries[0].key));
+    const button = makeButton(localized(item), () => selectCategory(item));
     button.id = "category-" + item.id;
     button.setAttribute("aria-pressed", String(item.id === selectedCategory));
     return button;
   }));
   const filter = $("command-filter").value.trim().toLowerCase();
-  const matching = category.entries.filter(entry =>
-    [entry.title, entry.titleZh, entry.key].some(x => x.toLowerCase().includes(filter)));
+  const matching = matchingCommands(category);
   const groups = new Map();
   for (const entry of matching) {
     const key = entry.group ?? "";
@@ -1689,7 +1762,8 @@ function renderBrowser() {
   }
   $("command-list").replaceChildren(...items);
   if (focused && /^(category|command|group)-/.test(focused)) {
-    $(focused)?.focus?.();
+    const target = $(focused);
+    if (target && (!target.getClientRects || target.getClientRects().length)) target.focus?.();
   }
 }
 
@@ -1854,110 +1928,236 @@ function valueLabel(key) {
     return unit && !label.endsWith(")") ? label+" ("+unit+")" : label;
   }
   if (Object.hasOwn(en, key)) return t(key);
-  if (/^\d+$/.test(key)) return key;
-  return language === "zh-TW" ? "原始欄位（" + key + "）" : key.replaceAll("_", " ");
+  return null;
 }
 
-function resultCellValue(key,value) {
-  if (key === "action" || key === "current_action") return typeof value==="string" ? historyLabel(value) : String(value);
-  if (language !== "zh-TW") return typeof value === "object" ? JSON.stringify(value) : String(value);
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (typeof value==="string" && key==="phase") {
-    const phases={preflight:"前置檢查",execution:"執行",cleanup:"清理"};
-    if (Object.hasOwn(phases,value)) return phases[value];
-  }
-  if (typeof value==="string" && key==="checkpoint") {
-    const checkpoints={started:"開始",completed:"完成"};
-    if (Object.hasOwn(checkpoints,value)) return checkpoints[value];
-  }
-  if (typeof value==="string" && key==="mode" && ["live","simulate","dry-run"].includes(value)) return t(value);
-  if (key==="source" && value==="workflow_cleanup") return t("workflowCleanupEvidence");
-  // Translate only known display values in their parameter context. Raw
-  // instrument tokens, identifiers and future values retain their spelling.
-  if (typeof value==="string") {
-    const choices={
-      source:["internal","external","ch1","ch2"],
-      mode:["counted","gated","cw","carrier"],
-      trigger_source:["immediate","bus","timer","external"],
-      shape:["sine","square","triangle","up-ramp","down-ramp"],
-      spacing:["linear","logarithmic"],
-      polarity:["normal","inverted"],
-      trigger_slope:["positive","negative"],
-    };
-    if (Object.hasOwn(choices,key) && choices[key].includes(value))
-      return SettingsEditor.option(value,true);
-  }
-  if (typeof value === "string" && ["state","status","output_state","sync_state","requested_output_state","confirmed_output_state"].includes(key)) {
-    const states = {available:"可用",error:"錯誤",stale:"已過期",unknown:"未知",planned:"已規劃",completed:"已完成",finished:"已完成",failed:"失敗",cancelled:"已取消",on:"開啟",off:"關閉",running:"執行中",queued:"已排程",cancel_requested:"停止中",unavailable:"無法取得"};
-    if (Object.hasOwn(states,value)) return states[value];
-  }
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
+// User-facing results describe the operation and relevant settings. Raw
+// transport, plan commands and unrecognized metadata remain in Result Detail.
+function voltageUnit(unit) {
+  return ({VPP:"Vpp",VRMS:"Vrms",DBM:"dBm",V:"V"})[String(unit ?? "").toUpperCase()] ?? "";
 }
-
-// Keep the original detail and copy contract intact; render normal results as
-// labeled, nested values. Do not round, deduplicate or reinterpret evidence.
-function resultValues(value) {
-  const root = document.createElement("div");
-  root.className = "result-values";
-  function visit(data, path, depth, key = "") {
-    if (data !== null && typeof data === "object" && Object.keys(data).length && depth < 12) {
-      const entries = Object.entries(data);
-      for (const [key, val] of (Array.isArray(data) ? entries.slice(0, 100) : entries)) {
-        visit(val, path ? path + " / " + valueLabel(key) : valueLabel(key), depth + 1, key);
+function loadLabel(value) {
+  if (typeof value === "number" || (typeof value === "string" && /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value))) return displayValue(value,"Ω");
+  if (["INF","INFINITY","HIGH-Z","HIGHZ","HIGH Z"].includes(String(value).toUpperCase())) return "High Z";
+  return value == null ? "—" : t("unknown");
+}
+const presentationHidden = new Set(["backend","transport","resource","identity","job_id","context_revision",
+  "model_id","application","manifest","registered_models","capabilities","settings_metadata","operations",
+  "software_sequence_actions","product_live_connections","product_live","source_id","commands","command",
+  "attempted_at","last_success_at","created_at","completed_at","amplitude_unit","executed","ok","complete",
+  "required","attempted","read_count","max_reads","has_errors","empty_confirmed","limit_reached","canonical_model_id","vendor_id","model"]);
+const presentationGroups = new Set(["settings","parameters","arguments","data","result","results","refresh","sources",
+  "verification","expected","actual","cleanup","channel_status","frequency_coupling","voltage_coupling","tracking",
+  "combine","modulation","am","fm","pm","fsk","bpsk","pwm","sum","burst","sweep","list_sweep","error","error_queue","steps","plan","known_segments","segments","failed_step","channel_results","output_states"]);
+const presentationLabels = {
+  enabled:["Enabled","啟用"], verified:["Verified","已驗證"], readback_verified:["Readback verified","已確認讀回"],
+  am:["AM","AM"], fm:["FM","FM"], pm:["PM","PM"], fsk:["FSK","FSK"], bpsk:["BPSK","BPSK"], pwm:["PWM","PWM"], sum:["Sum","訊號相加"],
+  modulation:["Modulation","調變"], burst:["Burst","突發"], sweep:["Sweep","掃頻"], list_sweep:["List sweep","清單掃頻"],
+  sync_mode:["Sync mode","同步模式"], sequence_name:["Sequence name","序列名稱"], segment:["Segment","波形片段"],
+  catalog_complete:["Catalog complete","目錄完整"], verified_output_state:["Verified output state","已確認輸出狀態"],
+  verified_settings:["Verified settings","已驗證設定"], output_off_confirmed:["OFF confirmed","已確認 OFF"],
+  output_state_confirmed:["Output state confirmed","已確認輸出狀態"], requested_state:["Requested state","要求狀態"],
+  confirmed_state:["Confirmed state","已確認狀態"], result_count:["Results","結果數"], completed_steps:["Completed steps","完成步數"],
+  points:["Points","點數"], samples:["Samples","樣本"], channel_results:["Channel results","通道結果"],
+  loop:["Loop","循環"], step:["Step","步驟"], completed_loops:["Completed loops","已完成循環"],
+  output_states:["Channel output states","通道輸出狀態"], error_codes:["Error codes","錯誤代碼"],
+  phase_settings_preserved:["Phase settings preserved","已保留相位設定"], builtin_loaded:["Built-in waveform loaded","已載入內建波形"],
+  empty_confirmed:["Queue confirmed empty","已確認佇列清空"], limit_reached:["Read limit reached","已達讀取上限"],
+  results_truncated:["Results truncated","結果已截斷"],
+  carrier:["Carrier","載波"], waveform:["Waveform","波形"], waveform_name:["Waveform name","波形名稱"],
+  burst_mode:["Burst mode","突發模式"], channel_count:["Channels","通道數"], ratio:["Ratio","比例"],
+  offset_hz:["Frequency offset","頻率偏移"], reference_channel:["Reference channel","參考通道"],
+  receiver:["Receiver channel","接收通道"], combine_source:["Combine source","合併來源"],
+  free_points:["Free points","剩餘點數"], point_count:["Points","點數"], segment_count:["Segments","片段數"],
+  attempted_channels:["OFF attempted","已嘗試關閉輸出"], confirmed_off_channels:["Confirmed OFF","已確認關閉輸出"],
+  off_confirmed_channels:["Confirmed OFF","已確認關閉輸出"], failed_channels:["Unconfirmed channels","未確認通道"],
+  failed_step:["Failed step","失敗步驟"], failures:["Failures","失敗項目"], repeat_count:["Repeat count","重複次數"],
+  repeat:["Repeat","重複"], cycles:["Cycles","週期數"], count_bits:["Bits","位元數"],
+  elapsed_seconds:["Elapsed time","經過時間"], seconds:["Duration","持續時間"], total_steps:["Total steps","總步數"],
+  output_state:["Output state","輸出狀態"], state:["State","狀態"], name:["Name","名稱"],
+  status:["Status","狀態"], warnings:["Warnings","警告"], code:["Error code","錯誤代碼"],
+  refresh:["Readback refresh","更新讀回"], error:["Error","錯誤"], cleanup:["Output cleanup","輸出清理"],
+  steps:["Steps","步驟"], names:["Waveforms","波形名稱"], channels:["Channels","通道"],
+  voltage_coupling:["Voltage coupling","電壓耦合"], frequency_coupling:["Frequency coupling","頻率耦合"]
+};
+function operatorField(key) {
+  return Object.hasOwn(presentationLabels,key) ? s4(...presentationLabels[key]) : valueLabel(key);
+}
+function operatorValue(key,value,owner) {
+  if (value == null) return "—";
+  if (key === "function" || key === "waveform" || key === "carrier") return waveformLabel(value);
+  if (key === "advanced_mode") return advancedLabel(value,owner.settings);
+  if (key === "load" || key === "load_ohm") return loadLabel(value);
+  if (key === "amplitude") return engineeringValue(value,voltageUnit(owner.amplitude_unit));
+  if (key === "amplitude_vpp") return engineeringValue(value,"Vpp");
+  if (key === "channel" || key.endsWith("_channel")) return Number.isInteger(value) ? "CH"+value : value === "all" ? s4("All channels","全部通道") : t("unknown");
+  if (key === "output_state" || key === "sync_state" || key.endsWith("_output_state")) return ["on","off"].includes(value) ? t(value) : t("unknown");
+  if (typeof value === "boolean") return s4(value ? "Yes" : "No",value ? "是" : "否");
+  if (typeof value === "number") {
+    const unit = key === "sample_rate_hz" ? "Sa/s" : key.endsWith("_hz") ? "Hz" : key.endsWith("_bps") ? "bps"
+      : key.endsWith("_vpp") ? "Vpp" : key.endsWith("_v") || ["voltage_limit_low","voltage_limit_high"].includes(key) ? "V"
+      : key.endsWith("_s") || key.endsWith("_seconds") || key === "seconds" ? "s" : key.endsWith("_deg") ? "°"
+      : key.endsWith("_percent") ? "%" : "";
+    return engineeringValue(value,unit);
+  }
+  if (typeof value !== "string") return "—";
+  if (key === "code" || key === "error_code") return /^-?\d+$/.test(value) ? value : Object.hasOwn(en,value) ? t(value) : s4("See Result Detail","請查看結果明細");
+  if (["name","waveform_name","sequence_name","segment","pattern"].includes(key)) return value;
+  if (key === "action" || key === "current_action") {
+    const label=historyLabel(value);
+    return label === value && !Object.hasOwn(en,value) ? s4("See Result Detail","請查看結果明細") : label;
+  }
+  if (Object.hasOwn(en,value)) return t(value);
+  const normalized=value.toLowerCase();
+  const option=SettingsEditor.option(normalized,language === "zh-TW");
+  if (option !== normalized) return option;
+  if (["ch1","ch2"].includes(normalized)) return normalized.toUpperCase();
+  const known={on:["ON","開啟"],off:["OFF","關閉"],none:["None","無"],ratio:["Ratio","比例"],offset:["Offset","偏移"],
+    inv:["Inverted","反相"],highz:["High Z","High Z"],vpp:["Vpp","Vpp"],vrms:["Vrms","Vrms"],dbm:["dBm","dBm"],invert:["Inverted","反相"],
+    available:["Available","可用"],stale:["Stale","已過期"],error:["Error","錯誤"],completed:["Completed","已完成"],
+    planned:["Planned","已規劃"],cw:["Continuous","連續"],counted:["Counted burst","計數突發"],gated:["Gated burst","閘控突發"]};
+  return Object.hasOwn(known,normalized) ? s4(...known[normalized]) : s4("See Result Detail","請查看結果明細");
+}
+function resultLine(root,label,value) {
+  const line=document.createElement("div"); line.className="result-value";
+  const name=document.createElement("span"); name.className="muted"; name.textContent=label;
+  const cell=document.createElement("span"); cell.textContent=value;
+  line.append(name,cell); root.append(line);
+}
+function resultMessage(root,message,cls="result-summary-message") {
+  const note=document.createElement("p"); note.className=cls; note.textContent=message; root.append(note);
+}
+function resultValues(value,job = null) {
+  const root=document.createElement("div"); root.className="result-values";
+  if (job?.action === "trigger") {
+    resultMessage(root,job.mode === "dry-run" || value.executed === false
+      ? s4("Trigger plan prepared; no trigger was sent.","已建立觸發計畫，未送出觸發。")
+      : s4("Bus trigger sent. This does not confirm playback completion.","匯流排觸發已送出；不代表波形播放已完成。"));
+    return {root};
+  }
+  if (job?.action === "read-errors") {
+    const errors=Array.isArray(value.errors)?value.errors:null;
+    resultMessage(root,errors === null ? s4("Error queue read completed.","錯誤佇列讀取完成。")
+      : errors.length ? s4("Instrument errors found.","偵測到儀器錯誤。")
+      : value.empty_confirmed === true ? s4("No instrument errors found.","未偵測到儀器錯誤。")
+      : s4("No errors returned; queue not confirmed empty.","未讀到錯誤，但尚未確認佇列清空。"));
+    if(errors) resultLine(root,s4("Error count","錯誤數量"),String(errors.length));
+    if(value.empty_confirmed != null) resultLine(root,s4("Error queue","錯誤佇列"),value.empty_confirmed ? s4("Confirmed empty","已確認清空") : s4("Not confirmed empty","尚未確認清空"));
+    if(value.limit_reached === true) resultMessage(root,s4("Read limit reached. More errors may remain.","已達讀取上限，可能仍有其他錯誤。"),"error");
+    for(const [index,error] of (errors??[]).slice(0,100).entries()) resultLine(root,s4("Error code ","錯誤代碼 ")+(index+1),typeof error?.code === "number"?String(error.code):s4("See Result Detail","請查看結果明細"));
+    return {root};
+  }
+  if(job?.action === "identify") {
+    resultMessage(root,s4("Instrument identification completed.","儀器辨識完成。"));
+    if (value.refresh?.ok===false) resultMessage(root,t("refreshFailed"),"error");
+    return {root};
+  } else if(job && WorkflowEditor.actions.has(job.action)) {
+    resultMessage(root,job.mode === "dry-run" || value.status === "planned"
+      ? s4("Workflow plan prepared; no instrument operation was executed.","已建立工作流程計畫，未執行儀器操作。")
+      : s4("Workflow result","工作流程結果"));
+  } else if(job) {
+    const kind=resultKind(job);
+    resultMessage(root,historyLabel(job)+" · "+t(kind??"readback"));
+  }
+  if (value.ok===false || value.complete===false) resultMessage(root,t("readbackPartial"),"error");
+  let omitted=false;
+  function visit(data,depth=0,group="") {
+    if(!data || typeof data !== "object" || depth>8) return;
+    for(const [key,val] of Object.entries(data)) {
+      if(presentationHidden.has(key) && !(["empty_confirmed","limit_reached"].includes(key) && Object.hasOwn(data,"error_codes"))) continue;
+      if(val == null && !["output_state","sync_state","confirmed_output_state","off_confirmed"].includes(key)) continue;
+      const label=operatorField(key);
+      if(key==="refresh" || key==="sources") {
+        const sources=key==="refresh"?val?.sources:val;
+        if(key==="refresh" && val?.ok===false) resultMessage(root,t("refreshFailed"),"error");
+        if(sources && typeof sources==="object") for(const [source,record] of Object.entries(sources)) {
+          const name=operatorField(source);
+          if(!name) {omitted=true;continue;}
+          if(record?.state) resultLine(root,name,operatorValue("state",record.state,record));
+          if(record?.data && (!job || key==="sources")) visit(record.data,depth+1,name);
+          if(record?.error) resultMessage(root,s4("Some status values could not be read.","部分狀態無法讀取。"),"error");
+        }
+        continue;
       }
-      if (Array.isArray(data) && entries.length > 100) {
-        const note = document.createElement("p"); note.className = "muted";
-        note.textContent = path + " · " + s4("Showing first 100 of ","顯示前 100 筆，共 ") + entries.length + s4("; see full raw detail."," 筆；請查看完整原始資料。"); root.append(note);
+      if(key==="error" && val && typeof val==="object") {
+        resultMessage(root,typeof val.code==="string"&&Object.hasOwn(en,val.code)?t(val.code):s4("An operation error occurred. See Result Detail.","操作發生錯誤，請查看結果明細。"),"error");continue;
       }
-    } else {
-      const line = document.createElement("div");
-      line.className = "result-value";
-      const name = document.createElement("span");
-      name.className = "muted";
-      name.textContent = path || t("readbackValue");
-      const cell = document.createElement("span");
-      cell.textContent = resultCellValue(key,data);
-      line.append(name, cell);
-      root.append(line);
+      if(!label && !presentationGroups.has(key)) {omitted=true;continue;}
+      let title=group ? group+" / "+(label??s4("Settings","設定")) : (label??s4("Settings","設定"));
+      if(job?.mode==="dry-run" && ["output_state","sync_state","requested_output_state"].includes(key)) title=s4("Planned ","規劃")+title;
+      if(key==="count" && job?.action?.startsWith("configure-prbs")) title=s4("Count (bits)","計數（位元）");
+      if(Array.isArray(val)) {
+        if(!val.length) {if(key==="errors") resultLine(root,title,s4("None","無"));continue;}
+        if(key==="frequencies_hz") {
+          resultLine(root,title,val.length+" "+s4("points","點"));
+          for(const [index,num] of val.slice(0,100).entries()) resultLine(root,String(index+1),engineeringValue(num,"Hz"));
+        } else if(["channels","affected_channels","attempted_channels","confirmed_off_channels","off_confirmed_channels","failed_channels"].includes(key)) {
+          resultLine(root,title,val.map(n=>Number.isInteger(n)?"CH"+n:t("unknown")).join(" / "));
+        } else if(key==="names") resultLine(root,title,val.slice(0,100).filter(n=>typeof n==="string").join(", "));
+        else if(key==="error_codes") resultLine(root,title,val.slice(0,100).map(n=>typeof n==="number"?String(n):t("unknown")).join(", "));
+        else if(key==="errors") {
+          resultMessage(root,s4("Errors occurred; review the affected channels and Result Detail.","發生錯誤；請確認受影響通道及結果明細。"),"error");
+          for(const [index,item] of val.slice(0,100).entries()) if(item && typeof item==="object") visit(item,depth+1,title+" "+(index+1));
+        }
+        else if(key==="steps"||key==="segments"||key==="results") {
+          resultLine(root,title,String(val.length));
+          for(const [index,item] of val.slice(0,100).entries()) if(item && typeof item==="object") visit(item,depth+1,title+" "+(index+1));
+        } else {omitted=true;}
+        if(val.length>100) resultMessage(root,s4("Showing first 100 entries; see Result Detail for all.","顯示前 100 筆；完整資料請查看結果明細。"),"muted");
+      } else if(val && typeof val==="object") {
+        if(key==="output_states") for(const [channel,state] of Object.entries(val)) {if(/^\d+$/.test(channel))resultLine(root,"CH"+channel+" · "+s4("Output","輸出"),operatorValue("output_state",state,val));}
+        else if(key==="channel_status" || key==="channel_results") for(const [channel,item] of Object.entries(val)) {if(/^\d+$/.test(channel))visit(item,depth+1,"CH"+channel);}
+        else if(presentationGroups.has(key)) visit(val,depth+1,["data","settings","parameters","arguments","result"].includes(key)?group:title);
+        else omitted=true;
+      } else if(label) resultLine(root,title,operatorValue(key,val,data));
     }
   }
-  visit(value, "", 0);
+  visit(value);
+  if(omitted) resultMessage(root,t("operationDetails"),"muted");
   return {root};
 }
-
-function rawValueDetails(value,id) {
-  const details = document.createElement("details");
-  details.id=id; details.className="raw-value-details";
-  const summary = document.createElement("summary"); summary.id=id+"-summary";
-  summary.textContent = s4("Raw data", "原始資料");
-  const pre = document.createElement("pre"); pre.id=id+"-data"; pre.tabIndex=0;
-  pre.className = "result-json"; pre.textContent = JSON.stringify(value, null, 2);
-  details.append(summary, pre); return details;
+// Readback can exist independently of a retained Job. Offer its exact safe
+// snapshot in the same Result Detail panel, not as inline engineering JSON.
+function readbackDetail(value,id,source,entryKey,record) {
+  const button=makeButton(t("rawReadback"),()=> {
+    ++detailRequest;
+    shownJob=null;
+    shownDetailSummary={readbackSource:source,entryKey,mode:context?.mode,modelId:currentModel()?.model_id,
+      completedAt:record?.last_success_at,readbackState:sourceCurrent(record,source)?"available":record?.data?"stale":"unknown"};
+    $("result").textContent=JSON.stringify(value,null,2);
+    copyStatusKey="";
+    renderDetailSummary();
+    $("result-panel").hidden=false;
+    $("result-panel").open=true;
+    $("result-panel").scrollIntoView?.({block:"start"});
+  },"secondary result-evidence-detail");
+  button.id=id;
+  return button;
 }
-function captureRawState(panel,scope) {
-  const state=new Map();
-  if (panel.dataset.rawScope===scope) {
-    for (const detail of Array.from(panel.children).filter(n=>n.className==="raw-value-details")) {
-      const pre=detail.children[1];
-      state.set(detail.id,{open:detail.open,top:pre.scrollTop,left:pre.scrollLeft,
-        focused:detail.contains(document.activeElement)?document.activeElement.id:null});
-    }
+function renderSystemInformation(container,model) {
+  const grid=document.createElement("div"); grid.className="system-info-grid";
+  const instrument=document.createElement("div"), connection=document.createElement("div");
+  for(const [block,label] of [[instrument,s4("Instrument","儀器資訊")],[connection,s4("Connection","連線資訊")]]) {
+    const heading=document.createElement("h4"); heading.textContent=label; block.append(heading);
   }
-  panel.dataset.rawScope=scope;
-  return state;
-}
-function restoreRawState(panel,state) {
-  for (const detail of Array.from(panel.children).filter(n=>n.className==="raw-value-details")) {
-    const saved=state.get(detail.id);
-    if (!saved) continue;
-    detail.open=Boolean(saved.open);
-    const pre=detail.children[1];
-    pre.scrollTop=saved.top ?? 0; pre.scrollLeft=saved.left ?? 0;
-    if (saved.focused && document.activeElement===document.body) {
-      const target=$(saved.focused);
-      if (detail.contains(target)) target.focus?.({preventScroll:true});
-    }
+  const trusted = initialized && !hostInvalid && !contextUncertain && !mutationUncertain;
+  const live = context?.mode === "live";
+  const identified = live ? trusted && Boolean(context?.detected_model) : Boolean(model);
+  resultLine(instrument,live?s4("Detected model","偵測型號"):s4("Planning model","規劃型號"),identified?model?.display_name??t("noIdentifiedDevice"):t("noIdentifiedDevice"));
+  resultLine(instrument,s4("Channels","通道數量"),displayValue(identified?model?.capabilities.channel_count:null));
+  resultLine(instrument,s4("Identity","辨識狀態"),context?.mode==="live"
+    ? context.detected_model && !contextUncertain && !mutationUncertain ? t("identityConfirmed") : t("identityUnconfirmed")
+    : t(context?.mode??"unknown"));
+  resultLine(connection,t("mode"),t(context?.mode??"unknown"));
+  if(context?.mode==="live") {
+    resultLine(connection,t("resource"),context.resource||t("noResource"));
+    resultLine(connection,t("backend"),context.backend==="@py"?"PyVISA-py":"System VISA");
+    const transport=Object.entries(context.readback??{}).find(([key,record])=>sourceCurrent(record,key)&&record.data?.transport)?.[1].data.transport;
+    resultLine(connection,t("connection"),({usb:"USB",tcpip:"TCPIP (LAN)"})[transport]??"—");
+    if($("resource").value.trim()!==context.resource) resultMessage(connection,s4("Unconfirmed resource edit; shown information belongs to the previous selection.","資源編輯尚未確認；此資訊屬於先前選取的儀器。"),"muted");
   }
+  resultLine(connection,t("lastRead"),displayTime(Object.values(context?.readback??{}).map(record=>record.last_success_at).filter(Boolean).sort().at(-1)));
+  grid.append(instrument,connection);container.append(grid);
 }
 
 let renderedWorkspaceEvidence = null;
@@ -2030,8 +2230,8 @@ function renderLatest() {
   const present = history.get(id);
   if (present?.result) {
     const prefix = t(resultKind(present));
-    const summary = prefix + " · " + [t(present.mode), present.model_id,
-      jobChannelLabel(present), present.completed_at].filter(Boolean).join(" · ");
+    const summary = prefix + " · " + [t(present.mode), displayModel(present.model_id),
+      jobChannelLabel(present), displayTime(present.completed_at)].filter(Boolean).join(" · ");
     const display = latestDisplay(present);
     const heading = document.createElement("p");
     heading.className = "muted";
@@ -2043,7 +2243,7 @@ function renderLatest() {
         "相同讀回觀測已顯示於上方；完整原始資料仍保留於結果明細。");
       children.push(note);
     }
-    if (display.value) children.push(resultValues(display.value).root);
+    if (display.value) children.push(resultValues(display.value,present).root);
     panel.replaceChildren(...children);
     $("latest-detail").hidden = false;
     return;
@@ -3080,8 +3280,10 @@ function drawStage4Preview(entry) {
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
   const scope=evidenceScope();
-  const info=$("workspace-info"), rawState=captureRawState(info,scope);
-  // Hidden editor panels must not retain a disclosure from a departed workspace.
+  const info=$("workspace-info");
+  const focused=info.dataset.rawScope===scope && info.contains(document.activeElement) ? document.activeElement.id : null;
+  info.dataset.rawScope=scope;
+  // Hidden editor panels must not retain a control from a departed workspace.
   const editorEvidence=$("editor-readback");
   if (!SettingsEditor.isEditor(entry) || editorEvidence.dataset.rawScope!==scope) {
     editorEvidence.replaceChildren();
@@ -3101,9 +3303,9 @@ function renderWorkspace() {
   renderWorkspaceRelationship();
   if (!entry) {
     const advanced = choiceKind === "advancedMode";
-    $("workspace-title").textContent = t(advanced ? "selectAdvancedMode" : "selectWaveform");
+    $("workspace-title").textContent = t(choiceKind ? (advanced ? "selectAdvancedMode" : "selectWaveform") : "selectCommand");
     $("workspace-purpose").textContent = "";
-    $("workspace-channel").hidden = false;
+    $("workspace-channel").hidden = !choiceKind;
     sine.hidden = true;
     $("editor-readback").hidden = true;
     $("editor-preview").hidden = true;
@@ -3113,10 +3315,10 @@ function renderWorkspace() {
     for (const id of ["editor-use", "editor-read", "editor-reset", "apply", "workspace-on", "workspace-off"]) $(id).hidden = true;
     $("workspace-readback-state").hidden = true;
     const note = document.createElement("p");
-    note.textContent = t(advanced ? "chooseAdvanced" : "chooseWaveform");
+    note.textContent = t(choiceKind ? (advanced ? "chooseAdvanced" : "chooseWaveform") : "noMatches");
     const choices = document.createElement("div");
     choices.className = "row";
-    for (const id of advanced ? ["modulation", "burst", "sweep"] : ["waveform", "arbitrary"]) {
+    for (const id of !choiceKind ? [] : advanced ? ["modulation", "burst", "sweep"] : ["waveform", "arbitrary"]) {
       const category = categories.find(item => item.id === id);
       choices.append(makeButton(localized(category), () => selectWorkspace(id, null, null, choiceKind), "secondary"));
     }
@@ -3140,37 +3342,23 @@ function renderWorkspace() {
   $("workspace-execute").hidden = !executable;
   for (const id of ["editor-use", "editor-read", "editor-reset", "apply"]) $(id).hidden = sine.hidden;
   for (const id of ["workspace-on", "workspace-off"]) $(id).hidden = $("workspace-output").hidden;
-  $("workspace-execute").textContent = t(entry.key === "information" ? "identify"
+  $("workspace-execute").textContent = t(entry.key === "information" ? "informationRead"
     : entry.editor === "trigger" ? "busTrigger" : entry.editor === "diagnostics" ? "drainErrors"
       : entry.editor === "dual" && context?.mode === "dry-run" ? "run" : "read");
   $("workspace-info").replaceChildren();
   const model = currentModel();
   let data;
-  if (entry.key === "information") data = {
-    application: "wavegen-tool-webui", version: $("version").textContent,
-    manifest: {
-      tool_id: "wavegen", execution: "single_foreground_job",
-      transport: ["HTTP/JSON", "SSE"], modes: ["live", "simulate", "dry-run"],
-      registered_models: models.map(({model_id, display_name, capabilities, product_live, settings_metadata}) => ({
-        model_id, display_name, channel_count: capabilities.channel_count,
-        product_live: product_live ?? false,
-        operations: settings_metadata?.operations ?? {},
-      })),
-    },
-    mode: context?.mode, model: model?.display_name ?? null,
-    detected_model: context?.detected_model ?? null,
-  };
-  else if (entry.key === "capabilities") data = model ?? models;
+  if (entry.key === "information") renderSystemInformation(info,model);
   else data = workspaceSource(entry);
   renderWorkspaceReadbackState();
   if (stage4Keys.has(entry.key)) renderStage4(entry);
   if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
   if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
-    info.append(resultValues(data).root, rawValueDetails(data,"raw-workspace-source"));
+    info.append(resultValues(data.data ?? data).root, readbackDetail(data,"raw-workspace-source",workspaceSourceKey(entry),entry.key,data));
     if (data===workspaceSource(entry)) renderedWorkspaceEvidence={scope:evidenceScope(),record:data};
   }
-  restoreRawState(info,rawState);
+  if (focused && document.activeElement===document.body && info.contains($(focused))) $(focused).focus?.({preventScroll:true});
   if (stage4Keys.has(entry.key)) drawStage4Preview(entry);
   renderLatest();
 }
@@ -3251,6 +3439,8 @@ function renderPreferences() {
   $("language").setAttribute("aria-label", t("language") + ": " + $("language-label").textContent);
   for (const item of document.querySelectorAll("[data-text]")) item.textContent = t(item.dataset.text);
   for (const item of document.querySelectorAll("[data-label]")) item.setAttribute("aria-label", t(item.dataset.label));
+  $("command-filter").placeholder = t("filter");
+  $("command-filter").setAttribute("aria-label", t("filter"));
   renderModelOptions();
   renderReadback();
   renderHistory();
@@ -3413,7 +3603,8 @@ function renderEditorEvidence() {
   const entry = commandByKey.get(selectedCommand);
   if (!SettingsEditor.isEditor(entry) || !editorDraft) return;
   const panel = $("editor-readback"), scope=evidenceScope();
-  const rawState=captureRawState(panel,scope);
+  const focused=panel.dataset.rawScope===scope && panel.contains(document.activeElement) ? document.activeElement.id : null;
+  panel.dataset.rawScope=scope;
   renderedEditorEvidence=new Map(); renderedEditorScope=scope;
   panel.replaceChildren();
   const title = document.createElement("h3");
@@ -3430,14 +3621,14 @@ function renderEditorEvidence() {
     const name = key.endsWith(":advanced") ? t("advancedMode") : key.endsWith(":basic") ? t("status")
       : key.endsWith(":waveform") ? t("waveform") : key.endsWith(":output") ? t("outputSetup") : localized(entry);
     line.textContent = name + " · " + (key === "sync" && context?.mode === "live" ? t("unavailable") : sourceLabel(record, key))
-      + (record?.last_success_at ? " · " + t("lastRead") + ": " + record.last_success_at : "");
+      + (record?.last_success_at ? " · " + t("lastRead") + ": " + displayTime(record.last_success_at) : "");
     panel.append(line);
     if (record?.data) {
-      panel.append(resultValues(record.data).root, rawValueDetails(record.data,"raw-editor-"+key.replaceAll(":","-")));
+      panel.append(resultValues(record.data).root, readbackDetail(record.data,"raw-editor-"+key.replaceAll(":","-"),key,entry.key,record));
       renderedEditorEvidence.set(key,record);
     }
   }
-  restoreRawState(panel,rawState);
+  if (focused && document.activeElement===document.body && panel.contains($(focused))) $(focused).focus?.({preventScroll:true});
   drawEditorPreview();
 }
 
@@ -4045,16 +4236,17 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
 
 function renderDetailSummary() {
   const detail = shownDetailSummary;
-  $("result-summary").textContent = detail ? [
-    historyLabel(detail), t(detail.mode), detail.modelId, jobChannelLabel(detail),
-    t(detail.status), detail.completedAt, detail.kind ? t(detail.kind) : null,
+  $("result-summary").textContent = detail?.readbackSource ? [t("readback"),operatorField(detail.readbackSource) ?? (commandByKey.has(detail.entryKey) ? localized(commandByKey.get(detail.entryKey)) : t("readback")),
+    t(detail.mode),displayModel(detail.modelId),t(detail.readbackState),displayTime(detail.completedAt)].join(" · ") : detail ? [
+    historyLabel(detail), t(detail.mode), displayModel(detail.modelId), jobChannelLabel(detail),
+    t(detail.status), displayTime(detail.completedAt), detail.kind ? t(detail.kind) : null,
     detail.refreshFailed ? t("refreshFailed") : null, detail.errorCode,
   ].filter(Boolean).join(" · ") : "";
   $("copy-status").textContent = copyStatusKey ? t(copyStatusKey) : "";
   $("copy-result").disabled = !detail || !$("result").textContent;
 }
 
-async function showDetail(jobId, supplied = null) {
+async function showDetail(jobId, supplied = null, expand = true) {
   const request = ++detailRequest;
   let job;
   try {
@@ -4091,7 +4283,7 @@ async function showDetail(jobId, supplied = null) {
   copyStatusKey = "";
   renderDetailSummary();
   $("result-panel").hidden = false;
-  $("result-panel").open = true;
+  if (expand) $("result-panel").open = true;
 }
 
 function watch(job, showResult = true) {
@@ -4146,8 +4338,8 @@ function watch(job, showResult = true) {
       rememberJob(complete);
       renderHistory();
       if (activeStream !== subscription) return;
-      if (showResult && shownJob === selectedDetail && detailRequest === selectedDetailRequest) {
-        await showDetail(complete.job_id, complete);
+      if (showResult && !$("result-panel").open && shownJob === selectedDetail && detailRequest === selectedDetailRequest) {
+        await showDetail(complete.job_id, complete, false);
       }
       restoreScanResources(complete);
       errorReasonKey = typeof complete.error?.reason === "string" ? "reason_" + complete.error.reason : "";
@@ -4546,7 +4738,7 @@ for (const id of ["manage-relationship", "workspace-manage-relationship"]) {
 $("main-trigger").addEventListener("click", () => submitCommand("trigger"));
 $("workspace-on").addEventListener("click", () => setOutput(Number($("channel").value), true));
 $("workspace-off").addEventListener("click", () => setOutput(Number($("channel").value), false));
-$("command-filter").addEventListener("input", renderBrowser);
+$("command-filter").addEventListener("input", filterCommands);
 $("max-reads").addEventListener("input", updateButtons);
 // Preserve keyboard/spinner input, but never let an incidental scroll edit a draft.
 function preventNumericWheel(event) {

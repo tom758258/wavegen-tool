@@ -531,13 +531,13 @@ test("peer completion reconciles readback and history without instrument request
   });
   const ui = browser({ selection: { readback: readback(1000) } });
   await settled();
-  assert.ok(ui.get("readback").children[0].textContent.includes("1000 Hz"));
+  assert.ok(ui.get("readback").children[0].textContent.includes("1 kHz"));
   ui.context.readback = readback(5000);
   ui.setJobs([finished]);
   ui.peer.get("message")();
   assert.ok(ui.get("readback").children[0].textContent.includes("Stale"));
   await settled();
-  assert.ok(ui.get("readback").children[0].textContent.includes("5000 Hz"));
+  assert.ok(ui.get("readback").children[0].textContent.includes("5 kHz"));
   assert.ok(!ui.get("readback").children[0].textContent.includes("Stale"));
   assert.equal(ui.get("history").children.length, 1);
   assert.ok(ui.requests.every(r => r.method === "GET"));
@@ -1061,8 +1061,9 @@ test("history preserves safe provenance and order while browsing older results",
   await settled();
   const labels = () => ui.get("history").children.map(row => row.textContent);
   const before = labels();
-  assert.ok(before[0].includes(recent.model_id));
-  assert.ok(before[1].includes(old.model_id));
+  assert.ok(before[0].includes("33512B"));
+  assert.ok(before[1].includes("33521B"));
+  assert.ok(!before.join("").includes("keysight-"));
   const oldButton = ui.get("history").children[1].children[0].children[0];
   oldButton.focus();
   oldButton.listeners.get("click")();
@@ -1163,7 +1164,7 @@ test("one authoritative observation reconciles every implemented action and curr
         assert.equal(ui.sources.length, status === "running" ? 1 : 0);
         assert.equal(ui.get("apply").disabled, status === "running");
         if (status === "finished" && mode !== "dry-run") {
-          assert.ok(ui.get("readback").children[0].textContent.includes("4321 Hz"));
+          assert.ok(ui.get("readback").children[0].textContent.includes("4.321 kHz"));
         }
         const requests = ui.requests.slice(before);
         assert.deepEqual(requests.map(r => r.url), ["/api/observation"]);
@@ -1222,7 +1223,7 @@ test("a Scan detail invalidated after observation cannot retain or restore old c
 
 
 
-test("command workbench retains all 45 entries, filters within category and preserves group collapse", async () => {
+test("command workbench retains 44 operator entries, filters within category and preserves group collapse", async () => {
   const ui = browser();
   await settled();
   const initialRequests = ui.requests.length;
@@ -1235,8 +1236,8 @@ test("command workbench retains all 45 entries, filters within category and pres
     allCategories()[i].listeners.get("click")();
     counts.push(entries().length);
   }
-  assert.deepEqual(counts, [5, 8, 7, 2, 2, 2, 3, 3, 6, 7]);
-  assert.equal(counts.reduce((a, b) => a + b, 0), 45);
+  assert.deepEqual(counts, [4, 8, 7, 2, 2, 2, 3, 3, 6, 7]);
+  assert.equal(counts.reduce((a, b) => a + b, 0), 44);
   allCategories()[2].listeners.get("click")();
   const firstGroup = () => ui.get("command-list").children[0].children[0];
   firstGroup().listeners.get("click")();
@@ -1257,6 +1258,18 @@ test("command workbench retains all 45 entries, filters within category and pres
   assert.equal(ui.get("sine-form").hidden, false);
   assert.equal(ui.get("workspace-execute").hidden, true);
   assert.equal(ui.requests.length, initialRequests);
+  ui.get("command-filter").value="no-such-command";
+  ui.get("command-filter").listeners.get("input")();
+  assert.equal(ui.get("workspace-title").textContent,"Select a command");
+  assert.equal(ui.get("apply").hidden,true);
+  assert.equal(ui.get("workspace-execute").hidden,true);
+  allCategories()[0].listeners.get("click")();
+  assert.equal(ui.get("command-filter").value,"no-such-command");
+  assert.equal(ui.get("workspace-title").textContent,"Select a command");
+  ui.get("command-filter").value="diagnostics";ui.get("command-filter").listeners.get("input")();
+  assert.equal(ui.get("workspace-title").textContent,"Diagnostics");
+  assert.equal(ui.get("workspace-execute").hidden,false);
+  assert.equal(ui.requests.length,initialRequests);
 });
 
 test("adaptive channel and relationship summaries do not invent independent or OFF state", async () => {
@@ -1439,7 +1452,7 @@ test("latest results wait for confirmed context and ignore late detail during re
       selection: live, lostPath: id === "authorized" ? "/api/authorization" : "/api/context",
       failRecovery: true});
     await settled();
-    assert.ok(ui.get("latest-result").textContent.includes("2222"));
+    assert.ok(ui.get("latest-result").textContent.includes("2.222 kHz"));
     ui.field.value = "3333";
     ui.get("sine-form").listeners.get("input")();
     if (id === "clear-resource") ui.get(id).listeners.get("click")();
@@ -1453,16 +1466,16 @@ test("latest results wait for confirmed context and ignore late detail during re
     assert.equal(ui.get("latest-result").textContent, "Result context not confirmed.");
     ui.get("language").listeners.get("click")();
     await settled();
-    assert.ok(!ui.get("latest-result").textContent.includes("2222"));
+    assert.ok(!ui.get("latest-result").textContent.includes("2.222 kHz"));
     ui.get("history").children[0].children[0].children[0].listeners.get("click")();
     await settled();
     assert.ok(ui.get("result").textContent.includes("2222"));
-    assert.ok(!ui.get("latest-result").textContent.includes("2222"));
+    assert.ok(!ui.get("latest-result").textContent.includes("2.222 kHz"));
     if (id !== "authorized") ui.context.latest_results = {};
     ui.recover();
     ui.peer.get("focus")();
     await settled();
-    assert.equal(ui.get("latest-result").textContent.includes("2222"), id === "authorized");
+    assert.equal(ui.get("latest-result").textContent.includes("2.222 kHz"), id === "authorized");
     if (id === "authorized") assert.equal(ui.field.value, "3333");
     assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
   }
@@ -1649,8 +1662,8 @@ test("selected read preserves unaffected sources and stale companion is not conf
     const ui = browser({job, selection: {planning_model: "keysight-33512b", readback: baseline}});
     await settled();
     assert.ok(ui.get("readback").children[1].textContent.includes("Output: OFF"));
-    assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: CW · Available"));
-    assert.equal(ui.get("live-state").textContent, "Partial");
+    assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: Continuous · Available"));
+    assert.equal(ui.get("live-state").textContent, "Simulate · Partial");
     if (action === "status") assert.equal(ui.get("relationship-status").textContent, "Independent");
     assert.equal(ui.get("workspace-off").disabled, true);
   }
@@ -1662,7 +1675,7 @@ test("selected read preserves unaffected sources and stale companion is not conf
   }}});
   await settled();
   assert.ok(ui.get("readback").children[1].textContent.includes("Advanced Mode: AM · Stale"));
-  assert.equal(ui.get("live-state").textContent, "Partial");
+  assert.equal(ui.get("live-state").textContent, "Simulate · Partial");
   assert.equal(ui.get("relationship-guidance").hidden, true);
   ui.get("readback").children[1].children.at(-1).children[1].listeners.get("click")();
   assert.equal(ui.get("workspace-title").textContent, "Select advanced mode");
@@ -2184,15 +2197,17 @@ test("sweep preview labels trigger delay separately from sweep time without issu
   assert.equal(ui.requests.length, before);
 });
 
-test("offline information lists registered models and preview range protects focused numbers", async () => {
+test("system information shows selected model without internal metadata and preview range protects focused numbers", async () => {
   const ui = browser();
   await settled();
   const before = ui.requests.length;
   ui.get("category-system").listeners.get("click")();
   ui.get("command-information").listeners.get("click")();
-  const data = JSON.parse(ui.get("workspace-info").children[1].children[1].textContent);
-  assert.equal(data.manifest.tool_id, "wavegen");
-  assert.equal(data.manifest.registered_models.length, 2);
+  const info=ui.get("workspace-info").textContent;
+  assert.ok(info.includes("33521B"));
+  assert.ok(info.includes("Planning model"));
+  assert.ok(info.includes("Simulate"));
+  assert.ok(!info.includes("manifest") && !info.includes("33512B") && !info.includes("HTTP/JSON"));
   assert.equal(ui.requests.length, before);
   for (const key of ["start", "end", "low", "high"]) {
     const field = ui.get("preview-" + key);
@@ -2225,7 +2240,7 @@ test("Sync workspace shows the latest successful operation rather than an older 
     ui.get("category-trigger-sync").listeners.get("click")();
     ui.get("command-sync-output").listeners.get("click")();
     await settled();
-    assert.ok(ui.get("latest-result").textContent.includes("off"));
+    assert.ok(ui.get("latest-result").textContent.includes("OFF"));
   }
 });
 
@@ -4512,19 +4527,19 @@ test("workflow timeline retains independent output and carrier evidence across o
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
   assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
-    ["CH1 · ON · sine","CH2 · Unknown · —"],
-    ["CH1 · ON · sine","CH2 · OFF · —"],
-    ["CH1 · ON · sine","CH2 · OFF · —"],
-    ["CH1 · OFF · sine","CH2 · OFF · —"],
-    ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
-    ["CH1 · OFF · sine","CH2 · OFF · EXP_RISE"],
-    ["CH1 · OFF · sine","CH2 · OFF · —"],
-    ["CH1 · OFF · sine","CH2 · OFF · square"],
-    ["CH1 · OFF · square","CH2 · OFF · square"],
-    ["CH1 · OFF · square","CH2 · OFF · square"],
-    ["CH1 · OFF · —","CH2 · OFF · square"],
-    ["CH1 · OFF · sine","CH2 · OFF · square"],
-    ["CH1 · OFF · sine","CH2 · OFF · sine"],
+    ["CH1 · ON · Sine","CH2 · Unknown · —"],
+    ["CH1 · ON · Sine","CH2 · OFF · —"],
+    ["CH1 · ON · Sine","CH2 · OFF · —"],
+    ["CH1 · OFF · Sine","CH2 · OFF · —"],
+    ["CH1 · OFF · Sine","CH2 · OFF · EXP_RISE"],
+    ["CH1 · OFF · Sine","CH2 · OFF · EXP_RISE"],
+    ["CH1 · OFF · Sine","CH2 · OFF · —"],
+    ["CH1 · OFF · Sine","CH2 · OFF · Square"],
+    ["CH1 · OFF · Square","CH2 · OFF · Square"],
+    ["CH1 · OFF · Square","CH2 · OFF · Square"],
+    ["CH1 · OFF · —","CH2 · OFF · Square"],
+    ["CH1 · OFF · Sine","CH2 · OFF · Square"],
+    ["CH1 · OFF · Sine","CH2 · OFF · Sine"],
   ]);
   assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="Bus Trigger · Communication / timing unknown"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
@@ -5048,44 +5063,41 @@ test("history labels, affected channels and same-observation results preserve pr
   ui.get("category-system").listeners.get("click")();
   ui.get("command-status").listeners.get("click")();
   await settled();
-  assert.ok(ui.get("workspace-info").textContent.includes("7654321"));
+  assert.ok(ui.get("workspace-info").textContent.includes("7.654321 MHz"));
   for (const label of ["Sample rate (Sa/s)","Voltage limit low (V)","Voltage limit high (V)","Frequency (Hz)"])
     assert.ok(ui.get("workspace-info").textContent.includes(label));
   assert.ok(ui.get("latest-result").textContent.includes("same readback observation"));
-  assert.ok(!ui.get("latest-result").textContent.includes("7654321"));
+  assert.ok(!ui.get("latest-result").textContent.includes("7.654321 MHz"));
   await ui.get("latest-detail").listeners.get("click")();
   await settled();
   assert.equal(JSON.parse(ui.get("result").textContent).frequency_hz,7654321);
-  const detail=ui.get("raw-workspace-source"); detail.open=true;
-  ui.get("raw-workspace-source-summary").focus();
+  const detail=ui.get("raw-workspace-source");
+  detail.listeners.get("click")();
+  assert.equal(ui.get("result-panel").open,true);
+  assert.deepEqual(JSON.parse(ui.get("result").textContent).data,result);
   ui.get("language").listeners.get("click")();
-  assert.equal(ui.get("raw-workspace-source").open,true);
-  assert.equal(ui.document.activeElement,ui.get("raw-workspace-source-summary"));
+  assert.equal(ui.get("result-panel").open,true);
+  assert.deepEqual(JSON.parse(ui.get("result").textContent).data,result);
   for (const label of ["取樣率 (Sa/s)","電壓下限 (V)","電壓上限 (V)","頻率 (Hz)","來源內部","模式計數突發"])
-    assert.ok(ui.get("workspace-info").textContent.includes(label));
-  assert.deepEqual(JSON.parse(ui.get("raw-workspace-source-data").textContent).data,result);
+    assert.ok(ui.get("workspace-info").textContent.includes(label),label);
   // A newer observation with identical numbers is distinct, including sub-ms precision.
   ui.context.readback["1:basic"]={...observation,last_success_at:"2026-12-04T00:00:01.000004Z"};
   ui.peer.get("message")();await settled();
-  assert.ok(ui.get("latest-result").textContent.includes("7654321"));
-  assert.equal(ui.get("raw-workspace-source").open,true);
+  assert.ok(ui.get("latest-result").textContent.includes("7.654321 MHz"));
   ui.get("category-waveform").listeners.get("click")();
   ui.get("command-sine").listeners.get("click")();
-  const raw=ui.get("raw-editor-1-waveform");raw.open=true;
-  ui.get("raw-editor-1-waveform-summary").focus();
-  ui.inspect().refresh();
-  assert.equal(ui.get("raw-editor-1-waveform").open,true);
-  assert.equal(ui.document.activeElement,ui.get("raw-editor-1-waveform-summary"));
+  const raw=ui.get("raw-editor-1-waveform");
+  raw.listeners.get("click")();
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),result);
+  raw.focus();ui.inspect().refresh();
+  assert.equal(ui.document.activeElement.id,"raw-editor-1-waveform");
   ui.get("language").focus();ui.inspect().refresh();
   assert.equal(ui.document.activeElement,ui.get("language"));
-  ui.get("raw-editor-1-waveform").children[1].scrollTop=80;
   ui.get("category-system").listeners.get("click")();
   ui.get("command-status").listeners.get("click")();
   ui.get("category-waveform").listeners.get("click")();
   ui.get("command-sine").listeners.get("click")();
-  assert.ok(!ui.get("raw-editor-1-waveform").open);
-  assert.equal(ui.get("raw-editor-1-waveform").children[1].scrollTop,0);
-  assert.deepEqual(JSON.parse(ui.get("raw-editor-1-waveform-data").textContent),result);
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),result);
   const labels=[
     ["read-settings","讀取設定"],["readback-waveform","波形讀回"],["readback-output","輸出設定讀回"],
     ["configure-sync","同步設定"],["readback-sync","同步讀回"],["configure-output","輸出設定"],
@@ -5292,4 +5304,53 @@ test("focus recovery does not restore an operation from a departed workspace or 
   assert.equal(changed.document.activeElement,changed.get("workspace-title"));
   assert.equal(changed.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,1);
   assert.equal(changed.requests.filter(r=>r.method==="POST"&&r.url==="/api/reconcile").length,1);
+});
+
+test("operator result summaries hide engineering fields, keep detail explicit and preserve exact data",async()=>{
+  const diagnostics={...completed,job_id:"diagnostics-result",action:"read-errors",mode:"simulate",model_id:"keysight-33521b",
+    result:{backend:"system",transport:"usb",errors:[{code:-222}],has_errors:true,empty_confirmed:false,limit_reached:true,read_count:20,max_reads:20,internal_secret_key:"fixture-only"}};
+  const ui=browser({job:diagnostics,complete:diagnostics,activeJob:null,selection:{latest_results:{"read-errors":diagnostics.job_id}}});
+  await settled();
+  ui.get("category-system").listeners.get("click")();ui.get("command-diagnostics").listeners.get("click")();await settled();
+  for(const locale of ["en","zh"]){
+    const text=ui.get("latest-result").textContent;
+    assert.ok(text.includes("-222"));assert.ok(text.includes(locale==="en"?"Read limit reached":"已達讀取上限"));
+    assert.ok(!text.includes("fixture-only")&&!text.includes("internal_secret_key")&&!text.includes("usb")&&!text.includes("keysight-"));
+    if(locale==="en")ui.get("language").listeners.get("click")();
+  }
+  assert.ok(!ui.get("result-panel").open);
+  await ui.get("latest-detail").listeners.get("click")();await settled();
+  assert.equal(ui.get("result-panel").open,true);
+  assert.equal(JSON.parse(ui.get("result").textContent).internal_secret_key,"fixture-only");
+  const scan={...running,action:"scan",mode:"live"},done={...scan,status:"finished",revision:3,result:{resource_count:0}};
+  const foreground=browser({job:scan,complete:done,selection:{mode:"live"}});await settled();
+  foreground.context.active_job=null;foreground.setJobs([done]);foreground.sources[0].emit("finished",done);await settled();
+  assert.ok(!foreground.get("result-panel").open);
+  const status=browser({selection:{mode:"simulate",readback:{"1:basic":{state:"available",data:{function:"SIN",frequency_hz:1e6,amplitude:0.1,amplitude_unit:"VPP",load:"50",output_state:"off"}},"1:advanced":{state:"available",data:{advanced_mode:"CW",settings:{}}}}}});
+  await settled();
+  assert.equal(status.get("tool-state").className,"state-indicator state-ok");
+  assert.equal(status.get("live-state").className,"state-indicator state-ok");
+  assert.ok(status.get("live-state").textContent.includes("Simulate"));
+  const card=status.get("readback").children[0].textContent;
+  assert.ok(card.includes("1 MHz")&&card.includes("100 mVpp")&&card.includes("50 Ω"));
+  assert.ok(status.requests.every(r=>r.method==="GET"));
+});
+
+test("operator summaries cover waveform, modulation, dry-run and workflow cleanup without losing exact evidence",async()=>{
+  const cases=[
+    ["configure-sine","sine",1,"simulate","configure-sine:1",{executed:true,frequency_hz:1000000,amplitude_vpp:0.1,load:"50",output_state:"off",backend:"system",transport:"usb"},["1 MHz","100 mVpp","50 Ω","OFF"]],
+    ["configure-sine","am",2,"simulate","configure-sine:1:am",{executed:true,frequency_hz:1000,am:{source:"internal",depth_percent:20,modulation_frequency_hz:100}},["1 kHz","20 %","100 Hz"]],
+    ["configure-sine","sine",1,"dry-run","configure-sine:1",{executed:false,frequency_hz:1000,output_state:"off",commands:["fixture_scpi"]},["Planned","1 kHz","Planned Output state"]],
+    ["run-timed-output","timed-output",9,"simulate","run-timed-output:1",{status:"completed",executed:true,step_count:3,execution_units:3,completed_step_executions:3,cleanup:{attempted_channels:[1],confirmed_off_channels:[1],errors:[]}},["Workflow result","Confirmed OFF","CH1"]]
+  ];
+  for(const [action,key,category,mode,resultKey,result,expected] of cases){
+    const job={...completed,action,channel:1,mode,model_id:"keysight-33521b",result,variant:key==="am"?"am":undefined};
+    const ui=browser({job,complete:job,activeJob:null,selection:{mode,latest_results:{[resultKey]:job.job_id}}});
+    await settled();ui.get("categories").children[category].listeners.get("click")();ui.get("command-"+key).listeners.get("click")();await settled();
+    const visible=ui.get("latest-result").textContent;
+    for(const fragment of expected)assert.ok(visible.includes(fragment),key+": "+fragment+" in "+visible);
+    assert.ok(!visible.includes("fixture_scpi")&&!visible.includes("keysight-")&&!visible.includes("usb"));
+    await ui.get("latest-detail").listeners.get("click")();await settled();
+    for(const [name,value] of Object.entries(result))assert.deepEqual(JSON.parse(ui.get("result").textContent)[name],value);
+  }
 });

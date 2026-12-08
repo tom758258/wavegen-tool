@@ -468,3 +468,29 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 
 .workflow-step-chooser { flex:1 1 100%; min-width:0; border-top:1px solid var(--line); padding-top:8px; }
 .workflow-step-chooser > input { width:100%; margin-top:8px; }
+
+/* Shared operator-facing navigation and status components. */
+.command-browser { grid-template-rows:auto minmax(0,1fr); }
+.command-rail-head { grid-column:1 / -1; display:grid; gap:8px; padding:11px 16px; border-bottom:1px solid var(--line); }
+.command-rail-head strong { font-size:13px; font-weight:700; }
+.command-rail-head #command-filter { margin:0; }
+.state-grid .state-indicator { display:inline-flex; align-items:center; gap:7px; color:var(--ink); font-weight:600; }
+.state-grid .state-indicator::before { content:""; width:9px; height:9px; flex:0 0 9px; margin:0; border-radius:50%; background:#98a6b4; box-shadow:0 0 0 2px rgb(152 166 180 / 16%); }
+.state-grid .state-ok::before { background:var(--ok); box-shadow:0 0 0 2px rgb(22 121 76 / 15%),0 0 8px rgb(22 121 76 / 35%); }
+.state-grid .state-warning::before { background:var(--warning); box-shadow:0 0 0 2px rgb(148 98 0 / 16%); }
+.state-grid .state-error::before { background:var(--danger); box-shadow:0 0 0 2px rgb(180 35 24 / 14%); }
+.channel-card[data-state="unknown"] .channel-card-heading::before { background:var(--warning); }
+.channel-card[data-state="off"] .channel-card-heading::before { background:#98a6b4; }
+#workspace-title:focus-visible, #device-heading:focus-visible, #channel-heading:focus-visible { outline:0; text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:3px; }
+.system-info-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.system-info-grid > div { min-width:0; }
+.system-info-grid h4 { font-size:12px; margin:0 0 8px; }
+.result-summary-message { font-size:13px; font-weight:600; }
+.result-group-heading { font-size:12px; margin:10px 0 3px; }
+.result-evidence-detail { align-self:start; margin-top:6px; }
+@media (max-width:1100px) { .command-browser { grid-template-rows:auto auto minmax(0,1fr); } }
+@media (max-width:700px) { .system-info-grid { grid-template-columns:minmax(0,1fr); } }
+
+.channel-card-heading { display:flex; align-items:center; gap:6px; }
+.channel-card-heading::before { flex:0 0 9px; margin-right:0; }
+.channel-card { border-radius:var(--radius-sm); padding:10px 12px; box-shadow:var(--shadow); }

@@ -65,14 +65,14 @@
     </section>
     <section aria-labelledby="channel-heading">
       <div class="section-head">
-        <h2 id="channel-heading" tabindex="-1" data-text="channelControls">Channel Controls</h2>
-        <div class="row"><button type="button" class="primary" id="read-status" data-text="read-status">Read status</button><button type="button" id="show-commands" class="secondary" aria-controls="workbench-section" aria-expanded="false" data-text="showCommands">Show more commands</button><button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button><button id="channel-toggle" class="icon collapse-icon" type="button" aria-controls="channel-body" aria-expanded="true" aria-label="Channel Controls" data-label="channelControls">−</button></div>
+        <h2 id="channel-heading" tabindex="-1" data-text="channelControls">Live Data</h2>
+        <div class="row"><button type="button" class="primary" id="read-status" data-text="read-status">Read live data</button><button type="button" id="show-commands" class="secondary" aria-controls="workbench-section" aria-expanded="false" data-text="showCommands">Show more commands</button><button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button><button id="channel-toggle" class="icon collapse-icon" type="button" aria-controls="channel-body" aria-expanded="true" aria-label="Live Data" data-label="channelControls">−</button></div>
       </div>
       <div id="channel-body">
       <div class="state-grid" aria-live="polite">
-        <div><span data-text="toolState">Tool State</span><output id="tool-state">—</output></div>
+        <div><span data-text="toolState">WebUI State</span><output id="tool-state">—</output></div>
         <div><span data-text="commandState">Command State</span><output id="job-status" role="status">—</output></div>
-        <div><span data-text="liveState">Live State</span><output id="live-state">—</output></div>
+        <div><span data-text="liveState">Device State</span><output id="live-state">—</output></div>
       </div>
       <p id="unknown-channels" class="muted" data-text="unknownChannels">No identified model.</p>
       <div id="readback" class="channel-grid" aria-live="polite"></div>
@@ -100,11 +100,13 @@
       </div>
       <div id="workbench" class="command-workbench" hidden>
         <div class="command-browser">
+          <div class="command-rail-head"><strong data-text="commandsHeading">Commands</strong>
+            <label class="filter-field"><span class="sr-only" data-text="filter">Filter commands</span>
+              <input id="command-filter" type="search" placeholder="Filter commands" aria-label="Filter commands" data-label="filter" autocomplete="off">
+            </label>
+          </div>
           <nav id="categories" class="category-rail" aria-label="Categories" data-label="categories"></nav>
           <div class="command-list-panel">
-            <label class="filter-field"><span data-text="filter">Filter commands</span>
-              <input id="command-filter" type="search" autocomplete="off">
-            </label>
             <div id="command-list" class="command-list-scroll"></div>
           </div>
         </div>

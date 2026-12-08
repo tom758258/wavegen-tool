@@ -803,6 +803,11 @@ const WorkflowEditor = (() => {
           previewPanel.append(node("div",fields.filter(v=>v!=null).join(" · "),"workflow-preview-step"));
         }
       } else {
+        const waveLabel=value=>{ const suffix=value.endsWith("-list-sweep")?"-list-sweep":value.endsWith("-sweep")?"-sweep":"";
+          const carrier=suffix?value.slice(0,-suffix.length):value;
+          const labels={sine:["Sine","正弦波"],square:["Square","方波"],ramp:["Ramp","斜坡波"],triangle:["Triangle","三角波"],pulse:["Pulse","脈衝波"],dc:["DC","直流"],noise:["Noise","雜訊"],prbs:["PRBS","PRBS"]};
+          const label=Object.hasOwn(labels,carrier)?tr(...labels[carrier]):"—";
+          return label+(suffix==="-list-sweep"?tr(" · List sweep"," · 清單掃頻"):suffix?tr(" · Sweep"," · 掃頻"):""); };
         const channels=review.channels??[];
         const state=new Map(channels.map(c=>[c,{output:tr("Unknown","未知"),wave:"—"}]));
         // A combined signal has unknown composite geometry, not an unknown carrier.
@@ -817,9 +822,9 @@ const WorkflowEditor = (() => {
             for(const c of selected)if(state.has(c))
               state.get(c).output=["on","off"].includes(output)?output.toUpperCase():tr("Unknown","未知");
           } else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
-            for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.action.replace("configure-","")});
+            for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:waveLabel(step.action.replace("configure-",""))});
           } else if(step.action==="update-sine-amplitude"){
-            for(const c of selected)if(state.has(c))state.get(c).wave="sine · "+step.amplitude_vpp+" Vpp";
+            for(const c of selected)if(state.has(c))state.get(c).wave=waveLabel("sine")+" · "+step.amplitude_vpp+" Vpp";
           } else if(step.action==="configure-output" || step.action==="upload-arbitrary"){
             // Output settings and memory upload do not select another waveform.
             // Successful upload requires the selected output to be OFF.
@@ -832,7 +837,7 @@ const WorkflowEditor = (() => {
             for(const c of step.channels)if(state.has(c)){
               const info=state.get(c);
               info.output="OFF";
-              if(step.action==="configure-tracked-waveform")info.wave=step.waveform??"—";
+              if(step.action==="configure-tracked-waveform")info.wave=step.waveform?waveLabel(step.waveform):"—";
               else if(step.action==="configure-combine" && c===step.channel){
                 if(step.source==="none")combined.delete(c);
                 else combined.add(c);
