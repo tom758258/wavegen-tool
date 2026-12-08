@@ -5359,7 +5359,15 @@ test("operator summaries cover waveform, modulation, dry-run and workflow cleanu
 test("operator readback shows Core Burst and PRBS modulation settings with their actual units in both languages",async()=>{
   const cases=[
     [{advanced_mode:"BURST",settings:{burst_mode:"counted",count:"infinite",period_s:0.02,trigger_source:"immediate",phase_deg:0,trigger_delay_s:0}},
-      ["Cycle count","Infinite cycles","20 ms"],["週期數","無限週期","20 ms"]],
+      ["Cycle count","Infinite cycles","20 ms"],["週期數","無限週期","20 ms"],"SIN"],
+    [{advanced_mode:"BURST",settings:{burst_mode:"counted",count:17,period_s:0.02}},
+      ["Bit count","17","20 ms"],["位元數","17","20 ms"],"PRBS"],
+    [{advanced_mode:"BURST",settings:{burst_mode:"counted",count:"infinite",period_s:0.02}},
+      ["Bit count","Infinite bits"],["位元數","無限位元"],"PRBS"],
+    [{advanced_mode:"BURST",settings:{burst_mode:"counted",count:17}},
+      ["Count","17"],["計數","17"],"PRBS","stale"],
+    [{advanced_mode:"BURST",settings:{burst_mode:"counted",count:"infinite"}},
+      ["Count","Infinite"],["計數","無限"]],
     [{advanced_mode:"BURST",settings:{burst_mode:"gated",gate_polarity:"inverted",phase_deg:0}},
       ["Gate polarity","Inverted"],["閘控極性","反相"]],
     [{advanced_mode:"AM",settings:{source:"internal",internal_function:"prbs",internal_frequency_hz:1000000,depth_percent:20}},
@@ -5367,13 +5375,19 @@ test("operator readback shows Core Burst and PRBS modulation settings with their
     [{advanced_mode:"FM",settings:{source:"internal",internal_function:"sinusoid",shape:"sine",internal_frequency_hz:1000,deviation_hz:100}},
       ["Internal frequency","1 kHz"],["內部頻率","1 kHz"]]
   ];
-  for(const [value,enExpected,zhExpected] of cases){
+  for(const [value,enExpected,zhExpected,carrier,basicState="available"] of cases){
     const data={channel:1,...value};
-    const ui=browser({selection:{mode:"simulate",readback:{"1:advanced":{state:"available",data}}}});
+    const readback={"1:advanced":{state:"available",data}};
+    if(carrier) readback["1:basic"]={state:basicState,data:{channel:1,function:carrier,output_state:"off"}};
+    const ui=browser({selection:{mode:"simulate",readback}});
     await settled();ui.get("category-system").listeners.get("click")();ui.get("command-readback-advanced").listeners.get("click")();
     for(const [locale,expected] of [["en",enExpected],["zh",zhExpected]]){
       const visible=ui.get("workspace-info").textContent;
       for(const fragment of expected)assert.ok(visible.includes(fragment),fragment+" in "+visible);
+      if(value.settings.burst_mode==="counted" && (carrier!=="SIN" || basicState!=="available"))
+        assert.ok(!visible.includes("Cycle count")&&!visible.includes("週期數")&&!visible.includes("Infinite cycles")&&!visible.includes("無限週期"));
+      if(value.settings.burst_mode==="counted" && (!carrier || basicState!=="available"))
+        assert.ok(!visible.includes("Bit count")&&!visible.includes("位元數")&&!visible.includes("Infinite bits")&&!visible.includes("無限位元"));
       assert.ok(!visible.includes("See Result Detail")&&!visible.includes("請查看結果明細"));
       if(locale==="en")ui.get("language").listeners.get("click")();
     }
@@ -5397,5 +5411,46 @@ test("dual-channel readback and relationship use shared operator labels without 
     if(locale==="en")ui.get("language").listeners.get("click")();
   }
   assert.deepEqual(ui.context.readback.topology.data,topology);
+  assert.ok(ui.requests.every(r=>r.method==="GET"));
+});
+
+test("device data indicators distinguish failed, partial, stale, reading and unread sources",async()=>{
+  const error={state:"error",error:{code:"readback_failed"}};
+  const basic={state:"available",data:{function:"SIN",output_state:"off"}};
+  const advanced={state:"available",data:{advanced_mode:"CW",settings:{}}};
+  const cases=[
+    ["simulate",{"1:basic":error,"1:advanced":error},null,"error","Read failed","讀取失敗"],
+    ["live",{"1:basic":error,"1:advanced":error},null,"error","Read failed","讀取失敗"],
+    ["simulate",{"1:basic":{...error,data:basic.data},"1:advanced":error},null,"error","Read failed · Stale","讀取失敗 · 已過期"],
+    ["simulate",{"1:basic":basic,"1:advanced":error},null,"warning","Partial","部分可用"],
+    ["simulate",{"1:basic":{...basic,state:"stale"}},null,"warning","Stale","已過期"],
+    ["simulate",{}, {...running,action:"read-status"},"warning","Reading","讀取中"],
+    ["simulate",{},null,"idle","Unknown","未知"],
+    ["simulate",{"1:basic":basic,"1:advanced":advanced},null,"ok","Available","可用"],
+    ["dry-run",{},null,"idle","Dry-run","僅規劃"]
+  ];
+  for(const [mode,readback,job,tone,enLabel,zhLabel] of cases){
+    const ui=browser({job,selection:{mode,readback,...(mode==="live"?{resource:"USB::fixture::INSTR",detected_model:"keysight-33521b"}:{})}});
+    await settled();
+    assert.equal(ui.get("live-state").className,"state-indicator state-"+tone);
+    assert.ok(ui.get("live-state").textContent.includes(enLabel),ui.get("live-state").textContent);
+    ui.get("language").listeners.get("click")();
+    assert.ok(ui.get("live-state").textContent.includes(zhLabel),ui.get("live-state").textContent);
+    assert.ok(ui.requests.every(r=>r.method==="GET"));
+  }
+});
+
+test("read-only Sync marker is localized without admitting it as a write option",async()=>{
+  const data={source_channel:1,settings:{sync_state:"on",sync_mode:"marker",polarity:"normal"}};
+  const ui=browser({selection:{mode:"simulate",readback:{sync:{state:"available",data}}}});
+  await settled();
+  ui.get("category-trigger-sync").listeners.get("click")();ui.get("command-sync-output").listeners.get("click")();
+  for(const [locale,expected] of [["en","Marker"],["zh","標記"]]){
+    const visible=ui.get("editor-readback").textContent;
+    assert.ok(visible.includes(expected)&&!visible.includes("See Result Detail")&&!visible.includes("請查看結果明細"),visible);
+    if(locale==="en")ui.get("language").listeners.get("click")();
+  }
+  ui.get("raw-editor-sync").listeners.get("click")();
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),data);
   assert.ok(ui.requests.every(r=>r.method==="GET"));
 });

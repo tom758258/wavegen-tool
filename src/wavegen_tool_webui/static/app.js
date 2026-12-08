@@ -1582,16 +1582,20 @@ function renderReadback() {
   }
   if (count === 2 && context?.mode === "simulate") expected.push(["topology", sources.topology]);
   const available = expected.filter(([key, entry]) => sourceCurrent(entry, key)).length;
+  const reading = expected.some(([key]) => sourceReading(key));
+  const readError = expected.some(([,entry]) => entry?.state === "error");
+  const retained = expected.some(([,entry]) => entry?.data);
   const liveState = context?.mode === "dry-run" ? "unavailable"
     : available && available === expected.length ? "available"
-      : available ? "partial" : expected.some(([, entry]) => entry?.data) ? "stale" : "unknown";
-  const liveLabel = context?.mode === "simulate" ? t("simulate") + " · " + t(liveState)
-    : context?.mode === "dry-run" ? t("dry-run") : context?.mode==="live" && !context?.resource ? t("noResource")
-      : context?.mode==="live" && !context?.detected_model ? t("identityUnconfirmed") : t(liveState);
-  const readError = expected.some(([,entry]) => entry?.state === "error");
-  stateIndicator("live-state", liveState, liveState === "available" ? "ok"
-    : ["partial","stale"].includes(liveState) ? "warning" : readError && context?.mode === "live" ? "error"
-    : context?.mode === "live" && (!context?.resource || !context?.detected_model) ? "warning" : "idle", liveLabel);
+      : available ? "partial" : reading ? "reading" : readError ? "readback_failed" : retained ? "stale" : "unknown";
+  const stateLabel = liveState === "readback_failed"
+    ? s4("Read failed","讀取失敗") + (retained ? " · " + t("stale") : "") : t(liveState);
+  const liveUnconfirmed = context?.mode === "live" && (!context?.resource || !context?.detected_model);
+  const liveLabel = context?.mode === "simulate" ? t("simulate") + " · " + stateLabel
+    : context?.mode === "dry-run" ? t("dry-run") : liveUnconfirmed
+      ? t(context.resource ? "identityUnconfirmed" : "noResource") : stateLabel;
+  stateIndicator("live-state", liveState, liveUnconfirmed ? "warning" : liveState === "available" ? "ok"
+    : ["partial","stale","reading"].includes(liveState) ? "warning" : liveState === "readback_failed" ? "error" : "idle", liveLabel);
   const dates = Object.values(sources).map(entry => entry.last_success_at).filter(Boolean).sort();
   $("last-read").textContent = displayTime(dates.at(-1));
   renderDeviceSummary();
@@ -2003,7 +2007,8 @@ function operatorValue(key,value,owner = {}) {
   }
   if (key === "amplitude_unit") return voltageUnit(value) || t("unknown");
   if (key === "phase_unit") return ({DEG:s4("Degrees","度"),RAD:s4("Radians","弧度")})[String(value).toUpperCase()] ?? t("unknown");
-  if (key === "count" && value === "infinite") return s4("Infinite cycles","無限週期");
+  if (key === "count" && value === "infinite") return s4("Infinite","無限");
+  if (key === "sync_mode" && value === "marker") return s4("Marker","標記");
   if (key === "load" || key === "load_ohm") return loadLabel(value);
   if (key === "amplitude") return engineeringValue(value,voltageUnit(owner.amplitude_unit));
   if (key === "amplitude_vpp") return engineeringValue(value,"Vpp");
@@ -2050,7 +2055,22 @@ function resultLine(root,label,value) {
 function resultMessage(root,message,cls="result-summary-message") {
   const note=document.createElement("p"); note.className=cls; note.textContent=message; root.append(note);
 }
-function resultValues(value,job = null) {
+// Only use explicit carrier evidence belonging to the displayed observation.
+function resultCarrier(data, action) {
+  const waveform = waveformEntry(data) ?? functionKeys[String(data?.carrier ?? "").toUpperCase()];
+  if (waveform) return waveform;
+  const match = /^configure-(sine|square|ramp|triangle|pulse|dc|noise|prbs)$/.exec(action ?? "");
+  return match?.[1];
+}
+function readbackCarrier(record, key) {
+  if (!key?.endsWith(":advanced") || !sourceCurrent(record,key)) return undefined;
+  const basicKey = key.replace(/:advanced$/, ":basic");
+  const basic = context?.readback?.[basicKey];
+  // The Host invalidates contradictory carrier/advanced observations. Never
+  // borrow a stale companion, a different channel, a draft or later job data.
+  return sourceCurrent(basic,basicKey) ? resultCarrier(basic.data) : undefined;
+}
+function resultValues(value,job = null,carrier = undefined) {
   const root=document.createElement("div"); root.className="result-values";
   if (job?.action === "trigger") {
     resultMessage(root,job.mode === "dry-run" || value.executed === false
@@ -2084,8 +2104,9 @@ function resultValues(value,job = null) {
   }
   if (value.ok===false || value.complete===false) resultMessage(root,t("readbackPartial"),"error");
   let omitted=false;
-  function visit(data,depth=0,group="") {
+  function visit(data,depth=0,group="",inheritedCarrier=undefined,countedBurst=false) {
     if(!data || typeof data !== "object" || depth>8) return;
+    const currentCarrier = resultCarrier(data,data.action ?? (depth === 0 ? job?.action : undefined)) ?? inheritedCarrier;
     for(const [key,val] of Object.entries(data)) {
       if(presentationHidden.has(key) && !(["empty_confirmed","limit_reached"].includes(key) && Object.hasOwn(data,"error_codes"))) continue;
       if(val == null && !["output_state","sync_state","confirmed_output_state","off_confirmed"].includes(key)) continue;
@@ -2097,7 +2118,11 @@ function resultValues(value,job = null) {
           const name=operatorField(source);
           if(!name) {omitted=true;continue;}
           if(record?.state) resultLine(root,name,operatorValue("state",record.state,record));
-          if(record?.data && (!job || key==="sources")) visit(record.data,depth+1,name);
+          if(record?.data && (!job || key==="sources")) {
+            const basic = source.endsWith(":advanced") ? sources[source.replace(/:advanced$/, ":basic")] : undefined;
+            const companion = record.state === "available" && basic?.state === "available" ? resultCarrier(basic.data) : undefined;
+            visit(record.data,depth+1,name,companion);
+          }
           if(record?.error) resultMessage(root,s4("Some status values could not be read.","部分狀態無法讀取。"),"error");
         }
         continue;
@@ -2108,9 +2133,11 @@ function resultValues(value,job = null) {
       if(!label && !presentationGroups.has(key)) {omitted=true;continue;}
       let title=group ? group+" / "+(label??s4("Settings","設定")) : (label??s4("Settings","設定"));
       if(job?.mode==="dry-run" && ["output_state","sync_state","requested_output_state"].includes(key)) title=s4("Planned ","規劃")+title;
-      if(key==="count" && data.burst_mode==="counted")
-        title=(group?group+" / ":"")+s4("Cycle count","週期數");
-      else if(key==="count" && job?.action?.startsWith("configure-prbs") && !group) title=s4("Count (bits)","計數（位元）");
+      const burstCount = key === "count" && (data.burst_mode === "counted" || countedBurst);
+      const countUnit = currentCarrier === "prbs" ? "bits"
+        : ["sine","square","ramp","triangle","pulse","arbitrary-waveform"].includes(currentCarrier) ? "cycles" : undefined;
+      if(burstCount) title=(group?group+" / ":"")+(countUnit === "bits" ? s4("Bit count","位元數")
+        : countUnit === "cycles" ? s4("Cycle count","週期數") : s4("Count","計數"));
       if(Array.isArray(val)) {
         if(!val.length) {if(key==="errors") resultLine(root,title,s4("None","無"));continue;}
         if(key==="frequencies_hz") {
@@ -2132,12 +2159,17 @@ function resultValues(value,job = null) {
       } else if(val && typeof val==="object") {
         if(key==="output_states") for(const [channel,state] of Object.entries(val)) {if(/^\d+$/.test(channel))resultLine(root,"CH"+channel+" · "+s4("Output","輸出"),operatorValue("output_state",state,val));}
         else if(key==="channel_status" || key==="channel_results") for(const [channel,item] of Object.entries(val)) {if(/^\d+$/.test(channel))visit(item,depth+1,"CH"+channel);}
-        else if(presentationGroups.has(key)) visit(val,depth+1,["data","settings","parameters","arguments","result"].includes(key)?group:title);
-        else omitted=true;
-      } else if(label) resultLine(root,title,operatorValue(key,val,data));
+        else if(presentationGroups.has(key)) {
+          const sameOperation = ["data","settings","parameters","arguments","result","burst"].includes(key);
+          visit(val,depth+1,["data","settings","parameters","arguments","result"].includes(key)?group:title,
+            sameOperation ? currentCarrier : undefined,key === "burst" && Object.hasOwn(val,"count"));
+        } else omitted=true;
+      } else if(label) resultLine(root,title,burstCount && val === "infinite"
+        ? countUnit === "bits" ? s4("Infinite bits","無限位元") : countUnit === "cycles" ? s4("Infinite cycles","無限週期") : s4("Infinite","無限")
+        : operatorValue(key,val,data));
     }
   }
-  visit(value);
+  visit(value,0,"",carrier);
   if(omitted) resultMessage(root,t("operationDetails"),"muted");
   return {root};
 }
@@ -3378,7 +3410,7 @@ function renderWorkspace() {
   if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
   if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
-    info.append(resultValues(data.data ?? data).root, readbackDetail(data,"raw-workspace-source",workspaceSourceKey(entry),entry.key,data));
+    info.append(resultValues(data.data ?? data,null,readbackCarrier(data,workspaceSourceKey(entry))).root, readbackDetail(data,"raw-workspace-source",workspaceSourceKey(entry),entry.key,data));
     if (data===workspaceSource(entry)) renderedWorkspaceEvidence={scope:evidenceScope(),record:data};
   }
   if (focused && document.activeElement===document.body && info.contains($(focused))) $(focused).focus?.({preventScroll:true});
@@ -3647,7 +3679,7 @@ function renderEditorEvidence() {
       + (record?.last_success_at ? " · " + t("lastRead") + ": " + displayTime(record.last_success_at) : "");
     panel.append(line);
     if (record?.data) {
-      panel.append(resultValues(record.data).root, readbackDetail(record.data,"raw-editor-"+key.replaceAll(":","-"),key,entry.key,record));
+      panel.append(resultValues(record.data,null,readbackCarrier(record,key)).root, readbackDetail(record.data,"raw-editor-"+key.replaceAll(":","-"),key,entry.key,record));
       renderedEditorEvidence.set(key,record);
     }
   }
