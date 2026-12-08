@@ -677,10 +677,11 @@ _RESET = [call.write("*RST"), call.query("*OPC?")]
 _CLOSE = [call.control_ren(RENLineOperation.address_gtl), call.close()]
 
 
-def _fake_reset_visa(responses, *, reset_error=None):
+def _fake_reset_visa(responses, *, model_id=_RESET_MODEL, reset_error=None):
     manager = Mock()
     session = manager.open_resource.return_value
-    session.query.side_effect = iter(["Keysight Technologies,33512B,MY00000000,1.00", *responses])
+    model = model_id.removeprefix("keysight-").upper()
+    session.query.side_effect = iter([f"Keysight Technologies,{model},MY00000000,1.00", *responses])
 
     def write(command):
         if command == "*RST" and reset_error is not None:
@@ -691,9 +692,37 @@ def _fake_reset_visa(responses, *, reset_error=None):
 
 
 @pytest.mark.parametrize(
-    "responses,operations,evidence,error",
+    "model_id,responses,operations,evidence,error",
     [
         pytest.param(
+            "keysight-33521b",
+            ["0", "0", "1", "0", "0"],
+            [_QUERY_CH1, *_SYNC_OFF, *_RESET, *_SYNC_OFF, _QUERY_CH1],
+            {"before_reset": True, "after_reset": True},
+            None,
+            id="single-output-off-before-and-after",
+        ),
+        pytest.param(
+            "keysight-33521b",
+            ["1"],
+            [_QUERY_CH1],
+            {"main_output_on_channel": 1, "main_output_on_after_reset": False},
+            WaveformVerificationError,
+            id="single-output-on-before",
+        ),
+        pytest.param(
+            "keysight-33521b",
+            ["0", "0", "1", "0", "1"],
+            [_QUERY_CH1, *_SYNC_OFF, *_RESET, *_SYNC_OFF, _QUERY_CH1],
+            {
+                "before_reset": True, "after_reset": True,
+                "main_output_on_channel": 1, "main_output_on_after_reset": True,
+            },
+            WaveformVerificationError,
+            id="single-output-on-after",
+        ),
+        pytest.param(
+            _RESET_MODEL,
             ["0", "0", "0", "1", "0", "0", "0"],
             [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF, _QUERY_CH1, _QUERY_CH2],
             {"before_reset": True, "after_reset": True},
@@ -701,6 +730,7 @@ def _fake_reset_visa(responses, *, reset_error=None):
             id="all-outputs-off-before-and-after",
         ),
         pytest.param(
+            _RESET_MODEL,
             ["0", "1"],
             [_QUERY_CH1, _QUERY_CH2],
             {"main_output_on_channel": 2, "main_output_on_after_reset": False},
@@ -708,6 +738,7 @@ def _fake_reset_visa(responses, *, reset_error=None):
             id="second-output-on-before",
         ),
         pytest.param(
+            _RESET_MODEL,
             ["0", "unknown"],
             [_QUERY_CH1, _QUERY_CH2],
             {},
@@ -715,6 +746,7 @@ def _fake_reset_visa(responses, *, reset_error=None):
             id="unconfirmed-output-before",
         ),
         pytest.param(
+            _RESET_MODEL,
             ["0", "0", "1", "1"],
             [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_SYNC_OFF],
             {"before_reset": False, "failure_cleanup": False},
@@ -722,6 +754,7 @@ def _fake_reset_visa(responses, *, reset_error=None):
             id="sync-on-before",
         ),
         pytest.param(
+            _RESET_MODEL,
             ["0", "0", "0", "0", "0"],
             [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF],
             {"before_reset": True, "failure_cleanup": True},
@@ -729,6 +762,7 @@ def _fake_reset_visa(responses, *, reset_error=None):
             id="reset-completion-unconfirmed",
         ),
         pytest.param(
+            _RESET_MODEL,
             ["0", "0", "0", "1", "1", "1"],
             [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF, *_SYNC_OFF],
             {"before_reset": True, "after_reset": False, "failure_cleanup": False},
@@ -736,6 +770,7 @@ def _fake_reset_visa(responses, *, reset_error=None):
             id="sync-on-after",
         ),
         pytest.param(
+            _RESET_MODEL,
             ["0", "0", "0", "1", "0", "0", "1"],
             [_QUERY_CH1, _QUERY_CH2, *_SYNC_OFF, *_RESET, *_SYNC_OFF, _QUERY_CH1, _QUERY_CH2],
             {
@@ -747,18 +782,18 @@ def _fake_reset_visa(responses, *, reset_error=None):
         ),
     ],
 )
-def test_full_validation_reset_visa_order_and_evidence(responses, operations, evidence, error):
-    manager, session = _fake_reset_visa(responses)
+def test_full_validation_reset_visa_order_and_evidence(model_id, responses, operations, evidence, error):
+    manager, session = _fake_reset_visa(responses, model_id=model_id)
     factory = Mock(return_value=manager)
     recorded = {}
     if error is None:
         reset_for_live_full_validation(
-            _RESET_RESOURCE, "system", _RESET_MODEL, recorded, resource_manager_factory=factory,
+            _RESET_RESOURCE, "system", model_id, recorded, resource_manager_factory=factory,
         )
     else:
         with pytest.raises(error) as caught:
             reset_for_live_full_validation(
-                _RESET_RESOURCE, "system", _RESET_MODEL, recorded, resource_manager_factory=factory,
+                _RESET_RESOURCE, "system", model_id, recorded, resource_manager_factory=factory,
             )
         if evidence.get("failure_cleanup") is False:
             assert "Sync OFF was not confirmed" in caught.value.cleanup_errors[0]

@@ -1059,23 +1059,86 @@ Write-Output ('RESULT:' + (@{ head = $head; changed_rejected = $changedRejected 
     assert result == {"head": "a" * 40, "changed_rejected": True}
 
 
+def _use_fake_reset_visa(artifact_root, monkeypatch, *, output_on_after_reset):
+    # Shadow PyVISA in the child process so this test cannot open a real backend.
+    package = artifact_root / "pyvisa"
+    package.mkdir()
+    trace = artifact_root / "reset-sessions.txt"
+    (package / "constants.py").write_text(
+        "class RENLineOperation:\n    address_gtl = object()\n", encoding="utf-8",
+    )
+    post_reset_output = "1" if output_on_after_reset else "0"
+    (package / "__init__.py").write_text(f'''
+from pathlib import Path
+
+class Session:
+    reset = False
+
+    def write(self, command):
+        assert command in ("OUTPut:SYNC OFF", "*RST"), command
+        if command == "*RST":
+            self.reset = True
+
+    def query(self, command):
+        if command == "OUTPut2?" and self.reset:
+            return {post_reset_output!r}
+        return {{
+            "*IDN?": "Keysight Technologies,33512B,{USB_SERIAL},1.00",
+            "OUTPut1?": "0", "OUTPut2?": "0", "OUTPut:SYNC?": "0", "*OPC?": "1",
+        }}[command]
+
+    def control_ren(self, mode):
+        pass
+
+    def close(self):
+        pass
+
+class ResourceManager:
+    def open_resource(self, resource):
+        assert resource == {USB_RESOURCE!r}, resource
+        with Path({str(trace)!r}).open("a", encoding="utf-8") as log:
+            print("opened", file=log)
+        return Session()
+
+    def close(self):
+        pass
+''', encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(artifact_root))
+    return trace
+
+
 @pytest.mark.parametrize("failure", [
     "none", "command", "cleanup", "case-dirty", "dirty", "limit", "na", "reset",
     "reset-empty-report", "reset-main-on-before", "reset-main-on-after", "reset-unreported",
     "before-timeout", "queue-timeout", "off-timeout", "termination-unconfirmed",
 ])
-def test_full_failure_gate_and_best_effort_off(artifact_root, failure):
+def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failure):
+    if POWERSHELL is None:
+        pytest.skip("Windows PowerShell is unavailable")
+    use_reset_subprocess = failure in {"none", "reset-main-on-after"}
+    if use_reset_subprocess:
+        reset_trace = _use_fake_reset_visa(
+            artifact_root, monkeypatch, output_on_after_reset=failure == "reset-main-on-after",
+        )
+
     result = _run_powershell_test(artifact_root, r'''
 $failure = 'FAILURE'
+$useResetSubprocess = USE_RESET_SUBPROCESS
 $Suite = 'full'
 $cases = [System.Collections.ArrayList]::new()
 $channelsTested = [System.Collections.ArrayList]::new()
 $targetCapabilityModel = '33512B'
 $liveCommon = @('--json')
 $repoRoot = (Get-Location).Path
-$run = [pscustomobject]@{ Private = $repoRoot }
+$run = [pscustomobject]@{ Private = $PSScriptRoot }
 $Python = 'mock-python'
 $Resource = 'synthetic-resource'
+if ($useResetSubprocess) {
+    $Python = 'PROJECT_PYTHON'
+    $Resource = 'TEST_USB_RESOURCE'
+    Set-Location -LiteralPath $PSScriptRoot
+    [Environment]::CurrentDirectory = $PSScriptRoot
+}
 $backendName = 'system'
 $expectedModel = 'keysight-33512b'
 $DebugArtifacts = $false
@@ -1138,27 +1201,25 @@ function Invoke-WavegenJson {
     }
     return [pscustomobject]@{ Process = @{ exit_code = 0 }; ParseError = $null; Payload = $payload }
 }
-function Invoke-CapturedCommand {
-    param($Name, $FilePath, $Arguments, $StdOutPath, $StdErrPath, $WorkingDirectory, [switch]$CaptureInMemory, $TimeoutSeconds)
-    $script:resetCalls++
-    if ($failure -eq 'reset') {
-        return @{ exit_code = 1; stdout_text = '{"before_reset":true,"after_reset":false,"failure_cleanup":true}'; stderr_text = $Resource }
+if (-not $useResetSubprocess) {
+    function Invoke-CapturedCommand {
+        param($Name, $FilePath, $Arguments, $StdOutPath, $StdErrPath, $WorkingDirectory, [switch]$CaptureInMemory, $TimeoutSeconds)
+        $script:resetCalls++
+        if ($failure -eq 'reset') {
+            return @{ exit_code = 1; stdout_text = '{"before_reset":true,"after_reset":false,"failure_cleanup":true}'; stderr_text = $Resource }
+        }
+        if ($failure -eq 'reset-unreported') {
+            return @{ exit_code = 0; stdout_text = ''; stderr_text = '' }
+        }
+        if ($failure -eq 'reset-empty-report') {
+            return @{ exit_code = 1; stdout_text = '{}'; stderr_text = $Resource }
+        }
+        if ($failure -eq 'reset-main-on-before') {
+            $script:state = 'on'
+            return @{ exit_code = 1; stdout_text = '{"main_output_on_channel":2,"main_output_on_after_reset":false}'; stderr_text = $Resource }
+        }
+        return @{ exit_code = 0; stdout_text = '{"before_reset":true,"after_reset":true}'; stderr_text = '' }
     }
-    if ($failure -eq 'reset-unreported') {
-        return @{ exit_code = 0; stdout_text = ''; stderr_text = '' }
-    }
-    if ($failure -eq 'reset-empty-report') {
-        return @{ exit_code = 1; stdout_text = '{}'; stderr_text = $Resource }
-    }
-    if ($failure -eq 'reset-main-on-before') {
-        $script:state = 'on'
-        return @{ exit_code = 1; stdout_text = '{"main_output_on_channel":2,"main_output_on_after_reset":false}'; stderr_text = $Resource }
-    }
-    if ($failure -eq 'reset-main-on-after') {
-        $script:state = 'on'
-        return @{ exit_code = 1; stdout_text = '{"before_reset":true,"after_reset":true,"main_output_on_channel":2,"main_output_on_after_reset":true}'; stderr_text = $Resource }
-    }
-    return @{ exit_code = 0; stdout_text = '{"before_reset":true,"after_reset":true}'; stderr_text = '' }
 }
 Invoke-FullLiveCases -Channels @(2) -CanRun ($failure -ne 'na')
 $finalReasons = @()
@@ -1170,13 +1231,21 @@ Write-Output ('RESULT:' + (@{
     reset_calls = $script:resetCalls; final_off_attempts = $script:finalOffAttempts; cases = @($cases)
     case_off_attempts = $script:caseOffAttempts
 } | ConvertTo-Json -Depth 10 -Compress))
-'''.replace("FAILURE", failure))
+'''.replace("FAILURE", failure)
+        .replace("USE_RESET_SUBPROCESS", "$true" if use_reset_subprocess else "$false")
+        .replace("PROJECT_PYTHON", sys.executable.replace("'", "''"))
+        .replace("TEST_USB_RESOURCE", USB_RESOURCE))
     assert result["pass"] is (failure == "none")
     assert result["state"] == ("on" if failure == "off-timeout" else "off")
     assert result["off_calls"] >= 2
     reset_failure = failure.startswith("reset")
     assert result["on_calls"] == (0 if reset_failure or failure in {"na", "before-timeout"} else 1)
-    assert result["reset_calls"] == (0 if failure == "na" else 2 if failure in {"none", "dirty", "limit"} else 1)
+    if use_reset_subprocess:
+        assert reset_trace.is_file(), result["cases"]
+        reset_calls = len(reset_trace.read_text(encoding="utf-8").splitlines())
+    else:
+        reset_calls = result["reset_calls"]
+    assert reset_calls == (0 if failure == "na" else 2 if failure in {"none", "dirty", "limit"} else 1)
     statuses = {case["name"]: case["status"] for case in result["cases"]}
     case = next(case for case in result["cases"] if case["name"] == "ch2/output-control")
     if failure == "reset":
@@ -1198,7 +1267,7 @@ Write-Output ('RESULT:' + (@{
         }
         assert statuses["ch2/status"] == "N/A"
         assert "Full validation reset failed (exit code 1)" in case["failure_reasons"][0]
-        assert "synthetic-resource" not in json.dumps(case)
+        assert (USB_RESOURCE if use_reset_subprocess else "synthetic-resource") not in json.dumps(case)
         if failure.startswith("reset-main-on-"):
             assert f"CH2 output was ON {phase}" in case["failure_reasons"][0]
             assert result["case_off_attempts"] == ["output", "sync-output"]
