@@ -2364,7 +2364,47 @@ function workspaceEvidence(entry) {
   }
   return [...new Set(keys)].map(key => [key,records[key]]);
 }
-function renderCurrentEvidence(panel, entry, evidence) {
+// Basic and Waveform are independent observations. Summarize matching fields
+// only when both still belong to the same successful selected-channel read.
+function readSettingsPresentation(job, evidence) {
+  const ch = $("channel").value || "1";
+  const basicKey = ch + ":basic", waveKey = ch + ":waveform";
+  if (job.action !== "read-settings" || job.status !== "finished" || job.error
+      || job.result?.ok !== true || job.result?.complete !== true
+      || Number(job.channel) !== Number(ch) || latestJobId() !== job.job_id
+      || !evidence.some(([key]) => key === waveKey)) return {evidence};
+  const sources = job.result.sources ?? {};
+  const basic = context?.readback?.[basicKey], wave = context?.readback?.[waveKey];
+  if (basic && sources[basicKey] && !evidence.some(([key]) => key === basicKey))
+    evidence = [[basicKey,basic], ...evidence];
+  const matches = (key,record) => {
+    const source = sources[key];
+    const start = observationTime(job.created_at), end = observationTime(job.completed_at);
+    const attempted = observationTime(record?.attempted_at), observed = observationTime(record?.last_success_at);
+    return sourceCurrent(record,key) && !record.error && source?.state === "available" && !source.error
+      && (record.context_revision === job.context_revision
+        || (record.context_revision == null && job.context_revision === context?.revision))
+      && Number.isFinite(attempted) && Number.isFinite(observed)
+      && attempted >= start && observed >= attempted && observed <= end
+      && source.attempted_at === record.attempted_at && source.last_success_at === record.last_success_at
+      && sameData(source.data,record.data);
+  };
+  if (!matches(basicKey,basic) || !matches(waveKey,wave)) return {evidence};
+  const left = basic.data, right = {...wave.data.settings, function:wave.data.function};
+  if (Number(left.channel) !== Number(ch) || Number(wave.data.channel) !== Number(ch)
+      || !left.function || left.function !== right.function) return {evidence};
+  // Compare raw values, not rounded display strings. Never collapse a batch
+  // with contradictory comparable settings, or equate amplitudes in different units.
+  const comparable = ["function","frequency_hz","amplitude","amplitude_unit","offset_v",
+    "output_state","load","bandwidth_hz","bit_rate_bps","sample_rate_hz"];
+  const shared = comparable.filter(key => left[key] != null && right[key] != null);
+  if (shared.some(key => !sameData(left[key],right[key]))) return {evidence};
+  const fields = shared.filter(key => !["amplitude","amplitude_unit"].includes(key)
+    || (left.amplitude != null && right.amplitude != null && left.amplitude_unit
+      && left.amplitude_unit === right.amplitude_unit));
+  return {evidence, sharedBasic:{key:basicKey,fields}};
+}
+function renderCurrentEvidence(panel, entry, evidence, sharedBasic = null) {
   if (evidence.length) panel.append(s4Node("h4",t("currentReadback"),"workspace-evidence-heading"));
   for (const [key,record] of evidence) {
     const block = document.createElement("div"); block.className = "workspace-evidence";
@@ -2381,6 +2421,13 @@ function renderCurrentEvidence(panel, entry, evidence) {
       s4DualStatus(block);
     } else if (record?.data) {
       const {channel,...data} = record.data;
+      if (sharedBasic?.key === key && sharedBasic.fields.length) {
+        const labels = sharedBasic.fields.filter(field => field !== "amplitude_unit")
+          .map(field => operatorField(field,data)).filter(Boolean);
+        for (const field of sharedBasic.fields) delete data[field];
+        resultMessage(block,s4("Matching fields shown once under Waveform: ","相符欄位統一顯示於波形讀回：")
+          + labels.join(", "),"muted");
+      }
       block.append(resultValues(data,null,readbackCarrier(record,key)).root);
     }
     panel.append(block);
@@ -2457,9 +2504,10 @@ function renderLatest() {
     heading.textContent = t(resultKind(present)) + " · " + [t(present.mode), displayModel(present.model_id),
       jobChannelLabel(present), displayTime(present.completed_at)].filter(Boolean).join(" · ");
     panel.append(heading);
-    const display = latestDisplay(present,evidence);
+    const presentation = readSettingsPresentation(present,evidence);
+    const display = latestDisplay(present,presentation.evidence);
     if (display) panel.append(resultValues(display,present).root);
-    renderCurrentEvidence(panel,entry,evidence);
+    renderCurrentEvidence(panel,entry,presentation.evidence,presentation.sharedBasic);
     return;
   }
   if (!id) {

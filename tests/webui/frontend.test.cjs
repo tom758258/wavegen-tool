@@ -398,8 +398,8 @@ async function readEditor(ui,{records=ui.context.readback, status="finished", er
   for(const [key,value] of Object.entries(records)) {
     if(!key.startsWith(job.channel+":") && !(job.action==="readback-sync" && key==="sync")) continue;
     if(!/:(basic|advanced|waveform|output)$/.test(key) && key!=="sync")continue;
-    sources[key]={...value,attempted_at:"2026-12-04T00:00:00.100001Z",
-      ...(value.state==="available"?{last_success_at:"2026-12-04T00:00:00.200001Z"}:{})};
+    sources[key]={...value,attempted_at:value.attempted_at??"2026-12-04T00:00:00.100001Z",
+      ...(value.state==="available"?{last_success_at:value.last_success_at??"2026-12-04T00:00:00.200001Z"}:{})};
   }
   const direct=job.action==="readback-sync"?"sync":job.channel+(job.action==="readback-output"?":output":":basic");
   const result=job.action==="read-settings"?{complete:status==="finished",ok:Object.values(sources).every(x=>x.state==="available"),sources}:sources[direct]?.data;
@@ -5601,10 +5601,15 @@ test("read-only Sync marker is localized without admitting it as a write option"
 });
 
 test("explicit Read Settings copies fresh compatible values only, with consent for edits", async () => {
-  const wave=(frequency_hz)=>({state:"available",data:{function:"SIN",settings:{
-    frequency_hz,amplitude:.1,amplitude_unit:"VPP",offset_v:0,phase_deg:0,load:50}}});
-  const cw={state:"available",data:{advanced_mode:"CW",settings:{}}};
-  const records=n=>({"1:waveform":wave(n),"1:advanced":cw});
+  // Full Simulate Read Settings has three independently timed sources.
+  const record=(data,n)=>({state:"available",context_revision:1,data,
+    attempted_at:"2026-12-04T00:00:00."+n+"00001Z",last_success_at:"2026-12-04T00:00:00."+n+"00002Z"});
+  const records=frequency_hz=>{
+    const common={frequency_hz,amplitude:.1,amplitude_unit:"VPP",offset_v:0,load:"50",output_state:"off"};
+    return {"1:basic":record({channel:1,function:"SIN",...common},1),
+      "1:advanced":record({channel:1,advanced_mode:"CW",settings:{}},2),
+      "1:waveform":record({channel:1,function:"SIN",settings:{...common,phase_deg:13}},3)};
+  };
   let consent=false, prompts=0;
   const ui=browser({acceptReads:true,confirmGroupOn:()=>{prompts++;return consent;}});
   await settled();
@@ -5612,7 +5617,39 @@ test("explicit Read Settings copies fresh compatible values only, with consent f
   assert.equal(ui.field.value,"2300");
   assert.equal(prompts,0);
   assert.ok(ui.get("latest-result").textContent.includes("2.3 kHz"));
-  assert.equal(ui.get("latest-result").textContent.split("2.3 kHz").length,2);
+  const result=()=>ui.get("latest-result").textContent;
+  for(const value of ["2.3 kHz","100 mVpp","50 Ω","13 °"]) assert.equal(result().split(value).length,2,value);
+  assert.ok(result().includes("Matching fields shown once under Waveform"));
+  for(const source of ["CH1 · Status","CH1 · Waveform","CH1 · Operating mode"]) assert.ok(result().includes(source),source);
+  const sourceDetail=ui.get("detail-readback-source");
+  sourceDetail.value="1:basic";sourceDetail.listeners.get("change")();
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),ui.context.readback["1:basic"]);
+  sourceDetail.value="1:waveform";sourceDetail.listeners.get("change")();
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),ui.context.readback["1:waveform"]);
+  // Different observations, even with identical values, must stay separate.
+  const basic=ui.context.readback["1:basic"];
+  ui.context.readback["1:basic"]={...basic,attempted_at:"2026-12-04T00:00:02.000001Z",
+    last_success_at:"2026-12-04T00:00:02.000002Z"};
+  ui.peer.get("message")();await settled();
+  assert.ok(!result().includes("Matching fields shown once under Waveform"));
+  assert.ok(result().split("2.3 kHz").length>2);
+  ui.context.readback["1:basic"]={...basic,state:"stale"};
+  ui.peer.get("message")();await settled();
+  assert.ok(!result().includes("Matching fields shown once under Waveform"));
+  assert.ok(result().includes("Stale"));
+  ui.context.readback["1:basic"]=basic;
+  ui.peer.get("message")();await settled();
+  assert.equal(result().split("2.3 kHz").length,2);
+  // Contradictory same-batch fields cannot be silently reconciled.
+  const conflicting=browser({acceptReads:true});
+  await settled();
+  const conflict=records(2300);
+  conflict["1:basic"].data.frequency_hz=2400;
+  await readEditor(conflicting,{records:conflict});
+  const distinct=conflicting.get("latest-result").textContent;
+  assert.ok(distinct.includes("2.3 kHz")&&distinct.includes("2.4 kHz"));
+  assert.ok(!distinct.includes("Matching fields shown once under Waveform"));
+  assert.ok(conflicting.requests.filter(r=>r.method==="POST").every(r=>JSON.parse(r.body).action==="read-settings"));
   ui.field.value="3456";ui.get("sine-form").listeners.get("input")();
   await readEditor(ui,{records:records(2400)});
   assert.equal(ui.field.value,"3456");
