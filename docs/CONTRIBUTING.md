@@ -217,6 +217,12 @@ Full admission is limited to Windows PowerShell, the project's
 resource with a matching `-Connection`, and an admitted backend: `system`
 for USB or TCPIP, or `@py` for TCPIP only. Full rejects `@py` for USB,
 `@bt`, and unknown backends before opening VISA or creating artifacts.
+Real Full pins `@ivi` for `system` and `@py` for PyVISA-py in each live
+child process, including identity, reset, commands and cleanup. A configured
+IVI library path is retained; conflicting `PYVISA_LIBRARY` wrappers are
+overridden only in those children. Missing IVI fails without fallback.
+PlanOnly describes the required wrapper without loading it. Smoke and ordinary
+Product Live retain PyVISA's default resolution.
 Detected `*IDN?` must exactly match `-Target`.
 Neither suite scans, guesses, recalls a setup, or changes coupling/tracking
 automatically. Smoke, Full Preflight, and Full PlanOnly never reset the

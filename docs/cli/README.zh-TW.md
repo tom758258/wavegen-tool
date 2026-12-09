@@ -185,7 +185,7 @@ uv run wavegen-tool list-resources --simulate --json
 
 使用 `--live-only` 時，每個回應項目會依型號支援狀態標記：`PRODUCT_LIVE_MODEL`（型號符合 Product 政策）、`REGISTERED_ONLY`（已註冊但非 Product Live）、`UNSUPPORTED`（未註冊的製造商／型號組合）或 `UNIDENTIFIED`（非空但無法解析的 IDN）。不支援或未識別的回應項目仍會列出。JSON 項目也提供 `model_id` 與 `model_support_status`；原始清單未執行 IDN 查詢，因此這些欄位為 `null`。清單輸出不包含序號、韌體或原始 IDN。
 
-列出 Resource 或取得 IDN 回應，不能建立所選 Backend／傳輸方式的可用 Product Live 控制。Core 識別／控制矩陣仍為 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN。沒有 Backend fallback。
+列出 Resource 或取得 IDN 回應，不能建立所選 Backend／傳輸方式的可用 Product Live 控制。Core 識別／控制矩陣仍為 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN。Wavegen 不額外提供 Backend fallback；一般操作的 `system` 保留 PyVISA 自身的預設解析。
 
 ## 儀器檢查
 
@@ -974,7 +974,7 @@ Real Full 前應檢查示波器／終端負載、適用時的外部觸發來源�
 
 Full 在建立產物前需要可讀取的 Git HEAD 及乾淨的工作樹，並記錄 `git_head` 與 `git_clean=true`。Smoke 不要求乾淨的工作樹。Full Preflight 亦需要 Windows 上的 Windows PowerShell Desktop 與專案 Python 環境。
 
-Full 需要 Windows PowerShell 及專案 `.venv/Scripts/python.exe`。使用 `-Connection usb -Backend system` 對應明確的 `USB...` Resource，或使用 `-Connection tcpip` 搭配 `-Backend system` 或 `-Backend '@py'` 對應明確的 `TCPIP...`（LAN）Resource。其他 Backend／傳輸方式組合會遭拒絕。LAN PlanOnly 與 Real Full 應選用相同的預定 Backend；證據僅適用於實際執行的 Backend 與傳輸方式。Real Live 偵測到的身分須精確符合 `-Target`。若要進行 Full 接收驗證，請對下列每個命令加入 `-Suite full`。Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。對目前已允許的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據，不代表自動擴大支援。僅供貢獻者的 Arbitrary/Sequence 結果不開放 Product Live；33510B 仍不具 Product Live 資格。
+Full 需要 Windows PowerShell 及專案 `.venv/Scripts/python.exe`。使用 `-Connection usb -Backend system` 對應明確的 `USB...` Resource，或使用 `-Connection tcpip` 搭配 `-Backend system` 或 `-Backend '@py'` 對應明確的 `TCPIP...`（LAN）Resource。其他 Backend／傳輸方式組合會遭拒絕。LAN PlanOnly 與 Real Full 應選用相同的預定 Backend；證據僅適用於實際執行的 Backend 與傳輸方式。Real Full 在每個實機子程序固定 VISA wrapper：`system` 需要 IVI（`@ivi`），`@py` 需要 PyVISA-py。保留明確設定的 IVI 程式庫路徑；若 `PYVISA_LIBRARY` 指定其他 wrapper，僅於這些子程序覆寫。缺少 IVI 時會失敗，不會改用 PyVISA-py。PlanOnly 記錄所需 wrapper，但不載入；一般 Product Live 與 Smoke 保留 PyVISA 既有的解析行為。Real Live 偵測到的身分須精確符合 `-Target`。若要進行 Full 接收驗證，請對下列每個命令加入 `-Suite full`。Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。對目前已允許的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據，不代表自動擴大支援。僅供貢獻者的 Arbitrary/Sequence 結果不開放 Product Live；33510B 仍不具 Product Live 資格。
 參閱 [完整案例清單與接收規則](../CONTRIBUTING.md#real-live)。
 
 ### 無硬體 Preflight

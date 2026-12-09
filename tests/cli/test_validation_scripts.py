@@ -455,6 +455,8 @@ def _assert_full_plan_report(
     assert "Windows PowerShell" in report["reference_environment"]
     assert f"explicit {connection.upper()} resource" in report["reference_environment"]
     assert f"Backend {backend}" in report["reference_environment"]
+    wrapper = "@ivi" if backend == "system" else "@py"
+    assert f"explicit VISA wrapper {wrapper}" in report["reference_environment"]
     assert f"Backend: {backend}" in result.stdout
     inventory = report["full_inventory"]
     assert len(report["planned_cases"]) == len(inventory) + 5 + 2 * len(channels)
@@ -1083,7 +1085,9 @@ def _use_fake_reset_visa(artifact_root, monkeypatch, *, output_on_after_reset, b
     )
     post_reset_output = "1" if output_on_after_reset else "0"
     expected_args = ("@py",) if backend == "@py" else ()
+    expected_library = "@py" if backend == "@py" else "@ivi"
     (package / "__init__.py").write_text(f'''
+import os
 from pathlib import Path
 
 class Session:
@@ -1111,6 +1115,7 @@ class Session:
 class ResourceManager:
     def __init__(self, *args):
         assert args == {expected_args!r}, args
+        assert os.environ.get("PYVISA_LIBRARY") == {expected_library!r}
 
     def open_resource(self, resource):
         assert resource == {resource!r}, resource
@@ -1131,12 +1136,13 @@ class ResourceManager:
         "reset-empty-report", "reset-main-on-before", "reset-main-on-after", "reset-unreported",
         "before-timeout", "queue-timeout", "off-timeout", "termination-unconfirmed",
     )
-] + [("none", "@py")])
+] + [("none", "@py"), ("reset-main-on-after", "@py")])
 def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failure, backend):
     if POWERSHELL is None:
         pytest.skip("Windows PowerShell is unavailable")
     use_reset_subprocess = failure in {"none", "reset-main-on-after"}
     resource = TCPIP_RESOURCE if backend == "@py" else USB_RESOURCE
+    monkeypatch.setenv("PYVISA_LIBRARY", "@ivi" if backend == "@py" else "@py")
     if use_reset_subprocess:
         reset_trace = _use_fake_reset_visa(
             artifact_root, monkeypatch, output_on_after_reset=failure == "reset-main-on-after",
@@ -1151,6 +1157,7 @@ $cases = [System.Collections.ArrayList]::new()
 $channelsTested = [System.Collections.ArrayList]::new()
 $targetCapabilityModel = '33512B'
 $backendName = 'TEST_BACKEND'
+$fullVisaLibrary = Get-FullVisaLibrary -Backend $backendName
 $liveCommon = @('--json', '--backend', $backendName)
 $repoRoot = (Get-Location).Path
 $run = [pscustomobject]@{ Private = $PSScriptRoot }
@@ -1175,7 +1182,9 @@ $script:casesUnderTest = @($inventory | Where-Object family -eq 'output-control'
     @($inventory | Where-Object name -eq 'ch2/status')
 $fullInventory = @($script:casesUnderTest)
 function Invoke-WavegenJson {
-    param($Name, $CliArguments, $ArtifactDirectory)
+    param($Name, $CliArguments, $ArtifactDirectory, $VisaLibrary)
+    $expectedLibrary = if ($backendName -ceq 'system') { '@ivi' } else { '@py' }
+    if ($VisaLibrary -cne $expectedLibrary) { throw 'Wrong VISA wrapper used!' }
     $command = $CliArguments[0]
     $backendIndex = [array]::IndexOf($CliArguments, '--backend')
     if ($backendIndex -lt 0 -or $CliArguments[$backendIndex + 1] -cne $backendName) {
@@ -1229,7 +1238,9 @@ function Invoke-WavegenJson {
 }
 if (-not $useResetSubprocess) {
     function Invoke-CapturedCommand {
-        param($Name, $FilePath, $Arguments, $StdOutPath, $StdErrPath, $WorkingDirectory, [switch]$CaptureInMemory, $TimeoutSeconds)
+        param($Name, $FilePath, $Arguments, $StdOutPath, $StdErrPath, $WorkingDirectory, [switch]$CaptureInMemory, $TimeoutSeconds, $VisaLibrary)
+        $expectedLibrary = if ($backendName -ceq 'system') { '@ivi' } else { '@py' }
+        if ($VisaLibrary -cne $expectedLibrary) { throw 'Wrong reset VISA wrapper used!' }
         $script:resetCalls++
         if ($failure -eq 'reset') {
             return @{ exit_code = 1; stdout_text = '{"before_reset":true,"after_reset":false,"failure_cleanup":true}'; stderr_text = $Resource }

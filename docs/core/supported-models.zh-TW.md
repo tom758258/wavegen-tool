@@ -45,7 +45,7 @@ Arbitrary 命令在 dry-run 與模擬支援 33512B 的 Channel 1 和 2（160 MSa
 | `@py` | `pyvisa_py` | 拒絕 | 接受 |
 | `@bt` | `pyvisa_bt` | 拒絕 | 拒絕 |
 
-這些項目描述 Core 的傳輸／Backend 接收範圍。實際操作仍須符合允許的型號、命令、通道及安全狀態；表格不代表每種組合均具有獨立硬體驗證紀錄。`@bt` 是可識別的 Backend 身分，但沒有 Product Live 或實機驗證開放範圍。直接識別／控制拒絕 GPIB、ASRL、PXI、VXI、未知的傳輸方式，以及不支援的 Backend／傳輸組合。沒有自動 Backend fallback。
+這些項目描述 Core 的傳輸／Backend 接收範圍。實際操作仍須符合允許的型號、命令、通道及安全狀態；表格不代表每種組合均具有獨立硬體驗證紀錄。`@bt` 是可識別的 Backend 身分，但沒有 Product Live 或實機驗證開放範圍。直接識別／控制拒絕 GPIB、ASRL、PXI、VXI、未知的傳輸方式，以及不支援的 Backend／傳輸組合。Wavegen 不額外提供自動 Backend fallback。一般操作的 `system` 使用 PyVISA 自身的預設解析；IVI 不可用時可能選用 PyVISA-py。明確指定 `@py` 則選用 PyVISA-py。Real Full 會另外固定選用的 wrapper。
 
 一般實機控制不會掃描、推斷、猜測或自動選擇 Resource。資源探索僅由明確的 `list-resources` 診斷命令進行，並不授予直接控制支援。
 

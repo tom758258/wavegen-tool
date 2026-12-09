@@ -239,7 +239,8 @@ No serial number, firmware, or raw IDN is included in list output.
 Listing or receiving an IDN response does not establish usable Product Live
 control over the selected backend/transport. The Core identify/control matrix
 remains `system` with USB or TCPIP/LAN and `@py` with TCPIP/LAN. There is
-no backend fallback.
+no Wavegen-owned backend fallback; ordinary `system` retains PyVISA's default
+resolution.
 
 ## Instrument Inspection
 
@@ -1387,7 +1388,13 @@ Use `-Connection usb -Backend system` for an explicit `USB...` resource, or
 `-Connection tcpip` with `-Backend system` or `-Backend '@py'` for an explicit
 `TCPIP...` (LAN) resource. Other backend/transport combinations are rejected.
 For LAN PlanOnly, select the intended backend and use the same backend for
-Real Full; evidence applies only to the exercised backend and transport. The identity
+Real Full; evidence applies only to the exercised backend and transport.
+Real Full pins the VISA wrapper in every live child process: `system` requires
+IVI (`@ivi`) and `@py` requires PyVISA-py. An explicitly configured IVI library
+path is retained; conflicting `PYVISA_LIBRARY` wrappers are overridden for
+those children only. Missing IVI fails rather than selecting PyVISA-py.
+PlanOnly records the required wrapper without loading it; ordinary Product
+Live and Smoke retain PyVISA's existing resolution. The identity
 detected during Real Live must exactly match `-Target`. Add `-Suite full` to
 each command below for Full admission. Preflight Full, PlanOnly Full, and
 Real Full must all pass, with all required cases PASS, successful cleanup,

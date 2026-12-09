@@ -261,6 +261,22 @@ function Stop-CapturedProcess {
     return ($Process.WaitForExit(1000) -and $treeStopped)
 }
 
+function Get-FullVisaLibrary {
+    param([string]$Backend)
+
+    if ($Backend -ceq '@py') { return '@py' }
+    if ($Backend -cne 'system') { throw 'Unsupported Full VISA backend.' }
+
+    # Preserve an explicitly configured IVI library, but never let PyVISA's
+    # default resolution or a non-IVI environment override select another wrapper.
+    $configured = [string]$env:PYVISA_LIBRARY
+    if (-not [string]::IsNullOrWhiteSpace($configured)) {
+        if (-not $configured.Contains('@')) { return "$configured@ivi" }
+        if ($configured.EndsWith('@ivi', [StringComparison]::Ordinal)) { return $configured }
+    }
+    return '@ivi'
+}
+
 function Invoke-CapturedCommand {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
@@ -271,7 +287,8 @@ function Invoke-CapturedCommand {
         [string]$WorkingDirectory = (Get-Location).Path,
         [switch]$CaptureInMemory,
         [ValidateRange(1, 3600)][int]$TimeoutSeconds = 30,
-        [switch]$KillProcessTree
+        [switch]$KillProcessTree,
+        [string]$VisaLibrary = ''
     )
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -281,6 +298,9 @@ function Invoke-CapturedCommand {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.Arguments = Join-ProcessArguments -Arguments $Arguments
+    if (-not [string]::IsNullOrEmpty($VisaLibrary)) {
+        $psi.EnvironmentVariables['PYVISA_LIBRARY'] = $VisaLibrary
+    }
 
     $process = [System.Diagnostics.Process]::Start($psi)
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -356,7 +376,8 @@ function Invoke-WavegenJson {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
         [Parameter(Mandatory = $true)][string[]]$CliArguments,
-        [Parameter(Mandatory = $true)][string]$ArtifactDirectory
+        [Parameter(Mandatory = $true)][string]$ArtifactDirectory,
+        [string]$VisaLibrary = ''
     )
 
     $stdoutPath = Join-Path $ArtifactDirectory 'stdout.json'
@@ -365,7 +386,8 @@ function Invoke-WavegenJson {
     $timeoutSeconds = if ($CliArguments[0] -eq 'read-errors') { 120 } else { 30 }
     $process = Invoke-CapturedCommand -Name $Name -FilePath $Python -Arguments $arguments `
         -StdOutPath $stdoutPath -StdErrPath (Join-Path $ArtifactDirectory 'stderr.txt') `
-        -WorkingDirectory $repoRoot -CaptureInMemory:(-not $DebugArtifacts) -TimeoutSeconds $timeoutSeconds
+        -WorkingDirectory $repoRoot -CaptureInMemory:(-not $DebugArtifacts) -TimeoutSeconds $timeoutSeconds `
+        -VisaLibrary $VisaLibrary
     $raw = if ($DebugArtifacts) { [IO.File]::ReadAllText($stdoutPath) } else { $process.stdout_text }
     $process.Remove('stdout_text')
     $process.Remove('stderr_text')

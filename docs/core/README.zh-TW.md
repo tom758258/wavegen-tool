@@ -78,7 +78,7 @@ dry-run 驗證已註冊的規劃用型號、所選通道、請求的組態及安
 
 模擬器提供具確定性、程序內的無硬體狀態。獨立 CLI 支援已註冊 Profile，並為雙通道型號維持獨立通道狀態。新的獨立 CLI 程序從全新狀態開始；直接呼叫端可重複使用模擬器模組提供的物件以保留狀態。模擬器行為不等於硬體驗證。
 
-實機操作會在開啟唯一明確指定的 Resource 前，驗證傳輸方式與 Backend。Core 解析精確身分，並在執行該操作專屬的實機 I/O 前套用適用的支援與安全檢查。不允許型號覆寫或 Backend fallback。
+實機操作會在開啟唯一明確指定的 Resource 前，驗證傳輸方式與 Backend。Core 解析精確身分，並在執行該操作專屬的實機 I/O 前套用適用的支援與安全檢查。不允許型號覆寫，Wavegen 也不額外提供 Backend fallback。一般操作的 `system` 使用 PyVISA 自身的預設解析；IVI 不可用時可能選用 PyVISA-py。明確指定 `@py` 則選用 PyVISA-py。
 
 ## VISA 與 Backend 邊界
 
