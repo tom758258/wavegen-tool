@@ -470,7 +470,12 @@ const WorkflowEditor = (() => {
     function fileInput(parent,id,text,accept,handler) {
       const label=node("label"),input=node("input");
       input.id=id;input.type="file";input.accept=accept;
-      label.append(node("span",text),input);parent.append(label);controls.push(input);
+      const help=node("small",accept.startsWith(".csv")
+        ? tr("Select a CSV to inspect before explicit upload.","選擇 CSV，明確上傳前先檢查。")
+        : tr("Load portable JSON into the local editor; no execution.","將可攜式 JSON 載入本地編輯器；不會執行。"),"field-help");
+      help.id="help-"+id;input.setAttribute("aria-describedby",help.id);
+      if(!accept.startsWith(".csv")){label.className="native-json-picker";input.className="sr-only";}
+      label.append(node("span",text),input,help);parent.append(label);controls.push(input);
       const currentDraft=draft, currentRevision=revision;
       const source={draft:currentDraft,revision:currentRevision,action,channel:ch()};
       input.addEventListener("change",async()=>{
