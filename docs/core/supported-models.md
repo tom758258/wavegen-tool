@@ -76,7 +76,9 @@ does not claim a separate hardware-validation record for every combination.
 `@bt` is a recognized backend identity but has no Product-open or
 validation-open live scope. Direct identify/control rejects GPIB, ASRL, PXI,
 VXI, unknown transports, and unsupported backend/transport combinations.
-There is no automatic backend fallback.
+Wavegen does not add an automatic backend fallback. Ordinary `system` uses
+PyVISA's default resolution, which can select PyVISA-py when IVI is unavailable;
+explicit `@py` selects PyVISA-py. Real Full pins the selected wrapper separately.
 
 Normal live control does not scan, infer, guess, or auto-select a resource.
 Resource discovery occurs only through the explicit `list-resources`

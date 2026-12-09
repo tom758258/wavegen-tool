@@ -168,17 +168,30 @@ def test_process_capture_success_and_failure(artifact_root: Path) -> None:
     failure_stderr = artifact_root / "failure" / "stderr.txt"
     result = _run_powershell(
         _dot_source(HELPERS_PATH)
+        + "$env:PYVISA_LIBRARY = '@py'; "
+        + "$library = Get-FullVisaLibrary -Backend 'system'; "
         + "$success = Invoke-CapturedCommand -Name 'success' "
         + f"-FilePath {_ps_quote(sys.executable)} "
-        + "-Arguments @('-c', 'print(\"captured stdout\")') "
+        + "-Arguments @('-c', 'import os; print(os.environ[\"PYVISA_LIBRARY\"])') "
+        + "-VisaLibrary $library "
         + f"-StdOutPath {_ps_quote(success_stdout)} -StdErrPath {_ps_quote(success_stderr)} "
         + f"-WorkingDirectory {_ps_quote(REPO_ROOT)}; "
         + "$failure = Invoke-CapturedCommand -Name 'failure' "
         + f"-FilePath {_ps_quote(sys.executable)} "
-        + "-Arguments @('-c', 'import sys; print(\"captured stderr\", file=sys.stderr); sys.exit(7)') "
+        + "-Arguments @('-c', 'import os, sys; print(os.environ[\"PYVISA_LIBRARY\"], file=sys.stderr); sys.exit(7)') "
         + f"-StdOutPath {_ps_quote(failure_stdout)} -StdErrPath {_ps_quote(failure_stderr)} "
         + f"-WorkingDirectory {_ps_quote(REPO_ROOT)}; "
-        + "@{ success = $success; failure = $failure } | ConvertTo-Json -Depth 5 -Compress"
+        + "$parent = $env:PYVISA_LIBRARY; "
+        + "$env:PYVISA_LIBRARY = 'synthetic-visa-library'; "
+        + "$configured = Get-FullVisaLibrary -Backend 'system'; "
+        + "$explicit = Get-FullVisaLibrary -Backend '@py'; "
+        + "$env:PYVISA_LIBRARY = 'synthetic-visa-library@ivi'; "
+        + "$configuredIvi = Get-FullVisaLibrary -Backend 'system'; "
+        + "Remove-Item Env:PYVISA_LIBRARY; "
+        + "$default = Get-FullVisaLibrary -Backend 'system'; "
+        + "@{ success = $success; failure = $failure; parent = $parent; "
+        + "configured = $configured; explicit = $explicit; configured_ivi = $configuredIvi; "
+        + "default = $default } | ConvertTo-Json -Depth 5 -Compress"
     )
     payload = json.loads(result.stdout)
     success = payload["success"]
@@ -187,12 +200,16 @@ def test_process_capture_success_and_failure(artifact_root: Path) -> None:
     assert success["exit_code"] == 0
     assert success["success"] is True
     assert Path(success["stdout"]) == success_stdout
-    assert success_stdout.read_text(encoding="utf-8").strip() == "captured stdout"
+    assert success_stdout.read_text(encoding="utf-8").strip() == "@ivi"
     assert success_stderr.read_text(encoding="utf-8") == ""
     assert failure["exit_code"] == 7
     assert failure["success"] is False
     assert Path(failure["stderr"]) == failure_stderr
-    assert failure_stderr.read_text(encoding="utf-8").strip() == "captured stderr"
+    assert failure_stderr.read_text(encoding="utf-8").strip() == "@py"
+    assert payload["parent"] == "@py"
+    assert payload["configured"] == payload["configured_ivi"] == "synthetic-visa-library@ivi"
+    assert payload["explicit"] == "@py"
+    assert payload["default"] == "@ivi"
 
 
 @pytest.mark.parametrize("mode", ["process", "tree", "pipes"])

@@ -435,6 +435,7 @@ def no_visa_guard(artifact_root, monkeypatch):
 
 def _assert_full_plan_report(
     artifact_root, result, model, channels, connection, resource, private_token, *, complete,
+    backend="system",
 ):
     assert result.returncode == 0, result.stdout + result.stderr + _preflight_diagnostics(artifact_root)
     run = _only_run(artifact_root)
@@ -449,11 +450,14 @@ def _assert_full_plan_report(
     assert report["channels_planned"] == channels
     assert report["channels_tested"] == []
     assert report["connection"] == connection
-    assert report["backend"] == "system"
+    assert report["backend"] == backend
     assert report["resource"] == "<redacted-resource>"
     assert "Windows PowerShell" in report["reference_environment"]
     assert f"explicit {connection.upper()} resource" in report["reference_environment"]
-    assert "system VISA" in report["reference_environment"]
+    assert f"Backend {backend}" in report["reference_environment"]
+    wrapper = "@ivi" if backend == "system" else "@py"
+    assert f"explicit VISA wrapper {wrapper}" in report["reference_environment"]
+    assert f"Backend: {backend}" in result.stdout
     inventory = report["full_inventory"]
     assert len(report["planned_cases"]) == len(inventory) + 5 + 2 * len(channels)
     assert {case["name"] for case in inventory} <= set(report["planned_cases"])
@@ -488,7 +492,7 @@ def test_full_plan_inventory_and_privacy(artifact_root, fake_git, no_visa_guard)
     model = "33512b"
     result = _run_script(
         LIVE_SCRIPT, artifact_root, "-Target", f"keysight-{model}", "-Suite", "full",
-        "-Connection", "usb", "-Backend", "system", "-Resource", USB_RESOURCE, "-PlanOnly",
+        "-Connection", "usb", "-Resource", USB_RESOURCE, "-PlanOnly",
     )
     assert not no_visa_guard.exists()
     report, readiness = _assert_full_plan_report(
@@ -828,27 +832,32 @@ def _assert_basic_workflow_details(report, readiness):
     assert cases[f"{report['expected_model']}/basic-workflows-worker-lifecycle"] == "PASS"
 
 
-@pytest.mark.parametrize("model,channels,connection,resource,private_token,mode,expected,unexpected", [
-    ("33510b", [1, 2], "usb", USB_RESOURCE, USB_SERIAL,
-     "burst,output", "ch1/burst-bus", "ch1/static-sine"),
-    ("33521b", [1], "tcpip", TCPIP_RESOURCE, TCPIP_HOST,
-     "arbitrary", "ch1/arbitrary-builtin-select", "ch1/sequence-bus"),
-])
+@pytest.mark.parametrize(
+    "model,channels,connection,backend,resource,private_token,mode,expected,unexpected", [
+        ("33510b", [1, 2], "usb", "system", USB_RESOURCE, USB_SERIAL,
+         "burst,output", "ch1/burst-bus", "ch1/static-sine"),
+        ("33521b", [1], "tcpip", "system", TCPIP_RESOURCE, TCPIP_HOST,
+         "arbitrary", "ch1/arbitrary-builtin-select", "ch1/sequence-bus"),
+        ("33521b", [1], "tcpip", "@py", TCPIP_RESOURCE, TCPIP_HOST,
+         "static", "ch1/static-sine", "ch1/arbitrary-builtin-select"),
+    ],
+)
 def test_full_plan_filters_modes_and_propagates_to_preflight(
-    artifact_root, fake_git, no_visa_guard, model, channels, connection, resource, private_token,
-    mode, expected, unexpected,
+    artifact_root, fake_git, no_visa_guard, model, channels, connection, backend, resource,
+    private_token, mode, expected, unexpected,
 ):
-    # Each remaining profile exercises a distinct real runner boundary: dual-channel
-    # USB without Arbitrary, and single-channel LAN with debug artifact publication.
+    # Exercise the admitted backend/transport combinations with representative
+    # mode selections, without repeating the complete Full inventory.
     extra_args = ("-DebugArtifacts",) if mode == "arbitrary" else ()
     result = _run_script(
         LIVE_SCRIPT, artifact_root, "-Target", f"keysight-{model}",
         "-Suite", "full", "-Modes", mode, "-Connection", connection,
-        "-Backend", "system", "-Resource", resource, "-PlanOnly", *extra_args,
+        "-Backend", backend, "-Resource", resource, "-PlanOnly", *extra_args,
     )
     assert not no_visa_guard.exists()
     report, readiness = _assert_full_plan_report(
-        artifact_root, result, model, channels, connection, resource, private_token, complete=False,
+        artifact_root, result, model, channels, connection, resource, private_token,
+        complete=False, backend=backend,
     )
     assert expected in report["planned_cases"]
     assert unexpected not in report["planned_cases"]
@@ -913,17 +922,24 @@ def test_single_unsupported_arbitrary_mode_is_refused(artifact_root, fake_git):
 
 
 
-@pytest.mark.parametrize("connection,resource", [
-    ("tcpip", TCPIP_RESOURCE),
-    ("usb", USB_RESOURCE),
+@pytest.mark.parametrize("connection,resource,backend,plan_only", [
+    ("usb", USB_RESOURCE, "@py", True),
+    ("usb", USB_RESOURCE, "@py", False),
+    ("tcpip", TCPIP_RESOURCE, "@bt", True),
+    ("usb", USB_RESOURCE, "@bt", True),
+    ("tcpip", TCPIP_RESOURCE, "unknown", True),
+    ("tcpip", TCPIP_RESOURCE, "@PY", True),
 ])
-def test_full_reference_environment_fails_closed(artifact_root, connection, resource):
+def test_full_reference_environment_fails_closed(
+    artifact_root, connection, resource, backend, plan_only,
+):
     result = _run_script(
         LIVE_SCRIPT, artifact_root, "-Target", "keysight-33521b", "-Suite", "full",
-        "-Connection", connection, "-Backend", "@py", "-Resource", resource, "-PlanOnly",
+        "-Connection", connection, "-Backend", backend, "-Resource", resource,
+        *(["-PlanOnly"] if plan_only else []),
     )
     assert result.returncode == 2
-    assert "Backend system" in result.stderr
+    assert "Full supports Backend system for usb or tcpip, or @py for tcpip only." in result.stderr
     assert not list(artifact_root.iterdir())
 
 
@@ -1059,7 +1075,7 @@ Write-Output ('RESULT:' + (@{ head = $head; changed_rejected = $changedRejected 
     assert result == {"head": "a" * 40, "changed_rejected": True}
 
 
-def _use_fake_reset_visa(artifact_root, monkeypatch, *, output_on_after_reset):
+def _use_fake_reset_visa(artifact_root, monkeypatch, *, output_on_after_reset, backend, resource):
     # Shadow PyVISA in the child process so this test cannot open a real backend.
     package = artifact_root / "pyvisa"
     package.mkdir()
@@ -1068,7 +1084,10 @@ def _use_fake_reset_visa(artifact_root, monkeypatch, *, output_on_after_reset):
         "class RENLineOperation:\n    address_gtl = object()\n", encoding="utf-8",
     )
     post_reset_output = "1" if output_on_after_reset else "0"
+    expected_args = ("@py",) if backend == "@py" else ()
+    expected_library = "@py" if backend == "@py" else "@ivi"
     (package / "__init__.py").write_text(f'''
+import os
 from pathlib import Path
 
 class Session:
@@ -1094,8 +1113,12 @@ class Session:
         pass
 
 class ResourceManager:
+    def __init__(self, *args):
+        assert args == {expected_args!r}, args
+        assert os.environ.get("PYVISA_LIBRARY") == {expected_library!r}
+
     def open_resource(self, resource):
-        assert resource == {USB_RESOURCE!r}, resource
+        assert resource == {resource!r}, resource
         with Path({str(trace)!r}).open("a", encoding="utf-8") as log:
             print("opened", file=log)
         return Session()
@@ -1107,18 +1130,23 @@ class ResourceManager:
     return trace
 
 
-@pytest.mark.parametrize("failure", [
-    "none", "command", "cleanup", "case-dirty", "dirty", "limit", "na", "reset",
-    "reset-empty-report", "reset-main-on-before", "reset-main-on-after", "reset-unreported",
-    "before-timeout", "queue-timeout", "off-timeout", "termination-unconfirmed",
-])
-def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failure):
+@pytest.mark.parametrize("failure,backend", [
+    (failure, "system") for failure in (
+        "none", "command", "cleanup", "case-dirty", "dirty", "limit", "na", "reset",
+        "reset-empty-report", "reset-main-on-before", "reset-main-on-after", "reset-unreported",
+        "before-timeout", "queue-timeout", "off-timeout", "termination-unconfirmed",
+    )
+] + [("none", "@py"), ("reset-main-on-after", "@py")])
+def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failure, backend):
     if POWERSHELL is None:
         pytest.skip("Windows PowerShell is unavailable")
     use_reset_subprocess = failure in {"none", "reset-main-on-after"}
+    resource = TCPIP_RESOURCE if backend == "@py" else USB_RESOURCE
+    monkeypatch.setenv("PYVISA_LIBRARY", "@ivi" if backend == "@py" else "@py")
     if use_reset_subprocess:
         reset_trace = _use_fake_reset_visa(
             artifact_root, monkeypatch, output_on_after_reset=failure == "reset-main-on-after",
+            backend=backend, resource=resource,
         )
 
     result = _run_powershell_test(artifact_root, r'''
@@ -1128,18 +1156,19 @@ $Suite = 'full'
 $cases = [System.Collections.ArrayList]::new()
 $channelsTested = [System.Collections.ArrayList]::new()
 $targetCapabilityModel = '33512B'
-$liveCommon = @('--json')
+$backendName = 'TEST_BACKEND'
+$fullVisaLibrary = Get-FullVisaLibrary -Backend $backendName
+$liveCommon = @('--json', '--backend', $backendName)
 $repoRoot = (Get-Location).Path
 $run = [pscustomobject]@{ Private = $PSScriptRoot }
 $Python = 'mock-python'
 $Resource = 'synthetic-resource'
 if ($useResetSubprocess) {
     $Python = 'PROJECT_PYTHON'
-    $Resource = 'TEST_USB_RESOURCE'
+    $Resource = 'TEST_RESOURCE'
     Set-Location -LiteralPath $PSScriptRoot
     [Environment]::CurrentDirectory = $PSScriptRoot
 }
-$backendName = 'system'
 $expectedModel = 'keysight-33512b'
 $DebugArtifacts = $false
 $script:state = 'off'
@@ -1153,8 +1182,14 @@ $script:casesUnderTest = @($inventory | Where-Object family -eq 'output-control'
     @($inventory | Where-Object name -eq 'ch2/status')
 $fullInventory = @($script:casesUnderTest)
 function Invoke-WavegenJson {
-    param($Name, $CliArguments, $ArtifactDirectory)
+    param($Name, $CliArguments, $ArtifactDirectory, $VisaLibrary)
+    $expectedLibrary = if ($backendName -ceq 'system') { '@ivi' } else { '@py' }
+    if ($VisaLibrary -cne $expectedLibrary) { throw 'Wrong VISA wrapper used!' }
     $command = $CliArguments[0]
+    $backendIndex = [array]::IndexOf($CliArguments, '--backend')
+    if ($backendIndex -lt 0 -or $CliArguments[$backendIndex + 1] -cne $backendName) {
+        throw 'Wrong backend used!'
+    }
     if ($Name -eq 'sync/final-safe-off' -or $Name -eq 'ch2/final-safe-off-command') {
         $script:finalOffAttempts += $Name
     }
@@ -1203,7 +1238,9 @@ function Invoke-WavegenJson {
 }
 if (-not $useResetSubprocess) {
     function Invoke-CapturedCommand {
-        param($Name, $FilePath, $Arguments, $StdOutPath, $StdErrPath, $WorkingDirectory, [switch]$CaptureInMemory, $TimeoutSeconds)
+        param($Name, $FilePath, $Arguments, $StdOutPath, $StdErrPath, $WorkingDirectory, [switch]$CaptureInMemory, $TimeoutSeconds, $VisaLibrary)
+        $expectedLibrary = if ($backendName -ceq 'system') { '@ivi' } else { '@py' }
+        if ($VisaLibrary -cne $expectedLibrary) { throw 'Wrong reset VISA wrapper used!' }
         $script:resetCalls++
         if ($failure -eq 'reset') {
             return @{ exit_code = 1; stdout_text = '{"before_reset":true,"after_reset":false,"failure_cleanup":true}'; stderr_text = $Resource }
@@ -1234,7 +1271,8 @@ Write-Output ('RESULT:' + (@{
 '''.replace("FAILURE", failure)
         .replace("USE_RESET_SUBPROCESS", "$true" if use_reset_subprocess else "$false")
         .replace("PROJECT_PYTHON", sys.executable.replace("'", "''"))
-        .replace("TEST_USB_RESOURCE", USB_RESOURCE))
+        .replace("TEST_BACKEND", backend)
+        .replace("TEST_RESOURCE", resource))
     assert result["pass"] is (failure == "none")
     assert result["state"] == ("on" if failure == "off-timeout" else "off")
     assert result["off_calls"] >= 2
@@ -1267,7 +1305,7 @@ Write-Output ('RESULT:' + (@{
         }
         assert statuses["ch2/status"] == "N/A"
         assert "Full validation reset failed (exit code 1)" in case["failure_reasons"][0]
-        assert (USB_RESOURCE if use_reset_subprocess else "synthetic-resource") not in json.dumps(case)
+        assert (resource if use_reset_subprocess else "synthetic-resource") not in json.dumps(case)
         if failure.startswith("reset-main-on-"):
             assert f"CH2 output was ON {phase}" in case["failure_reasons"][0]
             assert result["case_off_attempts"] == ["output", "sync-output"]

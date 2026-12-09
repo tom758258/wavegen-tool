@@ -190,8 +190,12 @@ Admission evidence requires preflight Full PASS + PlanOnly Full PASS + Real
 Full PASS, all required cases PASS, cleanup PASS, outputs safe OFF, a clean
 bounded final error queue, and shareable evidence PASS. This covers the exact
 model and revision's exercised Direct CLI scope under Windows PowerShell,
-project Python, and system VISA with a matching explicit USB or TCPIP (LAN)
-resource.
+project Python, and the selected backend with a matching explicit resource:
+`system` (explicit IVI wrapper) for USB or TCPIP (LAN), or `@py` for TCPIP
+only. Real Full pins the wrapper for every live child, without changing the
+parent environment or ordinary Product Live/Smoke resolution. PlanOnly does
+not load it. Evidence from one backend/transport combination does not
+establish another.
 Required FAIL/N/A, missing cases, cleanup errors, unconfirmed OFF, dirty or
 unbounded final queue, and shareable generation failure must fail the gate.
 Only output-control and operator-confirmed observation cases may enable output.

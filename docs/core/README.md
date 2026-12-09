@@ -130,7 +130,9 @@ the simulator module. Simulator behavior is not hardware validation.
 Live operations validate the resource transport and backend before opening the
 single explicit resource. Core resolves exact identity and applies the
 applicable support and safety checks before operation-specific live I/O. There
-is no model override or backend fallback.
+is no model override or Wavegen-owned backend fallback. Ordinary `system`
+uses PyVISA's default resolution, which can select PyVISA-py when IVI is
+unavailable. Explicit `@py` selects PyVISA-py.
 
 ## VISA and Backend Boundary
 

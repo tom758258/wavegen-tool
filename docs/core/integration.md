@@ -193,7 +193,9 @@ resource transport and normalized backend before creating a resource manager:
 | `@py` | `pyvisa_py` | TCPIP/LAN only |
 | `@bt` | `pyvisa_bt` | None |
 
-There is no automatic backend fallback. GPIB, ASRL, PXI, VXI, unknown
+Wavegen does not add an automatic backend fallback. Ordinary `system` uses
+PyVISA's default resolution, which can select PyVISA-py when IVI is unavailable;
+explicit `@py` selects PyVISA-py. GPIB, ASRL, PXI, VXI, unknown
 transports, and unsupported backend/transport combinations are rejected for
 direct identify and control.
 

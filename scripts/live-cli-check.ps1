@@ -234,7 +234,8 @@ function Invoke-FullCommand {
 
     $args = @($Arguments) + $liveCommon
     if ($Channel -gt 0) { $args += @('--channel', [string]$Channel) }
-    $invocation = Invoke-WavegenJson -Name $Name -CliArguments $args -ArtifactDirectory (Join-Path $run.Private (New-SafeCaseName $Name))
+    $invocation = Invoke-WavegenJson -Name $Name -CliArguments $args `
+        -ArtifactDirectory (Join-Path $run.Private (New-SafeCaseName $Name)) -VisaLibrary $fullVisaLibrary
     if ($invocation.Process.exit_code -ne 0) {
         $detail = $invocation.Process['cli_error']
         throw "$Name exited with code $($invocation.Process.exit_code). $detail".TrimEnd()
@@ -358,7 +359,8 @@ finally:
         -Arguments @('-c', $code, $Resource, $backendName, $expectedModel) `
         -StdOutPath $stdoutPath `
         -StdErrPath (Join-Path $artifactDirectory 'stderr.txt') `
-        -WorkingDirectory $repoRoot -CaptureInMemory:(-not $DebugArtifacts) -TimeoutSeconds 30
+        -WorkingDirectory $repoRoot -CaptureInMemory:(-not $DebugArtifacts) -TimeoutSeconds 30 `
+        -VisaLibrary $fullVisaLibrary
     $raw = if ($DebugArtifacts) { [IO.File]::ReadAllText($stdoutPath) } else { $process.stdout_text }
     try { $payload = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $payload = $null }
     if ($payload -is [pscustomobject]) {
@@ -771,8 +773,13 @@ try {
             $backendName = "system"
         }
     }
-    if ($Suite -eq 'full' -and ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop' -or $backendName -cne 'system')) {
-        throw 'Full requires Windows PowerShell and Backend system.'
+    if ($Suite -eq 'full') {
+        if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop') {
+            throw 'Full requires Windows PowerShell Desktop on Windows.'
+        }
+        if ($backendName -cne 'system' -and -not ($backendName -ceq '@py' -and $connectionName -eq 'tcpip')) {
+            throw 'Full supports Backend system for usb or tcpip, or @py for tcpip only.'
+        }
     }
     if ($Suite -eq 'full' -and (Get-FullPath -Path $Python -BaseRoot $repoRoot) -ine (Join-Path $repoRoot '.venv\Scripts\python.exe')) {
         throw 'Full requires the project Python environment (.venv/Scripts/python.exe).'
@@ -789,6 +796,7 @@ $cases = [System.Collections.ArrayList]::new()
 $channelsTested = [System.Collections.ArrayList]::new()
 $expectedModel = [string]$targetProfile.model_id
 $targetCapabilityModel = [string]$targetProfile.model
+$fullVisaWrapper = if ($backendName -ceq 'system') { '@ivi' } else { $backendName }
 $report = [pscustomobject][ordered]@{
     suite = $Suite
     selected_modes = if ($Suite -eq 'full') { @($selectedModes) } else { @() }
@@ -800,7 +808,7 @@ $report = [pscustomobject][ordered]@{
     target = $expectedModel
     expected_model = $expectedModel
     target_capability_model = $targetCapabilityModel
-    reference_environment = if ($Suite -eq 'full') { "Windows PowerShell; project Python; explicit $($connectionName.ToUpperInvariant()) resource; system VISA" } else { $null }
+    reference_environment = if ($Suite -eq 'full') { "Windows PowerShell; project Python; explicit $($connectionName.ToUpperInvariant()) resource; Backend $backendName; explicit VISA wrapper $fullVisaWrapper" } else { $null }
     connection = $connectionName
     backend = $backendName
     resource = $Resource
@@ -1083,6 +1091,7 @@ if (-not $confirmed) {
     exit 2
 }
 
+$fullVisaLibrary = if ($Suite -eq 'full') { Get-FullVisaLibrary -Backend $backendName } else { '' }
 $report.hardware_touched = $true
 $report.visa_io_performed = $true
 $liveCommon = @(
@@ -1102,7 +1111,7 @@ try {
     $identityInvocation = Invoke-WavegenJson `
         -Name "identity" `
         -CliArguments (@("identify") + $liveCommon) `
-        -ArtifactDirectory (Join-Path $run.Private "identity")
+        -ArtifactDirectory (Join-Path $run.Private "identity") -VisaLibrary $fullVisaLibrary
     if ($identityInvocation.Process.exit_code -ne 0) {
         [void]$identityReasons.Add("Command exited with code $($identityInvocation.Process.exit_code).")
     } elseif ($null -ne $identityInvocation.ParseError) {
@@ -1161,7 +1170,7 @@ if ($identityPassed) {
         $baselineInvocation = Invoke-WavegenJson `
             -Name "baseline-error-drain" `
             -CliArguments (@("read-errors") + $liveCommon) `
-            -ArtifactDirectory (Join-Path $run.Private "baseline-error-drain")
+            -ArtifactDirectory (Join-Path $run.Private "baseline-error-drain") -VisaLibrary $fullVisaLibrary
         if ($baselineInvocation.Process.exit_code -ne 0) {
             [void]$baselineReasons.Add("Command exited with code $($baselineInvocation.Process.exit_code).")
         } elseif ($null -ne $baselineInvocation.ParseError) {
@@ -1382,7 +1391,7 @@ if ($identityPassed) {
         $finalInvocation = Invoke-WavegenJson `
             -Name "final-error-queue" `
             -CliArguments (@("read-errors") + $liveCommon) `
-            -ArtifactDirectory (Join-Path $run.Private "final-error-queue")
+            -ArtifactDirectory (Join-Path $run.Private "final-error-queue") -VisaLibrary $fullVisaLibrary
         if ($finalInvocation.Process.exit_code -ne 0) { [void]$finalReasons.Add("Command exited with code $($finalInvocation.Process.exit_code).") }
         elseif ($null -ne $finalInvocation.ParseError) { [void]$finalReasons.Add("Invalid JSON output: $($finalInvocation.ParseError)") }
         else {

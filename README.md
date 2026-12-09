@@ -77,8 +77,8 @@ and external measurement equipment.
 - **PyVISA** (`pyvisa`), installed as a required Python dependency
 - **System VISA runtime** (for example, Keysight IO Libraries Suite) for the
   documented default `--backend system` live path; it is not bundled
-- **PyVISA-py** (`pyvisa-py`), optional and installed separately for
-  `--backend @py` TCPIP/LAN use
+- **PyVISA-py** (`pyvisa-py`), a required Python dependency for
+  `--backend @py` TCPIP/LAN use, with `psutil` and `zeroconf` for network discovery
 - **uv**, used by the documented contributor workflow; **pytest**, **Ruff**,
   and **build** are available through the project's development dependencies
 - **FastAPI**, **Pydantic**, and **Uvicorn** are included in the `webui` extra
@@ -95,15 +95,10 @@ uv sync --all-extras --locked --link-mode=copy
 uv run wavegen-tool --help
 ```
 
-To use the optional `@py` backend, install `pyvisa-py` **after** syncing:
-
-```powershell
-uv pip install pyvisa-py
-```
-
-A later `uv sync` may remove manually installed packages. The default
+The locked environment includes PyVISA-py and its network discovery
+dependencies; no separate installation is required. The default
 `--backend system` uses PyVISA's runtime resolution; it does not guarantee a
-particular underlying library and does not fall back to another backend.
+particular underlying library. Wavegen does not add a backend fallback.
 Installing a backend does not expand Product Live scope: `system` admits USB
 and TCPIP/LAN, `@py` admits TCPIP/LAN only, and `@bt` has no Product Live scope.
 See [CLI installation and safety](docs/cli/README.md#installation-and-invocation).
