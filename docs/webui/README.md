@@ -47,9 +47,10 @@ The page starts in Live mode with no
 resource selected. For hardware-free operation, choose Dry-run or Simulate
 in Device Options and select a planning model. Live Data shows applicable
 channels, programmed waveform, operating mode, available trigger sources and
-readback validity. Basic Controls provides independent channel cards with
-Waveform, Operating Mode, Output Setup and explicit output actions, plus a
-shared Bus Trigger. Read Live Data is an explicit refresh; there is no
+readback validity. Without a selected or identified model, two display-only
+channel placeholders show unknown values and disabled controls; confirmed
+models show only applicable channels. Basic Controls provides Waveform Setup,
+Output Setup and explicit output actions. Read Live Data is an explicit refresh; there is no
 background instrument monitor. Dual-channel topology is observed
 in Simulate, not Product Live.
 
@@ -76,8 +77,15 @@ Result area, which presents current readback and successful job results with
 separate source, timestamp and validity labels. Channel selections belong to the command
 fields. System Information has an explicit read-only snapshot in Simulate
 and after Live identification; Dry-run displays planning information only.
-Operating Mode unifies Continuous, Modulation, Burst and Sweep using the
-existing model-dependent editors and trigger parameters. Inspect original job
+Waveform Setup unifies Continuous, Modulation, Burst and Sweep using the
+existing model-dependent editors and trigger parameters. A confirmed Arbitrary
+waveform opens its playback editor from the channel shortcut. Bus Trigger is
+shown beside an applicable BUS source in Waveform Setup, Tracking and Native
+Arbitrary Sequence, not as a separate command. It sends an instrument-wide
+trigger only on explicit action, independent of the selected channel; the
+edited source is not confirmation of the instrument state. Its latest result
+is identified separately from channel settings. Software Sequence retains
+its Trigger step. Sync retains Sync Output and Phase Sync. Inspect original job
 results through Result History or select a retained current-context readback
 source in Result Detail. Settings are retained per context, channel, command
 and carrier. Read Settings explicitly refreshes applicable sources, copies
@@ -85,7 +93,15 @@ fresh compatible values without writing to the instrument, and requires
 confirmation before replacing unapplied edits. Failed or cancelled reads and
 rejected overwrite confirmation preserve the settings. Full waveform, output and Sync settings readback are
 available in Simulate; Live uses admitted Basic and Advanced readback.
-Output Setup writes only checked fields. Sync configuration and Sync ON
+Output Setup independently changes load, output polarity, voltage limits and
+autorange. Five checkboxes select writes; all fields remain visible and
+unchecked fields are disabled. Voltage bounds are selected as a pair; enabling
+limits requires both bounds, and changing load with bounds requires explicit
+limit state. Waveform Setup sets load together with voltage parameters; Output
+Setup can set load alone, including custom resistance. Numeric input uses fixed
+units as labelled (Hz, Vpp, V, s, ns for edge times, bps, Sa/s, Ω); field guidance
+uses the displayed unit and existing model constraints. Results retain
+engineering-unit formatting. Sync configuration and Sync ON
 are available in Simulate, with Dry-run planning for configuration; explicit
 Sync OFF remains available in admitted Live contexts. Configuration does
 not implicitly enable main outputs or Sync.

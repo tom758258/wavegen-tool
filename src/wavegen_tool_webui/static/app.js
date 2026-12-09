@@ -144,7 +144,7 @@ Object.assign(en, {
   sweepDelayKnown: "Trigger delay (s):", sweepDelayUnknown: "Stored trigger delay is unknown.",
   noCompatible: "No compatible current readback values.", fullReadUnavailable: "Complete settings readback is unavailable in Product Live.",
   waveformOffWarning: "Applying changes may replace the active operating mode and leaves the selected main output OFF.",
-  outputOffWarning: "Only selected fields are written. Applying leaves the selected main output OFF.",
+  outputOffWarning: "Only selected settings are written; values shown are editable settings, not confirmed readback. Applying leaves the selected main output OFF.",
   syncOffWarning: "Sync configuration leaves Sync OFF and does not change the main outputs.",
   otherSourceWarning: "Configure the source channel first. Both main outputs must be OFF as required by Core.",
   delayNote: "An omitted delay preserves the stored delay. Explicit zero writes zero.",
@@ -173,7 +173,7 @@ Object.assign(zh, {
   sweepDelayKnown: "觸發延遲（秒）：", sweepDelayUnknown: "既有觸發延遲未知。",
   noCompatible: "沒有相容的目前讀回值。", fullReadUnavailable: "Product Live 尚不支援完整設定讀回。",
   waveformOffWarning: "套用可能取代目前運作模式，並保持所選主輸出關閉。",
-  outputOffWarning: "僅寫入選取的欄位。套用後所選主輸出保持關閉。",
+  outputOffWarning: "僅寫入勾選的設定；欄位顯示的是編輯值，不代表已確認的讀回。套用後所選主輸出保持關閉。",
   syncOffWarning: "設定 Sync 後 Sync 保持關閉，不變更主輸出。",
   otherSourceWarning: "請先設定來源通道，並依 Core 要求確認兩個主輸出皆關閉。",
   delayNote: "省略延遲會保留既有設定；明確輸入零會寫入零。",
@@ -443,16 +443,18 @@ const editorCategories = [
 }));
 // Preserve the concrete entries for payloads, history and Software Sequence.
 const commandEntries = editorCategories.flatMap(category => category.entries);
-const modeCategories = ["modulation", "burst", "sweep"];
+const modeCategories = ["waveform", "modulation", "burst", "sweep"];
 const operatingEntry = {
-  key: "operating-mode", title: "Operating Mode", titleZh: "運作模式",
+  key: "operating-mode", title: "Waveform Setup", titleZh: "波形設定",
   category: "operating-mode", editor: "settings", actions: waveActions,
 };
 const categories = editorCategories.filter(category => !modeCategories.includes(category.id))
   .map(category => category.id === "channel-status"
-    ? {...category, entries: category.entries.filter(entry => entry.key !== "readback-advanced")} : category);
+    ? {...category, entries: category.entries.filter(entry => entry.key !== "readback-advanced")}
+    : category.id === "trigger-sync" ? {...category, label: "Sync", translated: "同步",
+      entries: category.entries.filter(entry => entry.key !== "trigger")} : category);
 categories.splice(categories.findIndex(category => category.id === "output"), 0,
-  {id: "operating-mode", label: "Operating Mode", translated: "運作模式", entries: [operatingEntry]});
+  {id: "operating-mode", label: "Waveform Setup", translated: "波形設定", entries: [operatingEntry]});
 const commandByKey = new Map(commandEntries.map(entry => [entry.key, entry]));
 const editorConfigureActions = new Set(commandEntries.filter(SettingsEditor.isEditor)
   .flatMap(entry => entry.actions.filter(action => action.startsWith("configure-"))));
@@ -555,18 +557,18 @@ Object.assign(zh, {
   readbackUnavailable: "尚無已確認的讀回", operationDetails: "其他資訊請查看結果明細。"
 });
 Object.assign(en, {
-  basicControls: "Basic Controls", operatingMode: "Operating Mode", advancedMode: "Operating Mode",
+  basicControls: "Basic Controls", waveformSetup: "Waveform Setup", operatingMode: "Operating Mode", advancedMode: "Operating Mode",
   modeType: "Type", continuous: "Continuous", modeModulation: "Modulation", modeBurst: "Burst",
   modeSweep: "Sweep", triggerControls: "Trigger control",
-  busTriggerHelp: "Sends a software trigger to all channels waiting for BUS.",
+  busTriggerHelp: "Sends a software trigger to all channels waiting for BUS. Edited settings do not confirm the instrument trigger source or playback completion.",
   confirmReadOverwrite: "There are unapplied changes. Replace compatible fields with the settings just read?",
   readEditsRetained: "Read completed. Unapplied edits retained.",
 });
 Object.assign(zh, {
-  basicControls: "基本控制", operatingMode: "運作模式", advancedMode: "運作模式",
+  basicControls: "基本控制", waveformSetup: "波形設定", operatingMode: "運作模式", advancedMode: "運作模式",
   modeType: "類型", continuous: "連續", modeModulation: "調變", modeBurst: "突發",
   modeSweep: "掃頻", triggerControls: "觸發控制", busTrigger: "軟體觸發（Bus）",
-  busTriggerHelp: "對所有等待 BUS 觸發的通道發送軟體觸發。",
+  busTriggerHelp: "向所有已準備好且使用 BUS 的通道發送軟體觸發。表單編輯值不代表儀器目前的觸發來源，也不代表播放完成。",
   confirmReadOverwrite: "目前有尚未套用的修改。是否以本次讀取的設定覆蓋相容欄位？",
   readEditsRetained: "讀取完成，已保留尚未套用的修改。",
 });
@@ -577,9 +579,8 @@ const eventNames = ["accepted", "started", "cancel_requested", ...terminal];
 const drafts = new Map();
 const draftLimit = 64;
 const history = new Map();
-let selectedCategory = "waveform";
+let selectedCategory = "operating-mode";
 let selectedCommand = "sine";
-let choiceKind = null;
 const operatingChoices = new Map();
 const collapsedGroups = new Set();
 let channelButtons = [];
@@ -697,8 +698,8 @@ const workspacePurposes = {
     "明確開啟或關閉所選通道輸出。"
   ],
   "output-setup": [
-    "Apply only selected load, polarity, limit or autorange settings.",
-    "僅套用勾選的負載、極性、限制或自動量程設定。"
+    "Adjust output conditions independently without reconfiguring the waveform.",
+    "獨立調整通道的輸出條件與限制，不必重新設定波形。"
   ],
   "trigger": [
     "Send an explicit bus trigger; playback completion is not implied.",
@@ -782,6 +783,7 @@ let editorDraft;
 let editorCarrier;
 const editorCarriers = new Map();
 let editorControls = [];
+let editorTriggerButton = null;
 let editorListButtons = [];
 let stage4Draft = null;
 let stage4Controls = [];
@@ -1277,9 +1279,8 @@ function updateButtons() {
   updateSettingsButtons();
   updateStage4Buttons();
   workflowEditor.update();
-  applyReason($("main-trigger"), actionReason("trigger"));
-  for (const {button, channel, enabled} of channelButtons) {
-    applyReason(button, actionReason("output", channel, enabled));
+  for (const {button, channel, enabled, navigation} of channelButtons) {
+    applyReason(button, navigation ? lockReason() || (!currentModel() ? "identify_required" : "") : actionReason("output", channel, enabled));
   }
   const entry = commandByKey.get(selectedCommand);
   const channel = Number($("channel").value);
@@ -1301,7 +1302,8 @@ function updateButtons() {
       : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor) || entry?.key === "information"
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
-    : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason) : "";
+    : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason)
+    : entry?.key === "output-setup" && editorDraft ? outputUpdateGuidance(editorDraft.values) : "";
   const toolState = hostInvalid ? "hostError" : !initialized || !context ? "checking"
     : context.availability === "stopping" ? "cancel_requested"
       : mutationUncertain || contextUncertain || syncing ? "unknown" : "ready";
@@ -1529,14 +1531,14 @@ function renderReadback() {
   $("unknown-channels").hidden = count > 0;
   const cards = [], controls = [];
   const expected = [];
-  for (let ch = 1; ch <= count; ch++) {
-    const basic = sources[ch + ":basic"], advanced = sources[ch + ":advanced"];
-    expected.push([ch + ":basic", basic], [ch + ":advanced", advanced]);
+  for (let ch = 1; ch <= (count || 2); ch++) {
+    const basic = count ? sources[ch + ":basic"] : undefined, advanced = count ? sources[ch + ":advanced"] : undefined;
+    if (count) expected.push([ch + ":basic", basic], [ch + ":advanced", advanced]);
     const data = basic?.data, mode = advanced?.data?.advanced_mode;
     const row = document.createElement("div");
     row.className = "channel-card ch" + ch;
     const waveform = waveformEntry(data);
-    const outputEvidence = sources[ch + ":output-evidence"];
+    const outputEvidence = count ? sources[ch + ":output-evidence"] : undefined;
     const basicKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(data?.output_state);
     const evidenceState = outputEvidence?.data?.output_state;
     const conflictingSettings = ["waveform", "output"].some(kind => {
@@ -1580,6 +1582,9 @@ function renderReadback() {
         summary.push(operatorField("offset_v") + ": " + engineeringValue(data.offset_v, "V"));
       }
       summary.push(t("load") + ": " + loadLabel(data.load));
+    } else {
+      summary.push(t("frequency").replace(" (Hz)", "") + ": —", t("amplitude").replace(" (Vpp)", "") + ": —",
+        operatorField("offset_v") + ": —", t("load") + ": —");
     }
     const heading = document.createElement("strong");
     heading.className = "channel-card-heading"; heading.textContent = summary[0]; row.append(heading);
@@ -1602,13 +1607,16 @@ function renderReadback() {
     const actions = document.createElement("div");
     actions.className = "row";
     for (const [kind, key] of [
-      ["waveform", sourceCurrent(basic, ch + ":basic") ? waveform : null],
-      ["advancedMode", "operating-mode"],
+      ["waveformSetup", "operating-mode"],
       ["outputSetup", "output-setup"],
     ]) {
-      const button = makeButton(t(kind), () => key ? openCommand(key, ch) : openChoice(kind, ch), "secondary");
+      const button = makeButton(t(kind), () => {
+        if (!button.disabled) openCommand(kind === "waveformSetup" && waveform === "arbitrary-waveform"
+          && sourceCurrent(basic,ch + ":basic") ? "arbitrary-waveform" : key,ch);
+      }, "secondary");
       button.id = `channel-${ch}-${kind}`;
-      applyReason(button, lockReason());
+      applyReason(button, lockReason() || (!count ? "identify_required" : ""));
+      channelButtons.push({button, channel: ch, navigation: true});
       actions.append(button);
     }
     for (const enabled of [true, false]) {
@@ -1741,15 +1749,14 @@ function restoreOperatingChoice() {
   selectedCommand = defaultOperatingChoice(); rememberOperatingChoice(selectedCommand);
 }
 function railKey() { return selectedCategory === "operating-mode" && selectedCommand ? "operating-mode" : selectedCommand; }
-function selectWorkspace(category, key, channel = null, choice = null) {
+function selectWorkspace(category, key, channel = null) {
   if (channel !== null && (lockReason() || !Number.isInteger(channel)
       || channel < 1 || channel > (currentModel()?.capabilities.channel_count ?? 0))) return;
   selectedCategory = category;
   if (channel !== null) $("channel").value = String(channel);
   selectedCommand = category === "operating-mode" && key === "operating-mode" ? defaultOperatingChoice() : key;
   if (category === "operating-mode" && selectedCommand) rememberOperatingChoice(selectedCommand);
-  choiceKind = choice;
-  if (channel !== null || choice) $("command-filter").value = "";
+  if (channel !== null) $("command-filter").value = "";
   if (channel !== null) {
     restoreDraft();
     const group = commandByKey.get(key)?.group;
@@ -1767,22 +1774,19 @@ function openCommand(key, channel = null) {
   if (entry) {
     if (modeCategories.includes(entry.category)) return selectWorkspace("operating-mode", key, channel);
     const category = categories.find(item => item.id === entry.category);
-    if (!category) return;
+    if (!category?.entries.some(item => item.key === key)) return;
     if (!matchingCommands(category).some(item => item.key === key)) $("command-filter").value = "";
     selectWorkspace(entry.category, entry.key, channel);
   }
-}
-
-function openChoice(kind, channel) {
-  selectWorkspace("waveform", null, channel, kind);
 }
 
 function matchingCommands(category) {
   const query = $("command-filter").value.trim().toLowerCase();
   return category.entries.filter(entry =>
     [entry.title, entry.titleZh, entry.key, ...(entry.key === "operating-mode"
-      ? ["continuous", "連續", "modulation", "調變", "burst", "突發", "sweep", "掃頻", "AM-DSSC",
-        ...commandEntries.filter(e => modeCategories.includes(e.category)).flatMap(e => [e.title,e.titleZh,e.key])] : [])]
+      ? ["waveform", "波形", "operating mode", "運作模式", "continuous", "連續", "modulation", "調變", "burst", "突發", "sweep", "掃頻", "linear", "線性", "logarithmic", "對數", "AM-DSSC", "Bus Trigger", "軟體觸發",
+        ...commandEntries.filter(e => modeCategories.includes(e.category)).flatMap(e => [e.title,e.titleZh,e.key])] : []),
+      ...(["native-sequence","tracking"].includes(entry.key) ? ["Bus Trigger","軟體觸發"] : [])]
       .some(x => x.toLowerCase().includes(query)));
 }
 function selectCategory(category) {
@@ -2476,6 +2480,13 @@ function latestDisplay(job, evidence) {
   }
   return original;
 }
+function latestTriggerId(entry) {
+  if (entryReason(entry)) return undefined;
+  const applicable = entry?.key === "native-sequence" || (SettingsEditor.isEditor(entry) && editorDraft
+    && SettingsEditor.fields(entry,editorCarrier,editorDraft.values,currentModel(),context?.mode,Number($("channel").value || 1))
+      .some(spec=>spec.key==="trigger_source" && spec.options.includes("bus")));
+  return applicable ? context?.latest_results?.trigger : undefined;
+}
 function renderLatest() {
   const panel = $("latest-result"), entry = commandByKey.get(selectedCommand);
   $("latest-result-panel").hidden = !entry;
@@ -2490,9 +2501,11 @@ function renderLatest() {
     return;
   }
   const evidence = workspaceEvidence(entry);
-  const id = latestJobId();
+  const settingsId = latestJobId(), triggerId = latestTriggerId(entry);
   panel.replaceChildren();
-  const present = id && history.get(id);
+  const present = settingsId && history.get(settingsId);
+  const trigger = triggerId && history.get(triggerId);
+  let presentation = {evidence};
   if (present?.result) {
     if (present.action === "system-information-snapshot") {
       $("workspace-info").replaceChildren();
@@ -2504,39 +2517,56 @@ function renderLatest() {
     heading.textContent = t(resultKind(present)) + " · " + [t(present.mode), displayModel(present.model_id),
       jobChannelLabel(present), displayTime(present.completed_at)].filter(Boolean).join(" · ");
     panel.append(heading);
-    const presentation = readSettingsPresentation(present,evidence);
+    presentation = readSettingsPresentation(present,evidence);
     const display = latestDisplay(present,presentation.evidence);
     if (display) panel.append(resultValues(display,present).root);
+  }
+  if (trigger?.result) {
+    panel.append(s4Node("h4",s4("Bus Trigger (instrument-wide)","軟體觸發（全儀器）"),"workspace-evidence-heading"));
+    panel.append(s4Node("p",[t(resultKind(trigger)),t(trigger.mode),displayModel(trigger.model_id),displayTime(trigger.completed_at)].join(" · "),"muted"));
+    panel.append(s4Node("p",s4("Instrument-wide operation; playback completion is not confirmed.","全儀器操作；未確認播放完成。"),"muted"));
+    panel.append(resultValues({...trigger.result,...(trigger.error?{error:trigger.error}:{})},trigger).root);
+  }
+  const missing = [...new Set([settingsId && !present?.result ? settingsId : null,
+    triggerId && !trigger?.result ? triggerId : null].filter(Boolean))];
+  if (!settingsId && !triggerId && !evidence.some(([,record])=>record)) panel.append(s4Node("p",t("noResult"),"muted"));
+  if (settingsId || evidence.some(([,record])=>record) || entry.category === "arbitrary") {
     renderCurrentEvidence(panel,entry,presentation.evidence,presentation.sharedBasic);
-    return;
   }
-  if (!id) {
-    if (selectedCommand === "information") {
-      $("workspace-info").replaceChildren();
-      renderSystemInformation($("workspace-info"),currentModel());
-    }
-    ++latestRequest; latestPending = null;
-    if (!evidence.some(([,record]) => record)) panel.append(s4Node("p",t("noResult"),"muted"));
-    if (evidence.some(([,record]) => record) || entry.category === "arbitrary") renderCurrentEvidence(panel,entry,evidence);
-    return;
+  if (!settingsId && entry.key === "information") {
+    $("workspace-info").replaceChildren();
+    renderSystemInformation($("workspace-info"),currentModel());
   }
-  renderCurrentEvidence(panel,entry,evidence);
-  panel.append(s4Node("p","—","muted"));
-  if (latestPending === id) return;
-  latestPending = id;
-  const ticket = ++latestRequest;
-  api("/api/jobs/" + id).then(detail => {
-    if (ticket !== latestRequest || id !== latestJobId() || latestContextReason()) return;
-    if (detail.job_id === id && terminal.has(detail.status) && detail.result) {
-      rememberJob(detail); renderLatest();
-    } else panel.append(s4Node("p",t("latestUnavailable"),"muted"));
-  }).catch(() => {
-    if (ticket === latestRequest && id === latestJobId() && !latestContextReason()) {
-      panel.append(s4Node("p",t("latestUnavailable"),"muted"));
-    }
-  }).finally(() => {
-    if (ticket === latestRequest) latestPending = null;
-  });
+  if (!missing.length) { ++latestRequest; latestPending = null; return; }
+  // Independent lookups: one missing result must not hide its companion.
+  // A normal later observation may retry; our own render must not loop.
+  const key = JSON.stringify([settingsId,triggerId]);
+  if (latestPending?.key !== key) {
+    latestPending = {key, ticket: ++latestRequest, pending: new Set(), failed: new Set()};
+  }
+  const batch = latestPending;
+  const current = id => batch.ticket === latestRequest && latestPending === batch
+    && !latestContextReason()
+    && [latestJobId(),latestTriggerId(commandByKey.get(selectedCommand))].includes(id);
+  for (const id of missing) {
+    const label = id === triggerId ? s4("Bus Trigger (instrument-wide)","軟體觸發（全儀器）")
+      : triggerId ? s4("Settings result","設定結果") : "";
+    panel.append(s4Node("p",[label,batch.failed.has(id) ? t("latestUnavailable") : "—"].filter(Boolean).join(" · "),"muted"));
+    if (batch.pending.has(id) || batch.failed.has(id)) continue;
+    batch.pending.add(id);
+    const finish = detail => {
+      batch.pending.delete(id);
+      if (current(id)) {
+        if (detail?.job_id === id && terminal.has(detail.status) && detail.result) {
+          rememberJob(detail);
+          if (!history.get(id)?.result) batch.failed.add(id);
+        } else batch.failed.add(id);
+        renderLatest();
+      }
+      if (latestPending === batch && !batch.pending.size) latestPending = null;
+    };
+    api("/api/jobs/" + id).then(finish,() => finish(null));
+  }
 }
 
 function workspaceSourceKey(entry) {
@@ -2639,10 +2669,11 @@ function s4Note(parent, enText, zhText) {
 function s4Field(parent, owner, key, title, options = {}) {
   const {choices, numeric, units, rebuild = false, dynamicChoices = false, id = "stage4-" + key, min, max, step} = options;
   const label = s4Node("label");
+  title = SettingsEditor.fixedLabel(title,units);
   label.append(s4Node("span",title));
   const control = s4Node(choices ? "select" : "input");
   control.id = id;
-  let unit = null, factor = 1;
+  const [,factor] = SettingsEditor.fixedUnit(units);
   if (choices) replaceOptions(control,choices.map(([v,label]) => [String(v),label]),String(owner[key] ?? ""));
   else {
     control.type = numeric ? "number" : "text";
@@ -2652,19 +2683,6 @@ function s4Field(parent, owner, key, title, options = {}) {
       if (min != null) control.min = String(SettingsEditor.scaleDecimal(min,factor,true));
       if (max != null) control.max = String(SettingsEditor.scaleDecimal(max,factor,true));
     };
-    if (units) {
-      unit = s4Node("select"); unit.setAttribute("aria-label", title + " " + t("unitLabel"));
-      const unitKey = id + ":unit";
-      stage4Draft.units ??= {};
-      factor = stage4Draft.units[unitKey] ?? units.find(([,f]) => f === 1)?.[1] ?? units[0][1];
-      replaceOptions(unit,units.map(([name,f]) => [String(f),name]),String(factor));
-      unit.addEventListener("change", () => {
-        factor = Number(unit.value); stage4Draft.units[unitKey] = factor;
-        updateConstraints();
-        control.value = s4Finite(owner[key]) ? String(SettingsEditor.scaleDecimal(owner[key],factor,true)) : "";
-      });
-      stage4Controls.push(unit);
-    }
     updateConstraints();
     control.value = owner[key] === undefined || owner[key] === "" ? "" :
       numeric ? String(SettingsEditor.scaleDecimal(owner[key],factor,true)) : String(owner[key]);
@@ -2678,10 +2696,9 @@ function s4Field(parent, owner, key, title, options = {}) {
     if (rebuild) { renderWorkspace(); updateButtons(); focusVisible(id); }
     else { updateStage4Buttons(); s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand)); renderLatest(); }
   });
-  if (unit) {
-    const row = s4Node("div",null,"editor-number"); row.append(control,unit); label.append(row);
-  } else label.append(control);
-  const guidance = editorFieldHelp({key,units}) + (numeric && (min != null || max != null) ? " " + s4("Nominal range (base unit): ","名義範圍（基本單位）：") + (min ?? "−∞") + " – " + (max ?? "∞") : "");
+  label.append(control);
+  const guidance = editorFieldHelp({key,units,type:numeric ? "number" : undefined,
+    range:numeric && (min != null || max != null) ? [min ?? -Infinity,max ?? Infinity] : undefined});
   if (guidance.trim()) {
     const help = s4Node("small",guidance.trim(),"field-help");
     help.id = "help-" + id; control.setAttribute("aria-label",title); control.setAttribute("aria-describedby",help.id); label.append(help);
@@ -2930,7 +2947,11 @@ function s4Native(panel,d,channel) {
     doc.trigger_slope ??= "positive";
     s4Field(fields,doc,"trigger_slope",s4("Trigger slope","觸發邊緣"),
       {choices:[["positive",s4("Positive","正緣")],["negative",s4("Negative","負緣")]]});
-  } else delete doc.trigger_slope;
+  } else {
+    delete doc.trigger_slope;
+    s4Button(s4Actions(part),t("busTrigger"),"trigger",()=>undefined);
+    s4Note(part,en.busTriggerHelp,zh.busTriggerHelp);
+  }
   s4Note(part,"Native sequence; marker lowAtStart. Apply creates and selects it, output remains OFF.",
     "儀器原生序列；Marker 固定 lowAtStart。套用建立並選擇序列，輸出保持 OFF。");
   const files = s4Actions(part);
@@ -3556,7 +3577,7 @@ function selectOperatingType(type, explicit = true) {
   if (lockReason() || selectedCategory !== "operating-mode") return;
   const key = operatingTypeKey(type);
   const entry = commandByKey.get(key);
-  if (!entry || !["waveform",...modeCategories].includes(entry.category) || entryReason(entry)) return;
+  if (!entry || !modeCategories.includes(entry.category) || entryReason(entry)) return;
   selectedCommand = key; rememberOperatingChoice(key); restoreDraft();
   editorDraft.selectionDirty = true;
   if (explicit && key === "am") editorDraft.values.am_type = type === "am-dssc" ? "dssc" : "normal";
@@ -3566,6 +3587,7 @@ function selectOperatingType(type, explicit = true) {
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
   $("operating-fields").hidden = true;
+  editorTriggerButton = null;
   const scope=evidenceScope();
   const info=$("workspace-info");
   const focused=info.dataset.rawScope===scope && info.contains(document.activeElement) ? document.activeElement.id : null;
@@ -3581,9 +3603,9 @@ function renderWorkspace() {
   showDualPreviewLegend();
   renderWorkspaceRelationship();
   if (!entry) {
-    $("workspace-title").textContent = t(choiceKind ? "selectWaveform" : "selectCommand");
+    $("workspace-title").textContent = t("selectCommand");
     $("workspace-purpose").textContent = "";
-    $("workspace-channel").hidden = !choiceKind;
+    $("workspace-channel").hidden = true;
     sine.hidden = true;
     $("editor-preview").hidden = true;
     $("workspace-output").hidden = true;
@@ -3591,14 +3613,8 @@ function renderWorkspace() {
     $("workspace-execute").hidden = true;
     for (const id of ["editor-read", "apply", "workspace-on", "workspace-off"]) $(id).hidden = true;
     const note = document.createElement("p");
-    note.textContent = t(choiceKind ? "chooseWaveform" : "noMatches");
-    const choices = document.createElement("div");
-    choices.className = "row";
-    for (const id of !choiceKind ? [] : ["waveform", "arbitrary"]) {
-      const category = categories.find(item => item.id === id);
-      choices.append(makeButton(localized(category), () => selectWorkspace(id, null, null, choiceKind), "secondary"));
-    }
-    $("workspace-info").replaceChildren(note, choices);
+    note.textContent = t("noMatches");
+    $("workspace-info").replaceChildren(note);
     renderLatest();
     return;
   }
@@ -3993,24 +4009,12 @@ function editorNumber(spec, value, index) {
   input.type = "number"; input.step = spec.integer ? "1" : "any"; input.required = true;
   input.name = editorUnitKey(spec, index);
   input.id = "editor-" + input.name;
-  input.setAttribute("aria-label", editorLabel(spec.key) + (index === undefined ? "" : " " + (index + 1)));
-  let unit = null;
-  const unitKey = editorUnitKey(spec, index);
-  let factor = 1;
-  if (spec.units) {
-    unit = document.createElement("select");
-    unit.setAttribute("aria-label", editorLabel(spec.key) + " " + t("unitLabel"));
-    const available = spec.units.map(([name, scale]) => [name, String(scale)]);
-    const chosen = editorDraft.units[unitKey] ?? String(spec.units.find(([, scale]) => scale === 1)?.[1] ?? spec.units[0][1]);
-    replaceOptions(unit, available.map(([name, scale]) => [scale, name]), chosen);
-    factor = Number(unit.value || chosen);
-    editorDraft.units[unitKey] = String(factor);
-  }
+  input.setAttribute("aria-label", SettingsEditor.fixedLabel(editorLabel(spec.key),spec.units) + (index === undefined ? "" : " " + (index + 1)));
+  const [,factor] = SettingsEditor.fixedUnit(spec.units);
   input.value = typeof value === "number" ? String(SettingsEditor.scaleDecimal(value, factor, true)) : value ?? "";
-  if (spec.range) input.title = spec.range.map(x => Number.isFinite(x) ? String(x / factor) : "∞").join(" – ");
+  if (spec.range) input.title = spec.range.map(x => Number.isFinite(x) ? String(SettingsEditor.scaleDecimal(x,factor,true)) : "∞").join(" – ");
   wrap.append(input);
-  if (unit) wrap.append(unit);
-  editorControls.push({spec, input, unit, index});
+  editorControls.push({spec, input, factor, index});
   return wrap;
 }
 
@@ -4018,14 +4022,14 @@ function moveListPoint(from, to) {
   const points = editorDraft.values.frequencies_hz;
   if (lockReason() || to < 0 || to >= points.length) return;
   const [value] = points.splice(from, 1); points.splice(to, 0, value);
-  // Preserve physical values; display units are per row.
+  // Preserve physical values when reordering.
   renderSettingsEditor(commandByKey.get(selectedCommand)); updateButtons();
   focusVisible("editor-frequencies_hz:" + to);
 }
 
 function renderEditorList(spec) {
   const wrap = document.createElement("div"); wrap.className = "editor-full editor-list";
-  const title = document.createElement("h4"); title.textContent = editorLabel(spec.key);
+  const title = document.createElement("h4"); title.textContent = SettingsEditor.fixedLabel(editorLabel(spec.key),spec.units);
   const values = editorDraft.values[spec.key];
   const toolbar = document.createElement("div"); toolbar.className = "row editor-list-toolbar";
   const count = document.createElement("span"); count.className = "muted"; count.textContent = values.length + " / " + spec.length[1];
@@ -4034,7 +4038,7 @@ function renderEditorList(spec) {
   help.textContent = editorFieldHelp(spec);
   const table = document.createElement("table"); table.className = "editor-list-table";
   const head = document.createElement("thead"); const header = document.createElement("tr");
-  for (const value of ["#", editorLabel(spec.key), s4("Actions","操作")]) { const cell = document.createElement("th"); cell.textContent = value; header.append(cell); }
+  for (const value of ["#", SettingsEditor.fixedLabel(editorLabel(spec.key),spec.units), s4("Actions","操作")]) { const cell = document.createElement("th"); cell.textContent = value; header.append(cell); }
   head.append(header); table.append(head);
   const body = document.createElement("tbody"); table.append(body);
   for (let i = 0; i < values.length; i++) {
@@ -4086,8 +4090,8 @@ function editorFieldHelp(spec) {
     count: ["Number of waveform cycles in a counted burst.","計數突發的波形週期數。"],
     period_s: ["Start-to-start interval between bursts.","兩次突發開始之間的間隔。"],
     "voltage_form": ["Choose amplitude/offset or high/low representation.", "選擇振幅／偏移或高／低電位表示方式。"],
-    "load": ["Expected output termination; affects the programmed voltage.", "預期輸出端負載；影響設定電壓。"],
-    "load_mode": ["Choose resistive or high impedance termination.", "選擇電阻或高阻抗負載。"],
+    "load": ["Expected output termination, configured together with the waveform; affects the programmed voltage. Use Output Setup to change only the load.", "隨波形一起設定預期外部負載，影響設定電壓；若只修改負載，請使用輸出設定。"],
+    "load_mode": ["Independently set expected external resistance or high impedance without reconfiguring the waveform.", "獨立設定預期外部電阻或高阻抗，不必重新設定波形。"],
     "load_ohm": ["Expected resistive load in ohms.", "預期電阻負載，單位 Ω。"],
     "symmetry_percent": ["Fraction of the ramp occupied by the rising edge.", "斜坡波上升段占週期的比例。"],
     "edge_form": ["Choose shared or independent edge times.", "選擇共用或獨立邊緣時間。"],
@@ -4120,10 +4124,10 @@ function editorFieldHelp(spec) {
     "hold_time_s": ["Time held at the stop frequency.", "終止頻率的保持時間。"],
     "return_time_s": ["Time returning to the start frequency.", "返回起始頻率的時間。"],
     "frequencies_hz": ["Ordered list of frequency points; duplicates retain their order.", "有序頻率點清單；重複點保留原有順序。"],
-    "voltage_limit_low": ["Programmed lower voltage limit.", "設定的電壓下限。"],
-    "voltage_limit_high": ["Programmed upper voltage limit.", "設定的電壓上限。"],
-    "voltage_limits_enabled": ["Choose whether voltage limits are enabled.", "選擇是否啟用電壓限制。"],
-    "autorange_enabled": ["Choose automatic output range selection.", "選擇是否自動選擇輸出量程。"],
+    "voltage_limit_low": ["Lowest allowed programmed voltage; set together with the upper limit. Allowed bounds depend on the model and output load.", "允許設定的最低電壓，須與上限成對設定。可用上下限取決於機型及輸出負載。"],
+    "voltage_limit_high": ["Highest allowed programmed voltage; at least 0.001 V above the lower limit. Allowed bounds depend on the model and output load.", "允許設定的最高電壓，須至少比下限高 0.001 V。可用上下限取決於機型及輸出負載。"],
+    "voltage_limits_enabled": ["Enable or disable the custom voltage setting limits; not a measurement or clamp.", "啟用或停用自訂電壓設定限制，不是即時量測或箝位。"],
+    "autorange_enabled": ["Automatically select the internal amplitude range. Disabling may avoid range switching but affect accuracy.", "自動選擇內部振幅量程；停用可減少量程切換，但可能影響精度。"],
     "source_channel": ["Channel providing the source signal.", "提供來源訊號的通道。"],
     "tracked_mode": ["Choose the advanced mode of the tracked waveform.", "選擇追蹤波形的進階模式。"],
     "mode": ["Choose the operating mode for this operation.", "選擇此操作的運作模式。"],
@@ -4170,13 +4174,91 @@ function editorFieldHelp(spec) {
     : spec.key === "count" && spec.bits
     ? s4("Number of bits in a counted PRBS burst.","PRBS 計數突發的位元數。")
     : Object.hasOwn(descriptions,spec.key) ? descriptions[spec.key][language === "zh-TW" ? 1 : 0] : "";
-  const range = spec.range?.map(x => Number.isFinite(x) ? String(x) : "∞").join(" – ");
-  const unit = spec.units?.find(([, factor]) => factor === 1)?.[0];
-  const rangeText = range ? s4("Nominal range (base unit): ","名義範圍（基本單位）：") + range + (unit ? " " + unit : "") : "";
+  const [unit,factor] = SettingsEditor.fixedUnit(spec.units);
+  const range = spec.range?.map(x => Number.isFinite(x) ? String(SettingsEditor.scaleDecimal(x,factor,true)) : x < 0 ? "−∞" : "∞").join(" – ");
+  const dependentRanges = {
+    amplitude_vpp: ["Allowed amplitude depends on model, load, offset and waveform settings.","可用振幅取決於機型、負載、偏移及波形設定。"],
+    offset_v: ["Allowed offset depends on model, load and amplitude.","可用偏移取決於機型、負載及振幅。"],
+    start_vpp: ["Positive amplitude; allowed endpoints depend on model and load.","振幅須為正值；可用端點取決於機型及負載。"],
+    stop_vpp: ["Positive amplitude; allowed endpoints depend on model and load.","振幅須為正值；可用端點取決於機型及負載。"],
+    step_vpp: ["Positive step; endpoints and point count constrain the allowed increment.","步進須為正值；可用增量受端點與點數限制。"],
+    frequency_step_hz: ["Positive step; endpoints, frequency limits and point count constrain the increment.","步進須為正值；可用增量受端點、頻率限制及點數限制。"],
+    offset_hz: ["Allowed difference depends on both channels' frequency limits and reference frequency.","可用差值取決於兩通道的頻率限制及參考頻率。"],
+    frequency_hz: ["Allowed frequency depends on the model and waveform; coupling also constrains both channels.","可用頻率取決於機型及波形；耦合時還受兩通道限制。"],
+    ratio: ["Range 0.001–1000.","範圍 0.001–1000。"],
+    max_reads: ["Integer 1–100.","整數 1–100。"],
+    dwell_s: ["Positive dwell; allowed duration depends on the operation and number of points.","停留時間須為正值；可用時間取決於操作及點數。"],
+    duration_s: ["Positive duration within the host timer and workflow limits.","持續時間須為正值，並符合主機計時器及工作流程限制。"],
+    on_s: ["Positive duration within the host timer and workflow limits.","持續時間須為正值，並符合主機計時器及工作流程限制。"],
+    off_s: ["Positive duration within the host timer and workflow limits.","持續時間須為正值，並符合主機計時器及工作流程限制。"],
+    seconds: ["Non-negative wait within the host timer range.","等待時間須為非負值，並符合主機計時器範圍。"],
+    loopCount: ["Integer 1–10000; total execution units are also limited.","整數 1–10000；總執行單元數也有限制。"],
+    cycles: ["Integer 1–10000; total execution units are also limited.","整數 1–10000；總執行單元數也有限制。"],
+    repeat_count: ["Integer 1–1000000.","整數 1–1000000。"],
+    voltage_limit_low: ["",""], voltage_limit_high: ["",""],
+  };
+  const fallback = spec.type === "number" && !range
+    ? s4(...(dependentRanges[spec.key] ?? ["No standalone numeric range is available here; Core checks the submitted settings.","此處沒有可獨立列出的數值範圍；由 Core 驗證提交的設定。"])) : "";
+  const rangeText = range ? s4("Nominal range: ","名義範圍：") + range + (unit ? " " + unit : "") : fallback;
+  // For editors with a separate load control, show both nominal envelopes
+  // instead of a stale load-specific limit. Joint voltage checks remain in Core.
+  const voltageKey = spec.key === "amplitude_vpp" ? "amplitude_vpp" : spec.key === "offset_v" ? "offset_v" : null;
+  const byLoad = currentModel()?.settings_metadata?.limits?.voltage_by_load;
+  const voltageRanges = spec.type === "number" && !range && voltageKey ? ["50","high-z"].flatMap(load => {
+    const bounds = byLoad?.[load]?.[voltageKey];
+    return bounds?.length === 2 && bounds.every(Number.isFinite)
+      ? [(load === "50" ? "50 Ω" : "High Z") + ": " + bounds.join(" – ") + (voltageKey === "amplitude_vpp" ? " Vpp" : " V")] : [];
+  }) : [];
+  const envelopeText = voltageRanges.length ? s4("Nominal ranges by load: ","各負載名義範圍：") + voltageRanges.join(" / ") : "";
   const count = spec.length ? s4("Points: ","點數：") + spec.length.join(" – ") : "";
-  return [desc, rangeText, count].filter(Boolean).join(" ");
+  return [desc, rangeText, envelopeText, count].filter(Boolean).join(" ");
 }
 
+// The standalone output form presents all fields, while the existing shared
+// fields/payload functions keep explicit partial writes (also used by workflows).
+function outputUpdateGuidance(values) {
+  // Validate only fields selected for this partial write, not the disabled
+  // placeholders shown by outputEditorFields. Use the shared editor rules.
+  const entry = commandByKey.get("output-setup");
+  const specs = SettingsEditor.fields(entry,null,values,currentModel(),context?.mode,s4Channel());
+  const invalid = specs.find(spec => !SettingsEditor.valid(spec,values[spec.key]));
+  if (invalid) {
+    const label = SettingsEditor.fixedLabel(editorLabel(invalid.key),invalid.units);
+    if (invalid.type === "number") {
+      if (invalid.range?.every(Number.isFinite)) {
+        const [,factor] = SettingsEditor.fixedUnit(invalid.units);
+        const [min,max] = invalid.range.map(value => SettingsEditor.scaleDecimal(value,factor,true));
+        return s4(`${label}: enter a value from ${min} to ${max}.`,`${label}：請輸入 ${min} 至 ${max} 的數值。`);
+      }
+      return s4(`${label}: enter a valid number.`,`${label}：請輸入有效數值。`);
+    }
+    return s4(`${label}: select a valid value.`,`${label}：請選擇有效設定值。`);
+  }
+  if (values.update_voltage_limits_enabled && values.voltage_limits_enabled && !values.update_voltage_limit_low)
+    return s4("Select Voltage range when enabling voltage limits.","啟用電壓限制時，請一併勾選電壓範圍。");
+  if (values.update_load && values.update_voltage_limit_low && !values.update_voltage_limits_enabled)
+    return s4("Select Voltage limits and specify ON or OFF when changing both load and voltage range.","同時修改負載與電壓範圍時，請勾選電壓限制並指定 ON 或 OFF。");
+  if (values.update_voltage_limit_low && Number.isFinite(values.voltage_limit_high) && Number.isFinite(values.voltage_limit_low)
+      && values.voltage_limit_high-values.voltage_limit_low < .001-1e-12)
+    return s4("Voltage high must be at least 0.001 V above low.","電壓上限必須至少比下限高 0.001 V。");
+  return "";
+}
+function outputEditorFields(values) {
+  const entry = commandByKey.get("output-setup");
+  const all = {...values, load_mode:"resistance",
+    ...Object.fromEntries(SettingsEditor.outputFields.map(k => ["update_" + k,true]))};
+  const specs = SettingsEditor.fields(entry,null,all,currentModel(),context?.mode,Number($("channel").value || 1));
+  const byKey = key => specs.find(spec => spec.key === key);
+  const choices = ["load","polarity","voltage_limit_low","voltage_limits_enabled","autorange_enabled"];
+  const fields = [
+    ["load_mode","load"],["load_ohm","load"],["polarity","polarity"],
+    ["autorange_enabled","autorange_enabled"],["voltage_limit_low","voltage_limit_low"],
+    ["voltage_limit_high","voltage_limit_high"],["voltage_limits_enabled","voltage_limits_enabled"],
+  ];
+  return [...choices.map(key => byKey("update_" + key)),
+    ...fields.map(([key,group]) => ({...byKey(key), inactive:!values["update_" + group]
+      || (key === "load_ohm" && values.load_mode === "high-z")}))];
+}
 function renderSettingsEditor(entry) {
   restoreDraft();
   if (!editorDraft) return;
@@ -4192,14 +4274,29 @@ function renderSettingsEditor(entry) {
   const list = [];
   editorControls = []; editorListButtons = [];
   const values = editorDraft.values;
-  for (const spec of SettingsEditor.fields(entry, editorCarrier, values, currentModel(), context?.mode, Number($("channel").value || 1))) {
+  editorTriggerButton = null;
+  const output = entry.key === "output-setup";
+  const specs = output ? outputEditorFields(values) : SettingsEditor.fields(entry, editorCarrier, values, currentModel(), context?.mode, Number($("channel").value || 1));
+  const checks = document.createElement("div"); checks.className = "row output-update-choices";
+  if (output) {
+    const group = s4Node("div",null,"editor-full output-update-group");
+    group.append(s4Node("p",s4("Select settings to modify","選擇要修改的設定")),checks);
+    list.push(group);
+  }
+  for (const spec of specs) {
     if (selectedCategory === "operating-mode" && ["am_type","spacing"].includes(spec.key)) continue;
     if (spec.type === "list") { list.push(renderEditorList(spec)); continue; }
     const label = document.createElement("label");
     const caption = document.createElement("span");
-    caption.textContent = spec.key.startsWith("update_") ? t("updateField") + ": " + editorLabel(spec.key.slice(7))
-      : spec.bits ? (language === "zh-TW" ? "計數（位元）" : "Count (bits)") : editorLabel(spec.key);
-    if (spec.type === "number") label.append(caption, editorNumber(spec, values[spec.key]));
+    caption.textContent = output && ["polarity","update_polarity"].includes(spec.key) ? s4("Output polarity","輸出極性")
+      : spec.key === "update_voltage_limit_low" && output ? s4("Voltage range","電壓範圍")
+      : spec.key.startsWith("update_") ? (output ? "" : t("updateField") + ": ") + editorLabel(spec.key.slice(7))
+      : spec.bits ? (language === "zh-TW" ? "計數（位元）" : "Count (bits)") : SettingsEditor.fixedLabel(editorLabel(spec.key),spec.units);
+    if (output && spec.key === "voltage_limit_low") list.push(s4Node("h4",s4("Voltage limits","電壓限制設定"),"editor-full"));
+    if (spec.type === "number") {
+      label.append(caption, editorNumber(spec, output && spec.key === "load_ohm" && values.load_mode === "high-z" ? "" : values[spec.key]));
+      if (output && spec.key === "load_ohm" && values.load_mode === "high-z") editorControls.at(-1).input.placeholder = "—";
+    }
     else {
       const input = document.createElement(spec.type === "select" ? "select" : "input");
       input.id = "editor-" + spec.key; input.name = spec.key;
@@ -4212,14 +4309,26 @@ function renderSettingsEditor(entry) {
       }
       editorControls.push({spec, input});
     }
-    const guidance = editorFieldHelp(spec);
+    const guidance = output && spec.type === "check" ? "" : output && spec.key === "polarity"
+      ? s4("Normal or inverted output waveform; distinct from trigger or gate polarity.","設定正常或反相輸出波形，與觸發或閘控極性不同。") : editorFieldHelp(spec);
     if (guidance) {
       const help = document.createElement("small"); help.className = "field-help"; help.id = "editor-help-" + spec.key; help.textContent = guidance;
       const input = editorControls.at(-1)?.input;
       if (input) { input.setAttribute("aria-label", caption.textContent); input.setAttribute("aria-describedby", help.id); }
       label.append(help);
     }
-    list.push(label);
+    if (output && spec.type === "check") checks.append(label);
+    else list.push(label);
+    if (spec.key === "trigger_source" && spec.options.includes("bus") && values.trigger_source === "bus") {
+      const row = s4Node("div",null,"editor-full");
+      const button = makeButton(t("busTrigger"), () => {
+        if (editorTriggerButton === button && !button.disabled) return submitCommand("trigger");
+      },"secondary");
+      editorTriggerButton = button;
+      editorTriggerButton.id = "editor-bus-trigger";
+      row.append(editorTriggerButton,s4Node("p",t("busTriggerHelp"),"field-help"));
+      list.push(row);
+    }
   }
   if (editorCarrier === "pulse") {
     const duty = document.createElement("p"); duty.id = "editor-duty"; duty.className = "muted editor-full";
@@ -4231,7 +4340,7 @@ function renderSettingsEditor(entry) {
   replaceOptions($("preview-source"), [["draft", t("draft")], ["readback", t("readback")]], editorDraft.preview.source);
   drawEditorPreview();
   renderDerivedDuty();
-  if (focused?.startsWith("editor-")) $(focused)?.focus?.({preventScroll: true});
+  if (focused?.startsWith("editor-")) focusVisible(focused);
 }
 
 function renderDerivedDuty() {
@@ -4245,22 +4354,16 @@ function storeEditorFields(event) {
   const values = editorDraft.values;
   let rebuild = false;
   for (const control of editorControls) {
-    const {spec, input, unit, index} = control;
-    if (event?.target && event.target !== input && event.target !== unit) continue;
-    if (event?.target === unit && unit) {
-      const value = index === undefined ? values[spec.key] : values[spec.key][index];
-      editorDraft.units[editorUnitKey(spec, index)] = unit.value;
-      input.value = typeof value === "number" ? String(SettingsEditor.scaleDecimal(value, unit.value, true)) : value ?? "";
-      if (spec.range) input.title = spec.range.map(x => Number.isFinite(x) ? String(x / Number(unit.value)) : "∞").join(" – ");
-      continue;
-    }
+    const {spec, input, factor, index} = control;
+    if (spec.inactive || (event?.target && event.target !== input)) continue;
     const old = values[spec.key];
     const value = spec.type === "check" ? Boolean(input.checked)
       : spec.type === "select" ? spec.options.find(x => String(x) === input.value)
-        : input.value === "" ? "" : SettingsEditor.scaleDecimal(input.value, unit?.value || 1);
+        : input.value === "" ? "" : SettingsEditor.scaleDecimal(input.value, factor ?? 1);
     if (index !== undefined) values[spec.key][index] = value;
     else {
       values[spec.key] = value;
+      if (commandByKey.get(selectedCommand)?.key === "output-setup" && spec.key === "update_voltage_limit_low") values.update_voltage_limit_high = value;
       if (spec.conditional && old !== value) {
         SettingsEditor.convertForm(values, spec.key, old);
         rebuild = true;
@@ -4268,7 +4371,10 @@ function storeEditorFields(event) {
     }
   }
   $("editor-copy-note").textContent = "";
-  if (rebuild) renderSettingsEditor(commandByKey.get(selectedCommand));
+  if (rebuild) {
+    renderSettingsEditor(commandByKey.get(selectedCommand));
+    if (selectedCommand === "tracking") renderLatest();
+  }
   else { renderDerivedDuty(); drawEditorPreview(); }
   updateButtons();
 }
@@ -4290,7 +4396,8 @@ function updateSettingsButtons() {
     option.disabled = !modeOptions(option.value).some(item => !entryReason(item) && SettingsEditor.carriers(item,currentModel()).length);
   }
   $("operating-type").disabled = locked;
-  for (const {input, unit} of editorControls) { input.disabled = locked; if (unit) unit.disabled = locked; }
+  for (const {input, spec} of editorControls) input.disabled = locked || Boolean(spec.inactive);
+  if (editorTriggerButton) applyReason(editorTriggerButton, unavailable || actionReason("trigger"));
   for (const [button, unavailable] of editorListButtons) button.disabled = locked || unavailable;
   applyReason($("sync-on"), actionReason("sync-output", null, true));
   applyReason($("sync-off"), actionReason("sync-output", null, false));
@@ -4767,8 +4874,7 @@ function captureOperationFocus(target) {
   } else if (["resource","resources","scan"].includes(id) && !$("device-content").hidden) {
     heading = "device-heading"; visible = () => !$("device-content").hidden;
     scope = deviceScope; belongs = control => control === target;
-  } else if (id === "main-trigger" ||
-      (/^channel-\d+-output-(on|off)$/.test(id) && $("basic-channels").contains(target))) {
+  } else if (/^channel-\d+-output-(on|off)$/.test(id) && $("basic-channels").contains(target)) {
     heading = "basic-heading"; visible = () => !$("basic-body").hidden;
     scope = deviceScope; belongs = control => control === target || $("basic-channels").contains(control);
   } else if (["read-status","cancel"].includes(id)) {
@@ -5067,7 +5173,6 @@ for (const id of ["manage-relationship", "workspace-manage-relationship"]) {
     focusWorkspace();
   });
 }
-$("main-trigger").addEventListener("click", () => submitCommand("trigger"));
 $("workspace-on").addEventListener("click", () => setOutput(Number($("channel").value), true));
 $("workspace-off").addEventListener("click", () => setOutput(Number($("channel").value), false));
 $("command-filter").addEventListener("input", filterCommands);
@@ -5122,7 +5227,11 @@ $("copy-result").addEventListener("click", async () => {
 sine.addEventListener("submit", (event) => {
   event.preventDefault();
   const request = editorPayload();
-  if (!request) { $("workspace-reason").textContent = t("draftInvalid"); return; }
+  if (!request) {
+    $("workspace-reason").textContent = (commandByKey.get(selectedCommand)?.key === "output-setup" && editorDraft
+      ? outputUpdateGuidance(editorDraft.values) : "") || t("draftInvalid");
+    return;
+  }
   const draft = editorDraft, applied = JSON.stringify(draft.values);
   submitCommand(request.action, request.args, job => {
     if (job.status === "finished" && !job.error && job.result?.executed === true) {

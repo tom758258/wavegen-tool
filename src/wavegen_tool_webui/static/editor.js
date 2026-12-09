@@ -36,6 +36,14 @@ const SettingsEditor = (() => {
     vpp: [["mVpp", .001], ["Vpp", 1]],
     bits: [["bps", 1], ["kbps", 1e3], ["Mbps", 1e6]],
   };
+  // Fixed presentation units; values and payloads remain in Core units.
+  function fixedUnit(units) {
+    return units?.find(([, factor]) => factor === 1) ?? units?.[0] ?? ["", 1];
+  }
+  function fixedLabel(label, units) {
+    const [unit] = fixedUnit(units);
+    return unit && !label.includes("(" + unit + ")") ? label + " (" + unit + ")" : label;
+  }
   const text = {
     sample_rate_hz: ["Sample rate", "取樣率"],
     frequency_hz: ["Frequency", "頻率"], amplitude_vpp: ["Amplitude", "振幅"],
@@ -653,6 +661,6 @@ const SettingsEditor = (() => {
     return Number.isFinite(duty) ? String(duty) : "—";
   }
   return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload, retainedReadbackFields, pulseDuty,
-    convertForm, readbackValues, mergeReadback, scaleDecimal, label, option, modulation, outputFields};
+    convertForm, readbackValues, mergeReadback, scaleDecimal, fixedUnit, fixedLabel, label, option, modulation, outputFields};
 })();
 export {SettingsEditor};
