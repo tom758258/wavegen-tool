@@ -87,7 +87,7 @@ Object.assign(en, {
   voltage: "Voltage", bandwidth: "Bandwidth", bitRate: "Bit rate", sampleRate: "Sample rate",
   maxReads: "Maximum reads", drainWarning: "Reading drains the instrument error queue. Only error codes are retained.",
   drainErrors: "Read errors (drain)", read: "Read", run: "Run", planned: "Planned",
-  applied: "Applied", readback: "Readback", draft: "Draft",
+  applied: "Applied", readback: "Readback", draft: "Settings",
   sineOffWarning: "Applying Sine leaves the selected output OFF.", noResult: "Run this command to show the latest successful result for the current execution context.",
   frequencyCoupling: "Frequency coupling", voltageCoupling: "Voltage coupling",
   tracking: "Tracking", combine: "Combine", otherChannel: "Other-channel modulation",
@@ -120,7 +120,7 @@ Object.assign(zh, {
   voltage: "電壓", bandwidth: "頻寬", bitRate: "位元率", sampleRate: "取樣率",
   maxReads: "最大讀取次數", drainWarning: "讀取會移除儀器錯誤佇列中的項目。結果僅保留錯誤代碼。",
   drainErrors: "讀取錯誤（移除）", read: "讀取", run: "執行", planned: "已規劃",
-  applied: "已套用", readback: "讀回", draft: "草稿",
+  applied: "已套用", readback: "讀回", draft: "設定值",
   sineOffWarning: "套用正弦波後，所選通道的輸出保持關閉。", noResult: "執行此命令後，此處會顯示目前執行環境最近一次成功結果。",
   frequencyCoupling: "頻率耦合", voltageCoupling: "電壓耦合",
   tracking: "追蹤", combine: "合併", otherChannel: "另一通道調變",
@@ -134,16 +134,16 @@ Object.assign(zh, {
 
 
 Object.assign(en, {
-  carrier: "Carrier", readSettings: "Read settings", useReadback: "Use readback values",
-  unitLabel: "unit", retainedReadback: "Not copied (draft retained)",
-  resetDraft: "Reset draft", updateField: "Change", compatibleCopy: "Only compatible, available values copied. Review the draft before applying.",
-  copyCombinationRejected: "Readback could not be combined into a valid draft. Existing values retained.",
+  carrier: "Carrier", readSettings: "Read settings",
+  unitLabel: "unit", retainedReadback: "Not copied (settings retained)",
+  updateField: "Change", compatibleCopy: "Only compatible, available values copied. Review the settings before applying.",
+  copyCombinationRejected: "Readback could not be combined into a valid settings. Existing values retained.",
   prbsPreviewNote: "Illustrative bits only; pattern, edge time and inactive voltage are not reproduced.",
   burstDelayUnknown: "Stored delay is unknown; timing uses an illustrative zero-delay origin.",
   sweepTimeOrigin: "Time zero is the sweep start, not the trigger.",
   sweepDelayKnown: "Trigger delay (s):", sweepDelayUnknown: "Stored trigger delay is unknown.",
   noCompatible: "No compatible current readback values.", fullReadUnavailable: "Complete settings readback is unavailable in Product Live.",
-  waveformOffWarning: "Applying changes may replace the active advanced mode and leaves the selected main output OFF.",
+  waveformOffWarning: "Applying changes may replace the active operating mode and leaves the selected main output OFF.",
   outputOffWarning: "Only selected fields are written. Applying leaves the selected main output OFF.",
   syncOffWarning: "Sync configuration leaves Sync OFF and does not change the main outputs.",
   otherSourceWarning: "Configure the source channel first. Both main outputs must be OFF as required by Core.",
@@ -159,20 +159,20 @@ Object.assign(en, {
   dutyDerived: "Derived duty cycle (%)", partialReadback: "Readback may be partial or read-only.",
   invalid_arguments: "Invalid operation arguments. Check the selected settings.",
   waveform_parameter_error: "The instrument parameter combination is invalid.",
-  draftInvalid: "Check the draft values and selected fields.", noAutomaticDelay: "Stored delay is not copied into the draft.",
+  draftInvalid: "Check the setting values and selected fields.", noAutomaticDelay: "Stored delay is not copied into the settings.",
   syncTurnOn: "Turn Sync on", syncTurnOff: "Turn Sync off",
 });
 Object.assign(zh, {
-  carrier: "載波", readSettings: "讀取設定", useReadback: "使用讀回值",
-  unitLabel: "單位", retainedReadback: "未帶入（保留草稿）",
-  resetDraft: "重設草稿", updateField: "修改", compatibleCopy: "僅帶入相容且有效的讀回值。套用前請檢查草稿。",
-  copyCombinationRejected: "讀回值無法組成有效草稿，已保留原有數值。",
+  carrier: "載波", readSettings: "讀取設定",
+  unitLabel: "單位", retainedReadback: "未帶入（保留設定）",
+  updateField: "修改", compatibleCopy: "僅帶入相容且有效的讀回值。套用前請檢查設定。",
+  copyCombinationRejected: "讀回值無法組成有效設定，已保留原有數值。",
   prbsPreviewNote: "僅示意位元；不重現序列樣式、邊緣時間或非作用期間電壓。",
   burstDelayUnknown: "既有延遲未知；時序以示意零延遲為起點。",
   sweepTimeOrigin: "時間零點為掃頻開始，並非觸發時刻。",
   sweepDelayKnown: "觸發延遲（秒）：", sweepDelayUnknown: "既有觸發延遲未知。",
   noCompatible: "沒有相容的目前讀回值。", fullReadUnavailable: "Product Live 尚不支援完整設定讀回。",
-  waveformOffWarning: "套用可能取代目前進階模式，並保持所選主輸出關閉。",
+  waveformOffWarning: "套用可能取代目前運作模式，並保持所選主輸出關閉。",
   outputOffWarning: "僅寫入選取的欄位。套用後所選主輸出保持關閉。",
   syncOffWarning: "設定 Sync 後 Sync 保持關閉，不變更主輸出。",
   otherSourceWarning: "請先設定來源通道，並依 Core 要求確認兩個主輸出皆關閉。",
@@ -188,7 +188,7 @@ Object.assign(zh, {
   dutyDerived: "衍生占空比 (%)", partialReadback: "讀回可能不完整，或包含僅可讀狀態。",
   invalid_arguments: "操作參數無效，請檢查所選設定。",
   waveform_parameter_error: "儀器參數組合無效。",
-  draftInvalid: "請檢查草稿數值與已選欄位。", noAutomaticDelay: "已儲存的延遲不會自動帶入草稿。",
+  draftInvalid: "請檢查設定數值與已選欄位。", noAutomaticDelay: "已儲存的延遲不會自動帶入設定。",
   syncTurnOn: "開啟 Sync", syncTurnOff: "關閉 Sync",
 });
 
@@ -366,7 +366,7 @@ const stage4BuiltinNames = ["CARDIAC", "EXP_RISE", "EXP_FALL", "GAUSSIAN", "HAVE
   "LORENTZ", "D_LORENTZ", "NEG_RAMP", "SINC"];
 const carrierActions = ["sine", "square", "ramp", "triangle"].map(x => "configure-" + x);
 const waveActions = [...carrierActions, "configure-pulse", "configure-dc", "configure-noise", "configure-prbs"];
-const categories = [
+const editorCategories = [
   ["system", "System", "系統", [
     ["information", "System Information", "系統資訊", ["system-information-snapshot"], "offline"],
     ["diagnostics", "Diagnostics", "診斷", ["read-errors"], "diagnostics"],
@@ -407,7 +407,7 @@ const categories = [
     ["output-setup", "Output Setup", "輸出設定", ["configure-output"]],
   ]],
   ["trigger-sync", "Trigger & Sync", "觸發與同步", [
-    ["trigger", "Bus Trigger", "匯流排觸發", ["trigger"], "trigger"],
+    ["trigger", "Bus Trigger", "軟體觸發（Bus）", ["trigger"], "trigger"],
     ["sync-output", "Sync Output", "同步輸出", ["configure-sync", "sync-output", "readback-sync"]],
     ["phase-sync", "Phase Sync", "相位同步", ["phase-sync"]],
   ]],
@@ -441,7 +441,18 @@ const categories = [
     group, advanced, category: id,
   })),
 }));
-const commandEntries = categories.flatMap(category => category.entries);
+// Preserve the concrete entries for payloads, history and Software Sequence.
+const commandEntries = editorCategories.flatMap(category => category.entries);
+const modeCategories = ["modulation", "burst", "sweep"];
+const operatingEntry = {
+  key: "operating-mode", title: "Operating Mode", titleZh: "運作模式",
+  category: "operating-mode", editor: "settings", actions: waveActions,
+};
+const categories = editorCategories.filter(category => !modeCategories.includes(category.id))
+  .map(category => category.id === "channel-status"
+    ? {...category, entries: category.entries.filter(entry => entry.key !== "readback-advanced")} : category);
+categories.splice(categories.findIndex(category => category.id === "output"), 0,
+  {id: "operating-mode", label: "Operating Mode", translated: "運作模式", entries: [operatingEntry]});
 const commandByKey = new Map(commandEntries.map(entry => [entry.key, entry]));
 const editorConfigureActions = new Set(commandEntries.filter(SettingsEditor.isEditor)
   .flatMap(entry => entry.actions.filter(action => action.startsWith("configure-"))));
@@ -483,7 +494,7 @@ Object.assign(en, {
   "timeHeading": "Time",
   "toolState": "WebUI State",
   "workflowPurpose": "Review the selected workflow and run only admitted actions.",
-  "settingsPurpose": "Edit and apply the selected settings; readback is separate from the draft.",
+  "settingsPurpose": "Edit and apply the selected settings; readback appears in the result below.",
   "readPurpose": "Read or inspect the selected instrument information.",
   "controlPurpose": "Explicitly execute the selected control when admitted.",
   "supportLimits": "Product Live is operation- and parameter-restricted.",
@@ -523,7 +534,7 @@ Object.assign(zh, {
   "timeHeading": "時間",
   "toolState": "WebUI 狀態",
   "workflowPurpose": "檢查所選工作流程，僅執行已接收的操作。",
-  "settingsPurpose": "編輯及套用所選設定；讀回與草稿分開。",
+  "settingsPurpose": "編輯及套用所選設定；讀回結果呈現於工作區下方。",
   "readPurpose": "讀取或查看所選儀器資訊。",
   "controlPurpose": "在符合條件時明確執行所選控制。",
   "supportLimits": "實機支援受個別操作及參數限制。",
@@ -543,6 +554,22 @@ Object.assign(zh, {
   informationRead: "讀取系統資訊", noIdentifiedDevice: "尚未辨識儀器",
   readbackUnavailable: "尚無已確認的讀回", operationDetails: "其他資訊請查看結果明細。"
 });
+Object.assign(en, {
+  basicControls: "Basic Controls", operatingMode: "Operating Mode", advancedMode: "Operating Mode",
+  modeType: "Type", continuous: "Continuous", modeModulation: "Modulation", modeBurst: "Burst",
+  modeSweep: "Sweep", triggerControls: "Trigger control",
+  busTriggerHelp: "Sends a software trigger to all channels waiting for BUS.",
+  confirmReadOverwrite: "There are unapplied changes. Replace compatible fields with the settings just read?",
+  readEditsRetained: "Read completed. Unapplied edits retained.",
+});
+Object.assign(zh, {
+  basicControls: "基本控制", operatingMode: "運作模式", advancedMode: "運作模式",
+  modeType: "類型", continuous: "連續", modeModulation: "調變", modeBurst: "突發",
+  modeSweep: "掃頻", triggerControls: "觸發控制", busTrigger: "軟體觸發（Bus）",
+  busTriggerHelp: "對所有等待 BUS 觸發的通道發送軟體觸發。",
+  confirmReadOverwrite: "目前有尚未套用的修改。是否以本次讀取的設定覆蓋相容欄位？",
+  readEditsRetained: "讀取完成，已保留尚未套用的修改。",
+});
 const $ = (id) => document.getElementById(id);
 const sine = $("sine-form");
 const terminal = new Set(["finished", "failed", "cancelled"]);
@@ -553,6 +580,7 @@ const history = new Map();
 let selectedCategory = "waveform";
 let selectedCommand = "sine";
 let choiceKind = null;
+const operatingChoices = new Map();
 const collapsedGroups = new Set();
 let channelButtons = [];
 let latestRequest = 0;
@@ -777,7 +805,8 @@ let contextUncertain = false;
 const tabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("wavegen-context") : null;
 function workspaceContains(target) {
   return $("workspace-info").contains(target) || $("workspace-extra-actions").contains(target)
-    || $("workspace-read-actions").contains(target) || $("editor-readback").contains(target)
+    || $("workspace-read-actions").contains(target) || $("latest-result").contains(target)
+    || $("operating-fields").contains(target)
     || $("editor-fields").contains(target) || target === $("editor-carrier") || target === $("max-reads");
 }
 function focusVisible(id) {
@@ -801,7 +830,7 @@ const workflowEditor = WorkflowEditor.create({
   model:currentModel, context:()=>context, lock:lockReason, t, localized,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
   entries:()=>commandEntries, entry:key=>commandByKey.get(key),
-  categoryLabel:id=>localized(categories.find(item=>item.id===id)),
+  categoryLabel:id=>localized(editorCategories.find(item=>item.id===id)),
   scope:(entry,software)=>{const scope=draftScope(entry);if(software)scope[scope.length-2]=null;return scope;},
   drafts, rememberDraft, options:replaceOptions, api, perform, start:startJob,
   preventWheel:preventNumericWheel,
@@ -867,6 +896,7 @@ function invalidateHost() {
   draftKey = null;
   editorDraft = null;
   editorCarriers.clear();
+  operatingChoices.clear();
   shownJob = null;
   shownDetailSummary = null;
   copyStatusKey = "";
@@ -1126,6 +1156,7 @@ function localized(entry) {
 
 function entryReason(entry) {
   if (!entry) return "notImplemented";
+  if (entry.key === "operating-mode") return currentModel() ? "" : "identify_required";
   if (entry.editor === "offline") return "";
   const model = currentModel();
   if (entry.category === "workflows") {
@@ -1219,9 +1250,9 @@ function applyReason(button, reason) {
   button.title = reason ? t(reason) : "";
 }
 
-function submitCommand(action, args) {
+function submitCommand(action, args, onComplete = null) {
   if (actionReason(action, args?.channel ?? null, args?.enabled ?? (args?.state === "on"))) return;
-  return perform(() => startJob(action, args));
+  return perform(() => startJob(action, args, onComplete));
 }
 
 function setOutput(channel, enabled) {
@@ -1456,6 +1487,7 @@ function renderWorkspaceRelationship() {
 
 function renderRelationship(count) {
   $("relationship").hidden = count !== 2;
+  $("basic-relationship").hidden = count !== 2;
   const guidance = $("relationship-guidance");
   guidance.hidden = !confirmedRelationships().length;
   guidance.textContent = guidance.hidden ? "" : t("relationshipRestriction");
@@ -1495,7 +1527,7 @@ function renderReadback() {
   renderDetailReadbackSources();
   channelButtons = [];
   $("unknown-channels").hidden = count > 0;
-  const cards = [];
+  const cards = [], controls = [];
   const expected = [];
   for (let ch = 1; ch <= count; ch++) {
     const basic = sources[ch + ":basic"], advanced = sources[ch + ":advanced"];
@@ -1529,6 +1561,9 @@ function renderReadback() {
       t("waveform") + ": " + waveformLabel(data?.function) + " · " + sourceLabel(basic, ch + ":basic"),
       t("advancedMode") + ": " + advancedLabel(mode,advanced?.data?.settings) + " · " + sourceLabel(advanced, ch + ":advanced"),
     ];
+    if (sourceCurrent(advanced, ch + ":advanced") && advanced.data.settings?.trigger_source != null) {
+      summary.push(operatorField("trigger_source") + ": " + operatorValue("trigger_source", advanced.data.settings.trigger_source));
+    }
     if (evidenceKnown) summary.push(t({
       workflow_cleanup: "workflowCleanupEvidence", topology: "topology",
       waveform: "waveform", output: "outputSetup",
@@ -1559,11 +1594,16 @@ function renderReadback() {
       }
       row.append(line);
     }
+    const control = document.createElement("div");
+    control.className = "basic-channel-card ch" + ch;
+    const title = document.createElement("strong");
+    title.className = "basic-channel-heading"; title.textContent = "CH" + ch;
+    control.append(title);
     const actions = document.createElement("div");
     actions.className = "row";
     for (const [kind, key] of [
       ["waveform", sourceCurrent(basic, ch + ":basic") ? waveform : null],
-      ["advancedMode", sourceCurrent(advanced, ch + ":advanced") ? advancedEntry(advanced?.data) : null],
+      ["advancedMode", "operating-mode"],
       ["outputSetup", "output-setup"],
     ]) {
       const button = makeButton(t(kind), () => key ? openCommand(key, ch) : openChoice(kind, ch), "secondary");
@@ -1578,11 +1618,13 @@ function renderReadback() {
       channelButtons.push({button, channel: ch, enabled});
       actions.append(button);
     }
-    row.append(actions);
+    control.append(actions);
+    controls.push(control);
     cards.push(row);
   }
   $("readback").replaceChildren(...cards);
-  if (focused && /^channel-\d+-/.test(focused)) {
+  $("basic-channels").replaceChildren(...controls);
+  if (focused && /^channel-\d+-/.test(focused) && !$("basic-body").hidden) {
     const target = $(focused);
     if (target && !target.disabled) target.focus?.({preventScroll: true});
   }
@@ -1607,9 +1649,8 @@ function renderReadback() {
   renderDeviceSummary();
   renderRelationship(count);
   renderWorkspaceRelationship();
-  renderWorkspaceReadbackState();
   s4RefreshReadback();
-  if (SettingsEditor.isEditor(commandByKey.get(selectedCommand)) && editorDraft) renderEditorEvidence();
+  if (SettingsEditor.isEditor(commandByKey.get(selectedCommand)) && editorDraft) drawEditorPreview();
   else if (stage4Keys.has(selectedCommand)) {
     s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand));
   }
@@ -1669,15 +1710,47 @@ function focusWorkspace() {
   heading.scrollIntoView?.({block: "start"});
 }
 
+function operatingScope() { return JSON.stringify(draftScope(operatingEntry)); }
+function rememberOperatingChoice(key) {
+  const scope = operatingScope();
+  operatingChoices.delete(scope); operatingChoices.set(scope, key);
+  if (operatingChoices.size > draftLimit) operatingChoices.delete(operatingChoices.keys().next().value);
+}
+function observedOperatingEntry(channel, records = context?.readback ?? {}, current = sourceCurrent) {
+  const mainKey = channel + (context?.mode === "simulate" ? ":waveform" : ":basic");
+  const advancedKey = channel + ":advanced";
+  const basicKey = channel + ":basic";
+  const main = current(records[mainKey], mainKey) ? records[mainKey]
+    : current(records[basicKey], basicKey) ? records[basicKey] : null;
+  const advanced = records[advancedKey];
+  if (!main || !current(advanced, advancedKey)) return null;
+  const carrier = waveformEntry(main.data);
+  const key = advanced.data.advanced_mode === "CW" ? carrier : advancedEntry(advanced.data);
+  const entry = commandByKey.get(key);
+  return entry && SettingsEditor.isEditor(entry) && SettingsEditor.carriers(entry, currentModel()).includes(carrier)
+    ? {key, carrier} : null;
+}
+function defaultOperatingChoice() {
+  const saved = operatingChoices.get(operatingScope());
+  if (saved && commandByKey.has(saved)) return saved;
+  const observed = observedOperatingEntry($("channel").value || "1");
+  return observed?.key ?? "sine";
+}
+function restoreOperatingChoice() {
+  if (selectedCategory !== "operating-mode" || !selectedCommand) return;
+  selectedCommand = defaultOperatingChoice(); rememberOperatingChoice(selectedCommand);
+}
+function railKey() { return selectedCategory === "operating-mode" && selectedCommand ? "operating-mode" : selectedCommand; }
 function selectWorkspace(category, key, channel = null, choice = null) {
   if (channel !== null && (lockReason() || !Number.isInteger(channel)
       || channel < 1 || channel > (currentModel()?.capabilities.channel_count ?? 0))) return;
   selectedCategory = category;
-  selectedCommand = key;
+  if (channel !== null) $("channel").value = String(channel);
+  selectedCommand = category === "operating-mode" && key === "operating-mode" ? defaultOperatingChoice() : key;
+  if (category === "operating-mode" && selectedCommand) rememberOperatingChoice(selectedCommand);
   choiceKind = choice;
   if (channel !== null || choice) $("command-filter").value = "";
   if (channel !== null) {
-    $("channel").value = String(channel);
     restoreDraft();
     const group = commandByKey.get(key)?.group;
     if (group) collapsedGroups.delete(category + ":" + group);
@@ -1689,33 +1762,38 @@ function selectWorkspace(category, key, channel = null, choice = null) {
 }
 
 function openCommand(key, channel = null) {
+  if (key === "operating-mode") return selectWorkspace("operating-mode", key, channel);
   const entry = commandByKey.get(key);
   if (entry) {
+    if (modeCategories.includes(entry.category)) return selectWorkspace("operating-mode", key, channel);
     const category = categories.find(item => item.id === entry.category);
+    if (!category) return;
     if (!matchingCommands(category).some(item => item.key === key)) $("command-filter").value = "";
     selectWorkspace(entry.category, entry.key, channel);
   }
 }
 
 function openChoice(kind, channel) {
-  const category = kind === "advancedMode" ? "modulation" : "waveform";
-  selectWorkspace(category, null, channel, kind);
+  selectWorkspace("waveform", null, channel, kind);
 }
 
 function matchingCommands(category) {
   const query = $("command-filter").value.trim().toLowerCase();
   return category.entries.filter(entry =>
-    [entry.title, entry.titleZh, entry.key].some(x => x.toLowerCase().includes(query)));
+    [entry.title, entry.titleZh, entry.key, ...(entry.key === "operating-mode"
+      ? ["continuous", "連續", "modulation", "調變", "burst", "突發", "sweep", "掃頻", "AM-DSSC",
+        ...commandEntries.filter(e => modeCategories.includes(e.category)).flatMap(e => [e.title,e.titleZh,e.key])] : [])]
+      .some(x => x.toLowerCase().includes(query)));
 }
 function selectCategory(category) {
   const matches = matchingCommands(category);
-  const key = matches.some(entry => entry.key === selectedCommand) ? selectedCommand : matches[0]?.key ?? null;
+  const key = matches.some(entry => entry.key === railKey()) ? railKey() : matches[0]?.key ?? null;
   selectWorkspace(category.id, key);
 }
 function filterCommands() {
   const category = categories.find(item => item.id === selectedCategory);
   const matches = matchingCommands(category);
-  if (matches.some(entry => entry.key === selectedCommand)) renderBrowser();
+  if (matches.some(entry => entry.key === railKey())) renderBrowser();
   else selectWorkspace(category.id, matches[0]?.key ?? null);
 }
 function renderBrowser() {
@@ -1758,7 +1836,7 @@ function renderBrowser() {
     for (const entry of entries) {
       const button = makeButton(localized(entry), () => openCommand(entry.key));
       button.id = "command-" + entry.key;
-      button.setAttribute("aria-pressed", String(entry.key === selectedCommand));
+      button.setAttribute("aria-pressed", String(entry.key === railKey()));
       const reason = entryReason(entry);
       if (reason) {
         const hint = document.createElement("span");
@@ -1790,6 +1868,11 @@ function latestJobId() {
     const channel = $("channel").value;
     const ids = Object.entries(results).filter(([key]) => {
       const [action, ch, variant] = key.split(":");
+      if (entry.category === "arbitrary" && action === "list-arbitrary-memory") return ch === channel;
+      if (entry.category === "dual-channel") {
+        if (action === "dual-channel-status") return !ch;
+        if (action === "read-settings") return entry.key === "tracking" ? ch === channel : ["1","2"].includes(ch);
+      }
       if (!entry.actions.includes(action)) return false;
       if (entry.key === "group-output") return ch === "all";
       if (entry.category === "arbitrary") return ch === channel;
@@ -1809,10 +1892,13 @@ function latestJobId() {
       const latest = context?.latest_results ?? {};
       // The observation includes retained job snapshots with authoritative
       // sequence numbers. Compare only the two context-scoped successful IDs.
-      const ids = [latest["configure-sync"], latest["sync-output"]].filter(Boolean);
+      const ids = [latest["configure-sync"], latest["sync-output"], latest["readback-sync"]].filter(Boolean);
       return ids.sort((a, b) => (history.get(b)?.sequence ?? 0) - (history.get(a)?.sequence ?? 0))[0];
     }
-    return context?.latest_results?.[action + ":" + $("channel").value + variant];
+    const latest = context?.latest_results ?? {}, ch = $("channel").value;
+    const read = editorReadAction(entry);
+    const ids = [latest[action + ":" + ch + variant], read && latest[read + ":" + ch]].filter(Boolean);
+    return ids.sort((a,b) => (history.get(b)?.sequence ?? 0) - (history.get(a)?.sequence ?? 0))[0];
   }
   const action = entry.actions[0];
   const selected = ["read", "output"].includes(entry.editor) || (entry.editor === "workflow" && entry.key !== "software-sequence");
@@ -1845,7 +1931,7 @@ function latestContextReason() {
 function valueLabel(key) {
   const sourceKey=key.match(/^([12]):(basic|advanced|waveform|output|catalog|output-evidence)$/);
   if (sourceKey) {
-    const labels={basic:["Status","狀態"],advanced:["Advanced mode","進階模式"],waveform:["Waveform","波形"],
+    const labels={basic:["Status","狀態"],advanced:["Operating mode","運作模式"],waveform:["Waveform","波形"],
       output:["Output settings","輸出設定"],catalog:["Memory catalog","記憶體目錄"],"output-evidence":["Output evidence","輸出證據"]};
     return "CH"+sourceKey[1]+" · "+s4(...labels[sourceKey[2]]);
   }
@@ -1901,7 +1987,7 @@ function valueLabel(key) {
     "modes": ["Modes", "模式"],
     "detected_model": ["Detected model", "偵測型號"],
     "function": ["Function", "波形"],
-    "advanced_mode": ["Advanced mode", "進階模式"],
+    "advanced_mode": ["Operating mode", "運作模式"],
     "amplitude": ["Amplitude", "振幅"],
     "amplitude_unit": ["Amplitude unit", "振幅單位"],
     "channel_status": ["Channel status", "通道狀態"],
@@ -2232,12 +2318,9 @@ function renderSystemInformation(container,model,job=null) {
   grid.append(instrument,connection);container.append(grid);
 }
 
-let renderedWorkspaceEvidence = null;
-let renderedEditorEvidence = new Map();
-let renderedEditorScope = "";
 function evidenceScope() {
   return JSON.stringify([hostId,context?.revision,context?.mode,context?.planning_model,context?.detected_model,
-    selectedCommand,$("channel").value]);
+    selectedCategory,selectedCommand,$("channel").value]);
 }
 function sameData(left,right) {
   if (Object.is(left,right)) return true;
@@ -2251,101 +2334,152 @@ function observationTime(stamp) {
   const fraction=typeof stamp==="string" ? stamp.match(/\.(\d+)/)?.[1] ?? "" : "";
   return ms*1000+Number(fraction.padEnd(6,"0").slice(3,6));
 }
-function latestDisplay(job) {
-  const scope=evidenceScope();
-  const key=workspaceSourceKey(commandByKey.get(selectedCommand));
-  const record=context?.readback?.[key];
-  const directAction=key?.endsWith(":basic")?"status":key?.endsWith(":advanced")?"readback-advanced":null;
-  const time=observationTime(record?.last_success_at), start=observationTime(job.created_at), end=observationTime(job.completed_at);
-  const sameObservation=job.status==="finished" && !job.error && directAction===job.action
-    && job.context_revision===context?.revision && Number(job.channel)===Number($("channel").value)
-    && renderedWorkspaceEvidence?.scope===scope && renderedWorkspaceEvidence.record===record
-    && sourceCurrent(record,key) && Number.isFinite(time) && time>=start && time<=end
-    && sameData(record.data,job.result);
-  const original={...job.result,...(job.error?{error:job.error}:{})};
-  if (sameObservation) return {value:null,shared:[key]};
-  const refresh=original.refresh;
-  const shared=[];
-  if (renderedEditorScope===scope && refresh?.sources && typeof refresh.sources==="object") {
-    const sources={...refresh.sources};
-    for (const [name,source] of Object.entries(sources)) {
-      const current=context?.readback?.[name];
-      if (renderedEditorEvidence.get(name)!==current || !sourceCurrent(current,name)
-          || !source?.last_success_at || source.last_success_at!==current?.last_success_at
-          || source.attempted_at!==current?.attempted_at || source.state!=="available"
-          || source.error || !sameData(source.data,current.data)) continue;
-      const {data:duplicate,...evidence}=source;
-      sources[name]=evidence;
-      shared.push(name);
+// Readback and job evidence share the result container, not a data store.
+function workspaceEvidence(entry) {
+  if (!entry || context?.mode === "dry-run") return [];
+  if (entry.category === "dual-channel" && currentModel()?.capabilities.channel_count !== 2) return [];
+  const records = context?.readback ?? {};
+  const ch = $("channel").value || "1";
+  let keys = [];
+  if (SettingsEditor.isEditor(entry)) {
+    keys = editorSourceKeys(entry);
+    if ((keys[0]?.endsWith(":waveform") || keys[0]?.endsWith(":output")) && !sourceCurrent(records[keys[0]], keys[0])) {
+      keys = [ch + ":basic", ...keys];
     }
-    if (shared.length) original.refresh={...refresh,sources};
+    if (entry.key === "tracking") keys.push("topology");
+  } else if (entry.category === "dual-channel") {
+    keys = ["topology"];
+    if (entry.key !== "dual-channel-status") {
+      for (const n of [1,2]) {
+        const full = n + ":waveform";
+        keys.push(sourceCurrent(records[full],full) ? full : n + ":basic", n + ":advanced");
+      }
+    }
+  } else if (entry.category === "arbitrary") {
+    keys = [ch + ":catalog"];
+    if (entry.key !== "arbitrary-memory") keys.push(ch + ":basic", ch + ":advanced");
+  } else {
+    const key = workspaceSourceKey(entry);
+    if (key) keys = [key];
   }
-  return {value:original,shared};
+  return [...new Set(keys)].map(key => [key,records[key]]);
+}
+function renderCurrentEvidence(panel, entry, evidence) {
+  if (evidence.length) panel.append(s4Node("h4",t("currentReadback"),"workspace-evidence-heading"));
+  for (const [key,record] of evidence) {
+    const block = document.createElement("div"); block.className = "workspace-evidence";
+    const heading = document.createElement("p"); heading.className = "muted";
+    const availability = (key === "sync" || key === "topology" || key.endsWith(":catalog"))
+      && context?.mode === "live" ? t("unavailable") : sourceLabel(record,key);
+    heading.textContent = detailReadbackLabel(key) + " · " + t("readback") + " · " + availability
+      + (record?.last_success_at ? " · " + t("lastRead") + ": " + displayTime(record.last_success_at) : "");
+    block.append(heading);
+    if (record?.error) resultMessage(block,t("readbackPartial"),"error");
+    if (key.endsWith(":catalog") && entry?.category === "arbitrary") {
+      s4CatalogView(block,Number(key.split(":")[0]),{summary:false});
+    } else if (key === "topology" && entry?.key === "dual-channel-status" && context?.mode !== "live") {
+      s4DualStatus(block);
+    } else if (record?.data) {
+      const {channel,...data} = record.data;
+      block.append(resultValues(data,null,readbackCarrier(record,key)).root);
+    }
+    panel.append(block);
+  }
+}
+function latestDisplay(job, evidence) {
+  const original = {...job.result,...(job.error?{error:job.error}:{})};
+  const start = observationTime(job.created_at), end = observationTime(job.completed_at);
+  const directKeys = {
+    status: "basic", "readback-advanced": "advanced", "readback-waveform": "waveform",
+    "readback-output": "output", "readback-sync": "sync", "list-arbitrary-memory": "catalog",
+    "dual-channel-status": "topology",
+  };
+  const direct = directKeys[job.action];
+  const directKey = ["sync","topology"].includes(direct) ? direct : direct && job.channel + ":" + direct;
+  const sameScope = job.context_revision === context?.revision && job.status === "finished" && !job.error;
+  const sameDirect = sameScope && evidence.some(([key,record]) => {
+    const time=observationTime(record?.last_success_at);
+    return key === directKey && sourceCurrent(record,key) && Number.isFinite(time)
+      && time>=start && time<=end && sameData(record.data,job.result);
+  });
+  if (sameDirect) return null;
+  // Suppress only observations proven to be the same. Identical values from
+  // a separate read (even within the same millisecond) remain separate.
+  for (const parent of ["refresh","sources"]) {
+    const batch = parent === "refresh" ? original.refresh : original;
+    if (!batch?.sources || typeof batch.sources !== "object") continue;
+    const sources = {...batch.sources};
+    let changed = false;
+    for (const [key,source] of Object.entries(sources)) {
+      const record = evidence.find(([name]) => name === key)?.[1];
+      if (!sameScope || !sourceCurrent(record,key) || !source?.last_success_at
+          || source.last_success_at !== record.last_success_at || source.attempted_at !== record.attempted_at
+          || source.state !== "available" || source.error || !sameData(source.data,record.data)) continue;
+      delete sources[key]; changed = true;
+    }
+    if (changed) {
+      if (parent === "refresh") original.refresh = {...batch,sources};
+      else original.sources = sources;
+    }
+  }
+  return original;
 }
 function renderLatest() {
-  const panel = $("latest-result");
-  $("latest-result-panel").hidden = !commandByKey.has(selectedCommand);
+  const panel = $("latest-result"), entry = commandByKey.get(selectedCommand);
+  $("latest-result-panel").hidden = !entry;
   const reason = latestContextReason();
-  if (reason) {
+  if (reason || !entry) {
     if (selectedCommand === "information") {
       $("workspace-info").replaceChildren();
       renderSystemInformation($("workspace-info"),currentModel());
     }
-    ++latestRequest;
-    latestPending = null;
-    panel.textContent = t(reason);
+    ++latestRequest; latestPending = null;
+    panel.textContent = reason ? t(reason) : "—";
     return;
   }
+  const evidence = workspaceEvidence(entry);
   const id = latestJobId();
+  panel.replaceChildren();
+  const present = id && history.get(id);
+  if (present?.result) {
+    if (present.action === "system-information-snapshot") {
+      $("workspace-info").replaceChildren();
+      renderSystemInformation(panel,currentModel(),present);
+      return;
+    }
+    const heading = document.createElement("p");
+    heading.className = "muted";
+    heading.textContent = t(resultKind(present)) + " · " + [t(present.mode), displayModel(present.model_id),
+      jobChannelLabel(present), displayTime(present.completed_at)].filter(Boolean).join(" · ");
+    panel.append(heading);
+    const display = latestDisplay(present,evidence);
+    if (display) panel.append(resultValues(display,present).root);
+    renderCurrentEvidence(panel,entry,evidence);
+    return;
+  }
   if (!id) {
     if (selectedCommand === "information") {
       $("workspace-info").replaceChildren();
       renderSystemInformation($("workspace-info"),currentModel());
     }
-    ++latestRequest;
-    latestPending = null;
-    panel.textContent = t("noResult");
+    ++latestRequest; latestPending = null;
+    if (!evidence.some(([,record]) => record)) panel.append(s4Node("p",t("noResult"),"muted"));
+    if (evidence.some(([,record]) => record) || entry.category === "arbitrary") renderCurrentEvidence(panel,entry,evidence);
     return;
   }
-  const present = history.get(id);
-  if (present?.result) {
-    if (present.action === "system-information-snapshot") {
-      $("workspace-info").replaceChildren();
-      panel.replaceChildren();
-      renderSystemInformation(panel,currentModel(),present);
-      return;
-    }
-    const prefix = t(resultKind(present));
-    const summary = prefix + " · " + [t(present.mode), displayModel(present.model_id),
-      jobChannelLabel(present), displayTime(present.completed_at)].filter(Boolean).join(" · ");
-    const display = latestDisplay(present);
-    const heading = document.createElement("p");
-    heading.className = "muted";
-    heading.textContent = summary;
-    const children=[heading];
-    if (display.shared.length) {
-      const note=document.createElement("p"); note.className="muted";
-      note.textContent=s4("The same readback observation is shown above; full original data remains in Result Detail.",
-        "相同讀回觀測已顯示於上方；完整原始資料仍保留於結果明細。");
-      children.push(note);
-    }
-    if (display.value) children.push(resultValues(display.value,present).root);
-    panel.replaceChildren(...children);
-    return;
-  }
+  renderCurrentEvidence(panel,entry,evidence);
+  panel.append(s4Node("p","—","muted"));
   if (latestPending === id) return;
   latestPending = id;
   const ticket = ++latestRequest;
-  panel.textContent = "—";
   api("/api/jobs/" + id).then(detail => {
     if (ticket !== latestRequest || id !== latestJobId() || latestContextReason()) return;
     if (detail.job_id === id && terminal.has(detail.status) && detail.result) {
-      rememberJob(detail);
-      renderLatest();
-    } else panel.textContent = t("latestUnavailable");
+      rememberJob(detail); renderLatest();
+    } else panel.append(s4Node("p",t("latestUnavailable"),"muted"));
   }).catch(() => {
     if (ticket === latestRequest && id === latestJobId() && !latestContextReason()) {
-      panel.textContent = t("latestUnavailable");
+      panel.append(s4Node("p",t("latestUnavailable"),"muted"));
     }
   }).finally(() => {
     if (ticket === latestRequest) latestPending = null;
@@ -2361,17 +2495,8 @@ function workspaceSourceKey(entry) {
   return undefined;
 }
 
-function workspaceSource(entry) {
-  return context?.readback?.[workspaceSourceKey(entry)];
-}
 
-function renderWorkspaceReadbackState() {
-  const entry = commandByKey.get(selectedCommand);
-  const label = $("workspace-readback-state");
-  label.hidden = !["read", "output", "dual"].includes(entry?.editor) && entry?.category !== "arbitrary";
-  label.textContent = t("readback") + " · " + (entry?.editor === "dual" && context?.mode === "live"
-    ? t("unavailable") : sourceLabel(workspaceSource(entry), workspaceSourceKey(entry)));
-}
+
 
 
 /* Dual channel and arbitrary workspaces share the host's existing foreground
@@ -2634,17 +2759,11 @@ function s4RefreshSegmentControl(control, name, channel, names) {
   if (control.value !== name) control.value = name;
 }
 
-let stage4ReadbackPanel = null;
 let stage4MemoryControl = null;
 let stage4SequenceControls = [];
 function s4RefreshReadback() {
   const entry = commandByKey.get(selectedCommand), d = stage4Draft;
   if (!d || !entry || entryReason(entry)) return;
-  if (stage4ReadbackPanel) {
-    stage4ReadbackPanel.replaceChildren();
-    if (entry.key === "dual-channel-status") s4DualStatus(stage4ReadbackPanel);
-    else if (entry.category === "arbitrary") s4CatalogView(stage4ReadbackPanel,s4Channel());
-  }
   if (stage4MemoryControl && entry.key === "arbitrary-waveform" && d.source === "memory") {
     s4RefreshSegmentControl(stage4MemoryControl,d.memory,s4Channel());
   }
@@ -2658,11 +2777,11 @@ function s4RefreshReadback() {
   }
 }
 
-function s4CatalogView(panel, channel) {
+function s4CatalogView(panel, channel, {summary = true} = {}) {
   const record = context?.readback?.[channel+":catalog"];
   const catalog = s4Catalog(channel);
   const line = s4Node("p", "CH"+channel+" · "+t("readback")+" · "+sourceLabel(record,channel+":catalog"),"muted");
-  panel.append(line);
+  if (summary) panel.append(line);
   if (context?.mode === "dry-run") s4Note(panel,"Memory references and capacity are not verified in Dry-run.",
     "僅規劃模式不會驗證記憶體參照及容量。");
   panel.append(s4Node("p",s4("Free points: ","可用點數：")+(catalog?.free_points ?? t("unknown"))));
@@ -2906,7 +3025,7 @@ function renderStage4(entry) {
     s4Field(update.fields,d,"frequency_hz",t("frequency"),freq);
     s4Button(s4HeaderActions(),s4("Update frequency","更新頻率"),"update-coupled-frequency",
       ()=>({channel:d.update_channel,frequency_hz:d.frequency_hz}),()=>s4Finite(d.frequency_hz)&&d.frequency_hz>0,"primary");
-    s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
+    s4Field(panel,d,"previewOperation",s4("Settings preview operation","設定預覽操作"),
       {choices:[["enable",s4("Enable","啟用")],["update",s4("Update","更新")]]});
     s4Note(part,"Readback ratio or offset is normalized to CH1. The original reference is not read back.",
       "讀回比例或差值以 CH1 為基準，無法讀回原始參考通道。");
@@ -2923,7 +3042,7 @@ function renderStage4(entry) {
     s4Button(s4HeaderActions(),s4("Update voltage","更新電壓"),"update-coupled-voltage",
       ()=>({channel:d.update_channel,amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v}),
       ()=>s4Finite(d.amplitude_vpp)&&d.amplitude_vpp>0&&s4Finite(d.offset_v),"primary");
-    s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
+    s4Field(panel,d,"previewOperation",s4("Settings preview operation","設定預覽操作"),
       {choices:[["enable",s4("Enable","啟用")],["update",s4("Update","更新")]]});
     s4Note(part,"Enable has no explicit reference voltage; its resulting values require readback. Update preview needs confirmed active voltage coupling.",
       "啟用未指定參考電壓，結果須讀回確認。更新預覽須確認電壓耦合已啟用。");
@@ -2938,7 +3057,7 @@ function renderStage4(entry) {
       ()=>({mode:d.tracking,reference_channel:d.reference_channel}),()=>true,"primary");
     s4Note(part,"Enabling tracking overwrites the peer settings and changes the Sync source. Sync and both main outputs must be OFF. Active Arbitrary or incompatible memory is rejected.",
       "啟用追蹤會覆蓋另一通道設定及變更 Sync 來源。Sync 與兩主輸出須 OFF。不相容任意波形或記憶體會被拒絕。");
-    s4Field(panel,d,"previewOperation",s4("Draft preview operation","草稿預覽操作"),
+    s4Field(panel,d,"previewOperation",s4("Settings preview operation","設定預覽操作"),
       {choices:[["enable",s4("Tracking configuration","追蹤設定")],["update",s4("Tracked waveform","追蹤波形")]]});
     addRead();
     panel.append(s4Node("h3",s4("Configure tracked waveform","設定追蹤波形")));
@@ -2969,12 +3088,11 @@ function renderStage4(entry) {
     s4Note(panel,"Preserves programmed phase and leaves outputs OFF. Physical alignment is not measured.",
       "保留設定相位且輸出保持 OFF。並未量測實際相位對齊。");
   } else if (entry.key === "dual-channel-status") {
-    stage4ReadbackPanel = s4Node("div"); panel.append(stage4ReadbackPanel);
-    s4DualStatus(stage4ReadbackPanel); addRead();
+    addRead();
   } else if (entry.category === "arbitrary") {
     s4ReadButtons(channel);
-    stage4ReadbackPanel = s4Node("div"); panel.append(stage4ReadbackPanel);
-    s4CatalogView(stage4ReadbackPanel,channel);
+    if (context?.mode === "dry-run") s4Note(panel,"Memory references and capacity are not verified in Dry-run.",
+      "僅規劃模式不會驗證記憶體參照及容量。");
     if (entry.key === "arbitrary-memory") {
       const label=s4Node("label"); const confirm=s4Node("input"); confirm.type="checkbox"; confirm.checked=d.confirmClear;
       confirm.id="stage4-confirm-clear"; confirm.addEventListener("change",()=>{d.confirmClear=confirm.checked;updateStage4Buttons();});
@@ -3068,13 +3186,6 @@ function renderStage4(entry) {
         "上傳與套用分開。播放設定使輸出保持 OFF。取樣率不是波形頻率。");
       const info=s4Node("p",null,"muted"); info.id="stage4-arb-timing"; panel.append(info);
     }
-  }
-  if (!["group-output","dual-channel-status","phase-sync"].includes(entry.key)) {
-    s4Button(panel,t("resetDraft"),null,null,()=>true,"secondary",()=>{
-      // Reset settings only; a staged file remains explicitly discardable.
-      const file=d.file; Object.assign(d,s4Defaults(entry),{file});
-      renderWorkspace(); updateButtons();
-    });
   }
   $("editor-preview").hidden = !["frequency-coupling","voltage-coupling","tracking","combine","group-output",
     "dual-channel-status","phase-sync","arbitrary-waveform"].includes(entry.key);
@@ -3360,48 +3471,77 @@ function drawStage4Preview(entry) {
   $("preview-tooltip").textContent="";
 }
 
+function modeFamily(entry) { return entry?.category === "waveform" ? "cw" : entry?.category; }
+function modeOptions(family) {
+  return editorCategories.find(item => item.id === (family === "cw" ? "waveform" : family))?.entries ?? [];
+}
+function operatingTypeKey(type) {
+  return type === "am-dssc" ? "am" : ["linear","logarithmic"].includes(type) ? "frequency-sweep" : type;
+}
+function renderOperatingFields(entry) {
+  const show = selectedCategory === "operating-mode" && SettingsEditor.isEditor(entry);
+  $("operating-fields").hidden = !show;
+  if (!show) return;
+  const family = modeFamily(entry);
+  replaceOptions($("operating-family"), [["cw",t("continuous")],["modulation",t("modeModulation")],
+    ["burst",t("modeBurst")],["sweep",t("modeSweep")]], family);
+  const choices = modeOptions(family).flatMap(option => option.key === "am"
+    ? [["am","AM"],["am-dssc","AM-DSSC"]]
+    : option.key === "frequency-sweep" ? [["linear",s4("Linear","線性")],["logarithmic",s4("Logarithmic","對數")]]
+    : [[option.key,localized(option)]]);
+  const subtype = entry.key === "am" && editorDraft?.values.am_type === "dssc" ? "am-dssc"
+    : entry.key === "frequency-sweep" ? editorDraft?.values.spacing ?? "linear" : entry.key;
+  $("operating-type-label").textContent = family === "cw" ? t("waveform") : t("modeType");
+  replaceOptions($("operating-type"), choices, subtype);
+  for (const option of $("operating-type").children) {
+    const reason = entryReason(commandByKey.get(operatingTypeKey(option.value)));
+    option.disabled = Boolean(reason);
+    if (reason) option.label += " — " + t(reason);
+  }
+}
+function selectOperatingType(type, explicit = true) {
+  if (lockReason() || selectedCategory !== "operating-mode") return;
+  const key = operatingTypeKey(type);
+  const entry = commandByKey.get(key);
+  if (!entry || !["waveform",...modeCategories].includes(entry.category) || entryReason(entry)) return;
+  selectedCommand = key; rememberOperatingChoice(key); restoreDraft();
+  editorDraft.selectionDirty = true;
+  if (explicit && key === "am") editorDraft.values.am_type = type === "am-dssc" ? "dssc" : "normal";
+  if (explicit && key === "frequency-sweep") editorDraft.values.spacing = type;
+  renderWorkspace(); updateButtons();
+}
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  $("operating-fields").hidden = true;
   const scope=evidenceScope();
   const info=$("workspace-info");
   const focused=info.dataset.rawScope===scope && info.contains(document.activeElement) ? document.activeElement.id : null;
   info.dataset.rawScope=scope;
-  // Hidden editor panels must not retain a control from a departed workspace.
-  const editorEvidence=$("editor-readback");
-  if (!SettingsEditor.isEditor(entry) || editorEvidence.dataset.rawScope!==scope) {
-    editorEvidence.replaceChildren();
-    editorEvidence.dataset.rawScope="";
-  }
-  renderedWorkspaceEvidence=null;
-  renderedEditorEvidence=new Map(); renderedEditorScope="";
   workflowEditor.clear();
   $("workspace-read-actions").replaceChildren();
   $("workspace-read-actions").hidden = true;
   $("editor-sync-controls").hidden = true;
   stage4Draft = null; stage4Controls = []; stage4Buttons = [];
-  stage4ReadbackPanel = null; stage4MemoryControl = null; stage4SequenceControls = [];
+  stage4MemoryControl = null; stage4SequenceControls = [];
   secondaryPreviewGeometry = null;
   $("preview-canvas-secondary").hidden = true;
   showDualPreviewLegend();
   renderWorkspaceRelationship();
   if (!entry) {
-    const advanced = choiceKind === "advancedMode";
-    $("workspace-title").textContent = t(choiceKind ? (advanced ? "selectAdvancedMode" : "selectWaveform") : "selectCommand");
+    $("workspace-title").textContent = t(choiceKind ? "selectWaveform" : "selectCommand");
     $("workspace-purpose").textContent = "";
     $("workspace-channel").hidden = !choiceKind;
     sine.hidden = true;
-    $("editor-readback").hidden = true;
     $("editor-preview").hidden = true;
     $("workspace-output").hidden = true;
     $("diagnostic-fields").hidden = true;
     $("workspace-execute").hidden = true;
-    for (const id of ["editor-use", "editor-read", "editor-reset", "apply", "workspace-on", "workspace-off"]) $(id).hidden = true;
-    $("workspace-readback-state").hidden = true;
+    for (const id of ["editor-read", "apply", "workspace-on", "workspace-off"]) $(id).hidden = true;
     const note = document.createElement("p");
-    note.textContent = t(choiceKind ? (advanced ? "chooseAdvanced" : "chooseWaveform") : "noMatches");
+    note.textContent = t(choiceKind ? "chooseWaveform" : "noMatches");
     const choices = document.createElement("div");
     choices.className = "row";
-    for (const id of !choiceKind ? [] : advanced ? ["modulation", "burst", "sweep"] : ["waveform", "arbitrary"]) {
+    for (const id of !choiceKind ? [] : ["waveform", "arbitrary"]) {
       const category = categories.find(item => item.id === id);
       choices.append(makeButton(localized(category), () => selectWorkspace(id, null, null, choiceKind), "secondary"));
     }
@@ -3409,38 +3549,33 @@ function renderWorkspace() {
     renderLatest();
     return;
   }
-  $("workspace-title").textContent = localized(entry);
-  $("workspace-purpose").textContent = workspacePurposes[entry.key]?.[language === "zh-TW" ? 1 : 0] ?? "";
+  $("workspace-title").textContent = localized(selectedCategory === "operating-mode" ? operatingEntry : entry);
+  $("workspace-purpose").textContent = selectedCategory === "operating-mode"
+    ? s4("Configure the selected channel operating mode and waveform.", "設定所選通道的運作模式及波形。")
+    : workspacePurposes[entry.key]?.[language === "zh-TW" ? 1 : 0] ?? "";
   const selectedChannel = ["sine", "read", "output"].includes(entry.editor)
     || ["waveform", "modulation", "burst", "sweep"].includes(entry.category)
     || entry.category === "arbitrary" || ["output-setup", "tracking"].includes(entry.key)
     || (entry.category === "workflows" && entry.key !== "software-sequence");
   $("workspace-channel").hidden = !selectedChannel;
   sine.hidden = !SettingsEditor.isEditor(entry);
-  $("editor-readback").hidden = sine.hidden;
   if (sine.hidden) $("editor-preview").hidden = true;
   $("workspace-output").hidden = entry.editor !== "output";
   $("diagnostic-fields").hidden = entry.editor !== "diagnostics";
   const executable = ["read", "trigger", "diagnostics", "dual"].includes(entry.editor) || entry.key === "information";
   $("workspace-execute").hidden = !executable;
-  for (const id of ["editor-use", "editor-read", "editor-reset", "apply"]) $(id).hidden = sine.hidden;
+  for (const id of ["editor-read", "apply"]) $(id).hidden = sine.hidden;
   for (const id of ["workspace-on", "workspace-off"]) $(id).hidden = $("workspace-output").hidden;
   $("workspace-execute").textContent = t(entry.key === "information" ? "informationRead"
     : entry.editor === "trigger" ? "busTrigger" : entry.editor === "diagnostics" ? "drainErrors"
       : entry.editor === "dual" && context?.mode === "dry-run" ? "run" : "read");
   $("workspace-info").replaceChildren();
   const model = currentModel();
-  let data;
   if (entry.key === "information") renderSystemInformation(info,model);
-  else data = workspaceSource(entry);
-  renderWorkspaceReadbackState();
   if (stage4Keys.has(entry.key)) renderStage4(entry);
   if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
-  if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
-    info.append(resultValues(data.data ?? data,null,readbackCarrier(data,workspaceSourceKey(entry))).root);
-    if (data===workspaceSource(entry)) renderedWorkspaceEvidence={scope:evidenceScope(),record:data};
-  }
+  renderOperatingFields(entry);
   if (focused && document.activeElement===document.body && info.contains($(focused))) $(focused).focus?.({preventScroll:true});
   if (stage4Keys.has(entry.key)) drawStage4Preview(entry);
   renderLatest();
@@ -3579,7 +3714,7 @@ function renderContext(next) {
   const modelId = next.mode === "live" ? next.detected_model : next.planning_model;
   const channels = models.find((item) => item.model_id === modelId)?.capabilities.channel_count ?? 0;
   replaceOptions($("channel"), Array.from({ length: channels }, (_, i) => [String(i + 1), "CH" + (i + 1)]), $("channel").value);
-  restoreDraft();
+  restoreOperatingChoice(); restoreDraft();
   renderReadback();
   renderWorkbench({preserveFocus: Boolean(previous), sameContext:
     previous?.host_id === next.host_id && previous?.revision === next.revision
@@ -3595,7 +3730,8 @@ function draftScope(entry) {
 }
 
 function freshDraft(entry, carrier) {
-  return {values: SettingsEditor.defaults(entry, carrier), units: {},
+  const values = SettingsEditor.defaults(entry, carrier);
+  return {values, cleanValues: JSON.stringify(values), selectionDirty: false, units: {},
     preview: {source: "draft", view: "signal", range: null, auto: true}};
 }
 
@@ -3607,7 +3743,9 @@ function restoreDraft() {
   const available = SettingsEditor.carriers(entry, currentModel());
   const ch = $("channel").value || "1";
   const basic = context?.readback?.[ch + ":basic"];
-  const observed = sourceCurrent(basic, ch + ":basic") ? waveformEntry(basic.data) : null;
+  const wave = context?.readback?.[ch + ":waveform"];
+  const observed = sourceCurrent(wave, ch + ":waveform") ? waveformEntry(wave.data)
+    : sourceCurrent(basic, ch + ":basic") ? waveformEntry(basic.data) : null;
   const last = editorCarriers.get(scopeKey);
   editorCarrier = available.includes(last) ? last : available.includes(observed) ? observed : available[0] ?? null;
   if (context && available.length) {
@@ -3647,19 +3785,117 @@ function editorSourceKeys(entry) {
     prefix + "advanced"];
 }
 
-function editorIncoming(entry, omitted) {
-  const keys = editorSourceKeys(entry);
-  const records = context?.readback ?? {};
-  const record = records[keys[0]];
-  if (!sourceCurrent(record, keys[0])) return {};
-  const data = record.data;
-  if (["output-setup", "sync-output"].includes(entry.key)) return SettingsEditor.readbackValues(entry, editorCarrier, data);
-  if (waveformEntry(data) !== editorCarrier) return {};
-  const advanced = records[keys[1]];
-  return SettingsEditor.readbackValues(entry, editorCarrier, data,
-    keys[1] && sourceCurrent(advanced, keys[1])
-      && (entry.key === "tracking" || advancedEntry(advanced.data) === entry.key) ? advanced.data : undefined,
-    {omitted});
+function editorDirty(draft) {
+  return Boolean(draft?.selectionDirty || (draft && JSON.stringify(draft.values) !== draft.cleanValues));
+}
+function editorReadScope() {
+  return JSON.stringify([evidenceScope(), context?.backend, context?.resource, draftKey, editorCarrier]);
+}
+function editorReadRecords(job, action, channel) {
+  const current = context?.readback ?? {};
+  const fresh = {};
+  if (action === "read-settings") {
+    for (const [key, source] of Object.entries(job.result?.sources ?? {})) {
+      const record = current[key];
+      if (!key.startsWith(channel + ":") || source?.state !== "available" || record?.state !== "available"
+          || !source.last_success_at || source.last_success_at !== record.last_success_at
+          || source.attempted_at !== record.attempted_at || !sameData(source.data,record.data)) continue;
+      fresh[key] = record;
+    }
+  } else {
+    const key = action === "readback-sync" ? "sync" : channel + (action === "readback-output" ? ":output" : ":basic");
+    const record = current[key], time = observationTime(record?.last_success_at);
+    if (record?.state === "available" && Number.isFinite(time)
+        && time >= observationTime(job.created_at) && time <= observationTime(job.completed_at)
+        && sameData(record.data,job.result)) fresh[key] = record;
+  }
+  return fresh;
+}
+function editorReadValues(entry, carrier, records, channel, omitted) {
+  if (entry.key === "sync-output") return SettingsEditor.readbackValues(entry,carrier,records.sync?.data);
+  if (entry.key === "output-setup") {
+    const key = channel + (context?.mode === "simulate" ? ":output" : ":basic");
+    return SettingsEditor.readbackValues(entry,carrier,records[key]?.data);
+  }
+  const main = records[channel + ":waveform"] ?? records[channel + ":basic"];
+  if (!main?.data || waveformEntry(main.data) !== carrier) return {};
+  const advanced = records[channel + ":advanced"]?.data;
+  return SettingsEditor.readbackValues(entry,carrier,main.data,
+    entry.key === "tracking" || advancedEntry(advanced) === entry.key ? advanced : undefined,{omitted});
+}
+function editorReadNotice(previous, next, incoming, omitted) {
+  const unchanged = sameData(previous,next);
+  let message = next === previous ? t("copyCombinationRejected") : unchanged && Object.keys(incoming).some(key => sameData(incoming[key],next[key])) ? s4("Settings already match.","設定已相符。") : t(unchanged ? "noCompatible" : "compatibleCopy");
+  const retained = SettingsEditor.retainedReadbackFields(incoming,next,omitted);
+  if (retained.length) {
+    message += " " + t("retainedReadback") + ": " + retained.map(key => {
+      const observed = omitted[key];
+      if (observed === undefined) return editorLabel(key);
+      const value = key === "tracked_mode" ? editorOption(next.tracked_mode)
+        : key === "load" ? (next.load === "50" ? "50 Ω" : editorOption(next.load))
+        : next.voltage_form === "levels" ? next.high_level_v + " / " + next.low_level_v + " V"
+          : next.amplitude_vpp + " Vpp / " + next.offset_v + " V";
+      return editorLabel(key) + " (" + observed + " → " + value + ")";
+    }).join(", ");
+  }
+  return message;
+}
+function finishEditorRead(job, intent) {
+  // A read initiated in another workspace, context or tab may update the
+  // result display, but must never change this editor.
+  if (hostInvalid || contextUncertain || syncing || mutationUncertain
+      || intent.scope !== editorReadScope() || intent.draft !== editorDraft
+      || job.context_revision !== intent.revision || job.action !== intent.action
+      || job.status !== "finished" || job.error || !job.result) return;
+  const channel = intent.channel;
+  if (intent.action !== "readback-sync" && Number(job.channel) !== channel) return;
+  if (context.active_job || active || (context.mode === "live" && liveResourceReason())) return;
+  const records = editorReadRecords(job,intent.action,channel);
+  let entry = commandByKey.get(selectedCommand), carrier = editorCarrier;
+  let target = editorDraft;
+  if (selectedCategory === "operating-mode") {
+    const observed = observedOperatingEntry(channel,records,record => record?.state === "available");
+    if (observed && !entryReason(commandByKey.get(observed.key))) {
+      entry = commandByKey.get(observed.key); carrier = observed.carrier;
+      const key = JSON.stringify([...draftScope(entry),carrier]);
+      target = drafts.get(key) ?? freshDraft(entry,carrier);
+    }
+  }
+  const omitted = {};
+  const incoming = editorReadValues(entry,carrier,records,channel,omitted);
+  if (!Object.keys(incoming).length) {
+    $("editor-copy-note").textContent = t("noCompatible");
+    return;
+  }
+  const previous = target.values;
+  const next = SettingsEditor.mergeReadback(entry,carrier,previous,incoming,currentModel(),context.mode,channel);
+  if (next === previous) {
+    $("editor-copy-note").textContent = editorReadNotice(previous,next,incoming,omitted);
+    return;
+  }
+  if ((editorDirty(editorDraft) || editorDirty(target)) && !window.confirm(t("confirmReadOverwrite"))) {
+    $("editor-copy-note").textContent = t("readEditsRetained");
+    return;
+  }
+  if (selectedCategory === "operating-mode") {
+    selectedCommand = entry.key; rememberOperatingChoice(entry.key);
+    const scope = draftScope(entry), scopeKey = JSON.stringify(scope);
+    editorCarriers.delete(scopeKey); editorCarriers.set(scopeKey,carrier);
+    if (editorCarriers.size > draftLimit) editorCarriers.delete(editorCarriers.keys().next().value);
+    const key = JSON.stringify([...scope,carrier]);
+    rememberDraft(key,target); draftKey = key; editorCarrier = carrier; editorDraft = target;
+  }
+  const baseline = JSON.parse(target.cleanValues);
+  for (const key of Object.keys(next)) {
+    if (!sameData(next[key],previous[key]) || (Object.hasOwn(incoming,key) && sameData(next[key],incoming[key])))
+      baseline[key] = next[key];
+  }
+  target.values = next; target.cleanValues = JSON.stringify(baseline); target.selectionDirty = false;
+  renderWorkspace();
+  $("editor-copy-note").textContent = editorReadNotice(previous,next,incoming,omitted);
+  if (job.result.ok === false) $("editor-copy-note").textContent += " " + t("readbackPartial");
+  if (["counted","frequency-sweep"].includes(entry.key)) $("editor-copy-note").textContent += " " + t("noAutomaticDelay");
+  updateButtons();
 }
 
 function readbackPreviewPayload(entry) {
@@ -3682,38 +3918,6 @@ function readbackPreviewPayload(entry) {
   return SettingsEditor.payload(entry, editorCarrier, values, currentModel(), "simulate", Number(ch), {preview: true, observed: true});
 }
 
-function renderEditorEvidence() {
-  const entry = commandByKey.get(selectedCommand);
-  if (!SettingsEditor.isEditor(entry) || !editorDraft) return;
-  const panel = $("editor-readback"), scope=evidenceScope();
-  const focused=panel.dataset.rawScope===scope && panel.contains(document.activeElement) ? document.activeElement.id : null;
-  panel.dataset.rawScope=scope;
-  renderedEditorEvidence=new Map(); renderedEditorScope=scope;
-  panel.replaceChildren();
-  const title = document.createElement("h3");
-  title.textContent = t("readback");
-  panel.append(title);
-  if (context?.mode === "live") {
-    const note = document.createElement("p"); note.className = "muted";
-    note.textContent = t("fullReadUnavailable"); panel.append(note);
-  }
-  for (const key of editorSourceKeys(entry)) {
-    const record = context?.readback?.[key];
-    const line = document.createElement("p");
-    line.className = "muted";
-    const name = key.endsWith(":advanced") ? t("advancedMode") : key.endsWith(":basic") ? t("status")
-      : key.endsWith(":waveform") ? t("waveform") : key.endsWith(":output") ? t("outputSetup") : localized(entry);
-    line.textContent = name + " · " + (key === "sync" && context?.mode === "live" ? t("unavailable") : sourceLabel(record, key))
-      + (record?.last_success_at ? " · " + t("lastRead") + ": " + displayTime(record.last_success_at) : "");
-    panel.append(line);
-    if (record?.data) {
-      panel.append(resultValues(record.data,null,readbackCarrier(record,key)).root);
-      renderedEditorEvidence.set(key,record);
-    }
-  }
-  if (focused && document.activeElement===document.body && panel.contains($(focused))) $(focused).focus?.({preventScroll:true});
-  drawEditorPreview();
-}
 
 function editorOption(value) {
   return SettingsEditor.option(value, language === "zh-TW");
@@ -3876,7 +4080,7 @@ function editorFieldHelp(spec) {
     "tracking": ["Choose disabled, equal or inverted tracking.", "選擇停用、同相或反相追蹤。"],
     "receiver": ["Channel receiving the combined signal.", "接收合併訊號的通道。"],
     "combine": ["Select the additional source or disable combination.", "選擇附加來源或停用合併。"],
-    "previewOperation": ["Select the local draft operation to preview.", "選擇要預覽的本地草稿操作。"],
+    "previewOperation": ["Select the local settings operation to preview.", "選擇要預覽的本地設定操作。"],
     "builtin": ["Select a built-in arbitrary waveform.", "選擇內建任意波形。"],
     "memory": ["Select a stored arbitrary waveform.", "選擇已儲存的任意波形。"],
     "channel": ["Channel targeted by this operation.", "此操作的目標通道。"],
@@ -3928,6 +4132,7 @@ function renderSettingsEditor(entry) {
   editorControls = []; editorListButtons = [];
   const values = editorDraft.values;
   for (const spec of SettingsEditor.fields(entry, editorCarrier, values, currentModel(), context?.mode, Number($("channel").value || 1))) {
+    if (selectedCategory === "operating-mode" && ["am_type","spacing"].includes(spec.key)) continue;
     if (spec.type === "list") { list.push(renderEditorList(spec)); continue; }
     const label = document.createElement("label");
     const caption = document.createElement("span");
@@ -3963,7 +4168,7 @@ function renderSettingsEditor(entry) {
   $("editor-other-note").hidden = !SettingsEditor.modulation.includes(entry.key) || !/^ch[12]$/.test(values.source);
   $("editor-delay-note").hidden = !["counted", "frequency-sweep"].includes(entry.key);
   replaceOptions($("preview-source"), [["draft", t("draft")], ["readback", t("readback")]], editorDraft.preview.source);
-  renderEditorEvidence();
+  drawEditorPreview();
   renderDerivedDuty();
   if (focused?.startsWith("editor-")) $(focused)?.focus?.({preventScroll: true});
 }
@@ -4017,10 +4222,13 @@ function updateSettingsButtons() {
   const read = editorReadAction(entry);
   const unavailable = entry.key === "tracking" ? entryReason(entry) : "";
   applyReason($("editor-read"), lockReason() || unavailable || (read ? actionReason(read, channel) : "unsupportedMode"));
-  applyReason($("editor-use"), lockReason() || unavailable || (!Object.keys(editorIncoming(entry)).length ? "noCompatible" : ""));
-  applyReason($("editor-reset"), lockReason() || unavailable);
   const locked = Boolean(lockReason() || unavailable) || !currentModel();
   $("editor-carrier").disabled = locked;
+  $("operating-family").disabled = locked;
+  for (const option of $("operating-family").children) {
+    option.disabled = !modeOptions(option.value).some(item => !entryReason(item) && SettingsEditor.carriers(item,currentModel()).length);
+  }
+  $("operating-type").disabled = locked;
   for (const {input, unit} of editorControls) { input.disabled = locked; if (unit) unit.disabled = locked; }
   for (const [button, unavailable] of editorListButtons) button.disabled = locked || unavailable;
   applyReason($("sync-on"), actionReason("sync-output", null, true));
@@ -4369,7 +4577,7 @@ async function showDetail(jobId, supplied = null, expand = true) {
   if (expand) $("result-panel").open = true;
 }
 
-function watch(job, showResult = true) {
+function watch(job, showResult = true, onComplete = null) {
   if (isCurrentScan(job)) selectScan(job);
   const replacing = activeStream?.jobId === job.job_id;
   if (replacing) {
@@ -4385,7 +4593,8 @@ function watch(job, showResult = true) {
   activeStream?.source.close();
   const source = new EventSource("/api/events?job_id=" + encodeURIComponent(job.job_id)
     + "&host=" + encodeURIComponent(hostId));
-  const subscription = { jobId: job.job_id, source, showResult };
+  const subscription = { jobId: job.job_id, source, showResult,
+    onComplete: onComplete ?? (replacing ? activeStream?.onComplete : null) };
   const selectedDetail = shownJob;
   const selectedDetailRequest = detailRequest;
   activeStream = subscription;
@@ -4407,6 +4616,7 @@ function watch(job, showResult = true) {
     rememberJob(next);
     renderHistory();
     notifyTabs();
+    let completedDetail = null;
     try {
       let complete = detail;
       if (!complete) {
@@ -4421,6 +4631,7 @@ function watch(job, showResult = true) {
       rememberJob(complete);
       renderHistory();
       if (activeStream !== subscription) return;
+      completedDetail = complete;
       if (showResult && !$("result-panel").open && shownJob === selectedDetail && detailRequest === selectedDetailRequest) {
         await showDetail(complete.job_id, complete, false);
       }
@@ -4428,7 +4639,7 @@ function watch(job, showResult = true) {
       errorReasonKey = typeof complete.error?.reason === "string" ? "reason_" + complete.error.reason : "";
       if (complete.error) errorKey = complete.error.code;
       else if (complete.result?.refresh?.ok === false) errorKey = "refreshFailed";
-      else if (complete.action === "read-status" && complete.result?.ok === false) errorKey = "readbackPartial";
+      else if (["read-status","read-settings"].includes(complete.action) && complete.result?.ok === false) errorKey = "readbackPartial";
     } catch (error) {
       if (activeStream === subscription) showError(error);
     } finally {
@@ -4438,6 +4649,7 @@ function watch(job, showResult = true) {
         renderStatus();
         // Do not immediately repeat an exhausted terminal detail retry.
         await refreshContext(next.action === "scan" ? next.job_id : null);
+        if (completedDetail) subscription.onComplete?.(completedDetail);
       }
     }
   }
@@ -4485,7 +4697,7 @@ function captureOperationFocus(target) {
   const deviceScope = () => JSON.stringify([hostId,context?.revision,context?.mode,
     context?.backend,context?.resource,context?.detected_model,context?.planning_model]);
   const workspaceAction = control => workspaceContains(control) ||
-    ["editor-read","editor-use","editor-reset","apply","sync-on","sync-off",
+    ["editor-read","apply","sync-on","sync-off",
       "workspace-on","workspace-off","workspace-execute","workspace-stop"].includes(control?.id);
   let heading, visible, scope, belongs;
   if (!$("workbench").hidden && workspaceAction(target)) {
@@ -4494,11 +4706,13 @@ function captureOperationFocus(target) {
   } else if (["resource","resources","scan"].includes(id) && !$("device-content").hidden) {
     heading = "device-heading"; visible = () => !$("device-content").hidden;
     scope = deviceScope; belongs = control => control === target;
-  } else if (["read-status","main-trigger","cancel"].includes(id) ||
-      (/^channel-\d+-output-(on|off)$/.test(id) && $("readback").contains(target))) {
+  } else if (id === "main-trigger" ||
+      (/^channel-\d+-output-(on|off)$/.test(id) && $("basic-channels").contains(target))) {
+    heading = "basic-heading"; visible = () => !$("basic-body").hidden;
+    scope = deviceScope; belongs = control => control === target || $("basic-channels").contains(control);
+  } else if (["read-status","cancel"].includes(id)) {
     heading = "channel-heading"; visible = () => true;
-    scope = deviceScope;
-    belongs = control => control === target || $("readback").contains(control);
+    scope = deviceScope; belongs = control => control === target;
   } else return null;
   return {id,heading,visible,scope,initialScope:scope(),belongs};
 }
@@ -4574,10 +4788,10 @@ async function changeSelection(resource = context.resource) {
   if (next.warning?.code === "file_cleanup_error") showError(new Error(next.warning.code));
 }
 
-async function startJob(action, args) {
+async function startJob(action, args, onComplete = null) {
   const data = { revision: context.revision, action, ...(args ? { arguments: args } : {}) };
   const job = await api("/api/jobs", data);
-  watch(job);
+  watch(job, true, onComplete);
   notifyTabs();
   return job;
 }
@@ -4674,51 +4888,17 @@ $("editor-carrier").addEventListener("change", () => {
   editorCarriers.delete(key); editorCarriers.set(key, $("editor-carrier").value);
   if (editorCarriers.size > draftLimit) editorCarriers.delete(editorCarriers.keys().next().value);
   draftKey = null;
+  restoreDraft(); editorDraft.selectionDirty = true;
   renderSettingsEditor(entry); renderLatest(); updateButtons();
 });
 $("editor-read").addEventListener("click", () => {
   const entry = commandByKey.get(selectedCommand);
+  if (!SettingsEditor.isEditor(entry) || !editorDraft) return;
   const action = editorReadAction(entry);
   if (!action) return;
-  return submitCommand(action, entry.key === "sync-output" ? {} : {channel: Number($("channel").value)});
-});
-$("editor-use").addEventListener("click", () => {
-  if (lockReason() || !editorDraft) return;
-  const omitted = {};
-  const entry = commandByKey.get(selectedCommand);
-  if (entry.key === "tracking" && entryReason(entry)) return;
-  const incoming = editorIncoming(entry, omitted);
-  if (!Object.keys(incoming).length) return;
-  const previous = editorDraft.values;
-  const next = SettingsEditor.mergeReadback(entry, editorCarrier, previous, incoming,
-    currentModel(), context?.mode, Number($("channel").value));
-  editorDraft.values = next;
-  renderSettingsEditor(entry);
-  const unchanged = JSON.stringify(previous) === JSON.stringify(next);
-  $("editor-copy-note").textContent = t(next === previous
-    ? "copyCombinationRejected" : unchanged ? "noCompatible" : "compatibleCopy") + " " + t("noAutomaticDelay");
-  const retained = SettingsEditor.retainedReadbackFields(incoming, next, omitted);
-  if (retained.length) $("editor-copy-note").textContent += " " + t("retainedReadback")
-    + ": " + retained.map(key => {
-      const observed = omitted[key];
-      if (observed === undefined) return editorLabel(key);
-      const draft = key === "tracked_mode" ? editorOption(next.tracked_mode)
-        : key === "load" ? (next.load === "50" ? "50 Ω" : editorOption(next.load))
-        : next.voltage_form === "levels" ? next.high_level_v + " / " + next.low_level_v + " V"
-          : next.amplitude_vpp + " Vpp / " + next.offset_v + " V";
-      return editorLabel(key) + " (" + observed + " → " + draft + ")";
-    }).join(", ");
-  updateButtons();
-});
-$("editor-reset").addEventListener("click", () => {
-  if (lockReason() || !editorDraft) return;
-  const entry = commandByKey.get(selectedCommand);
-  if (entry.key === "tracking" && entryReason(entry)) return;
-  editorDraft.values = SettingsEditor.defaults(entry, editorCarrier);
-  editorDraft.units = {};
-  editorDraft.preview.auto = true; editorDraft.preview.range = null;
-  delete editorDraft.preview.rangeDraft;
-  renderSettingsEditor(entry); updateButtons();
+  const channel = Number($("channel").value || 1);
+  const intent = {scope:editorReadScope(), draft:editorDraft, revision:context.revision, action, channel};
+  return submitCommand(action, entry.key === "sync-output" ? {} : {channel}, job => finishEditorRead(job,intent));
 });
 $("sync-on").addEventListener("click", () => submitCommand("sync-output", {state: "on", confirm_output: true}));
 $("sync-off").addEventListener("click", () => submitCommand("sync-output", {state: "off"}));
@@ -4796,8 +4976,15 @@ function watchPreviewResolution() {
   }, {once:true});
 }
 watchPreviewResolution();
+$("operating-family").addEventListener("change", () => {
+  const family = $("operating-family").value;
+  const options = modeOptions(family);
+  const entry = options.find(e => !entryReason(e) && SettingsEditor.carriers(e,currentModel()).length) ?? options[0];
+  if (entry) selectOperatingType(entry.key === "frequency-sweep" ? "linear" : entry.key, false);
+});
+$("operating-type").addEventListener("change", () => selectOperatingType($("operating-type").value));
 $("channel").addEventListener("change", () => {
-  restoreDraft();
+  restoreOperatingChoice(); restoreDraft();
   renderWorkspace();
   updateButtons();
 });
@@ -4811,6 +4998,7 @@ $("show-commands").addEventListener("click", () => {
   if (open) { focusWorkspace(); drawEditorPreview(); }
 });
 $("channel-toggle").addEventListener("click", () => toggleSection("channel-toggle", "channel-body"));
+$("basic-toggle").addEventListener("click", () => toggleSection("basic-toggle", "basic-body"));
 $("history-toggle").addEventListener("click", () => toggleSection("history-toggle", "history-scroll"));
 for (const id of ["manage-relationship", "workspace-manage-relationship"]) {
   $(id).addEventListener("click", () => {
@@ -4874,7 +5062,23 @@ sine.addEventListener("submit", (event) => {
   event.preventDefault();
   const request = editorPayload();
   if (!request) { $("workspace-reason").textContent = t("draftInvalid"); return; }
-  submitCommand(request.action, request.args);
+  const draft = editorDraft, applied = JSON.stringify(draft.values);
+  submitCommand(request.action, request.args, job => {
+    if (job.status === "finished" && !job.error && job.result?.executed === true) {
+      const values = JSON.parse(applied);
+      if (request.action === "configure-output") {
+        const baseline = JSON.parse(draft.cleanValues);
+        for (const key of Object.keys(request.args)) {
+          if (key === "load") {
+            baseline.load_mode = values.load_mode; baseline.load_ohm = values.load_ohm;
+          } else if (Object.hasOwn(values,key)) baseline[key] = values[key];
+          if (Object.hasOwn(values,"update_"+key)) baseline["update_"+key] = values["update_"+key];
+        }
+        draft.cleanValues = JSON.stringify(baseline);
+      } else draft.cleanValues = applied;
+      draft.selectionDirty = false;
+    }
+  });
 });
 function cancelActive() {
   if (!active?.cancellable || $("cancel").disabled) return;

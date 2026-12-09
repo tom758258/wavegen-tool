@@ -66,7 +66,7 @@
     <section aria-labelledby="channel-heading">
       <div class="section-head">
         <h2 id="channel-heading" tabindex="-1" data-text="channelControls">Live Data</h2>
-        <div class="row"><button type="button" class="primary" id="read-status" data-text="read-status">Read live data</button><button type="button" id="show-commands" class="secondary" aria-controls="workbench-section" aria-expanded="false" data-text="showCommands">Show more commands</button><button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button><button id="channel-toggle" class="icon collapse-icon" type="button" aria-controls="channel-body" aria-expanded="true" aria-label="Live Data" data-label="channelControls">−</button></div>
+        <div class="row"><button type="button" class="secondary" id="read-status" data-text="read-status">Read live data</button><button type="button" class="danger" id="cancel" hidden data-text="cancel">Cancel</button><button id="channel-toggle" class="icon collapse-icon" type="button" aria-controls="channel-body" aria-expanded="true" aria-label="Live Data" data-label="channelControls">−</button></div>
       </div>
       <div id="channel-body">
       <div class="state-grid" aria-live="polite">
@@ -79,19 +79,36 @@
       <div id="relationship" class="relationship" hidden>
         <div class="section-head">
           <h3 data-text="relationship">Channel Relationship</h3>
-          <button id="manage-relationship" class="secondary" type="button" data-text="manage">Manage</button>
         </div>
         <p id="relationship-status"></p>
         <p id="relationship-guidance" class="muted" hidden></p>
       </div>
       <div class="row channel-footer">
-        <button id="main-trigger" class="secondary" type="button" data-text="busTrigger">Bus Trigger</button>
         <span><span data-text="lastRead">Last Read</span>: <span id="last-read">—</span></span>
       </div>
       </div>
       <p id="workflow-progress" class="muted" role="status" hidden></p>
       <progress id="workflow-progress-bar" aria-labelledby="workflow-progress" hidden></progress>
       <p id="error" role="alert" hidden></p>
+    </section>
+    <section aria-labelledby="basic-heading">
+      <div class="section-head">
+        <h2 id="basic-heading" tabindex="-1" data-text="basicControls">Basic Controls</h2>
+        <div class="row"><button type="button" id="show-commands" class="secondary" aria-controls="workbench-section" aria-expanded="false" data-text="showCommands">Show more commands</button><button id="basic-toggle" class="icon collapse-icon" type="button" aria-controls="basic-body" aria-expanded="true" data-label="basicControls" aria-label="Basic Controls">−</button></div>
+      </div>
+      <div id="basic-body">
+        <div id="basic-channels" class="channel-grid"></div>
+        <div class="basic-common-grid">
+          <div class="basic-control-card">
+            <h3 data-text="triggerControls">Trigger control</h3>
+            <div class="row"><button id="main-trigger" class="secondary" type="button" data-text="busTrigger">Bus Trigger</button></div>
+            <p class="muted" data-text="busTriggerHelp">Sends a software trigger to all channels waiting for BUS.</p>
+          </div>
+          <div id="basic-relationship" class="basic-control-card" hidden>
+            <h3 data-text="relationship">Channel Relationship</h3><button id="manage-relationship" class="secondary" type="button" data-text="manage">Manage</button>
+          </div>
+        </div>
+      </div>
     </section>
     <section id="workbench-section" aria-labelledby="workbench-heading" hidden>
       <div class="section-head">
@@ -117,9 +134,7 @@
             <div class="row workspace-operation-actions">
               <div id="workspace-read-actions" class="row" hidden></div>
                <div id="workspace-extra-actions" class="row" hidden></div>
-              <button id="editor-use" type="button" class="secondary" data-text="useReadback" hidden>Use readback values</button>
               <button id="editor-read" type="button" class="secondary" data-text="readSettings" hidden>Read settings</button>
-              <button id="editor-reset" type="button" class="secondary" data-text="resetDraft" hidden>Reset draft</button>
               <button type="submit" form="sine-form" class="primary" id="apply" data-text="apply" hidden>Apply</button>
               <div id="editor-sync-controls" class="row" hidden>
               <button id="sync-on" type="button" class="primary" data-text="syncTurnOn">Turn Sync on</button>
@@ -142,11 +157,12 @@
               <select id="channel" name="channel"><option value="1">CH1</option></select>
             </label>
           </div>
-          <p id="workspace-readback-state" class="muted" hidden></p>
+          <div id="operating-fields" class="fields" hidden>
+            <label><span data-text="operatingMode">Operating Mode</span><select id="operating-family"></select></label>
+            <label><span id="operating-type-label">Type</span><select id="operating-type"></select></label>
+          </div>
           <div id="workspace-info"></div>
-          <div id="editor-readback" hidden></div>
           <form id="sine-form">
-            <h3 data-text="draft">Draft</h3>
             <p id="editor-warning" class="muted"></p>
             <label id="editor-carrier-field" hidden><span data-text="carrier">Carrier</span>
               <select id="editor-carrier"></select>
