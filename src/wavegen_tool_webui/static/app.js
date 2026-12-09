@@ -3012,7 +3012,10 @@ function s4DualStatus(panel,unavailable=false) {
     table.append(row);
   }
   panel.append(table);
-  if (data) {
+  if (unavailable) {
+    panel.append(s4Node("p",t("frequencyCoupling")+": "+t("unavailable")));
+    panel.append(s4Node("p",t("voltageCoupling")+": "+t("unavailable")));
+  } else if (data) {
     panel.append(s4Node("p",t("frequencyCoupling")+": "+(data.frequency_coupling?.enabled
       ? frequencyCouplingValue(data.frequency_coupling)
       : data.frequency_coupling?.enabled === false ? t("off") : t("unknown"))+" · CH1 "+s4("basis","基準")));
@@ -3097,13 +3100,17 @@ function s4Native(panel,d,channel) {
   const catalog = s4Catalog(channel), names = d.expanded.size ? s4KnownSegmentNames(catalog) : [];
   for (const [i,step] of doc.steps.entries()) {
     const wrapper=s4Node("div",null,"stage4-step native-step-card");
+    const header=s4Node("div",null,"native-step-header");
     const card = s4Node("details",null,"native-step-details"); card.id="stage4-step-"+i;
     card.open=d.expanded.has(i);
+    const fields=s4Node("div",null,"fields native-step-fields");
+    fields.id="stage4-step-fields-"+i;fields.hidden=!card.open;
     let record=null;
     card.addEventListener("toggle",()=>{
       // Ignore a delayed native toggle from an already replaced workspace.
       if ($("stage4-step-"+i)!==card) return;
       if(card.open)d.expanded.add(i);else d.expanded.delete(i);
+      fields.hidden=!card.open;
       if(record) {
         const current=s4Catalog(channel);
         s4NativeWaveControl(record,channel,current,card.open?s4KnownSegmentNames(current):[]);
@@ -3112,8 +3119,8 @@ function s4Native(panel,d,channel) {
     });
     const summary = s4Node("summary",s4NativeSummary(step,i));
     summary.id="stage4-step-summary-"+i;
-    card.append(summary);
-    const fields=s4Node("div",null,"fields"); card.append(fields);
+    summary.setAttribute("aria-controls",fields.id);
+    card.append(summary);header.append(card);
     if (context.mode === "simulate") {
       const field = s4Node("div"); fields.append(field);
       record = {card,field,step,id:"stage4-step-wave-"+i,select:false};
@@ -3129,7 +3136,7 @@ function s4Native(panel,d,channel) {
       s4Field(fields,step,"repeat_count",s4("Repeat count","重複次數"),
         {numeric:true,min:1,max:1000000,step:1,id:"stage4-step-repeat-"+i});
     } else delete step.repeat_count;
-    const row=s4Actions(wrapper);row.className+=" native-step-actions";
+    const row=s4Actions(header);row.className+=" native-step-actions";
     const move = delta=>{ const next=i+delta; if(next<0||next>=doc.steps.length)return;
       [doc.steps[i],doc.steps[next]]=[doc.steps[next],doc.steps[i]];
       d.expanded=new Set([...d.expanded].map(index=>index===i?next:index===next?i:index));rebuild();
@@ -3147,8 +3154,9 @@ function s4Native(panel,d,channel) {
       d.expanded=new Set([...d.expanded].filter(index=>index!==i).map(index=>index>i?index-1:index));rebuild();
       focusVisible("stage4-step-summary-"+Math.min(i,doc.steps.length-1));
     });
-    // The action row stays outside details, so collapsed steps remain editable.
-    wrapper.append(card);steps.append(wrapper);
+    // Keep title and actions in DOM/visual order; the disclosure controls
+    // a full-width field panel without hiding the step actions.
+    wrapper.append(header,fields);steps.append(wrapper);
   }
   s4Button(files,s4("Add step","新增步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
     doc.steps.push({waveform:"",play_control:"once"});d.expanded.add(doc.steps.length-1);rebuild();

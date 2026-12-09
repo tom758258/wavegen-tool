@@ -479,7 +479,7 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 }
 
 .workflow-step-chooser { flex:1 1 100%; min-width:0; border-top:1px solid var(--line); padding-top:8px; }
-.workflow-step-chooser > input { width:100%; margin-top:8px; }
+.workflow-step-chooser > .workflow-action-filter-field { display:grid; gap:4px; margin-top:8px; }
 
 /* Shared operator-facing navigation and status components. */
 .command-browser { grid-template-rows:auto minmax(0,1fr); }
@@ -553,12 +553,11 @@ input::file-selector-button { border:1px solid var(--line-strong); border-radius
 .memory-clear .actions { justify-content:flex-end; }
 .native-document-toolbar { justify-content:flex-start; align-items:flex-start; margin-top:0; }
 .native-step-count { align-self:center; }
-.native-step-card { display:flex; flex-direction:column; gap:6px; }
-.native-step-card:has(> details:not([open])) { flex-direction:row; flex-wrap:wrap; align-items:center; }
-.native-step-card > details:not([open]) { order:-1; flex:1 1 180px; min-width:0; }
-.native-step-card:has(> details:not([open])) > .native-step-actions { margin-left:auto; }
-.native-step-card .native-step-actions { justify-content:flex-end; margin:0; }
-.native-step-details[open] > .fields { margin-top:8px; }
+.native-step-card { display:grid; gap:8px; }
+.native-step-header { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
+.native-step-header > .native-step-details { flex:1 1 180px; min-width:0; }
+.native-step-header > .native-step-actions { justify-content:flex-end; margin:0 0 0 auto; max-width:100%; min-width:0; }
+.native-step-card:has(.native-step-details:not([open])) > .native-step-fields { display:none; }
 .native-json-picker { position:relative; cursor:pointer; display:grid; gap:4px; min-width:0; max-width:100%; }
 .native-json-picker > span:first-child { display:inline-flex; align-items:center; justify-content:center; min-height:34px; width:max-content; max-width:100%; padding:6px 12px; border:1px solid var(--line-strong); border-radius:var(--radius-sm); background:var(--operation-panel); color:var(--accent-strong); font-size:12px; font-weight:600; line-height:20px; }
 .native-json-picker:focus-within > span:first-child { outline:2px solid var(--focus-ring); outline-offset:2px; }

@@ -5939,6 +5939,18 @@ test("instrument-wide and settings details resolve independently through failure
 test("fixed numeric help presents model ranges and conditional limits without submitting",async()=>{
   const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true});
   await settled();
+  for(const key of ["timed-output","software-sequence"]){
+    openWorkspace(ui,"workflows",key);
+    const count=ui.requests.length;
+    const filter=ui.get("workflow-action-filter");
+    const help=()=>ui.get(ui.get("workflow-action-filter").attributes["aria-describedby"]);
+    assert.ok(filter.attributes["aria-describedby"],key);
+    assert.ok(help().textContent.includes("selected category"),key);
+    ui.get("language").listeners.get("click")();
+    assert.ok(help().textContent.includes("所選分類"),key);
+    ui.get("language").listeners.get("click")();
+    assert.equal(ui.requests.length,count);
+  }
   openWorkspace(ui,"workflows","amplitude-ramp");
   assert.ok(ui.get("help-workflow-frequency_hz").textContent.includes("0.000001 – 20000000 Hz"),"ramp frequency");
   assert.ok(ui.get("help-workflow-start_vpp").textContent.includes("0.001 – 10 Vpp"),"ramp voltage");
@@ -6042,15 +6054,26 @@ test("memory clear is collapsed and native sequence duplicate is local",async()=
   clear.open=false;clear.listeners.get("toggle")();assert.equal(confirm.checked,false);assert.equal(clearButton.disabled,true);
   openWorkspace(ui,"arbitrary","native-sequence");
   const card=ui.get("stage4-step-0");
+  const wrapper=walk(ui.get("workspace-info")).find(n=>n.className?.split(" ").includes("native-step-card")&&n.contains(card));
+  const header=wrapper.children[0],fields=wrapper.children[1];
+  const summary=ui.get("stage4-step-summary-0");
+  assert.equal(header.children[0]===card,true,"title precedes step actions in header");
+  assert.equal(summary.attributes["aria-controls"],fields.id);
+  assert.equal(fields.hidden,true);
+  assert.ok(header.children[1].children.some(n=>n.textContent==="Duplicate step"));
   card.open=true;card.listeners.get("toggle")();
+  assert.equal(fields.hidden,false);
   const wave=ui.get("stage4-step-wave-0");wave.value="WAVE_A";wave.listeners.get("input")();
   const before=ui.requests.length;
   const duplicate=walk(ui.get("workspace-info")).find(n=>n.textContent==="Duplicate step"&&n.listeners?.has("click"));
   card.open=false;card.listeners.get("toggle")();
+  assert.equal(fields.hidden,true);
+  assert.ok(header.children[1].contains(duplicate));
   duplicate.listeners.get("click")();
   assert.ok(ui.get("stage4-step-summary-1").textContent.includes("WAVE_A"));
   assert.equal(ui.get("stage4-step-wave-1").value,"WAVE_A");
   assert.equal(ui.get("stage4-step-1").open,true);
+  assert.equal(ui.get("stage4-step-fields-1").hidden,false);
   assert.equal(ui.requests.length,before);
 });
 
@@ -6062,6 +6085,15 @@ test("single-channel dual workspaces retain disabled settings without dispatch",
     openWorkspace(ui,"dual-channel",key);
     assert.ok(ui.get("workspace-reason").textContent.toLowerCase().includes("not support"));
     if(field)assert.equal(ui.get(field).disabled,true,key);
+    if(key==="dual-channel-status"){
+      const status=()=>ui.get("workspace-info").textContent;
+      assert.ok(status().includes("Frequency coupling: Unavailable"));
+      assert.ok(status().includes("Voltage coupling: Unavailable"));
+      ui.get("language").listeners.get("click")();
+      assert.ok(status().includes("頻率耦合：不可用")||status().includes("頻率耦合: 不可用"));
+      assert.ok(status().includes("電壓耦合：不可用")||status().includes("電壓耦合: 不可用"));
+      ui.get("language").listeners.get("click")();
+    }
     for(const node of [...walk(ui.get("workspace-info")),...walk(ui.get("workspace-extra-actions")),...walk(ui.get("workspace-read-actions"))]){
       if(node.listeners?.has("click")){assert.equal(node.disabled,true,key);await node.listeners.get("click")();}
     }

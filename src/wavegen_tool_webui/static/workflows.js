@@ -534,7 +534,11 @@ const WorkflowEditor = (() => {
       part.append(fields);
       const filter=node("input");filter.type="text";filter.id="workflow-action-filter";
       filter.value=draft.filter;filter.setAttribute("aria-label",tr("Filter actions","篩選操作"));
-      filter.placeholder=tr("Filter actions","篩選操作");controls.push(filter);part.append(filter);
+      filter.placeholder=tr("Filter actions","篩選操作");controls.push(filter);
+      const filterField=node("label",null,"workflow-action-filter-field");
+      const filterHelp=node("small",tr("Filter available actions in the selected category by name or command.","依名稱或指令篩選所選分類中的可用操作。"),"field-help");
+      filterHelp.id="help-workflow-action-filter";filter.setAttribute("aria-describedby",filterHelp.id);
+      filterField.append(filter,filterHelp);part.append(filterField);
       const list=node("div",null,"workflow-action-list");part.append(list);
       let choiceButtons=[];
       function populate(){
