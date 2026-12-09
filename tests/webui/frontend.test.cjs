@@ -5834,6 +5834,30 @@ test("instrument-wide trigger evidence preserves configuration and workflow trig
   const review=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
   assert.deepEqual(review.arguments.document.steps,[{action:"trigger",arguments:{}}]);
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+
+  // A valid instrument-wide result belongs only in applicable workspaces.
+  // Revoking write authorization does not invalidate historical evidence.
+  for (const [mode, authorized] of [["simulate",false],["live",true],["live",false]]) {
+    const historical = {...trigger, job_id:"native-trigger-"+mode+"-"+authorized, mode,
+      model_id:"keysight-33521b", created_at:"2026-12-04T00:00:00Z", completed_at:"2026-12-04T00:00:01Z"};
+    const scoped = browser({selection:{mode, planning_model:"keysight-33521b",
+      ...(mode==="live" ? {resource:"fixture",detected_model:"keysight-33521b",authorized} : {}),
+      latest_results:{trigger:historical.job_id}}});
+    scoped.setJobs([historical]);scoped.setDetail(historical.job_id,historical);
+    await settled();
+    openWorkspace(scoped,"arbitrary","native-sequence");await settled();
+    assert.equal(scoped.get("latest-result").textContent.includes("Bus Trigger (instrument-wide)"),mode==="simulate");
+    if(mode==="live") assert.ok(scoped.get("workspace-info").textContent.includes("Product Live not admitted"));
+    scoped.get("history").children[0].children[0].children[0].listeners.get("click")();
+    await settled();
+    const detail=JSON.parse(scoped.get("result").textContent);
+    assert.equal(detail.job.action,"trigger");
+    assert.equal(detail.job.channel,null);
+    chooseBus(scoped);await settled();
+    assert.ok(scoped.get("latest-result").textContent.includes("Bus Trigger (instrument-wide)"));
+    if(mode==="live" && !authorized) assert.equal(scoped.get("editor-bus-trigger").disabled,true);
+    assert.equal(scoped.requests.filter(r=>r.method==="POST").length,0);
+  }
 });
 
 test("instrument-wide and settings details resolve independently through failure and late arrival",async()=>{

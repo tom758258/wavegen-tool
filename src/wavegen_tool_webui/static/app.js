@@ -2481,6 +2481,7 @@ function latestDisplay(job, evidence) {
   return original;
 }
 function latestTriggerId(entry) {
+  if (entryReason(entry)) return undefined;
   const applicable = entry?.key === "native-sequence" || (SettingsEditor.isEditor(entry) && editorDraft
     && SettingsEditor.fields(entry,editorCarrier,editorDraft.values,currentModel(),context?.mode,Number($("channel").value || 1))
       .some(spec=>spec.key==="trigger_source" && spec.options.includes("bus")));
