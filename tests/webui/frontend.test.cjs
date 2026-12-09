@@ -3813,7 +3813,12 @@ test("counted burst and nested LIST explain the actual units and keep workflow e
     const inputs=Array.from({length:count},(_,i)=>get(2,"frequencies_hz-"+i));
     const table=walk(get(2)).find(n=>n.className==="editor-list-table");
     assert.ok(table);
+    const heading=walk(get(2)).find(n=>n.className==="row editor-list-toolbar");
+    const unitLabel=(zh?"有序頻率清單":"Ordered frequencies")+" (Hz)";
+    assert.ok(heading.textContent.includes(unitLabel));
+    assert.ok(table.children[0].textContent.includes(unitLabel));
     assert.equal(walk(table).filter(n=>n.className==="editor-point").length,count);
+    assert.equal(walk(table).filter(n=>n.className==="field-help").length,0);
     assert.ok(inputs.every(input=>table.contains(input)));
     const id=inputs[0].attributes["aria-describedby"];
     assert.ok(id);
@@ -3825,7 +3830,7 @@ test("counted burst and nested LIST explain the actual units and keep workflow e
     assert.ok(help.textContent.includes("20000000 Hz"));
     for(const input of inputs){
       assert.equal(input.attributes["aria-describedby"],id);
-      assert.ok(input.attributes["aria-label"].includes(zh?"有序頻率清單":"Ordered frequencies"));
+      assert.ok(input.attributes["aria-label"].includes(unitLabel));
     }
   }
   checkCount(get(0,"count"),true,false);checkCount(get(1,"count"),false,false);checkList(false,2);
@@ -5858,7 +5863,7 @@ test("instrument-wide and settings details resolve independently through failure
 });
 
 test("fixed numeric help presents model ranges and conditional limits without submitting",async()=>{
-  const ui=browser({selection:{planning_model:"keysight-33512b"}});
+  const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true});
   await settled();
   openWorkspace(ui,"workflows","amplitude-ramp");
   assert.ok(ui.get("help-workflow-frequency_hz").textContent.includes("0.000001 – 20000000 Hz"),"ramp frequency");
@@ -5876,4 +5881,36 @@ test("fixed numeric help presents model ranges and conditional limits without su
   ui.get("language").listeners.get("click")();await settled();
   assert.ok(ui.get("help-stage4-playback-amplitude").textContent.includes("機型、負載、偏移"),"translated range help");
   assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+
+  openWorkspace(ui,"workflows","software-sequence");
+  const document={version:1,steps:[
+    {action:"read-errors",arguments:{max_reads:20}},
+    {action:"configure-frequency-coupling",arguments:{state:"on",mode:"ratio",reference_channel:1,ratio:1}},
+    {action:"update-coupled-frequency",arguments:{channel:1,frequency_hz:1000}},
+  ]};
+  const file=ui.get("workflow-load");
+  file.files=[{size:400,text:async()=>JSON.stringify(document)}];
+  await file.listeners.get("change")();await settled();
+  for(const i of [1,2,3]){
+    const card=ui.get("workflow-step-"+i);
+    card.open=true;card.listeners.get("toggle")();
+  }
+  function checkDirectRanges(zh) {
+    for(const [i,key,expected] of [
+      [1,"max_reads",zh?"整數 1–100":"Integer 1–100"],
+      [2,"ratio","0.001–1000"],
+      [3,"frequency_hz",zh?"耦合時還受兩通道限制":"coupling also constrains both channels"],
+    ]){
+      const input=ui.get("workflow-step-"+i+"-"+key);
+      const help=ui.get(input.attributes["aria-describedby"]);
+      assert.ok(help.textContent.includes(expected),key);
+      assert.ok(!help.textContent.includes(zh?"沒有可獨立列出":"No standalone numeric range"),key);
+    }
+  }
+  checkDirectRanges(true);
+  const before=ui.requests.length;
+  ui.get("language").listeners.get("click")();await settled();
+  checkDirectRanges(false);
+  assert.equal(ui.requests.length,before);
+  assert.deepEqual(ui.requests.filter(r=>r.method==="POST").map(r=>r.url),["/api/workflows/import"]);
 });
