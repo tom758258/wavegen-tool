@@ -70,7 +70,12 @@ completion. Diagnostics drains error entries only on request and retains
 bounded error codes, not arbitrary raw instrument text.
 
 The workspace separates editable drafts, readback, and latest successful
-results. Drafts are retained per context, channel, command and carrier.
+results in a shared result area. Channel selections belong to the command
+fields. System Information has an explicit read-only snapshot in Simulate
+and after Live identification; Dry-run displays planning information only.
+Channel Status and Advanced Mode Readback are grouped under Channel Status.
+Inspect original job results through Result History or select a retained
+current-context readback source in Result Detail. Drafts are retained per context, channel, command and carrier.
 Shared editors expose applicable parameters and units for the selected
 model and mode. Read Settings explicitly refreshes applicable sources;
 Use Readback Values copies compatible values into the draft without writing

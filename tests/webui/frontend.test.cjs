@@ -1223,33 +1223,53 @@ test("a Scan detail invalidated after observation cannot retain or restore old c
 
 
 
-test("command workbench retains 44 operator entries, filters within category and preserves group collapse", async () => {
-  const ui = browser();
+test("command workbench retains 44 flat operator entries, channel controls and category filters", async () => {
+  const ui = browser({selection:{planning_model:"keysight-33512b"}});
   await settled();
   const initialRequests = ui.requests.length;
   const allCategories = () => ui.get("categories").children;
   const entries = () => ui.get("command-list").children.flatMap(panel =>
     panel.children.filter(button => button.attributes["aria-pressed"] !== undefined));
-  assert.equal(allCategories().length, 10);
-  const counts = [];
-  for (let i = 0; i < 10; i++) {
-    allCategories()[i].listeners.get("click")();
-    counts.push(entries().length);
+  const expected = [
+    ["system",2,[]], ["channel-status",2,["status","readback-advanced"]],
+    ["waveform",8,true], ["modulation",7,true], ["burst",2,true], ["sweep",2,true],
+    ["output",2,true], ["trigger-sync",3,[]], ["arbitrary",3,true],
+    ["dual-channel",6,["tracking"]], ["workflows",7,["quick-output-preset","timed-output",
+      "output-cycle","amplitude-ramp","frequency-step","waveform-sequence"]]
+  ];
+  assert.deepEqual(allCategories().map(button=>button.id),expected.map(([id])=>"category-"+id));
+  const visited = new Set();
+  let sharedChannels=0;
+  for(const [id,count,channels] of expected) {
+    ui.get("category-"+id).listeners.get("click")();
+    const commands=entries();
+    assert.equal(commands.length,count);
+    assert.ok(ui.get("command-list").children.every(panel=>panel.children.every(button=>!button.id.startsWith("group-"))));
+    for(const command of commands) {
+      const key=command.id.slice("command-".length);
+      assert.ok(!visited.has(key));
+      visited.add(key);
+      command.listeners.get("click")();
+      const needsChannel=channels===true || channels.includes(key);
+      if(needsChannel) sharedChannels++;
+      assert.equal(ui.get("workspace-channel").hidden,!needsChannel,key);
+      assert.equal(ui.get("latest-result-panel").hidden,false,key);
+      assert.ok(ui.get("latest-result").textContent.includes("current execution context"),key);
+      assert.ok(!ui.get("latest-detail").listeners.has("click"));
+      assert.ok(!ui.get("raw-workspace-source").listeners.has("click"));
+    }
   }
-  assert.deepEqual(counts, [4, 8, 7, 2, 2, 2, 3, 3, 6, 7]);
-  assert.equal(counts.reduce((a, b) => a + b, 0), 44);
-  allCategories()[2].listeners.get("click")();
-  const firstGroup = () => ui.get("command-list").children[0].children[0];
-  firstGroup().listeners.get("click")();
-  assert.equal(entries().length, 1);
+  assert.equal(visited.size,44);
+  assert.equal(sharedChannels,33);
+  ui.get("category-modulation").listeners.get("click")();
   ui.get("command-filter").value = "AM";
   ui.get("command-filter").listeners.get("input")();
   assert.equal(entries().length, 1);
   assert.equal(entries()[0].textContent, "AM");
   ui.get("command-filter").value = "";
   ui.get("command-filter").listeners.get("input")();
-  assert.equal(entries().length, 1);
-  allCategories()[1].listeners.get("click")();
+  assert.equal(entries().length, 7);
+  ui.get("category-waveform").listeners.get("click")();
   ui.get("command-filter").value = "AM";
   ui.get("command-filter").listeners.get("input")();
   assert.equal(entries().length, 1);
@@ -1257,13 +1277,13 @@ test("command workbench retains 44 operator entries, filters within category and
   entries()[0].listeners.get("click")();
   assert.equal(ui.get("sine-form").hidden, false);
   assert.equal(ui.get("workspace-execute").hidden, true);
-  assert.equal(ui.requests.length, initialRequests);
   ui.get("command-filter").value="no-such-command";
   ui.get("command-filter").listeners.get("input")();
   assert.equal(ui.get("workspace-title").textContent,"Select a command");
+  assert.equal(ui.get("latest-result-panel").hidden,true);
   assert.equal(ui.get("apply").hidden,true);
   assert.equal(ui.get("workspace-execute").hidden,true);
-  allCategories()[0].listeners.get("click")();
+  ui.get("category-system").listeners.get("click")();
   assert.equal(ui.get("command-filter").value,"no-such-command");
   assert.equal(ui.get("workspace-title").textContent,"Select a command");
   ui.get("command-filter").value="diagnostics";ui.get("command-filter").listeners.get("input")();
@@ -1337,7 +1357,7 @@ test("confirmed channel relationships guide independent operations without repla
       assert.ok(ui.get("workspace-relationship-status").textContent.includes(label));
       buttons[2].listeners.get("click")();
       assert.equal(ui.get("workspace-relationship").hidden, false);
-      ui.get("categories").children[5].listeners.get("click")();
+      ui.get("category-output").listeners.get("click")();
       assert.equal(ui.get("workspace-relationship").hidden, false);
       assert.equal(ui.get("workspace-off").disabled, false);
       assert.equal(ui.get("read-status").disabled, false);
@@ -1346,7 +1366,7 @@ test("confirmed channel relationships guide independent operations without repla
     ui.get("workspace-manage-relationship").listeners.get("click")();
     assert.equal(ui.get("workspace-title").textContent, "Dual Channel Status");
     assert.equal(ui.get("workspace-relationship").hidden, true);
-    ui.get("categories").children[1].listeners.get("click")();
+    ui.get("category-waveform").listeners.get("click")();
     ui.get("language").listeners.get("click")();
     assert.ok(ui.get("workspace-relationship-status").textContent.includes("通道關係"));
     const previous = ui.context.readback;
@@ -1503,7 +1523,7 @@ test("latest results wait for confirmed context and ignore late detail during re
   ui.recover();
   ui.peer.get("focus")();
   await settled();
-  assert.equal(ui.get("latest-result").textContent, "No successful result for this selection.");
+  assert.equal(ui.get("latest-result").textContent, "Run this command to show the latest successful result for the current execution context.");
   assert.equal(ui.requests.filter(r => r.method === "POST" && r.url !== "/api/reconcile").length, 1);
 
   // A peer's re-identification can invalidate latest references without
@@ -1522,7 +1542,7 @@ test("latest results wait for confirmed context and ignore late detail during re
   await settled();
   releasePeer();
   await settled();
-  assert.equal(peer.get("latest-result").textContent, "No successful result for this selection.");
+  assert.equal(peer.get("latest-result").textContent, "Run this command to show the latest successful result for the current execution context.");
   assert.ok(peer.requests.every(r => r.method === "GET"));
 });
 
@@ -1594,14 +1614,14 @@ test("selected read marks the requested source reading and result labels reflect
     assert.ok(!ui.get("readback").children[0].textContent.includes("Reading"));
   }
   const cases = [
-    ["dual-channel-status", 8, "dual-channel-status", "simulate", true, "Readback"],
-    ["dual-channel-status", 8, "dual-channel-status", "dry-run", false, "Planned"],
-    ["trigger", 6, "trigger", "simulate", true, "Executed"],
-    ["read-errors", 0, "diagnostics", "simulate", undefined, "Drain result"],
-    ["output", 5, "output", "simulate", true, "Applied"],
-    ["configure-sine", 1, "sine", "simulate", true, "Applied"],
-    ["status", 0, "status", "simulate", undefined, "Readback"],
-    ["readback-advanced", 0, "readback-advanced", "simulate", undefined, "Readback"],
+    ["dual-channel-status", "dual-channel", "dual-channel-status", "simulate", true, "Readback"],
+    ["dual-channel-status", "dual-channel", "dual-channel-status", "dry-run", false, "Planned"],
+    ["trigger", "trigger-sync", "trigger", "simulate", true, "Executed"],
+    ["read-errors", "system", "diagnostics", "simulate", undefined, "Drain result"],
+    ["output", "output", "output", "simulate", true, "Applied"],
+    ["configure-sine", "waveform", "sine", "simulate", true, "Applied"],
+    ["status", "channel-status", "status", "simulate", undefined, "Readback"],
+    ["readback-advanced", "channel-status", "readback-advanced", "simulate", undefined, "Readback"],
   ];
   for (const [action, cat, key, mode, executed, label] of cases) {
     const channel = ["output", "configure-sine", "status", "readback-advanced"].includes(action) ? 1 : null;
@@ -1612,7 +1632,7 @@ test("selected read marks the requested source reading and result labels reflect
       mode, planning_model: "keysight-33512b", latest_results: {[latestKey]: job.job_id},
     }});
     await settled();
-    ui.get("categories").children[cat].listeners.get("click")();
+    ui.get("category-"+cat).listeners.get("click")();
     const command = ui.get("command-list").children.flatMap(panel => panel.children)
       .find(button => button.id === "command-" + key);
     command.listeners.get("click")();
@@ -2208,6 +2228,8 @@ test("system information shows selected model without internal metadata and prev
   assert.ok(info.includes("Planning model"));
   assert.ok(info.includes("Simulate"));
   assert.ok(!info.includes("manifest") && !info.includes("33512B") && !info.includes("HTTP/JSON"));
+  assert.equal(ui.get("workspace-execute").disabled,false);
+  assert.equal(ui.get("workspace-execute").textContent,"Read system information");
   assert.equal(ui.requests.length, before);
   for (const key of ["start", "end", "low", "high"]) {
     const field = ui.get("preview-" + key);
@@ -2216,6 +2238,44 @@ test("system information shows selected model without internal metadata and prev
     field.listeners.get("wheel")({target: field, preventDefault() { prevented = true; }});
     assert.ok(prevented);
   }
+});
+
+test("system information reads explicitly in simulation and retains only context-scoped successful information", async () => {
+  const open = ui => {
+    ui.get("category-system").listeners.get("click")();
+    ui.get("command-information").listeners.get("click")();
+  };
+  for (const [mode,detected,enabled] of [["simulate",null,true],["dry-run",null,false],
+    ["live",null,false],["live","keysight-33521b",true]]) {
+    const ui=browser({lostPath:"/api/jobs",rejectMutation:true,selection:{mode,detected_model:detected,
+      resource:mode==="live"?"TCPIP::fixture::INSTR":""}});
+    await settled();open(ui);
+    assert.equal(ui.get("workspace-execute").disabled,!enabled);
+    if(enabled) {
+      ui.get("workspace-execute").listeners.get("click")();await settled();
+      const requests=ui.requests.filter(r=>r.method==="POST" && r.url==="/api/jobs");
+      assert.equal(requests.length,1);
+      assert.deepEqual(JSON.parse(requests[0].body),{revision:1,action:"system-information-snapshot"});
+      assert.ok(ui.get("latest-result").textContent.includes("current execution context"));
+    }
+  }
+  const job={...completed,job_id:"info-record",action:"system-information-snapshot",mode:"simulate",
+    model_id:"keysight-33512b",completed_at:"2026-12-04T01:00:00Z",result:{model_id:"keysight-33512b",channel_count:2}};
+  const ui=browser({job,complete:job,activeJob:null,selection:{planning_model:"keysight-33512b",
+    latest_results:{"system-information-snapshot":job.job_id},readback:{"1:basic":{state:"available",
+      last_success_at:"2026-12-05T01:00:00Z",data:{function:"SIN"}}}}});
+  await settled();open(ui);await settled();
+  const visible=ui.get("latest-result").textContent;
+  assert.ok(visible.includes("33512B") && visible.includes("Channels2"));
+  assert.ok(visible.includes(new Date(job.completed_at).toLocaleString("en-GB",{hour12:false})));
+  assert.ok(!visible.includes(new Date("2026-12-05T01:00:00Z").toLocaleString("en-GB",{hour12:false})));
+  assert.equal(ui.get("workspace-info").textContent,"");
+  ui.get("language").listeners.get("click")();
+  assert.ok(ui.get("latest-result").textContent.includes("模擬型號"));
+  ui.context.planning_model="keysight-33521b";ui.context.latest_results={};ui.context.revision++;
+  ui.peer.get("message")();await settled();
+  assert.ok(ui.get("workspace-info").textContent.includes("33521B"));
+  assert.ok(!ui.get("latest-result").textContent.includes("33512B"));
 });
 
 test("Sync workspace shows the latest successful operation rather than an older configuration", async () => {
@@ -2531,13 +2591,13 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
     confirmGroupOn: message => { prompts.push(message); return accept; }});
   await settled();
   const open = (category,key) => {
-    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("category-"+category).listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const descendants = node => [node,...(node.children??[]).flatMap(descendants)];
   const button = label => [...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const post = () => JSON.parse(ui.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST").at(-1).body);
-  open(8,"frequency-coupling");
+  open("dual-channel","frequency-coupling");
   assert.equal(button("Enable coupling").disabled,false);
   for (const label of ["Enable coupling","Disable coupling","Update frequency"]) assert.ok(ui.get("workspace-extra-actions").contains(button(label)));
   for (const label of ["Read CH1 settings","Read CH2 settings","Read dual-channel status"]) {
@@ -2549,7 +2609,7 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   await button("Disable coupling").listeners.get("click")();
   await settled();
   assert.deepEqual(post().arguments,{state:"off"});
-  open(8,"group-output");
+  open("dual-channel","group-output");
   assert.ok(descendants(ui.get("workspace-info")).some(n=>
     n.textContent?.includes("Turn All OFF does not require outputs to be OFF first")));
   assert.ok(!descendants(ui.get("workspace-info")).some(n=>
@@ -2576,7 +2636,7 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
     lostPath:"/api/jobs",rejectMutation:true,
     confirmGroupOn: message => { prompts.push(message); return accept; }});
   await settled();
-  simulate.get("categories").children[8].listeners.get("click")();
+  simulate.get("category-dual-channel").listeners.get("click")();
   simulate.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-group-output").listeners.get("click")();
   const groupButton=label=>descendants(simulate.get("workspace-extra-actions")).find(n=>n.textContent===label&&n.listeners?.has("click"));
   accept=false;
@@ -2589,10 +2649,10 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   const groupPosts=simulate.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST");
   assert.equal(groupPosts.length,1);
   assert.deepEqual(JSON.parse(groupPosts[0].body).arguments,{channel:"all",enabled:true,confirm_output:true});
-  open(8,"tracking");
+  open("dual-channel","tracking");
   assert.equal(ui.get("sine-form").hidden,false);
   assert.equal(ui.get("editor-carrier").children.length,8);
-  open(7,"native-sequence");
+  open("arbitrary","native-sequence");
   assert.equal(ui.get("stage4-sequence-name").value,"TEST_SEQ");
   assert.equal(ui.get("stage4-trigger_source").value,"bus");
   assert.equal(ui.get("workspace-extra-actions").hidden,false);
@@ -2604,7 +2664,7 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   assert.equal(ui.document.activeElement,ui.get("stage4-step-summary-1"));
   assert.equal(ui.get("stage4-step-summary-1").scrolledIntoView,true);
   assert.equal(ui.requests.length,count);
-  open(7,"arbitrary-memory");
+  open("arbitrary","arbitrary-memory");
   assert.equal(ui.get("workspace-read-actions").hidden,false);
   assert.ok(descendants(ui.get("workspace-read-actions")).some(n=>n.textContent==="Read catalog"&&n.listeners?.has("click")));
   assert.equal(ui.get("workspace-extra-actions").hidden,true);
@@ -2620,9 +2680,9 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   const live=browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
     detected_model:"keysight-33512b",authorized:true}});
   await settled();
-  live.get("categories").children[8].listeners.get("click")();
+  live.get("category-dual-channel").listeners.get("click")();
   assert.equal(live.get("workspace-reason").textContent,"Product Live not admitted");
-  live.get("categories").children[7].listeners.get("click")();
+  live.get("category-arbitrary").listeners.get("click")();
   live.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
   live.inspect().refresh();
   assert.ok(live.requests.every(x=>x.method==="GET"));
@@ -2758,15 +2818,15 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     stagedFile:{file_token:"fixture-token",inspection},rejectCsvName:"invalid.csv"});
   await settled();
   const open=(category,key)=>{
-    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("category-"+category).listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
   const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
   const button=label=>[...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
-  open(8,"group-output");
+  open("dual-channel","group-output");
   assert.ok(Math.abs(ui.inspect().stage4Preview().traces[0].value(.000125)-1.7071067811865475)<1e-12);
-  open(8,"voltage-coupling");
+  open("dual-channel","voltage-coupling");
   assert.equal(ui.inspect().stage4Preview(),null);
   change("stage4-previewOperation","update");
   assert.equal(ui.inspect().stage4Preview(),null);
@@ -2774,7 +2834,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   const voltage=ui.inspect().stage4Preview();
   assert.ok(voltage && Math.abs(voltage.traces[1].high-.05)<1e-12);
   topology.data.voltage_coupling=false;
-  open(8,"frequency-coupling");
+  open("dual-channel","frequency-coupling");
   ui.context.readback["1:waveform"]=wave(20e6,2,.5);
   change("stage4-ratio",1000,"input");
   assert.equal(ui.inspect().stage4Preview(),null);
@@ -2785,7 +2845,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.ok(ui.inspect().stage4Preview());
   change("stage4-ratio",1000.1,"input");
   assert.equal(ui.inspect().stage4Preview(),null);
-  open(7,"arbitrary-waveform");
+  open("arbitrary","arbitrary-waveform");
   delete ui.context.readback["1:catalog"];
   ui.inspect().refresh();
   assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="Free points: Unknown"));
@@ -2817,14 +2877,14 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   change("preview-view","voltage");
   assert.equal(ui.get("preview-end").value,"0.000008");
   catalog.data.known_segments.WAVE_A=inspection;
-  open(8,"group-output"); open(7,"arbitrary-waveform");
+  open("dual-channel","group-output"); open("arbitrary","arbitrary-waveform");
   // Catalog confirmation is enough even without any upload job in history
   // (e.g. a lost response followed by authoritative readback).
   assert.equal(button("Apply playback").disabled,false);
   // The bounded verified upload can be outside the truncated Core list.
   catalog.data.catalog_truncated=true;
   catalog.data.names=["OTHER"];
-  open(8,"group-output"); open(7,"arbitrary-waveform");
+  open("dual-channel","group-output"); open("arbitrary","arbitrary-waveform");
   assert.equal(button("Apply playback").disabled,false);
   assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent.includes("Verified upload (outside catalog)")));
   catalog.data.known_segments.WAVE_A={source_id:inspection.source_id,sample_count:8};
@@ -2854,7 +2914,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     change(rateId,min,"input");
     assert.equal(button("Apply playback").disabled,false);
   }
-  open(8,"group-output"); open(7,"arbitrary-waveform");
+  open("dual-channel","group-output"); open("arbitrary","arbitrary-waveform");
   assert.equal(Number(ui.get(rateId).min),1);
   assert.equal(Number(ui.get(rateId).value),1);
   const rateUnit=descendants(ui.get("workspace-info")).find(n=>n.attributes?.["aria-label"]==="Sample rate unit");
@@ -2863,15 +2923,15 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   catalog.data.known_segments.WAVE_A={...inspection,source_id:"different-source"};
   ui.inspect().refresh();
   // A new workspace render re-evaluates the current catalog.
-  open(8,"group-output"); open(7,"arbitrary-waveform");
+  open("dual-channel","group-output"); open("arbitrary","arbitrary-waveform");
   assert.equal(button("Apply playback").disabled,true);
   delete catalog.data.known_segments.WAVE_A;
   catalog.data.names=[];
-  open(8,"group-output"); open(7,"arbitrary-waveform");
+  open("dual-channel","group-output"); open("arbitrary","arbitrary-waveform");
   assert.equal(button("Apply playback").disabled,true);
   catalog.data.names=["WAVE_A"];
   catalog.data.known_segments.WAVE_A=inspection;
-  open(8,"group-output"); open(7,"arbitrary-waveform");
+  open("dual-channel","group-output"); open("arbitrary","arbitrary-waveform");
   assert.equal(button("Upload CSV").disabled,false);
   assert.equal(button("Apply playback").disabled,false);
   const replacement=ui.get("stage4-file-csv");
@@ -2903,7 +2963,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
       rejectCsvName:"invalid.csv",rejectSequenceName:"invalid.json",fileGate,simulateFocusLoss:true});
     await settled();
     const go=key=>{
-      delayed.get("categories").children[7].listeners.get("click")();
+      delayed.get("category-arbitrary").listeners.get("click")();
       delayed.get("command-list").children.flatMap(p=>p.children)
         .find(b=>b.id==="command-"+key).listeners.get("click")();
     };
@@ -2958,7 +3018,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
     const peer = browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
       stagedFile:{file_token:"old-token",inspection},lostPath,rejectMutation:true,rejectCode});
     await settled();
-    peer.get("categories").children[7].listeners.get("click")();
+    peer.get("category-arbitrary").listeners.get("click")();
     peer.get("command-list").children.flatMap(p=>p.children)
       .find(b=>b.id==="command-arbitrary-waveform").listeners.get("click")();
     const file=peer.get("stage4-file-csv");
@@ -2979,7 +3039,7 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
 test("Stage 4 readback transitions preserve the visible memory draft and current evidence", async () => {
   const descendants = n => [n,...(n.children??[]).flatMap(descendants)];
   const open = (ui,category,key) => {
-    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("category-"+category).listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const change = (ui,id,value,event="change") => {
@@ -2992,7 +3052,7 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   const ui=browser({selection:{planning_model:"keysight-33512b",readback:{"1:catalog":catalog,topology}},
     lostPath:"/api/jobs",rejectMutation:true,rejectReason:"arbitrary_missing"});
   await settled();
-  open(ui,7,"arbitrary-waveform");
+  open(ui,"arbitrary","arbitrary-waveform");
   change(ui,"stage4-source","memory");
   change(ui,"stage4-memory","WAVE_A");
   assert.equal(button(ui,"Apply playback").disabled,false);
@@ -3008,7 +3068,7 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   catalog.data.known_segments={WAVE_A:{sample_count:8},UNIQUE:{sample_count:16},EXTRA:{sample_count:8}};
   ui.inspect().refresh();
   // The real observation also updates admission buttons after rendering.
-  open(ui,7,"arbitrary-waveform");
+  open(ui,"arbitrary","arbitrary-waveform");
   assert.equal(button(ui,"Apply playback").disabled,true);
   assert.equal(ui.get("stage4-memory").value,"WAVE_A");
   assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
@@ -3026,12 +3086,12 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   // The previous name is visible only as an unconfirmed draft, never an admitted reference.
   assert.equal(ui.get("stage4-memory").value,"WAVE_A");
   assert.ok(ui.get("stage4-memory").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
-  open(ui,7,"native-sequence");
+  open(ui,"arbitrary","native-sequence");
   // With a current empty catalog, a retained/imported name remains marked
   // unconfirmed. Initial no-catalog input also transitions on explicit read.
   const empty=browser({selection:{planning_model:"keysight-33512b"}});
   await settled();
-  open(empty,7,"native-sequence");
+  open(empty,"arbitrary","native-sequence");
   const card=empty.get("stage4-step-0");
   card.open=true; card.listeners.get("toggle")();
   change(empty,"stage4-step-wave-0","MISSING","input");
@@ -3043,13 +3103,13 @@ test("Stage 4 readback transitions preserve the visible memory draft and current
   assert.ok(step.children.some(o=>o.value==="NEW_WAVE"));
   assert.ok(step.children.some(o=>o.value==="MISSING"&&o.label.includes("Not confirmed")));
   assert.equal(empty.document.activeElement,step);
-  open(ui,7,"arbitrary-memory");
+  open(ui,"arbitrary","arbitrary-memory");
   ui.inspect().watch({job_id:"clear-peer",action:"clear-arbitrary-memory",channel:1,mode:"simulate",
     status:"running",revision:1,context_revision:1,cancellable:false});
   await settled();
   assert.ok(descendants(ui.get("workspace-info")).some(n=>n.textContent==="CH1 · Readback · Stale"));
   const dual=browser({selection:{planning_model:"keysight-33512b",readback:{topology}}});
-  await settled(); open(dual,8,"dual-channel-status");
+  await settled(); open(dual,"dual-channel","dual-channel-status");
   dual.inspect().watch({job_id:"group-peer",action:"output",variant:"all",affected_channels:[1,2],mode:"simulate",
     status:"running",revision:1,context_revision:1,cancellable:false});
   await settled();
@@ -3071,7 +3131,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   await settled();
   const descendants=n=>[n,...(n.children??[]).flatMap(descendants)];
   const open=(category,key)=>{
-    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("category-"+category).listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const change=(id,value,event="change")=>{const el=ui.get(id);if(id==="theme"||id==="language"){for(let i=0;i<3&&el.value!==String(value);i++)el.listeners.get("click")();assert.equal(el.value,String(value));return;}el.value=String(value);el.listeners.get(event)();};
@@ -3080,7 +3140,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   const canvasContext={strokeStyle:"",setTransform(){},clearRect(){},beginPath(){},moveTo(){},lineTo(){},
     stroke(){strokes.push(this.strokeStyle)},fillText(){},save(){},rect(){},clip(){},restore(){}};
   ui.get("preview-canvas").getContext=()=>canvasContext;
-  open(8,"combine"); change("stage4-combine","ch2"); change("preview-view","result");
+  open("dual-channel","combine"); change("stage4-combine","ch2"); change("preview-view","result");
   assert.equal(ui.inspect().stage4Preview(),null);
   strokes.length=0; change("preview-view","source");
   assert.equal(ui.inspect().stage4Preview()?.channel,2);
@@ -3099,7 +3159,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   change("stage4-receiver",2); change("stage4-combine","ch1");
   change("preview-view","source"); assert.equal(strokes.at(-1),"#0b66c3");
   change("preview-view","result"); assert.equal(strokes.at(-1),"#7954ad");
-  open(8,"group-output");
+  open("dual-channel","group-output");
   // A non-CW other-channel source cannot be replaced by its CW carrier.
   topology.data.channel_status["1"].combine_source="none";
   ui.context.readback["1:waveform"]=wave(1000,1);
@@ -3142,10 +3202,10 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
     }
   }
   assert.equal(ui.requests.length,legendRequests);
-  open(1,"sine");
+  open("waveform","sine");
   assert.equal(ui.get("preview-legend").hidden,true);
   assert.equal(ui.get("preview-legend-secondary").hidden,true);
-  open(8,"group-output");
+  open("dual-channel","group-output");
   const start=ui.get("preview-start");
   start.focus(); start.value="-2"; start.listeners.get("input")();
   const before=ui.requests.length;
@@ -3153,15 +3213,15 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   assert.equal(start.value,"-2"); assert.equal(ui.requests.length,before);
   ui.get("preview-fit").listeners.get("click")();
   assert.equal(start.value,"0");
-  open(7,"arbitrary-waveform"); change("channel",2); change("stage4-source","builtin");
+  open("arbitrary","arbitrary-waveform"); change("channel",2); change("stage4-source","builtin");
   assert.equal(ui.get("preview-legend").hidden,true);
   assert.equal(ui.get("preview-legend-secondary").hidden,true);
   assert.equal(strokes.at(-1),"#7954ad");
   assert.ok(ui.get("preview-note").textContent.startsWith("CH2"));
-  change("channel",1); open(8,"group-output");
+  change("channel",1); open("dual-channel","group-output");
   for(const event of ["wheel","pointerdown","pointerup","pointercancel","pointermove","pointerleave"])
     assert.ok(ui.get("preview-canvas-secondary").listeners.has(event));
-  open(7,"native-sequence");
+  open("arbitrary","native-sequence");
   const firstCard=ui.get("stage4-step-0");
   firstCard.open=true; firstCard.listeners.get("toggle")();
   change("stage4-step-wave-0","WAVE_A");
@@ -3242,7 +3302,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
     stagedSequence:{version:1,name:"LARGE",sample_rate_hz:1e6,amplitude_vpp:.1,offset_v:0,
       load:"50",trigger_source:"bus",steps:Array.from({length:512},(_,i)=>({waveform:"W"+i,play_control:"once"}))}});
   await settled();
-  large.get("categories").children[7].listeners.get("click")();
+  large.get("category-arbitrary").listeners.get("click")();
   large.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
   const file=large.get("stage4-file-sequence"); file.files=[{name:"large.json"}];
   file.focus();
@@ -3283,7 +3343,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     channel_status:{"1":{polarity:"NORM",tracking:"off",combine_source:"none"},
       "2":{polarity:"NORM",tracking:"off",combine_source:"none"}}}};
   const open=(ui,category,key)=>{
-    ui.get("categories").children[category].listeners.get("click")();
+    ui.get("category-"+category).listeners.get("click")();
     ui.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-"+key).listeners.get("click")();
   };
   const change=(ui,id,value,event="change")=>{
@@ -3293,7 +3353,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   const single=browser({selection:{planning_model:"keysight-33521b",readback:{
     "1:waveform":wave(),"1:advanced":cw,"1:output":output("inverted")}}});
   await settled();
-  open(single,6,"phase-sync");
+  open(single,"trigger-sync","phase-sync");
   assert.equal(single.get("preview-source").value,"readback");
   assert.deepEqual(single.get("preview-source").children.map(o=>o.value),["readback"]);
   assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)+1)<1e-12);
@@ -3303,7 +3363,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   single.context.readback["1:output"].state="stale";
   single.inspect().refresh();
   assert.equal(single.inspect().stage4Preview(),null);
-  open(single,8,"tracking");
+  open(single,"dual-channel","tracking");
   assert.equal(single.get("apply").disabled,true);
   assert.equal(single.get("editor-preview").hidden,true);
   assert.equal(single.get("preview-canvas-secondary").hidden,true);
@@ -3318,7 +3378,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     [browser({selection:{planning_model:"keysight-33512b"}}),true],
   ]) {
     await settled();
-    open(fixture,8,"tracking");
+    open(fixture,"dual-channel","tracking");
     assert.equal(fixture.get("editor-read").disabled,!allowed);
     if (!allowed) {
       const before=fixture.requests.length;
@@ -3326,7 +3386,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
       await settled();
       assert.equal(fixture.requests.length,before);
     }
-    open(fixture,1,"sine");
+    open(fixture,"waveform","sine");
     assert.equal(fixture.get("editor-read").disabled,fixture.context.mode==="dry-run");
   }
 
@@ -3336,7 +3396,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     "1:output":output(),"2:output":output("normal",true,-.2,.2),topology}}});
   await settled();
   const count=ui.requests.length;
-  open(ui,8,"group-output");
+  open(ui,"dual-channel","group-output");
   assert.deepEqual(ui.get("preview-source").children.map(o=>o.value),["readback"]);
   ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"BURST",
     settings:{burst_mode:"gated",gate_polarity:"normal",phase_deg:0}}};
@@ -3345,7 +3405,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   assert.ok(ui.get("preview-note").textContent.includes("Trigger/gate timing is unknown"));
   ui.context.readback["1:advanced"]=cw;
   ui.inspect().refresh();
-  open(ui,8,"tracking");
+  open(ui,"dual-channel","tracking");
   assert.equal(ui.inspect().stage4Preview(),null);
   ui.context.readback["2:output"]=output();
   ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"AM",
@@ -3354,7 +3414,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   assert.equal(ui.inspect().stage4Preview().conservativeBounds,true);
   assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
   ui.context.readback["1:advanced"]=cw;
-  open(ui,8,"voltage-coupling");
+  open(ui,"dual-channel","voltage-coupling");
   topology.data.voltage_coupling=true;
   change(ui,"stage4-previewOperation","update");
   change(ui,"stage4-amplitude_vpp",2,"input");
@@ -3378,7 +3438,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   ui.context.readback["1:advanced"]=normalAm;
   ui.context.readback["1:output"]=output("normal",true,-.75,.75);
   ui.context.readback["2:output"]=output("normal",true,-.75,.75);
-  open(ui,8,"tracking");
+  open(ui,"dual-channel","tracking");
   assert.equal(ui.inspect().stage4Preview(),null); // Enable
   ui.context.readback["1:waveform"]=wave(.5);
   ui.inspect().refresh();
@@ -3394,14 +3454,14 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   topology.data.channel_status["1"].tracking="off";
   topology.data.channel_status["2"].tracking="off";
   topology.data.voltage_coupling=true;
-  open(ui,8,"voltage-coupling");
+  open(ui,"dual-channel","voltage-coupling");
   change(ui,"stage4-previewOperation","update");
   change(ui,"stage4-amplitude_vpp",1,"input");
   assert.equal(ui.inspect().stage4Preview(),null);
   change(ui,"stage4-amplitude_vpp",.5,"input");
   assert.ok(ui.inspect().stage4Preview());
   topology.data.voltage_coupling=false;
-  open(ui,8,"combine");
+  open(ui,"dual-channel","combine");
   change(ui,"stage4-combine","ch2");
   change(ui,"preview-view","result");
   assert.equal(ui.inspect().stage4Preview(),null);
@@ -3433,7 +3493,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
       selection:{planning_model:"keysight-33512b",readback:signals}});
     await settled();
     const before=trackingUi.requests.length;
-    open(trackingUi,8,"tracking");
+    open(trackingUi,"dual-channel","tracking");
     change(trackingUi,"stage4-reference_channel",ref);
     for (const mode of ["on","invert"]) {
       change(trackingUi,"stage4-tracking",mode);
@@ -3479,7 +3539,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
 
   // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
   // compatible carrier while explicitly disclosing the retained draft mode.
-  open(ui,8,"tracking");
+  open(ui,"dual-channel","tracking");
   ui.get("editor-reset").listeners.get("click")();
   for (const mode of ["LIST","SWEEP","CW"]) {
     ui.context.readback["1:waveform"]=wave(.5);
@@ -3493,7 +3553,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     assert.equal(note.includes(mode+" → Continuous"),mode!=="CW");
   }
   for (const key of ["frequency-coupling","voltage-coupling"]) {
-    open(ui,8,key);
+    open(ui,"dual-channel",key);
     change(ui,"stage4-update_channel",2);
     const reset=descendants(ui.get("workspace-info")).find(n=>
       n.textContent==="Reset draft" && n.listeners?.has("click"));
@@ -4864,7 +4924,7 @@ test("Launcher failed close invalidates CSV bindings and Review without replacin
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   const button=label=>walk(ui.get("workspace-info")).find(n=>n.textContent===label&&n.listeners?.has("click"));
   const openArbitrary=()=>{
-    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("category-arbitrary").listeners.get("click")();
     ui.get("command-arbitrary-waveform").listeners.get("click")();
   };
   const openWorkflow=()=>{
@@ -5002,7 +5062,7 @@ test("slow CSV inspection and offline Review use a longer deadline and never ins
     await settled();
     const walk=n=>[n,...(n.children??[]).flatMap(walk)];
     const upload=()=>walk(ui.get("workspace-info")).find(n=>n.textContent==="Upload CSV"&&n.listeners?.has("click"));
-    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("category-arbitrary").listeners.get("click")();
     ui.get("command-arbitrary-waveform").listeners.get("click")();
     const path="/api/arbitrary/files/csv/1?revision=1";
     const release=ui.holdRead(path,body);
@@ -5060,7 +5120,7 @@ test("history labels, affected channels and same-observation results preserve pr
   const ui=browser({job,complete:job,activeJob:null,simulateFocusLoss:true,selection:{
     readback:{"1:basic":observation,"1:waveform":observation},latest_results:{"status:1":job.job_id}}});
   await settled();
-  ui.get("category-system").listeners.get("click")();
+  ui.get("category-channel-status").listeners.get("click")();
   ui.get("command-status").listeners.get("click")();
   await settled();
   assert.ok(ui.get("workspace-info").textContent.includes("7.654321 MHz"));
@@ -5068,11 +5128,11 @@ test("history labels, affected channels and same-observation results preserve pr
     assert.ok(ui.get("workspace-info").textContent.includes(label));
   assert.ok(ui.get("latest-result").textContent.includes("same readback observation"));
   assert.ok(!ui.get("latest-result").textContent.includes("7.654321 MHz"));
-  await ui.get("latest-detail").listeners.get("click")();
+  await ui.get("history-"+job.job_id).listeners.get("click")();
   await settled();
   assert.equal(JSON.parse(ui.get("result").textContent).frequency_hz,7654321);
-  const detail=ui.get("raw-workspace-source");
-  detail.listeners.get("click")();
+  const detail=ui.get("detail-readback-source");
+  detail.value="1:basic";detail.listeners.get("change")();
   assert.equal(ui.get("result-panel").open,true);
   assert.deepEqual(JSON.parse(ui.get("result").textContent).data,result);
   ui.get("language").listeners.get("click")();
@@ -5086,18 +5146,23 @@ test("history labels, affected channels and same-observation results preserve pr
   assert.ok(ui.get("latest-result").textContent.includes("7.654321 MHz"));
   ui.get("category-waveform").listeners.get("click")();
   ui.get("command-sine").listeners.get("click")();
-  const raw=ui.get("raw-editor-1-waveform");
-  raw.listeners.get("click")();
-  assert.deepEqual(JSON.parse(ui.get("result").textContent),result);
+  const raw=ui.get("detail-readback-source");
+  raw.value="1:waveform";raw.listeners.get("change")();
+  assert.deepEqual(JSON.parse(ui.get("result").textContent).data,result);
   raw.focus();ui.inspect().refresh();
-  assert.equal(ui.document.activeElement.id,"raw-editor-1-waveform");
+  assert.equal(ui.document.activeElement.id,"detail-readback-source");
   ui.get("language").focus();ui.inspect().refresh();
   assert.equal(ui.document.activeElement,ui.get("language"));
-  ui.get("category-system").listeners.get("click")();
+  ui.get("category-channel-status").listeners.get("click")();
   ui.get("command-status").listeners.get("click")();
   ui.get("category-waveform").listeners.get("click")();
   ui.get("command-sine").listeners.get("click")();
-  assert.deepEqual(JSON.parse(ui.get("result").textContent),result);
+  assert.deepEqual(JSON.parse(ui.get("result").textContent).data,result);
+  const failedRead={state:"error",error:{code:"readback_failed"},attempted_at:"2026-12-04T00:00:02Z"};
+  ui.context.readback["1:output"]=failedRead;ui.peer.get("message")();await settled();
+  assert.ok(ui.get("detail-readback-source").children.some(option=>option.value==="1:output"));
+  raw.value="1:output";raw.listeners.get("change")();
+  assert.deepEqual(JSON.parse(ui.get("result").textContent),failedRead);
   const labels=[
     ["read-settings","讀取設定"],["readback-waveform","波形讀回"],["readback-output","輸出設定讀回"],
     ["configure-sync","同步設定"],["readback-sync","同步讀回"],["configure-output","輸出設定"],
@@ -5147,12 +5212,12 @@ test("edited Live resource remains explicitly locked and checkbox guidance is bi
 // workspace landmark remains available even while a job is admitted.
 test("workspace read rejection restores focus without replay or stealing external focus", async () => {
   const walk=node=>[node,...(node.children??[]).flatMap(walk)];
-  for (const [category,key,label,action] of [[7,"arbitrary-memory","Read catalog","list-arbitrary-memory"],[8,"frequency-coupling","Read CH1 settings","read-settings"]]) {
+  for (const [category,key,label,action] of [["arbitrary","arbitrary-memory","Read catalog","list-arbitrary-memory"],["dual-channel","frequency-coupling","Read CH1 settings","read-settings"]]) {
     for (const moveFocus of [false,true]) {
       const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
         simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",rejectMutation:true});
       await settled();
-      ui.get("categories").children[category].listeners.get("click")();
+      ui.get("category-"+category).listeners.get("click")();
       ui.get("command-"+key).listeners.get("click")();
       const read=()=>walk(ui.get("workspace-read-actions")).find(n=>n.textContent===label&&n.listeners?.has("click"));
       read().focus();
@@ -5175,7 +5240,7 @@ test("admitted workspace read retains a focus landmark through completion", asyn
     const ui=browser({selection:{mode:"simulate",planning_model:"keysight-33512b"},
       simulateFocusLoss:true,nativeDisabledFocus:true,lostPath:"/api/jobs",lostResponse:"held"});
     await settled();
-    ui.get("categories").children[7].listeners.get("click")();
+    ui.get("category-arbitrary").listeners.get("click")();
     ui.get("command-arbitrary-memory").listeners.get("click")();
     const read=()=>walk(ui.get("workspace-read-actions")).find(n=>n.textContent==="Read catalog"&&n.listeners?.has("click"));
     read().focus();
@@ -5319,7 +5384,7 @@ test("operator result summaries hide engineering fields, keep detail explicit an
     if(locale==="en")ui.get("language").listeners.get("click")();
   }
   assert.ok(!ui.get("result-panel").open);
-  await ui.get("latest-detail").listeners.get("click")();await settled();
+  await ui.get("history-"+diagnostics.job_id).listeners.get("click")();await settled();
   assert.equal(ui.get("result-panel").open,true);
   assert.equal(JSON.parse(ui.get("result").textContent).internal_secret_key,"fixture-only");
   const scan={...running,action:"scan",mode:"live"},done={...scan,status:"finished",revision:3,result:{resource_count:0}};
@@ -5338,20 +5403,20 @@ test("operator result summaries hide engineering fields, keep detail explicit an
 
 test("operator summaries cover waveform, modulation, dry-run and workflow cleanup without losing exact evidence",async()=>{
   const cases=[
-    ["configure-sine","sine",1,"simulate","configure-sine:1",{executed:true,frequency_hz:1000000,amplitude_vpp:0.1,offset_v:0.1,load:"50",output_state:"off",backend:"system",transport:"usb"},["1 MHz","100 mVpp","50 Ω","OFF"]],
-    ["configure-sine","am",2,"simulate","configure-sine:1:am",{executed:true,frequency_hz:1000,am:{source:"internal",depth_percent:20,modulation_frequency_hz:100}},["1 kHz","20 %","100 Hz"]],
-    ["configure-sine","sine",1,"dry-run","configure-sine:1",{executed:false,frequency_hz:1000,output_state:"off",commands:["fixture_scpi"]},["Planned","1 kHz","Planned Output state"]],
-    ["run-timed-output","timed-output",9,"simulate","run-timed-output:1",{status:"completed",executed:true,step_count:3,execution_units:3,completed_step_executions:3,cleanup:{attempted_channels:[1],confirmed_off_channels:[1],errors:[]}},["Workflow result","Confirmed OFF","CH1"]]
+    ["configure-sine","sine","waveform","simulate","configure-sine:1",{executed:true,frequency_hz:1000000,amplitude_vpp:0.1,offset_v:0.1,load:"50",output_state:"off",backend:"system",transport:"usb"},["1 MHz","100 mVpp","50 Ω","OFF"]],
+    ["configure-sine","am","modulation","simulate","configure-sine:1:am",{executed:true,frequency_hz:1000,am:{source:"internal",depth_percent:20,modulation_frequency_hz:100}},["1 kHz","20 %","100 Hz"]],
+    ["configure-sine","sine","waveform","dry-run","configure-sine:1",{executed:false,frequency_hz:1000,output_state:"off",commands:["fixture_scpi"]},["Planned","1 kHz","Planned Output state"]],
+    ["run-timed-output","timed-output","workflows","simulate","run-timed-output:1",{status:"completed",executed:true,step_count:3,execution_units:3,completed_step_executions:3,cleanup:{attempted_channels:[1],confirmed_off_channels:[1],errors:[]}},["Workflow result","Confirmed OFF","CH1"]]
   ];
   for(const [action,key,category,mode,resultKey,result,expected] of cases){
     const job={...completed,action,channel:1,mode,model_id:"keysight-33521b",result,variant:key==="am"?"am":undefined};
     const ui=browser({job,complete:job,activeJob:null,selection:{mode,latest_results:{[resultKey]:job.job_id}}});
-    await settled();ui.get("categories").children[category].listeners.get("click")();ui.get("command-"+key).listeners.get("click")();await settled();
+    await settled();ui.get("category-"+category).listeners.get("click")();ui.get("command-"+key).listeners.get("click")();await settled();
     const visible=ui.get("latest-result").textContent;
     for(const fragment of expected)assert.ok(visible.includes(fragment),key+": "+fragment+" in "+visible);
     assert.ok(!visible.includes("fixture_scpi")&&!visible.includes("keysight-")&&!visible.includes("usb"));
     assert.ok(!visible.includes("Frequency (Hz)")&&!visible.includes("Amplitude (Vpp)")&&!visible.includes("Offset (V)"));
-    await ui.get("latest-detail").listeners.get("click")();await settled();
+    await ui.get("history-"+job.job_id).listeners.get("click")();await settled();
     for(const [name,value] of Object.entries(result))assert.deepEqual(JSON.parse(ui.get("result").textContent)[name],value);
   }
 });
@@ -5380,7 +5445,7 @@ test("operator readback shows Core Burst and PRBS modulation settings with their
     const readback={"1:advanced":{state:"available",data}};
     if(carrier) readback["1:basic"]={state:basicState,data:{channel:1,function:carrier,output_state:"off"}};
     const ui=browser({selection:{mode:"simulate",readback}});
-    await settled();ui.get("category-system").listeners.get("click")();ui.get("command-readback-advanced").listeners.get("click")();
+    await settled();ui.get("category-channel-status").listeners.get("click")();ui.get("command-readback-advanced").listeners.get("click")();
     for(const [locale,expected] of [["en",enExpected],["zh",zhExpected]]){
       const visible=ui.get("workspace-info").textContent;
       for(const fragment of expected)assert.ok(visible.includes(fragment),fragment+" in "+visible);
@@ -5391,7 +5456,8 @@ test("operator readback shows Core Burst and PRBS modulation settings with their
       assert.ok(!visible.includes("See Result Detail")&&!visible.includes("請查看結果明細"));
       if(locale==="en")ui.get("language").listeners.get("click")();
     }
-    ui.get("raw-workspace-source").listeners.get("click")();
+    const detail=ui.get("detail-readback-source");
+    detail.value="1:advanced";detail.listeners.get("change")();
     assert.deepEqual(JSON.parse(ui.get("result").textContent).data,data);
     assert.ok(ui.requests.every(r=>r.method==="GET"));
   }
@@ -5450,7 +5516,8 @@ test("read-only Sync marker is localized without admitting it as a write option"
     assert.ok(visible.includes(expected)&&!visible.includes("See Result Detail")&&!visible.includes("請查看結果明細"),visible);
     if(locale==="en")ui.get("language").listeners.get("click")();
   }
-  ui.get("raw-editor-sync").listeners.get("click")();
-  assert.deepEqual(JSON.parse(ui.get("result").textContent),data);
+  const detail=ui.get("detail-readback-source");
+  detail.value="sync";detail.listeners.get("change")();
+  assert.deepEqual(JSON.parse(ui.get("result").textContent).data,data);
   assert.ok(ui.requests.every(r=>r.method==="GET"));
 });

@@ -88,7 +88,7 @@ Object.assign(en, {
   maxReads: "Maximum reads", drainWarning: "Reading drains the instrument error queue. Only error codes are retained.",
   drainErrors: "Read errors (drain)", read: "Read", run: "Run", planned: "Planned",
   applied: "Applied", readback: "Readback", draft: "Draft",
-  sineOffWarning: "Applying Sine leaves the selected output OFF.", noResult: "No successful result for this selection.",
+  sineOffWarning: "Applying Sine leaves the selected output OFF.", noResult: "Run this command to show the latest successful result for the current execution context.",
   frequencyCoupling: "Frequency coupling", voltageCoupling: "Voltage coupling",
   tracking: "Tracking", combine: "Combine", otherChannel: "Other-channel modulation",
   relationshipRestriction: "Reported channel relationships restrict independent waveform and output operations. Use Manage to review joint settings; no relationship is released automatically.",
@@ -103,7 +103,7 @@ Object.assign(zh, {
   liveState: "裝置狀態", unknownChannels: "尚未辨識型號。", relationship: "通道關係",
   manage: "管理", lastRead: "最後讀取", showCommands: "顯示更多指令",
   workbench: "指令工作區", categories: "分類", filter: "篩選指令",
-  results: "結果歷史", resultDetail: "結果明細", latestResult: "最近成功結果",
+  results: "結果歷史", resultDetail: "結果明細", latestResult: "最新成功結果",
   copyJson: "複製 JSON", copied: "已複製", copyFailed: "複製失敗", turnOn: "開啟輸出",
   turnOff: "關閉輸出", busTrigger: "匯流排觸發", ready: "就緒", idle: "閒置",
   available: "可用", partial: "部分可用", unavailable: "不可用",
@@ -121,7 +121,7 @@ Object.assign(zh, {
   maxReads: "最大讀取次數", drainWarning: "讀取會移除儀器錯誤佇列中的項目。結果僅保留錯誤代碼。",
   drainErrors: "讀取錯誤（移除）", read: "讀取", run: "執行", planned: "已規劃",
   applied: "已套用", readback: "讀回", draft: "草稿",
-  sineOffWarning: "套用正弦波後，所選通道的輸出保持關閉。", noResult: "此選擇尚無成功結果。",
+  sineOffWarning: "套用正弦波後，所選通道的輸出保持關閉。", noResult: "執行此命令後，此處會顯示目前執行環境最近一次成功結果。",
   frequencyCoupling: "頻率耦合", voltageCoupling: "電壓耦合",
   tracking: "追蹤", combine: "合併", otherChannel: "另一通道調變",
   relationshipRestriction: "讀回的通道關係會限制獨立波形設定及輸出操作。請使用「管理」檢視聯合設定；不會自動解除通道關係。",
@@ -368,10 +368,12 @@ const carrierActions = ["sine", "square", "ramp", "triangle"].map(x => "configur
 const waveActions = [...carrierActions, "configure-pulse", "configure-dc", "configure-noise", "configure-prbs"];
 const categories = [
   ["system", "System", "系統", [
-    ["information", "System Information", "系統資訊", ["identify"], "offline", "instrument"],
-    ["status", "Channel Status", "通道狀態", ["status"], "read", "readback"],
-    ["readback-advanced", "Advanced Mode Readback", "進階模式讀回", ["readback-advanced"], "read", "readback"],
+    ["information", "System Information", "系統資訊", ["system-information-snapshot"], "offline"],
     ["diagnostics", "Diagnostics", "診斷", ["read-errors"], "diagnostics"],
+  ]],
+  ["channel-status", "Channel Status", "通道狀態", [
+    ["status", "Channel Status", "通道狀態", ["status"], "read"],
+    ["readback-advanced", "Advanced Mode Readback", "進階模式讀回", ["readback-advanced"], "read"],
   ]],
   ["waveform", "Waveform", "波形", [
     ["sine", "Sine", "正弦波", ["configure-sine"], "sine"],
@@ -384,13 +386,13 @@ const categories = [
     ["prbs", "PRBS", "PRBS", ["configure-prbs"]],
   ]],
   ["modulation", "Modulation", "調變", [
-    ["am", "AM", "AM", waveActions, null, "modulation", "am"],
-    ["fm", "FM", "FM", waveActions, null, "modulation", "fm"],
-    ["pm", "PM", "PM", waveActions, null, "modulation", "pm"],
-    ["fsk", "FSK", "FSK", waveActions, null, "modulation", "fsk"],
-    ["bpsk", "BPSK", "BPSK", waveActions, null, "modulation", "bpsk"],
-    ["pwm", "PWM", "PWM", waveActions, null, "modulation", "pwm"],
-    ["sum", "Sum", "訊號相加", waveActions, null, "signalAddition", "sum"],
+    ["am", "AM", "AM", waveActions, null, null, "am"],
+    ["fm", "FM", "FM", waveActions, null, null, "fm"],
+    ["pm", "PM", "PM", waveActions, null, null, "pm"],
+    ["fsk", "FSK", "FSK", waveActions, null, null, "fsk"],
+    ["bpsk", "BPSK", "BPSK", waveActions, null, null, "bpsk"],
+    ["pwm", "PWM", "PWM", waveActions, null, null, "pwm"],
+    ["sum", "Sum", "訊號相加", waveActions, null, null, "sum"],
   ]],
   ["burst", "Burst", "突發", [
     ["counted", "Counted", "計數突發", waveActions, null, null, "burst"],
@@ -530,15 +532,15 @@ Object.assign(zh, {
 Object.assign(en, {
   channelControls: "Live Data", "read-status": "Read live data", liveState: "Device State",
   commandsHeading: "Commands", selectCommand: "Select a command", checking: "Checking",
-  hostError: "Connection error", rawReadback: "Readback detail",
-  informationRead: "Identify instrument", noIdentifiedDevice: "No identified instrument",
+  hostError: "Connection error", currentReadback: "Current context readback", chooseReadback: "Select readback source",
+  informationRead: "Read system information", noIdentifiedDevice: "No identified instrument",
   readbackUnavailable: "No confirmed readback", operationDetails: "Additional information is available in Result Detail."
 });
 Object.assign(zh, {
   channelControls: "即時資料", "read-status": "讀取即時資料", liveState: "裝置狀態",
   commandsHeading: "指令", selectCommand: "選取指令", checking: "檢查中",
-  hostError: "連線異常", rawReadback: "讀回明細",
-  informationRead: "辨識儀器", noIdentifiedDevice: "尚未辨識儀器",
+  hostError: "連線異常", currentReadback: "目前執行環境讀回資料", chooseReadback: "選取讀回來源",
+  informationRead: "讀取系統資訊", noIdentifiedDevice: "尚未辨識儀器",
   readbackUnavailable: "尚無已確認的讀回", operationDetails: "其他資訊請查看結果明細。"
 });
 const $ = (id) => document.getElementById(id);
@@ -571,8 +573,8 @@ let scanResourcesLoaded = false;
 let supportBackend = "system";
 const workspacePurposes = {
   "information": [
-    "View the selected instrument and connection information. Identify the selected instrument in Live mode.",
-    "查看所選儀器及連線資訊。實機模式可辨識所選儀器。"
+    "Read system information for the selected simulated or identified live instrument.",
+    "讀取所選模擬儀器或已辨識實機的系統資訊。"
   ],
   "status": [
     "Read waveform and output status for the selected channel.",
@@ -849,7 +851,6 @@ function invalidateHost() {
   ++latestRequest;
   latestPending = null;
   $("latest-result").textContent = "—";
-  $("latest-detail").hidden = true;
   hostInvalid = true;
   mutationUncertain = false;
   uncertainEpoch = null;
@@ -1182,6 +1183,10 @@ function actionReason(action, channel = null, enabled = false) {
     return !live ? "live_resource_required" : liveResourceReason();
   }
   if (!model) return "identify_required";
+  if (action === "system-information-snapshot") {
+    if (context.mode === "dry-run") return "unsupportedMode";
+    return live ? liveResourceReason() : "";
+  }
   const group = action === "output" && channel === "all";
   const stage4 = group || stage4Actions.has(action);
   if (stage4) {
@@ -1255,14 +1260,14 @@ function updateButtons() {
   const invalidLimit = entry?.editor === "diagnostics"
     && (!Number.isInteger(diagnosticLimit) || diagnosticLimit < 1 || diagnosticLimit > 100);
   applyReason($("workspace-execute"), invalidLimit ? "invalid_request"
-    : entry?.key === "information" ? actionReason("identify")
+    : entry?.key === "information" ? actionReason("system-information-snapshot")
       : entryReason(entry) || actionReason(executeAction, executeChannel));
   $("max-reads").disabled = locked;
   const reason = entry ? entryReason(entry) : "";
   const writeReason = SettingsEditor.isEditor(entry) ? actionReason(SettingsEditor.action(entry, editorCarrier),
     entry.key === "sync-output" ? null : channel)
     : entry?.editor === "output" ? actionReason("output", channel, true)
-      : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor)
+      : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor) || entry?.key === "information"
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
     : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason) : "";
@@ -1487,6 +1492,7 @@ function renderReadback() {
   const focused = document.activeElement?.id;
   const count = currentModel()?.capabilities.channel_count ?? 0;
   const sources = context?.readback ?? {};
+  renderDetailReadbackSources();
   channelButtons = [];
   $("unknown-channels").hidden = count > 0;
   const cards = [];
@@ -2175,23 +2181,32 @@ function resultValues(value,job = null,carrier = undefined) {
 }
 // Readback can exist independently of a retained Job. Offer its exact safe
 // snapshot in the same Result Detail panel, not as inline engineering JSON.
-function readbackDetail(value,id,source,entryKey,record) {
-  const button=makeButton(t("rawReadback"),()=> {
-    ++detailRequest;
-    shownJob=null;
-    shownDetailSummary={readbackSource:source,entryKey,mode:context?.mode,modelId:currentModel()?.model_id,
-      completedAt:record?.last_success_at,readbackState:sourceCurrent(record,source)?"available":record?.data?"stale":"unknown"};
-    $("result").textContent=JSON.stringify(value,null,2);
-    copyStatusKey="";
-    renderDetailSummary();
-    $("result-panel").hidden=false;
-    $("result-panel").open=true;
-    $("result-panel").scrollIntoView?.({block:"start"});
-  },"secondary result-evidence-detail");
-  button.id=id;
-  return button;
+function detailReadbackLabel(source) {
+  return source === "sync" ? s4("Sync settings","同步設定")
+    : source === "topology" ? s4("Dual channel status","雙通道狀態") : valueLabel(source) ?? source;
 }
-function renderSystemInformation(container,model) {
+function renderDetailReadbackSources() {
+  const select = $("detail-readback-source");
+  const choices = Object.entries(context?.readback ?? {}).filter(([, record]) => record.data || record.error)
+    .map(([key, record]) => [key, detailReadbackLabel(key) + " · " + sourceLabel(record, key)]);
+  replaceOptions(select, [["", t("chooseReadback")], ...choices], "");
+  select.disabled = hostInvalid || !choices.length;
+}
+function showContextReadback(source) {
+  const record = context?.readback?.[source];
+  if (hostInvalid || !(record?.data || record?.error)) return;
+  ++detailRequest;
+  shownJob = null;
+  shownDetailSummary = {readbackSource:source, mode:context.mode, modelId:currentModel()?.model_id,
+    completedAt:record.last_success_at ?? record.attempted_at,
+    readbackState:sourceCurrent(record,source)?"available":record.data?"stale":"failed"};
+  $("result").textContent = JSON.stringify(record,null,2);
+  copyStatusKey = "";
+  renderDetailSummary();
+  $("result-panel").hidden = false;
+  $("result-panel").open = true;
+}
+function renderSystemInformation(container,model,job=null) {
   const grid=document.createElement("div"); grid.className="system-info-grid";
   const instrument=document.createElement("div"), connection=document.createElement("div");
   for(const [block,label] of [[instrument,s4("Instrument","儀器資訊")],[connection,s4("Connection","連線資訊")]]) {
@@ -2200,8 +2215,8 @@ function renderSystemInformation(container,model) {
   const trusted = initialized && !hostInvalid && !contextUncertain && !mutationUncertain;
   const live = context?.mode === "live";
   const identified = live ? trusted && Boolean(context?.detected_model) : Boolean(model);
-  resultLine(instrument,live?s4("Detected model","偵測型號"):s4("Planning model","規劃型號"),identified?model?.display_name??t("noIdentifiedDevice"):t("noIdentifiedDevice"));
-  resultLine(instrument,s4("Channels","通道數量"),displayValue(identified?model?.capabilities.channel_count:null));
+  resultLine(instrument,live?s4("Detected model","偵測型號"):job?s4("Simulated model","模擬型號"):s4("Planning model","規劃型號"),identified?model?.display_name??t("noIdentifiedDevice"):t("noIdentifiedDevice"));
+  resultLine(instrument,s4("Channels","通道數量"),displayValue(job?.result?.channel_count ?? (identified?model?.capabilities.channel_count:null)));
   resultLine(instrument,s4("Identity","辨識狀態"),context?.mode==="live"
     ? context.detected_model && !contextUncertain && !mutationUncertain ? t("identityConfirmed") : t("identityUnconfirmed")
     : t(context?.mode??"unknown"));
@@ -2209,11 +2224,11 @@ function renderSystemInformation(container,model) {
   if(context?.mode==="live") {
     resultLine(connection,t("resource"),context.resource||t("noResource"));
     resultLine(connection,t("backend"),context.backend==="@py"?"PyVISA-py":"System VISA");
-    const transport=Object.entries(context.readback??{}).find(([key,record])=>sourceCurrent(record,key)&&record.data?.transport)?.[1].data.transport;
+    const transport=job?.result?.transport;
     resultLine(connection,t("connection"),({usb:"USB",tcpip:"TCPIP (LAN)"})[transport]??"—");
     if($("resource").value.trim()!==context.resource) resultMessage(connection,s4("Unconfirmed resource edit; shown information belongs to the previous selection.","資源編輯尚未確認；此資訊屬於先前選取的儀器。"),"muted");
   }
-  resultLine(connection,t("lastRead"),displayTime(Object.values(context?.readback??{}).map(record=>record.last_success_at).filter(Boolean).sort().at(-1)));
+  resultLine(connection,t("lastRead"),displayTime(job?.completed_at));
   grid.append(instrument,connection);container.append(grid);
 }
 
@@ -2269,9 +2284,13 @@ function latestDisplay(job) {
 }
 function renderLatest() {
   const panel = $("latest-result");
-  $("latest-detail").hidden = true;
+  $("latest-result-panel").hidden = !commandByKey.has(selectedCommand);
   const reason = latestContextReason();
   if (reason) {
+    if (selectedCommand === "information") {
+      $("workspace-info").replaceChildren();
+      renderSystemInformation($("workspace-info"),currentModel());
+    }
     ++latestRequest;
     latestPending = null;
     panel.textContent = t(reason);
@@ -2279,6 +2298,10 @@ function renderLatest() {
   }
   const id = latestJobId();
   if (!id) {
+    if (selectedCommand === "information") {
+      $("workspace-info").replaceChildren();
+      renderSystemInformation($("workspace-info"),currentModel());
+    }
     ++latestRequest;
     latestPending = null;
     panel.textContent = t("noResult");
@@ -2286,6 +2309,12 @@ function renderLatest() {
   }
   const present = history.get(id);
   if (present?.result) {
+    if (present.action === "system-information-snapshot") {
+      $("workspace-info").replaceChildren();
+      panel.replaceChildren();
+      renderSystemInformation(panel,currentModel(),present);
+      return;
+    }
     const prefix = t(resultKind(present));
     const summary = prefix + " · " + [t(present.mode), displayModel(present.model_id),
       jobChannelLabel(present), displayTime(present.completed_at)].filter(Boolean).join(" · ");
@@ -2302,7 +2331,6 @@ function renderLatest() {
     }
     if (display.value) children.push(resultValues(display.value,present).root);
     panel.replaceChildren(...children);
-    $("latest-detail").hidden = false;
     return;
   }
   if (latestPending === id) return;
@@ -3410,7 +3438,7 @@ function renderWorkspace() {
   if (entry.editor === "workflow") workflowEditor.render(entry,$("workspace-info"));
   if (SettingsEditor.isEditor(entry)) renderSettingsEditor(entry);
   if (data && !stage4Keys.has(entry.key) && entry.editor !== "workflow") {
-    info.append(resultValues(data.data ?? data,null,readbackCarrier(data,workspaceSourceKey(entry))).root, readbackDetail(data,"raw-workspace-source",workspaceSourceKey(entry),entry.key,data));
+    info.append(resultValues(data.data ?? data,null,readbackCarrier(data,workspaceSourceKey(entry))).root);
     if (data===workspaceSource(entry)) renderedWorkspaceEvidence={scope:evidenceScope(),record:data};
   }
   if (focused && document.activeElement===document.body && info.contains($(focused))) $(focused).focus?.({preventScroll:true});
@@ -3679,7 +3707,7 @@ function renderEditorEvidence() {
       + (record?.last_success_at ? " · " + t("lastRead") + ": " + displayTime(record.last_success_at) : "");
     panel.append(line);
     if (record?.data) {
-      panel.append(resultValues(record.data,null,readbackCarrier(record,key)).root, readbackDetail(record.data,"raw-editor-"+key.replaceAll(":","-"),key,entry.key,record));
+      panel.append(resultValues(record.data,null,readbackCarrier(record,key)).root);
       renderedEditorEvidence.set(key,record);
     }
   }
@@ -4291,7 +4319,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
 
 function renderDetailSummary() {
   const detail = shownDetailSummary;
-  $("result-summary").textContent = detail?.readbackSource ? [t("readback"),operatorField(detail.readbackSource) ?? (commandByKey.has(detail.entryKey) ? localized(commandByKey.get(detail.entryKey)) : t("readback")),
+  $("result-summary").textContent = detail?.readbackSource ? [t("readback"),detailReadbackLabel(detail.readbackSource),
     t(detail.mode),displayModel(detail.modelId),t(detail.readbackState),displayTime(detail.completedAt)].join(" · ") : detail ? [
     historyLabel(detail), t(detail.mode), displayModel(detail.modelId), jobChannelLabel(detail),
     t(detail.status), displayTime(detail.completedAt), detail.kind ? t(detail.kind) : null,
@@ -4813,7 +4841,7 @@ for (const key of ["start", "end", "low", "high"]) {
 $("workspace-execute").addEventListener("click", () => {
   const entry = commandByKey.get(selectedCommand);
   if (!entry) return;
-  if (entry.key === "information") return submitCommand("identify");
+  if (entry.key === "information") return submitCommand("system-information-snapshot");
   if (entryReason(entry)) return;
   if (entry.editor === "read") return submitCommand(entry.actions[0], {channel: Number($("channel").value)});
   if (entry.editor === "diagnostics") {
@@ -4824,9 +4852,9 @@ $("workspace-execute").addEventListener("click", () => {
   }
   if (["trigger", "dual"].includes(entry.editor)) return submitCommand(entry.actions[0]);
 });
-$("latest-detail").addEventListener("click", () => {
-  const id = latestJobId();
-  if (id && !latestContextReason()) showDetail(id).then(() => $("result-panel").scrollIntoView?.({block:"start"})).catch(showError);
+$("detail-readback-source").addEventListener("change", () => {
+  showContextReadback($("detail-readback-source").value);
+  $("detail-readback-source").value = "";
 });
 $("copy-result").addEventListener("click", async () => {
   const detail = shownDetailSummary;
