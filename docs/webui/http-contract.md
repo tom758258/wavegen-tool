@@ -133,6 +133,7 @@ The Launcher reports successful closure only after its own Host exits.
 | Action | Arguments | Modes |
 | --- | --- | --- |
 | `scan`, `identify` | None | Live |
+| `system-information-snapshot` | None | Live (identified resource), Simulate |
 | `read-status` | None | Live, Simulate |
 | `configure-{sine,square,ramp,triangle,pulse,dc,noise,prbs}` | Core waveform arguments, including optional supported modulation/burst objects and channel | Live (admitted settings), Simulate, Dry-run |
 | `configure-{sine,square,ramp,triangle}-{sweep,list-sweep}` | Core sweep arguments, channel | Live (admitted settings), Simulate, Dry-run |
@@ -200,7 +201,11 @@ planning modes; they cannot silently restore revoked authorization. Simulation k
 a plan only.
 
 Successful Live identification requests aggregate status readback in the same
-job. Waveform configuration refreshes affected Basic and Advanced sources
+job. The independent system information snapshot uses the existing Core
+identity query without starting a new identification generation or refreshing
+channel settings. It returns only the canonical model, channel count and
+Live transport; no raw identity or resource is published. Its completion
+time is the system information read time. Dry-run does not execute it. Waveform configuration refreshes affected Basic and Advanced sources
 and, in Simulate, full waveform settings; other-channel modulation can
 affect both channels. Output Setup refreshes Basic and, in Simulate, full
 output settings. Selected Output changes refresh Basic and invalidate old

@@ -1314,6 +1314,77 @@ def test_topology_read_invalidates_contradictory_channel_evidence():
     asyncio.run(scenario())
 
 
+def test_system_information_snapshot_is_read_only_and_context_scoped():
+    async def scenario():
+        async with browser(never_open) as (client, _app):
+            for model, channels in (
+                ("keysight-33521b", 1),
+                ("keysight-33512b", 2),
+                ("keysight-33510b", 2),
+            ):
+                await select(client, mode="simulate", planning_model=model)
+                configured = await run(client, "configure-sine", frequency_hz=1234)
+                before = await context(client)
+                assert "system-information-snapshot" not in before["latest_results"]
+                for _ in range(2):
+                    job = await run(client, "system-information-snapshot")
+                    assert job["status"] == "finished", job
+                    assert job["model_id"] == model and job["channel"] is None
+                    assert job["result"] == {"model_id": model, "channel_count": channels}
+                    after = await context(client)
+                    assert after["revision"] == before["revision"]
+                    assert after["readback"] == before["readback"]
+                    assert after["latest_results"] == {
+                        **before["latest_results"], "system-information-snapshot": job["job_id"],
+                    }
+                assert after["latest_results"]["configure-sine:1"] == configured["job_id"]
+                status = await run(client, "status", channel=1)
+                assert status["result"]["frequency_hz"] == 1234
+                assert status["result"]["output_state"] == "off"
+                assert (await submit(client, "identify")).status_code == 400
+            await select(client, mode="dry-run")
+            assert (await submit(client, "system-information-snapshot")).status_code == 400
+            assert (await context(client))["latest_results"] == {}
+
+        visa = FakeVisa()
+        async with browser(visa) as (client, _app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await submit(client, "system-information-snapshot")).status_code == 409
+            assert not visa.opens
+            await run(client, "identify")
+            await run(client, "configure-sine", frequency_hz=2345)
+            before = await context(client)
+            await client.post("/api/authorization", json={
+                "revision": before["revision"], "authorized": False,
+            })
+            before = await context(client)
+            writes, query_count = list(visa.writes), len(visa.queries)
+            job = await run(client, "system-information-snapshot")
+            assert job["status"] == "finished", job
+            assert job["result"] == {
+                "model_id": "keysight-33521b", "channel_count": 1, "transport": "tcpip",
+            }
+            assert visa.writes == writes
+            assert visa.queries[query_count:] == ["*IDN?"]
+            after = await context(client)
+            assert after["revision"] == before["revision"]
+            assert not after["authorized"]
+            assert after["readback"] == before["readback"]
+            assert after["latest_results"] == {
+                **before["latest_results"], "system-information-snapshot": job["job_id"],
+            }
+            assert FAKE_RESOURCE not in json.dumps(job)
+            visa.idn = "Keysight Technologies,UNREGISTERED,fixture-private,1"
+            failed = await run(client, "system-information-snapshot")
+            assert failed["status"] == "failed"
+            assert "fixture-private" not in json.dumps(failed)
+            assert visa.writes == writes
+            assert (await context(client))["latest_results"] == {}
+            assert (await client.get("/api/jobs/" + job["job_id"])).json() == job
+
+    asyncio.run(scenario())
+
+
 def test_live_latest_results_require_current_identification_generation():
     async def scenario():
         visa = FakeVisa()

@@ -104,7 +104,7 @@ class WorkflowImportRequest(RevisionRequest):
 
 
 class ReadRequest(RevisionRequest):
-    action: Literal["scan", "identify", "read-status", "trigger", "dual-channel-status"]
+    action: Literal["scan", "identify", "system-information-snapshot", "read-status", "trigger", "dual-channel-status"]
 
 
 class ChannelRequest(BaseModel):

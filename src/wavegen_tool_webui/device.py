@@ -60,7 +60,7 @@ from wavegen_tool_webui.workflows import WorkflowArguments, safe_workflow_result
 Mode = Literal["live", "simulate", "dry-run"]
 Backend = Literal["system", "@py"]
 Action = Literal[
-    "scan", "identify", "read-status", "configure-sine", "status",
+    "scan", "identify", "system-information-snapshot", "read-status", "configure-sine", "status",
     "readback-advanced", "output", "trigger", "read-errors", "dual-channel-status",
     "configure-square", "configure-ramp", "configure-triangle", "configure-pulse",
     "configure-dc", "configure-noise", "configure-prbs",
@@ -573,6 +573,19 @@ class Device:
 
         connection = self.connection(context)
         model = connection["expected_model_id"]
+        if action == "system-information-snapshot":
+            # Observe identity without starting a new identification generation
+            # or refreshing unrelated channel settings.
+            result = identify_instrument(**connection)
+            record_output_observation(result)
+            model = result.identity.canonical_model_id
+            caps = capabilities_for_model_id(model)
+            return Outcome(result={
+                "model_id": model,
+                "channel_count": caps.channel_count,
+                **({"transport": result.transport} if selection.mode == "live" else {}),
+            })
+
         topology = selection.mode == "simulate"
         if action == "read-status":
             readback, cancelled = read_status(connection, model, stop, topology=topology)
