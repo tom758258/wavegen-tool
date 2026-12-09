@@ -322,7 +322,7 @@ section > .section-head { gap:10px; min-height:48px; margin:-16px -16px 14px; pa
 .fields > *, .stage4-panel, .stage4-section, .stage4-step, .workflow-step-wrap { min-width:0; overflow-wrap:anywhere; }
 :is(.fields,.stage4-panel,.workspace-head,#editor-preview,#diagnostic-fields,#sine-form) label { min-width:0; }
 :is(.fields,.stage4-panel,.workspace-head,#editor-preview,#diagnostic-fields,#sine-form) label:not(:has(> input[type="checkbox"])) { display:grid; gap:4px; }
-:is(.fields,.stage4-panel,.workspace-head,#editor-preview,#diagnostic-fields,#sine-form,.device-resource-body,.device-options-panel) label > span:first-child { font-size:11px; font-weight:600; color:var(--muted); }
+:is(.fields,.stage4-panel,.workspace-head,#editor-preview,#diagnostic-fields,#sine-form,.device-resource-body,.device-options-panel) label:not(.native-json-picker) > span:first-child { font-size:11px; font-weight:600; color:var(--muted); }
 :is(.stage4-panel,#diagnostic-fields,#sine-form) label > input:not([type="checkbox"]),
 :is(.stage4-panel,#diagnostic-fields,#sine-form) label > select { width:100%; }
 input[type="file"] { max-width:100%; }
@@ -551,7 +551,8 @@ input::file-selector-button { border:1px solid var(--line-strong); border-radius
 .state-action-group button[data-output-state="off"]:not(.state-action-toggle):enabled:hover { color:var(--accent); border-color:var(--accent); }
 .memory-clear .actions { justify-content:flex-end; }
 .native-document-toolbar { justify-content:flex-start; align-items:flex-start; margin-top:0; }
-.native-step-count { align-self:center; }
+:is(.editor-list-toolbar,.workflow-document-toolbar):has(> .native-json-picker) { align-items:flex-start; }
+:is(.editor-list-toolbar,.workflow-document-toolbar):has(> .native-json-picker) > :is(span.muted,p.muted:not([role])) { display:flex; align-items:center; min-height:34px; margin:0; }
 .native-step-card { display:grid; gap:8px; }
 .native-step-header { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
 .native-step-header > .native-step-details { flex:1 1 180px; min-width:0; }
