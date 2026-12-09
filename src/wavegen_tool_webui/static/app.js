@@ -453,8 +453,9 @@ const categories = editorCategories.filter(category => !modeCategories.includes(
     ? {...category, entries: category.entries.filter(entry => entry.key !== "readback-advanced")}
     : category.id === "trigger-sync" ? {...category, label: "Sync", translated: "同步",
       entries: category.entries.filter(entry => entry.key !== "trigger")} : category);
-categories.splice(categories.findIndex(category => category.id === "output"), 0,
-  {id: "operating-mode", label: "Waveform Setup", translated: "波形設定", entries: [operatingEntry]});
+categories.push({id: "operating-mode", label: "Waveform Setup", translated: "波形設定", entries: [operatingEntry]});
+const categoryOrder = ["output","operating-mode","channel-status","trigger-sync","dual-channel","arbitrary","system","workflows"];
+categories.sort((a,b)=>categoryOrder.indexOf(a.id)-categoryOrder.indexOf(b.id));
 const commandByKey = new Map(commandEntries.map(entry => [entry.key, entry]));
 const editorConfigureActions = new Set(commandEntries.filter(SettingsEditor.isEditor)
   .flatMap(entry => entry.actions.filter(action => action.startsWith("configure-"))));
@@ -584,6 +585,9 @@ let selectedCommand = "sine";
 const operatingChoices = new Map();
 const collapsedGroups = new Set();
 let channelButtons = [];
+let channelSwitches = [];
+let stage4Switches = [];
+const expandedStateMenus = new Map();
 let latestRequest = 0;
 let latestPending = null;
 
@@ -1261,6 +1265,85 @@ function setOutput(channel, enabled) {
   return submitCommand("output", {channel, enabled, confirm_output: enabled});
 }
 
+// Preserve the original explicit ON/OFF actions and admission checks.
+// A known state selects its opposite action; unknown/mixed never imply OFF.
+function stateMenuScope(item) {
+  return JSON.stringify([context?.revision,context?.mode,context?.planning_model,context?.detected_model,
+    item.toggle.id,item.scope?.()??null]);
+}
+function updateStateSwitch(item) {
+  const {toggle,on,off,label,read,visible=()=>true,onLabel,offLabel}=item;
+  const state=read(),shown=visible();
+  const known=state==="on"||state==="off";
+  const preferred=state==="on"?off:on,alternate=preferred===on?off:on;
+  // A locally invalid enable draft must not turn a confirmed OFF state
+  // into an unexplained Disable action. Other admission/OFF paths are unchanged.
+  const blockedOn=state==="off"&&on.disabled&&!off.disabled&&item.invalidOn?.();
+  const direct=blockedOn ? on : state==="mixed"&&!off.disabled ? off
+    : known?(!preferred.disabled||alternate.disabled?preferred:alternate)
+    : on.disabled!==off.disabled?(on.disabled?off:on):null;
+  const scope=stateMenuScope(item);
+  const expanded=shown&&!direct&&!on.disabled&&!off.disabled&&expandedStateMenus.get(toggle.id)===scope;
+  const stateText=state==="mixed"?s4("Mixed","混合"):t(known?state:"unknown");
+  const prefix=label()+": "+stateText;
+  on.textContent=onLabel();off.textContent=offLabel();
+  if(blockedOn)on.textContent+=" · "+on.title;
+  on.setAttribute("aria-label",prefix+" — "+on.textContent);
+  off.setAttribute("aria-label",prefix+" — "+off.textContent);
+  if(direct)direct.textContent=prefix+" — "+direct.textContent;
+  for(const button of [on,off,toggle])button.dataset.outputState=known?state:state==="mixed"?"mixed":"unknown";
+  toggle.disabled=on.disabled&&off.disabled;
+  toggle.hidden=!shown||Boolean(direct);
+  toggle.textContent=prefix+" — "+s4("Select action","選擇操作");
+  toggle.title=toggle.disabled?(off.title||on.title):"";
+  toggle.setAttribute("aria-expanded",String(expanded));
+  toggle.setAttribute("aria-controls",on.id+" "+off.id);
+  if(direct||!shown||expandedStateMenus.get(toggle.id)!==scope)expandedStateMenus.delete(toggle.id);
+  on.hidden=!shown||(direct?direct!==on:!expanded);
+  off.hidden=!shown||(direct?direct!==off:!expanded);
+}
+function stateMenuClick(item) {
+  if(item.toggle.disabled||item.toggle.hidden)return;
+  const scope=stateMenuScope(item);
+  if(expandedStateMenus.get(item.toggle.id)===scope)expandedStateMenus.delete(item.toggle.id);
+  else expandedStateMenus.set(item.toggle.id,scope);
+  updateStateSwitch(item);
+}
+function newStateSwitch(parent,id,on,off,label,read,scope) {
+  const toggle=makeButton("",()=>stateMenuClick(item),"secondary state-action-toggle");
+  toggle.id=id;
+  const onText=on.textContent,offText=off.textContent;
+  const item={toggle,on,off,label,read,scope,onLabel:()=>onText,offLabel:()=>offText};
+  // The disclosure precedes its revealed controls in both visual and Tab order.
+  parent.replaceChildren(toggle,on,off);
+  return item;
+}
+function workspaceOutputSwitch() {
+  return {toggle:$("workspace-output-toggle"),on:$("workspace-on"),off:$("workspace-off"),
+    label:()=>t("output"),read:()=>confirmedOutputState(Number($("channel").value||1)),
+    onLabel:()=>t("turnOn"),offLabel:()=>t("turnOff"),
+    scope:()=>Number($("channel").value||1),visible:()=>commandByKey.get(selectedCommand)?.editor==="output"};
+}
+function syncOutputSwitch() {
+  return {toggle:$("sync-state-toggle"),on:$("sync-on"),off:$("sync-off"),
+    label:()=>s4("Sync","同步"),read:()=>{
+      const record=context?.readback?.sync;
+      return !hostInvalid&&!mutationUncertain&&context?.mode==="simulate"&&sourceCurrent(record,"sync")
+        ? record.data?.settings?.sync_state : "unknown";
+    },onLabel:()=>t("syncTurnOn"),offLabel:()=>t("syncTurnOff"),
+    visible:()=>selectedCommand==="sync-output"};
+}
+function topologyState(key) {
+  const record=context?.readback?.topology;
+  if(hostInvalid||mutationUncertain||context?.mode!=="simulate"||!sourceCurrent(record,"topology"))return "unknown";
+  const value=key==="frequency_coupling"?record.data?.frequency_coupling?.enabled:record.data?.voltage_coupling;
+  return value===true?"on":value===false?"off":"unknown";
+}
+function groupOutputState() {
+  const states=[1,2].map(confirmedOutputState);
+  if(states.some(x=>x==="unknown"))return "unknown";
+  return states[0]===states[1]?states[0]:"mixed";
+}
 function updateButtons() {
   const current = context;
   const locked = Boolean(lockReason());
@@ -1282,10 +1365,15 @@ function updateButtons() {
   for (const {button, channel, enabled, navigation} of channelButtons) {
     applyReason(button, navigation ? lockReason() || (!currentModel() ? "identify_required" : "") : actionReason("output", channel, enabled));
   }
+  for(const item of channelSwitches)updateStateSwitch(item);
   const entry = commandByKey.get(selectedCommand);
+  if(entry?.category==="dual-channel"&&entryReason(entry))$("channel").disabled=true;
   const channel = Number($("channel").value);
   applyReason($("workspace-on"), actionReason("output", channel, true));
   applyReason($("workspace-off"), actionReason("output", channel, false));
+  updateStateSwitch(workspaceOutputSwitch());
+  $("workspace-output-control").hidden=entry?.editor!=="output";
+  if(entry?.key!=="sync-output")expandedStateMenus.delete("sync-state-toggle");
   const executeAction = entry?.actions[0];
   const executeChannel = entry?.editor === "read" ? channel : null;
   const diagnosticLimit = Number($("max-reads").value);
@@ -1522,12 +1610,42 @@ function renderRelationship(count) {
     : complete ? t("independent") : qualifier;
 }
 
+function channelOutputEvidence(ch) {
+  const count=currentModel()?.capabilities.channel_count??0;
+  const sources=context?.readback??{};
+  const basic=count&&ch<=count?sources[ch+":basic"]:undefined;
+  const data=basic?.data;
+  const outputEvidence = count ? sources[ch + ":output-evidence"] : undefined;
+  const basicKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(data?.output_state);
+  const evidenceState = outputEvidence?.data?.output_state;
+  const conflictingSettings = ["waveform", "output"].some(kind => {
+    const key = ch + ":" + kind, source = sources[key];
+    const state = source?.data?.settings?.output_state;
+    return sourceCurrent(source, key) && ["on", "off"].includes(state) && state !== evidenceState;
+  });
+  const evidenceSource = outputEvidence?.data?.source;
+  const originKey = evidenceSource === "topology" ? "topology" :
+    ["waveform", "output"].includes(evidenceSource) ? ch + ":" + evidenceSource : null;
+  const originCurrent = evidenceSource === "workflow_cleanup" ||
+    (originKey && sourceCurrent(sources[originKey], originKey));
+  const evidenceKnown = !basicKnown && sourceCurrent(outputEvidence, ch + ":basic")
+    && active?.action !== "dual-channel-status" && ["on", "off"].includes(evidenceState)
+    && originCurrent && !conflictingSettings;
+  const actualOutput = evidenceKnown ? outputEvidence.data.output_state : data?.output_state;
+  const outputKnown = basicKnown || evidenceKnown;
+  return {actualOutput,outputKnown,evidenceKnown};
+}
+function confirmedOutputState(ch) {
+  if(context?.mode==="dry-run"||hostInvalid||mutationUncertain||ch>(currentModel()?.capabilities.channel_count??0))return "unknown";
+  const evidence=channelOutputEvidence(ch);
+  return evidence.outputKnown?evidence.actualOutput:"unknown";
+}
 function renderReadback() {
   const focused = document.activeElement?.id;
   const count = currentModel()?.capabilities.channel_count ?? 0;
   const sources = context?.readback ?? {};
   renderDetailReadbackSources();
-  channelButtons = [];
+  channelButtons = [];channelSwitches=[];
   $("unknown-channels").hidden = count > 0;
   const cards = [], controls = [];
   const expected = [];
@@ -1539,23 +1657,7 @@ function renderReadback() {
     row.className = "channel-card ch" + ch;
     const waveform = waveformEntry(data);
     const outputEvidence = count ? sources[ch + ":output-evidence"] : undefined;
-    const basicKnown = sourceCurrent(basic, ch + ":basic") && ["on", "off"].includes(data?.output_state);
-    const evidenceState = outputEvidence?.data?.output_state;
-    const conflictingSettings = ["waveform", "output"].some(kind => {
-      const key = ch + ":" + kind, source = sources[key];
-      const state = source?.data?.settings?.output_state;
-      return sourceCurrent(source, key) && ["on", "off"].includes(state) && state !== evidenceState;
-    });
-    const evidenceSource = outputEvidence?.data?.source;
-    const originKey = evidenceSource === "topology" ? "topology" :
-      ["waveform", "output"].includes(evidenceSource) ? ch + ":" + evidenceSource : null;
-    const originCurrent = evidenceSource === "workflow_cleanup" ||
-      (originKey && sourceCurrent(sources[originKey], originKey));
-    const evidenceKnown = !basicKnown && sourceCurrent(outputEvidence, ch + ":basic")
-      && active?.action !== "dual-channel-status" && ["on", "off"].includes(evidenceState)
-      && originCurrent && !conflictingSettings;
-    const actualOutput = evidenceKnown ? outputEvidence.data.output_state : data?.output_state;
-    const outputKnown = basicKnown || evidenceKnown;
+    const {actualOutput,outputKnown,evidenceKnown}=channelOutputEvidence(ch);
     const state = outputKnown ? t(actualOutput) : t("unknown");
     row.dataset.state = outputKnown ? actualOutput : "unknown";
     const summary = [
@@ -1619,13 +1721,18 @@ function renderReadback() {
       channelButtons.push({button, channel: ch, navigation: true});
       actions.append(button);
     }
-    for (const enabled of [true, false]) {
-      const button = makeButton(t(enabled ? "turnOn" : "turnOff"), () => setOutput(ch, enabled), enabled ? "primary" : "danger");
-      button.id = `channel-${ch}-output-${enabled ? "on" : "off"}`;
-      applyReason(button, actionReason("output", ch, enabled));
-      channelButtons.push({button, channel: ch, enabled});
-      actions.append(button);
-    }
+    const stateGroup=s4Node("div",null,"state-action-group");
+    const pair=[true,false].map(enabled=>{
+      const button=makeButton(t(enabled?"turnOn":"turnOff"),()=>setOutput(ch,enabled),enabled?"primary":"danger");
+      button.id=`channel-${ch}-output-${enabled?"on":"off"}`;
+      applyReason(button,actionReason("output",ch,enabled));
+      channelButtons.push({button,channel:ch,enabled});
+      return button;
+    });
+    const item=newStateSwitch(stateGroup,`channel-${ch}-output-toggle`,...pair,
+      ()=>t("output"),()=>confirmedOutputState(ch));
+    actions.append(stateGroup);
+    channelSwitches.push(item);updateStateSwitch(item);
     control.append(actions);
     controls.push(control);
     cards.push(row);
@@ -1634,7 +1741,7 @@ function renderReadback() {
   $("basic-channels").replaceChildren(...controls);
   if (focused && /^channel-\d+-/.test(focused) && !$("basic-body").hidden) {
     const target = $(focused);
-    if (target && !target.disabled) target.focus?.({preventScroll: true});
+    if (target && !target.disabled && !target.hidden) target.focus?.({preventScroll: true});
   }
   if (count === 2 && context?.mode === "simulate") expected.push(["topology", sources.topology]);
   const available = expected.filter(([key, entry]) => sourceCurrent(entry, key)).length;
@@ -1752,6 +1859,9 @@ function railKey() { return selectedCategory === "operating-mode" && selectedCom
 function selectWorkspace(category, key, channel = null) {
   if (channel !== null && (lockReason() || !Number.isInteger(channel)
       || channel < 1 || channel > (currentModel()?.capabilities.channel_count ?? 0))) return;
+  if(category!==selectedCategory||key!==railKey()||channel!==null){
+    for(const id of [...expandedStateMenus.keys()])if(!id.startsWith("channel-"))expandedStateMenus.delete(id);
+  }
   selectedCategory = category;
   if (channel !== null) $("channel").value = String(channel);
   selectedCommand = category === "operating-mode" && key === "operating-mode" ? defaultOperatingChoice() : key;
@@ -2420,7 +2530,7 @@ function renderCurrentEvidence(panel, entry, evidence, sharedBasic = null) {
     block.append(heading);
     if (record?.error) resultMessage(block,t("readbackPartial"),"error");
     if (key.endsWith(":catalog") && entry?.category === "arbitrary") {
-      s4CatalogView(block,Number(key.split(":")[0]),{summary:false});
+      if(entry.key!=="arbitrary-memory")s4CatalogView(block,Number(key.split(":")[0]),{summary:false});
     } else if (key === "topology" && entry?.key === "dual-channel-status" && context?.mode !== "live") {
       s4DualStatus(block);
     } else if (record?.data) {
@@ -2624,7 +2734,7 @@ function s4Defaults(entry) {
     mode: "ratio", ratio: 1, offset_hz: 0, reference_channel: 1, update_channel: 1, frequency_hz: 1000,
     amplitude_vpp: .1, offset_v: 0, receiver: 1, combine: "none", tracking: "on",
     source: "csv", playback: s4Playback(), builtin: "EXP_RISE", memory: "",
-    file: null, confirmClear: false, previewOperation: "enable",
+    file:null,confirmClear:false,clearExpanded:false,previewOperation:"enable",
     document: {version: 1, ...s4Playback("TEST_SEQ"), trigger_source: "bus",
       steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(), timing: false,
     preview: {source: s4ReadbackOnly(entry) ? "readback" : "draft",
@@ -2689,7 +2799,7 @@ function s4Field(parent, owner, key, title, options = {}) {
     control.addEventListener("wheel", preventNumericWheel, {passive:false});
   }
   control.addEventListener(choices ? "change" : "input", () => {
-    if (lockReason()) return;
+    if (control.disabled||lockReason()||entryReason(commandByKey.get(selectedCommand))) return;
     owner[key] = choices ? (dynamicChoices ? control.value
       : choices.find(([v]) => String(v) === control.value)?.[0])
       : numeric ? control.value === "" ? "" : SettingsEditor.scaleDecimal(control.value,factor) : control.value;
@@ -2707,7 +2817,7 @@ function s4Field(parent, owner, key, title, options = {}) {
 }
 function s4Button(parent, label, action, args, valid = () => true, cls = "secondary", handler = null) {
   const button = makeButton(label, () => {
-    if (button.disabled || lockReason() || !valid()) return;
+    if (button.disabled || lockReason() || entryReason(commandByKey.get(selectedCommand)) || !valid()) return;
     if (handler) return handler();
     return submitCommand(action, args());
   },cls);
@@ -2725,6 +2835,16 @@ function updateStage4Buttons() {
     applyReason(button, lock || (action ? actionReason(action,a?.channel ?? null,a?.enabled) : "")
       || (!valid() ? "draftInvalid" : ""));
   }
+  for(const item of stage4Switches)updateStateSwitch(item);
+}
+function s4StateSwitch(parent,entry,onLabel,offLabel,action,onArgs,offArgs,valid,handler=null) {
+  const group=s4Node("div",null,"state-action-group");
+  const on=s4Button(group,onLabel,action,onArgs,valid,"primary",handler);
+  const off=s4Button(group,offLabel,action,offArgs,()=>true,"danger");
+  const read=()=>entryReason(entry)?"unknown":entry.key==="group-output"?groupOutputState():topologyState(entry.key.replace("-","_"));
+  const item=newStateSwitch(group,"stage4-"+entry.key+"-toggle",on,off,()=>localized(entry),read);
+  item.invalidOn=()=>!valid();
+  stage4Switches.push(item);parent.append(group);
 }
 function s4Actions(part) {
   const row = s4Node("div",null,"row actions"); part.append(row); return row;
@@ -2735,8 +2855,10 @@ function s4HeaderActions() {
   return actions;
 }
 function s4File(parent, labelText, kind, channel, complete, begin = null) {
-  const label = s4Node("label"); label.append(s4Node("span",labelText));
+  const label = s4Node("label");label.append(s4Node("span",labelText));
+  if(kind==="sequence")label.className="native-json-picker";
   const input = s4Node("input"); input.type = "file";
+  if(kind==="sequence")input.className="sr-only";
   input.id = "stage4-file-" + kind;
   input.accept = kind === "csv" ? ".csv,text/csv" : ".json,application/json";
   const revision = context?.revision;
@@ -2774,7 +2896,11 @@ function s4File(parent, labelText, kind, channel, complete, begin = null) {
       else if (redraw && focusId && !target && document.activeElement === document.body) focusWorkspace();
     }
   });
-  label.append(input); parent.append(label); stage4Controls.push(input);
+  const help=s4Node("small",kind==="csv"
+    ? s4("Select a CSV of normalized waveform samples to inspect before upload.","選擇含正規化波形樣本的 CSV，上傳前先檢查。")
+    : s4("Load sequence JSON into the local editor; no execution.","將序列 JSON 載入本地編輯器；不會執行。"),"field-help");
+  help.id="help-"+input.id;input.setAttribute("aria-describedby",help.id);
+  label.append(input,help); parent.append(label); stage4Controls.push(input);
 }
 function s4PlaybackFields(fields, doc, prefix, name = true) {
   if (name) s4Field(fields,doc,"name",s4("Name","名稱"),{id:prefix+"-name"});
@@ -2831,9 +2957,13 @@ function s4RefreshSegmentControl(control, name, channel, names) {
 
 let stage4MemoryControl = null;
 let stage4SequenceControls = [];
+let stage4CatalogPanel = null;
 function s4RefreshReadback() {
   const entry = commandByKey.get(selectedCommand), d = stage4Draft;
   if (!d || !entry || entryReason(entry)) return;
+  if(entry.key==="arbitrary-memory"&&stage4CatalogPanel){
+    stage4CatalogPanel.replaceChildren();s4CatalogView(stage4CatalogPanel,s4Channel());
+  }
   if (stage4MemoryControl && entry.key === "arbitrary-waveform" && d.source === "memory") {
     s4RefreshSegmentControl(stage4MemoryControl,d.memory,s4Channel());
   }
@@ -2850,7 +2980,8 @@ function s4RefreshReadback() {
 function s4CatalogView(panel, channel, {summary = true} = {}) {
   const record = context?.readback?.[channel+":catalog"];
   const catalog = s4Catalog(channel);
-  const line = s4Node("p", "CH"+channel+" · "+t("readback")+" · "+sourceLabel(record,channel+":catalog"),"muted");
+  const line = s4Node("p", "CH"+channel+" · "+t("readback")+" · "+sourceLabel(record,channel+":catalog")
+    +(record?.last_success_at?" · "+t("lastRead")+": "+displayTime(record.last_success_at):""),"muted");
   if (summary) panel.append(line);
   if (context?.mode === "dry-run") s4Note(panel,"Memory references and capacity are not verified in Dry-run.",
     "僅規劃模式不會驗證記憶體參照及容量。");
@@ -2871,12 +3002,12 @@ function s4CatalogView(panel, channel, {summary = true} = {}) {
   }
   list.append(table); panel.append(list);
 }
-function s4DualStatus(panel) {
-  const record = context?.readback?.topology;
+function s4DualStatus(panel,unavailable=false) {
+  const record = unavailable?undefined:context?.readback?.topology;
   const data = record?.data;
   const table = s4Node("table",null,"stage4-table");
   const head = s4Node("tr");
-  head.append(s4Node("th",sourceLabel(record,"topology")),s4Node("th","CH1"),s4Node("th","CH2")); table.append(head);
+  head.append(s4Node("th",unavailable?t("unavailable"):sourceLabel(record,"topology")),s4Node("th","CH1"),s4Node("th","CH2")); table.append(head);
   for (const key of ["output_state","function","frequency_hz","amplitude_vpp","offset_v","phase_deg",
     "load","amplitude_unit","polarity","autorange_enabled","tracking","combine_source"]) {
     const row = s4Node("tr"); row.append(s4Node("th",operatorField(key)));
@@ -2887,7 +3018,10 @@ function s4DualStatus(panel) {
     table.append(row);
   }
   panel.append(table);
-  if (data) {
+  if (unavailable) {
+    panel.append(s4Node("p",t("frequencyCoupling")+": "+t("unavailable")));
+    panel.append(s4Node("p",t("voltageCoupling")+": "+t("unavailable")));
+  } else if (data) {
     panel.append(s4Node("p",t("frequencyCoupling")+": "+(data.frequency_coupling?.enabled
       ? frequencyCouplingValue(data.frequency_coupling)
       : data.frequency_coupling?.enabled === false ? t("off") : t("unknown"))+" · CH1 "+s4("basis","基準")));
@@ -2954,7 +3088,9 @@ function s4Native(panel,d,channel) {
   }
   s4Note(part,"Native sequence; marker lowAtStart. Apply creates and selects it, output remains OFF.",
     "儀器原生序列；Marker 固定 lowAtStart。套用建立並選擇序列，輸出保持 OFF。");
-  const files = s4Actions(part);
+  const editing=s4Node("div",null,"stage4-section sequence-editor");
+  editing.append(s4Node("h3",s4("Sequence editor","序列編輯器")));panel.append(editing);
+  const files=s4Actions(editing);
   s4File(files,s4("Load JSON","載入 JSON"),"sequence",channel,result=>{
     d.document = result.document; d.expanded = new Set();
   });
@@ -2964,29 +3100,33 @@ function s4Native(panel,d,channel) {
     a.click(); setTimeout(()=>URL.revokeObjectURL(url),0);
   };
   s4Button(files,s4("Save JSON","儲存 JSON"),null,null,()=>s4ValidSequence(doc),"secondary",exportDoc);
-  files.className += " editor-list-toolbar";
-  files.append(s4Node("span",doc.steps.length+" / 512","muted"));
-  const steps = s4Node("div",null,"stage4-panel"); panel.append(steps);
+  files.className += " editor-list-toolbar native-document-toolbar";
+  const steps=s4Node("div",null,"stage4-panel");editing.append(steps);
   const rebuild = () => { renderWorkspace(); updateButtons(); };
   const catalog = s4Catalog(channel), names = d.expanded.size ? s4KnownSegmentNames(catalog) : [];
   for (const [i,step] of doc.steps.entries()) {
-    const card = s4Node("details",null,"stage4-step"); card.id="stage4-step-"+i;
+    const wrapper=s4Node("div",null,"stage4-step native-step-card");
+    const header=s4Node("div",null,"native-step-header");
+    const card = s4Node("details",null,"native-step-details"); card.id="stage4-step-"+i;
     card.open=d.expanded.has(i);
+    const fields=s4Node("div",null,"fields native-step-fields");
+    fields.id="stage4-step-fields-"+i;fields.hidden=!card.open;
     let record=null;
     card.addEventListener("toggle",()=>{
       // Ignore a delayed native toggle from an already replaced workspace.
       if ($("stage4-step-"+i)!==card) return;
       if(card.open)d.expanded.add(i);else d.expanded.delete(i);
+      fields.hidden=!card.open;
       if(record) {
         const current=s4Catalog(channel);
         s4NativeWaveControl(record,channel,current,card.open?s4KnownSegmentNames(current):[]);
         updateStage4Buttons();
       }
     });
-    const summary = s4Node("summary",s4("Step ","步驟 ")+(i+1)+" · "+(step.waveform || "—")+" · "+step.play_control);
+    const summary = s4Node("summary",s4NativeSummary(step,i));
     summary.id="stage4-step-summary-"+i;
-    card.append(summary);
-    const fields=s4Node("div",null,"fields"); card.append(fields);
+    summary.setAttribute("aria-controls",fields.id);
+    card.append(summary);header.append(card);
     if (context.mode === "simulate") {
       const field = s4Node("div"); fields.append(field);
       record = {card,field,step,id:"stage4-step-wave-"+i,select:false};
@@ -3002,28 +3142,41 @@ function s4Native(panel,d,channel) {
       s4Field(fields,step,"repeat_count",s4("Repeat count","重複次數"),
         {numeric:true,min:1,max:1000000,step:1,id:"stage4-step-repeat-"+i});
     } else delete step.repeat_count;
-    const row=s4Actions(card);
+    const row=s4Actions(header);row.className+=" native-step-actions";
     const move = delta=>{ const next=i+delta; if(next<0||next>=doc.steps.length)return;
       [doc.steps[i],doc.steps[next]]=[doc.steps[next],doc.steps[i]];
-      d.expanded=new Set([next]); rebuild();
+      d.expanded=new Set([...d.expanded].map(index=>index===i?next:index===next?i:index));rebuild();
       focusVisible("stage4-step-summary-"+next);
     };
     s4Button(row,t("moveUp"),null,null,()=>i>0,"secondary",()=>move(-1));
     s4Button(row,t("moveDown"),null,null,()=>i<doc.steps.length-1,"secondary",()=>move(1));
-    s4Button(row,t("removePoint"),null,null,()=>doc.steps.length>1,"secondary",()=>{
-      doc.steps.splice(i,1); d.expanded=new Set(); rebuild();
+    s4Button(row,s4("Duplicate step","複製步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
+      doc.steps.splice(i+1,0,{...step});
+      d.expanded=new Set([...d.expanded].map(index=>index>i?index+1:index));d.expanded.add(i+1);rebuild();
+      focusVisible("stage4-step-summary-"+(i+1));
+    });
+    s4Button(row,s4("Remove step","刪除步驟"),null,null,()=>doc.steps.length>1,"danger",()=>{
+      doc.steps.splice(i,1);
+      d.expanded=new Set([...d.expanded].filter(index=>index!==i).map(index=>index>i?index-1:index));rebuild();
       focusVisible("stage4-step-summary-"+Math.min(i,doc.steps.length-1));
     });
-    steps.append(card);
+    // Keep title and actions in DOM/visual order; the disclosure controls
+    // a full-width field panel without hiding the step actions.
+    wrapper.append(header,fields);steps.append(wrapper);
   }
   s4Button(files,s4("Add step","新增步驟"),null,null,()=>doc.steps.length<512,"secondary",()=>{
-    doc.steps.push({waveform:"",play_control:"once"}); rebuild();
+    doc.steps.push({waveform:"",play_control:"once"});d.expanded.add(doc.steps.length-1);rebuild();
     focusVisible("stage4-step-summary-"+(doc.steps.length-1));
   });
-  const control=s4Node("div",null,"row"); panel.append(control);
-  s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;s4SequencePreview();});
-  s4Button(control,s4("Timing","時間"),null,null,()=>true,"secondary",()=>{d.timing=true;s4SequencePreview();});
-  const preview=s4Node("div",null,"stage4-section"); preview.id="stage4-sequence-preview"; panel.append(preview);
+  files.append(s4Node("span",doc.steps.length+" / 512","muted native-step-count"));
+  const previewSection=s4Node("div",null,"stage4-section sequence-preview");
+  previewSection.append(s4Node("h3",s4("Sequence preview","序列預覽")));panel.append(previewSection);
+  const control=s4Node("div",null,"row");previewSection.append(control);
+  const structure=s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;s4SequencePreview();});
+  structure.id="stage4-sequence-structure";
+  const timingButton=s4Button(control,s4("Timing","時間"),null,null,()=>true,"secondary",()=>{d.timing=true;s4SequencePreview();});
+  timingButton.id="stage4-sequence-timing";
+  const preview=s4Node("div");preview.id="stage4-sequence-preview";previewSection.append(preview);
   s4SequencePreview();
   s4Button(s4HeaderActions(),context.mode==="dry-run"?t("run"):t("apply"),"configure-arbitrary-sequence",
     ()=>({channel,document:doc}),()=>s4ValidSequence(doc),"primary");
@@ -3036,10 +3189,21 @@ function s4ValidSequence(doc) {
     && doc.steps.every(step=>s4Name(step.waveform) && ["once","repeat","onceWaitTrig","repeatTilTrig"].includes(step.play_control)
       && (step.play_control!=="repeat" || Number.isInteger(step.repeat_count)&&step.repeat_count>=1&&step.repeat_count<=1000000));
 }
+function s4PlayControlLabel(step) {
+  const labels={once:["Once","一次"],repeat:["Repeat","重複"],onceWaitTrig:["Once, wait trigger","一次後等待觸發"],
+    repeatTilTrig:["Repeat until trigger","重複直到觸發"]};
+  return labels[step.play_control]?s4(...labels[step.play_control]):t("unknown");
+}
+function s4NativeSummary(step,i) {
+  return s4("Step ","步驟 ")+(i+1)+" · "+(step.waveform||"—")+" · "+s4PlayControlLabel(step)
+    +(step.play_control==="repeat"?" × "+(step.repeat_count??"—"):"");
+}
 function s4SequencePreview() {
   if (selectedCommand !== "native-sequence" || !stage4Draft) return;
   const target=$("stage4-sequence-preview"), d=stage4Draft, doc=d.document;
   if (!target || entryReason(commandByKey.get(selectedCommand))) return;
+  $("stage4-sequence-structure").setAttribute("aria-pressed",String(!d.timing));
+  $("stage4-sequence-timing").setAttribute("aria-pressed",String(d.timing));
   const valid=s4ValidSequence(doc);
   const catalog=d.timing?s4Catalog():null, counts=new Map();
   const timing=valid&&d.timing ? WavegenPreview.sequenceTiming(doc,n=>{
@@ -3050,8 +3214,8 @@ function s4SequencePreview() {
   const lines=doc.steps.map((step,i)=>{
     const info=timing?.steps[i];
     const summary=$("stage4-step-summary-"+i);
-    if (summary) summary.textContent=s4("Step ","步驟 ")+(i+1)+" · "+(step.waveform || "—")+" · "+step.play_control;
-    return s4Node("p",(i+1)+". "+(step.waveform||"—")+" · "+step.play_control+
+    if (summary) summary.textContent=s4NativeSummary(step,i);
+    return s4Node("p",(i+1)+". "+(step.waveform||"—")+" · "+s4PlayControlLabel(step)+
       (step.play_control==="repeat"?" × "+step.repeat_count:"")+
       (d.timing?" · "+(info?.duration==null?t("unknown"):engineeringValue(info.duration,"s")):"")+
       (["onceWaitTrig","repeatTilTrig"].includes(step.play_control)
@@ -3066,7 +3230,11 @@ function renderStage4(entry) {
   const d=stage4Draft=s4Draft(entry);
   const channel=s4Channel(), cap=currentModel()?.capabilities;
   $("workspace-info").append(panel);
-  if (entryReason(entry)) { s4Note(panel,t(entryReason(entry)),t(entryReason(entry))); return; }
+  const unavailable=entryReason(entry);
+  if(unavailable&&entry.category!=="dual-channel"){
+    s4Note(panel,t(unavailable),t(unavailable));return;
+  }
+  if(unavailable)panel.className+=" unavailable-workspace";
   const chChoices=[[1,"CH1"],[2,"CH2"]];
   const num={numeric:true};
   const freqUnits=[["Hz",1],["kHz",1e3],["MHz",1e6],["µHz",1e-6]];
@@ -3078,7 +3246,7 @@ function renderStage4(entry) {
       s4Note(panel,"Joint configuration requires both main outputs OFF. Resolve conflicts explicitly; no automatic release.",
         "聯合設定要求兩個主輸出 OFF。請明確解除衝突，不會自動解除關係。");
     }
-    const relations=confirmedRelationships();
+    const relations=unavailable?[]:confirmedRelationships();
     if (relations.length) panel.append(s4Node("p",relations.join(" · "),"muted"));
   }
   if (entry.key === "frequency-coupling") {
@@ -3088,11 +3256,10 @@ function renderStage4(entry) {
     if(d.mode==="ratio")s4Field(fields,d,"ratio",s4("Ratio","比例"),{...num,min:.001,max:1000});
     else s4Field(fields,d,"offset_hz",s4("Offset","差值"),freq);
     const row=s4HeaderActions();
-    s4Button(row,s4("Enable coupling","啟用耦合"),"configure-frequency-coupling",
+    s4StateSwitch(row,entry,s4("Enable coupling","啟用耦合"),s4("Disable coupling","停用耦合"),"configure-frequency-coupling",
       ()=>({state:"on",mode:d.mode,reference_channel:d.reference_channel,
-        ...(d.mode==="ratio"?{ratio:d.ratio}:{offset_hz:d.offset_hz})}),
-      ()=>d.mode==="ratio"?s4Finite(d.ratio)&&d.ratio>=.001&&d.ratio<=1000:s4Finite(d.offset_hz),"primary");
-    s4Button(row,s4("Disable coupling","停用耦合"),"configure-frequency-coupling",()=>({state:"off"}));
+        ...(d.mode==="ratio"?{ratio:d.ratio}:{offset_hz:d.offset_hz})}),()=>({state:"off"}),
+      ()=>d.mode==="ratio"?s4Finite(d.ratio)&&d.ratio>=.001&&d.ratio<=1000:s4Finite(d.offset_hz));
     const update=section("Update coupled frequency","更新耦合頻率");
     d.update_channel??=1;
     s4Field(update.fields,d,"update_channel",t("channel"),{choices:chChoices});
@@ -3107,8 +3274,8 @@ function renderStage4(entry) {
   } else if (entry.key === "voltage-coupling") {
     const {part}=section("Voltage coupling configuration","電壓耦合設定");
     const row=s4HeaderActions();
-    s4Button(row,s4("Enable coupling","啟用耦合"),"configure-voltage-coupling",()=>({state:"on"}),()=>true,"primary");
-    s4Button(row,s4("Disable coupling","停用耦合"),"configure-voltage-coupling",()=>({state:"off"}));
+    s4StateSwitch(row,entry,s4("Enable coupling","啟用耦合"),s4("Disable coupling","停用耦合"),"configure-voltage-coupling",
+      ()=>({state:"on"}),()=>({state:"off"}),()=>true);
     const update=section("Update coupled voltage","更新耦合電壓"); d.update_channel??=1;
     s4Field(update.fields,d,"update_channel",t("channel"),{choices:chChoices});
     s4Field(update.fields,d,"amplitude_vpp",t("amplitude"),num);
@@ -3146,13 +3313,13 @@ function renderStage4(entry) {
   } else if (entry.key === "group-output") {
     const row=s4HeaderActions();
     const onArgs=()=>({channel:"all",enabled:true,confirm_output:true});
-    s4Button(row,s4("Turn All ON","全部開啟"),"output",onArgs,()=>true,"danger",()=>{
+    s4StateSwitch(row,entry,s4("Turn All ON","全部開啟"),s4("Turn All OFF","全部關閉"),"output",
+      onArgs,()=>({channel:"all",enabled:false,confirm_output:false}),()=>true,()=>{
       const message = context.mode === "dry-run"
         ? s4("Plan turning ON both channels? No output will change.","確認規劃開啟兩個通道？不會變更輸出。")
         : s4("Turn ON both simulated channel outputs?","確認開啟兩個模擬通道的輸出？");
       if (window.confirm(message)) return submitCommand("output",onArgs());
     });
-    s4Button(row,s4("Turn All OFF","全部關閉"),"output",()=>({channel:"all",enabled:false,confirm_output:false}));
     s4Note(panel,"Turn All ON requires both main outputs OFF and valid settings. Turn All OFF does not require outputs to be OFF first.",
       "全部開啟要求兩個主輸出 OFF 且設定有效。全部關閉不要求輸出事先為 OFF。");
     s4Note(panel,"Explicit group operation. Simultaneous switching is not guaranteed; partial ON failure requests Core OFF cleanup.",
@@ -3163,22 +3330,43 @@ function renderStage4(entry) {
       "保留設定相位且輸出保持 OFF。並未量測實際相位對齊。");
   } else if (entry.key === "dual-channel-status") {
     addRead();
+    if(unavailable)s4DualStatus(panel,true);
   } else if (entry.category === "arbitrary") {
     s4ReadButtons(channel);
     if (context?.mode === "dry-run") s4Note(panel,"Memory references and capacity are not verified in Dry-run.",
       "僅規劃模式不會驗證記憶體參照及容量。");
     if (entry.key === "arbitrary-memory") {
-      const label=s4Node("label"); const confirm=s4Node("input"); confirm.type="checkbox"; confirm.checked=d.confirmClear;
-      confirm.id="stage4-confirm-clear"; confirm.addEventListener("change",()=>{d.confirmClear=confirm.checked;updateStage4Buttons();});
+      const catalogSection=s4Node("div",null,"stage4-section");
+      catalogSection.append(s4Node("h3",s4("Memory catalog","記憶體目錄")));
+      stage4CatalogPanel=s4Node("div");stage4CatalogPanel.id="stage4-memory-catalog";
+      catalogSection.append(stage4CatalogPanel);panel.append(catalogSection);s4CatalogView(stage4CatalogPanel,channel);
+      const clear=s4Node("details",null,"stage4-section memory-clear");clear.id="stage4-clear-memory";clear.open=Boolean(d.clearExpanded);
+      clear.append(s4Node("summary",s4("Clear memory","清除記憶體")));
+      const label=s4Node("label");label.className="editor-check";
+      const confirm=s4Node("input");confirm.type="checkbox";confirm.checked=d.confirmClear;
+      confirm.id="stage4-confirm-clear";confirm.addEventListener("change",()=>{
+        if($("stage4-clear-memory")!==clear||confirm.disabled||!clear.open)return;
+        d.confirmClear=confirm.checked;updateStage4Buttons();
+      });
+      clear.addEventListener("toggle",()=>{
+        if($("stage4-clear-memory")!==clear)return;
+        d.clearExpanded=clear.open;
+        if(!clear.open){d.confirmClear=false;confirm.checked=false;updateStage4Buttons();}
+      });
       stage4Controls.push(confirm);
       label.append(confirm,s4Node("span",s4("Confirm clear ALL volatile segments and sequences on this channel",
-        "確認清除本通道所有揮發性波形及序列"))); panel.append(label);
-      s4Button(panel,s4("Clear all","全部清除"),"clear-arbitrary-memory",()=>({channel,confirm_clear:true}),
-        ()=>d.confirmClear,"danger",()=>{
-          d.confirmClear=false; return submitCommand("clear-arbitrary-memory",{channel,confirm_clear:true});
+        "確認清除本通道所有揮發性波形及序列")));
+      const help=s4Node("small",s4("This destructive operation requires explicit confirmation.","此破壞性操作須明確確認。"),"field-help");
+      help.id="stage4-clear-help";confirm.setAttribute("aria-describedby",help.id);label.append(help);clear.append(label);
+      const clearActions=s4Actions(clear);
+      s4Button(clearActions,s4("Clear all","全部清除"),"clear-arbitrary-memory",()=>({channel,confirm_clear:true}),
+        ()=>$("stage4-clear-memory")===clear&&clear.open&&d.confirmClear,"danger",()=>{
+          d.confirmClear=false;confirm.checked=false;
+          return submitCommand("clear-arbitrary-memory",{channel,confirm_clear:true});
         });
-      s4Note(panel,"Clear is explicit, leaves the selected output OFF and restores the default Arbitrary memory.",
+      s4Note(clear,"Clear is explicit, leaves the selected output OFF and restores the default Arbitrary memory.",
         "清除須明確操作，所選輸出保持 OFF 並恢復預設任意波形記憶體。");
+      panel.append(clear);
     } else if (entry.key === "native-sequence") s4Native(panel,d,channel);
     else {
       const {part,fields}=section("Arbitrary source","任意波形來源");
@@ -3475,22 +3663,22 @@ function showDualPreviewLegend(dual = false, stacked = false) {
 
 function drawStage4Preview(entry) {
   if(!entry||!stage4Draft||$("editor-preview").hidden)return;
-  if (entryReason(entry)) {
-    $("editor-preview").hidden=true;
-    $("preview-canvas-secondary").hidden=true;
-    showDualPreviewLegend();
-    previewGeometry=secondaryPreviewGeometry=null;
-    return;
-  }
   const d=stage4Draft,state=d.preview,arb=entry.key==="arbitrary-waveform";
   const choices=arb?[["normalized",s4("Normalized samples","正規化樣本")],["voltage",s4("Voltage","電壓")]]
     : [["stacked",s4("Stacked","上下並列")],["overlay",s4("Overlay","疊圖")],
       ...(entry.key==="combine"?[["source",s4("Source","來源")],["receiver",s4("Receiver","接收")],["result",s4("Result","結果")]]:[])];
   if(!choices.some(([v])=>v===state.view))state.view=choices[0][0];
-  replaceOptions($("preview-view"),choices,state.view);
-  if (s4ReadbackOnly(entry)) state.source="readback";
-  replaceOptions($("preview-source"),s4ReadbackOnly(entry) ? [["readback",t("readback")]]
-    : [["draft",t("draft")],["readback",t("readback")]],state.source);
+  renderPreviewSources(entry,state);
+  renderPreviewViews(choices,state.view);
+  if(entryReason(entry)){
+    $("preview-canvas-secondary").hidden=true;showDualPreviewLegend();
+    previewGeometry=WavegenPreview.draw($("preview-canvas"),null,null,previewColors("1"));
+    secondaryPreviewGeometry=null;
+    $("preview-note").textContent=t("previewUnavailable");$("preview-tooltip").textContent="";
+    for(const key of ["start","end","low","high"]){$("preview-"+key).value="";$("preview-"+key).disabled=true;}
+    for(const id of ["preview-source-draft","preview-source-readback","preview-view","preview-fit","preview-in","preview-out","preview-left","preview-right","preview-set"])$(id).disabled=true;
+    return;
+  }
   let model=null,info=null,extra="";
   if(arb){
     const valid=s4ValidPlayback(s4PlaybackArgs(d,s4Channel()));
@@ -3566,6 +3754,14 @@ function renderOperatingFields(entry) {
   const subtype = entry.key === "am" && editorDraft?.values.am_type === "dssc" ? "am-dssc"
     : entry.key === "frequency-sweep" ? editorDraft?.values.spacing ?? "linear" : entry.key;
   $("operating-type-label").textContent = family === "cw" ? t("waveform") : t("modeType");
+  $("operating-family-help").textContent = s4("Choose continuous generation, modulation, burst or sweep.","選擇連續波形、調變、突發或掃頻。");
+  const typeHelp = {
+    cw: ["Choose the waveform to generate.","選擇要產生的波形類型。"],
+    modulation: ["Choose how the carrier is modulated.","選擇載波的調變方式。"],
+    burst: ["Choose counted or gated burst.","選擇計數或閘控突發。"],
+    sweep: ["Choose linear, logarithmic or list sweep.","選擇線性、對數或清單掃頻。"],
+  };
+  $("operating-type-help").textContent=s4(...typeHelp[family]);
   replaceOptions($("operating-type"), choices, subtype);
   for (const option of $("operating-type").children) {
     const reason = entryReason(commandByKey.get(operatingTypeKey(option.value)));
@@ -3586,6 +3782,7 @@ function selectOperatingType(type, explicit = true) {
 }
 function renderWorkspace() {
   const entry = commandByKey.get(selectedCommand);
+  renderStaticFieldHelp();
   $("operating-fields").hidden = true;
   editorTriggerButton = null;
   const scope=evidenceScope();
@@ -3596,8 +3793,10 @@ function renderWorkspace() {
   $("workspace-read-actions").replaceChildren();
   $("workspace-read-actions").hidden = true;
   $("editor-sync-controls").hidden = true;
-  stage4Draft = null; stage4Controls = []; stage4Buttons = [];
-  stage4MemoryControl = null; stage4SequenceControls = [];
+  $("workspace-output-control").hidden=true;
+  if(stage4Draft)stage4Draft.confirmClear=false;
+  stage4Draft = null;stage4Controls=[];stage4Buttons=[];stage4Switches=[];
+  stage4MemoryControl = null;stage4SequenceControls=[];stage4CatalogPanel=null;
   secondaryPreviewGeometry = null;
   $("preview-canvas-secondary").hidden = true;
   showDualPreviewLegend();
@@ -3634,7 +3833,7 @@ function renderWorkspace() {
   const executable = ["read", "trigger", "diagnostics", "dual"].includes(entry.editor) || entry.key === "information";
   $("workspace-execute").hidden = !executable;
   for (const id of ["editor-read", "apply"]) $(id).hidden = sine.hidden;
-  for (const id of ["workspace-on", "workspace-off"]) $(id).hidden = $("workspace-output").hidden;
+  $("workspace-output-control").hidden=$("workspace-output").hidden;
   $("workspace-execute").textContent = t(entry.key === "information" ? "informationRead"
     : entry.editor === "trigger" ? "busTrigger" : entry.editor === "diagnostics" ? "drainErrors"
       : entry.editor === "dual" && context?.mode === "dry-run" ? "run" : "read");
@@ -4072,6 +4271,25 @@ function renderEditorList(spec) {
   return wrap;
 }
 
+function renderStaticFieldHelp() {
+  const help = {
+    "planning-model": ["Choose a registered model for Simulate or Dry-run, not a physical identity.","選擇模擬或預演使用的已登錄機型，不代表實機身分。"],
+    backend: ["Select the VISA backend for an explicit Live resource.","選擇明確實機資源使用的 VISA 後端。"],
+    authorized: ["Permit admitted Live writes; Core safety checks still apply.","允許已支援的實機寫入；仍須符合 Core 安全檢查。"],
+    resources: ["Select an explicitly scanned resource to identify it.","選擇經明確掃描的資源進行辨識。"],
+    "command-filter": ["Filter commands in the current category.","篩選目前分類內的指令。"],
+    "detail-readback-source": ["Inspect retained current-context evidence without another instrument query.","檢視目前情境保留的讀回資料，不會再次查詢儀器。"],
+    "preview-view": ["Choose the representation of the selected preview source.","選擇所選預覽來源的呈現方式。"],
+    "preview-start": ["Start of the horizontal display range.","水平顯示範圍起點。"],
+    "preview-end": ["End of the horizontal range; greater than the start.","水平顯示範圍終點，須大於起點。"],
+    "preview-low": ["Lower bound of the vertical display range.","垂直顯示範圍下限。"],
+    "preview-high": ["Upper bound of the vertical range; greater than the lower bound.","垂直顯示範圍上限，須大於下限。"],
+  };
+  for(const [id,words] of Object.entries(help)) $(id+"-help").textContent=s4(...words);
+  $("workspace-channel-help").textContent=editorFieldHelp({key:"channel"});
+  $("editor-carrier-help").textContent=editorFieldHelp({key:"carrier"});
+  $("max-reads-help").textContent=editorFieldHelp({key:"max_reads",type:"number",range:[1,100]});
+}
 function editorFieldHelp(spec) {
   const descriptions = {
     frequency_hz: ["Carrier repetition frequency.","載波的重複頻率。"],
@@ -4269,7 +4487,7 @@ function renderSettingsEditor(entry) {
   $("editor-warning").textContent = t(entry.key === "sync-output" ? "syncOffWarning"
     : entry.key === "output-setup" ? "outputOffWarning" : "waveformOffWarning");
   $("editor-sync-controls").hidden = entry.key !== "sync-output";
-  $("editor-preview").hidden = !editorCarrier || (entry.key === "tracking" && Boolean(entryReason(entry)));
+  $("editor-preview").hidden = !editorCarrier;
   $("editor-copy-note").textContent = "";
   const list = [];
   editorControls = []; editorListButtons = [];
@@ -4309,7 +4527,7 @@ function renderSettingsEditor(entry) {
       }
       editorControls.push({spec, input});
     }
-    const guidance = output && spec.type === "check" ? "" : output && spec.key === "polarity"
+    const guidance = output && spec.key === "polarity"
       ? s4("Normal or inverted output waveform; distinct from trigger or gate polarity.","設定正常或反相輸出波形，與觸發或閘控極性不同。") : editorFieldHelp(spec);
     if (guidance) {
       const help = document.createElement("small"); help.className = "field-help"; help.id = "editor-help-" + spec.key; help.textContent = guidance;
@@ -4337,7 +4555,6 @@ function renderSettingsEditor(entry) {
   $("editor-fields").replaceChildren(...list);
   $("editor-other-note").hidden = !SettingsEditor.modulation.includes(entry.key) || !/^ch[12]$/.test(values.source);
   $("editor-delay-note").hidden = !["counted", "frequency-sweep"].includes(entry.key);
-  replaceOptions($("preview-source"), [["draft", t("draft")], ["readback", t("readback")]], editorDraft.preview.source);
   drawEditorPreview();
   renderDerivedDuty();
   if (focused?.startsWith("editor-")) focusVisible(focused);
@@ -4350,7 +4567,8 @@ function renderDerivedDuty() {
 }
 
 function storeEditorFields(event) {
-  if (!editorDraft || !SettingsEditor.isEditor(commandByKey.get(selectedCommand))) return;
+  const entry=commandByKey.get(selectedCommand);
+  if (!editorDraft || !SettingsEditor.isEditor(entry) || (entry.key==="tracking"&&entryReason(entry))) return;
   const values = editorDraft.values;
   let rebuild = false;
   for (const control of editorControls) {
@@ -4385,7 +4603,7 @@ function updateSettingsButtons() {
   const channel = entry.key === "sync-output" ? null : Number($("channel").value || 1);
   const action = SettingsEditor.action(entry, editorCarrier);
   const reason = actionReason(action, channel);
-  applyReason($("apply"), reason || (!editorPayload() ? "draftInvalid" : ""));
+  applyReason($("apply"), (entry.key==="tracking"?entryReason(entry):"") || reason || (!editorPayload() ? "draftInvalid" : ""));
   const read = editorReadAction(entry);
   const unavailable = entry.key === "tracking" ? entryReason(entry) : "";
   applyReason($("editor-read"), lockReason() || unavailable || (read ? actionReason(read, channel) : "unsupportedMode"));
@@ -4401,6 +4619,7 @@ function updateSettingsButtons() {
   for (const [button, unavailable] of editorListButtons) button.disabled = locked || unavailable;
   applyReason($("sync-on"), actionReason("sync-output", null, true));
   applyReason($("sync-off"), actionReason("sync-output", null, false));
+  updateStateSwitch(syncOutputSwitch());
 }
 
 function previewColors(channel) {
@@ -4410,6 +4629,32 @@ function previewColors(channel) {
     signal: channel === "2" ? value("--channel-two", "#7954ad") : value("--accent", "#0b66c3")};
 }
 
+function previewSources(entry) {
+  if(s4ReadbackOnly(entry))return ["readback"];
+  if(entry.key==="arbitrary-waveform"||context?.mode==="dry-run")return ["draft"];
+  return ["draft","readback"];
+}
+function renderPreviewSources(entry,state) {
+  const sources=previewSources(entry);
+  if(!sources.includes(state.source)){state.source=sources[0];state.auto=true;delete state.rangeDraft;}
+  const single=sources.length===1;
+  $("preview-source-tabs").hidden=single;
+  $("preview-source-single").hidden=!single;
+  $("preview-source-single").textContent=single?t(sources[0]):"";
+  for(const key of ["draft","readback"]){
+    const button=$("preview-source-"+key);
+    button.textContent=t(key);button.disabled=!sources.includes(key);
+    button.setAttribute("aria-pressed",String(key===state.source));
+  }
+}
+function renderPreviewViews(choices,view) {
+  replaceOptions($("preview-view"),choices,view);
+  $("preview-view").disabled=false;
+  for(const key of ["start","end","low","high"])$("preview-"+key).disabled=false;
+  $("preview-view-field").hidden=choices.length===1;
+  $("preview-view-single").hidden=choices.length!==1;
+  $("preview-view-single").textContent=choices.length===1?choices[0][1]:"";
+}
 function drawEditorPreview() {
   const entry = commandByKey.get(selectedCommand);
   if (stage4Keys.has(entry?.key)) return drawStage4Preview(entry);
@@ -4418,6 +4663,7 @@ function drawEditorPreview() {
   secondaryPreviewGeometry = null;
   if (!editorDraft || !editorCarrier || !SettingsEditor.isEditor(entry) || $("editor-preview").hidden) return;
   const state = editorDraft.preview;
+  renderPreviewSources(entry,state);
   const request = state.source === "readback" ? readbackPreviewPayload(entry) : editorPayload(true);
   let other = null;
   const m = request?.args?.[entry.key];
@@ -4428,7 +4674,7 @@ function drawEditorPreview() {
     : entry.category === "burst" ? [["signal", t("signal")], ["timing", t("triggerTiming")]]
       : [["signal", entry.category === "sweep" ? t("frequencyTime") : t("signal")]];
   if (!views.some(([key]) => key === state.view)) state.view = views[0][0];
-  replaceOptions($("preview-view"), views, state.view);
+  renderPreviewViews(views,state.view);
   if (externalSource) {
     const ch = m.source.slice(2), keys = context?.readback ?? {};
     const w = keys[ch + ":waveform"], a = keys[ch + ":advanced"];
@@ -5049,7 +5295,7 @@ $("scan").addEventListener("click", () => perform(() => startJob("scan")));
 $("read-status").addEventListener("click", () => submitCommand("read-status"));
 sine.addEventListener("input", storeEditorFields);
 $("editor-carrier").addEventListener("change", () => {
-  if (lockReason()) return;
+  if ($("editor-carrier").disabled||lockReason()) return;
   const entry = commandByKey.get(selectedCommand);
   const key = JSON.stringify(draftScope(entry));
   editorCarriers.delete(key); editorCarriers.set(key, $("editor-carrier").value);
@@ -5067,16 +5313,20 @@ $("editor-read").addEventListener("click", () => {
   const intent = {scope:editorReadScope(), draft:editorDraft, revision:context.revision, action, channel};
   return submitCommand(action, entry.key === "sync-output" ? {} : {channel}, job => finishEditorRead(job,intent));
 });
+$("sync-state-toggle").addEventListener("click",()=>stateMenuClick(syncOutputSwitch()));
+$("workspace-output-toggle").addEventListener("click",()=>stateMenuClick(workspaceOutputSwitch()));
 $("sync-on").addEventListener("click", () => submitCommand("sync-output", {state: "on", confirm_output: true}));
 $("sync-off").addEventListener("click", () => submitCommand("sync-output", {state: "off"}));
-for (const key of ["source", "view"]) $("preview-" + key).addEventListener("change", () => {
-  const state = currentPreviewState();
-  if (!state) return;
-  state[key] = $("preview-" + key).value;
-  delete state.rangeDraft;
-  state.auto = true;
-  drawEditorPreview();
+function setPreviewChoice(key,value) {
+  const state=currentPreviewState(),entry=commandByKey.get(selectedCommand);
+  if(!state||$("editor-preview").hidden||entryReason(entry)||state[key]===value)return;
+  state[key]=value;delete state.rangeDraft;state.auto=true;drawEditorPreview();
+}
+for(const key of ["draft","readback"]) $("preview-source-"+key).addEventListener("click",()=>{
+  const entry=commandByKey.get(selectedCommand);
+  if(entry&&previewSources(entry).includes(key))setPreviewChoice("source",key);
 });
+$("preview-view").addEventListener("change",()=>setPreviewChoice("view",$("preview-view").value));
 $("preview-fit").addEventListener("click", () => {
   const state = currentPreviewState();
   if (state) { delete state.rangeDraft; state.auto = true; drawEditorPreview(); }
@@ -5226,6 +5476,7 @@ $("copy-result").addEventListener("click", async () => {
 });
 sine.addEventListener("submit", (event) => {
   event.preventDefault();
+  if(selectedCommand==="tracking"&&entryReason(commandByKey.get(selectedCommand)))return;
   const request = editorPayload();
   if (!request) {
     $("workspace-reason").textContent = (commandByKey.get(selectedCommand)?.key === "output-setup" && editorDraft

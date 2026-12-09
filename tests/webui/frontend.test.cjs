@@ -1290,13 +1290,15 @@ test("command workbench consolidates operating modes and retains operator entrie
   const entries = () => ui.get("command-list").children.flatMap(panel =>
     panel.children.filter(button => button.attributes["aria-pressed"] !== undefined));
   const expected = [
-    ["system",2,[]], ["channel-status",1,["status"]],
-    ["operating-mode",1,true],
-    ["output",2,true], ["trigger-sync",2,[]], ["arbitrary",3,true],
-    ["dual-channel",6,["tracking"]], ["workflows",7,["quick-output-preset","timed-output",
+    ["output",2,true], ["operating-mode",1,true], ["channel-status",1,["status"]],
+    ["trigger-sync",2,[]], ["dual-channel",6,["tracking"]], ["arbitrary",3,true],
+    ["system",2,[]], ["workflows",7,["quick-output-preset","timed-output",
       "output-cycle","amplitude-ramp","frequency-step","waveform-sequence"]]
   ];
   assert.deepEqual(allCategories().map(button=>button.id),expected.map(([id])=>"category-"+id));
+  ui.get("language").listeners.get("click")();
+  assert.deepEqual(allCategories().map(button=>button.id),expected.map(([id])=>"category-"+id));
+  ui.get("language").listeners.get("click")();
   const visited = new Set();
   let sharedChannels=0;
   for(const [id,count,channels] of expected) {
@@ -1387,7 +1389,11 @@ test("adaptive channel and relationship summaries do not invent independent or O
     assert.ok(card.textContent.includes("Output: Unknown"));
     assert.ok(card.textContent.includes("Frequency: —"));
   }
-  for(const card of live.get("basic-channels").children) assert.ok(card.children.at(-1).children.every(b=>b.disabled));
+  for(const card of live.get("basic-channels").children){
+    const actions=card.children.at(-1).children;
+    assert.ok(actions.slice(0,2).every(b=>b.disabled));
+    assert.ok(actions[2].children.every(b=>b.disabled));
+  }
 });
 
 
@@ -1630,7 +1636,10 @@ test("channel shortcuts open the unified mode and preserve locked settings", asy
     await settled();
     const shortcuts = () => ui.get("basic-channels").children[1].children.at(-1).children;
     shortcuts()[0].listeners.get("click")();
-    assert.equal(shortcuts().length,4);
+    assert.equal(shortcuts().length,3);
+    assert.equal(shortcuts()[2].children.filter(b=>!b.hidden).length,1);
+    assert.equal(ui.get("channel-2-output-on").hidden,false);
+    assert.equal(ui.get("channel-2-output-off").hidden,true);
     assert.equal(ui.get("workspace-title").textContent,fn==="ARB"?"Arbitrary Waveform":"Waveform Setup");
     if(fn!=="ARB") assert.equal(ui.get("operating-family").value,mode==="BURST"?"burst":mode==="SWEEP"||mode==="LIST"?"sweep":mode==="AM"?"modulation":"cw");
     assert.equal(ui.get("channel").value, "2");
@@ -2022,8 +2031,7 @@ test("waveform navigation and explicit read preserve other settings", async () =
   ui.field.value = "4321"; ui.get("sine-form").listeners.get("input")();
   chooseMode(ui,"cw","sine");
   assert.equal(ui.field.value, "3333");
-  ui.get("preview-source").value = "readback";
-  ui.get("preview-source").listeners.get("change")();
+  ui.get("preview-source-readback").listeners.get("click")();
   assert.ok(ui.get("preview-note").textContent.includes("Theoretical"));
   assert.equal(ui.get("editor-reset").listeners.has("click"),false);
   assert.equal(ui.get("editor-use").listeners.has("click"),false);
@@ -2272,8 +2280,7 @@ test("sweep preview labels trigger delay separately from sweep time without issu
   delay.value="1e-9";ui.get("sine-form").listeners.get("input")({target:delay});
   assert.equal(ui.get("apply").disabled, true);
   assert.ok(note().includes("Preview unavailable"));
-  ui.get("preview-source").value = "readback";
-  ui.get("preview-source").listeners.get("change")();
+  ui.get("preview-source-readback").listeners.get("click")();
   assert.ok(note().includes("Trigger delay (s): 2"));
   ui.get("language").listeners.get("click")();
   assert.ok(note().includes("時間零點為掃頻開始"));
@@ -2510,8 +2517,7 @@ test("readback preview remains usable after an output resistance change", async 
   }}});
   await settled();
   const before = ui.requests.length;
-  ui.get("preview-source").value = "readback";
-  ui.get("preview-source").listeners.get("change")();
+  ui.get("preview-source-readback").listeners.get("click")();
   assert.ok(ui.get("preview-note").textContent.includes("Theoretical"));
   assert.equal(ui.get("editor-load").value, "50");
   await readEditor(ui);
@@ -2551,8 +2557,7 @@ test("basic Read Settings obtains active-mode evidence without overwriting draft
     frequency_hz: 3333, amplitude: .2, amplitude_unit: "VPP", offset_v: 0, phase_deg: 0, load: 50}}};
   const ui = browser({selection: {readback: {"1:waveform": w}}});
   await settled();
-  ui.get("preview-source").value = "readback";
-  ui.get("preview-source").listeners.get("change")();
+  ui.get("preview-source-readback").listeners.get("click")();
   assert.ok(ui.get("preview-note").textContent.includes("Preview unavailable"));
   for (const [state, advanced_mode, available] of [["available", "CW", true],
     ["stale", "CW", false], ["available", "AM", false]]) {
@@ -2658,6 +2663,21 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   const descendants = node => [node,...(node.children??[]).flatMap(descendants)];
   const button = label => [...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const post = () => JSON.parse(ui.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST").at(-1).body);
+  // Revealed actions follow their disclosure in DOM/forward keyboard order.
+  for (const key of ["frequency-coupling","voltage-coupling","group-output"]) {
+    open("dual-channel",key);
+    const toggle=ui.get("stage4-"+key+"-toggle");
+    const group=descendants(ui.get("workspace-extra-actions")).find(n=>n.children?.includes(toggle));
+    const actions=toggle.attributes["aria-controls"].split(" ").map(id=>ui.get(id));
+    const before=ui.requests.length;
+    assert.equal(toggle.hidden,false);
+    toggle.listeners.get("click")();
+    assert.equal(toggle.attributes["aria-expanded"],"true");
+    assert.deepEqual(group.children.filter(n=>!n.hidden&&!n.disabled).map(n=>n.id),[toggle.id,...actions.map(n=>n.id)]);
+    toggle.listeners.get("click")();
+    assert.ok(actions.every(n=>n.hidden));
+    assert.equal(ui.requests.length,before);
+  }
   open("dual-channel","frequency-coupling");
   assert.equal(button("Enable coupling").disabled,false);
   for (const label of ["Enable coupling","Disable coupling","Update frequency"]) assert.ok(ui.get("workspace-extra-actions").contains(button(label)));
@@ -2731,6 +2751,8 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   assert.equal(ui.get("workspace-extra-actions").hidden,true);
   assert.equal(ui.get("workspace-extra-actions").children.length,0);
   assert.equal(button("Clear all").disabled,true);
+  ui.get("stage4-clear-memory").open=true;
+  ui.get("stage4-clear-memory").listeners.get("toggle")();
   ui.get("stage4-confirm-clear").checked=true;
   ui.get("stage4-confirm-clear").listeners.get("change")();
   assert.equal(button("Clear all").disabled,false);
@@ -3359,7 +3381,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   assert.equal(large.document.activeElement,large.get("stage4-file-sequence"));
   assert.ok(large.document.activeElement !== file);
   const fields=()=>descendants(large.get("workspace-info")).filter(n=>n.id?.startsWith("stage4-step-wave-"));
-  assert.equal(descendants(large.get("workspace-info")).filter(n=>n.className==="stage4-step").length,512);
+  assert.equal(descendants(large.get("workspace-info")).filter(n=>n.className?.split(" ").includes("native-step-card")).length,512);
   assert.equal(fields().length,0);
   assert.ok(large.get("stage4-step-summary-511").textContent.includes("W511"));
   const last=large.get("stage4-step-511");
@@ -3403,8 +3425,8 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     "1:waveform":wave(),"1:advanced":cw,"1:output":output("inverted")}}});
   await settled();
   open(single,"trigger-sync","phase-sync");
-  assert.equal(single.get("preview-source").value,"readback");
-  assert.deepEqual(single.get("preview-source").children.map(o=>o.value),["readback"]);
+  assert.equal(single.get("preview-source-tabs").hidden,true);
+  assert.equal(single.get("preview-source-readback").attributes["aria-pressed"],"true");
   assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)+1)<1e-12);
   single.context.readback["1:output"]=output();
   single.inspect().refresh();
@@ -3414,7 +3436,9 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   assert.equal(single.inspect().stage4Preview(),null);
   open(single,"dual-channel","tracking");
   assert.equal(single.get("apply").disabled,true);
-  assert.equal(single.get("editor-preview").hidden,true);
+  assert.equal(single.get("editor-preview").hidden,false);
+  assert.equal(single.get("preview-view").disabled,true);
+  assert.equal(single.get("stage4-reference_channel").disabled,true);
   assert.equal(single.get("preview-canvas-secondary").hidden,true);
   assert.equal(single.inspect().stage4Preview(),null);
   // Unsupported Tracking must not dispatch the shared Read Settings action.
@@ -3446,7 +3470,8 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   await settled();
   const count=ui.requests.length;
   open(ui,"dual-channel","group-output");
-  assert.deepEqual(ui.get("preview-source").children.map(o=>o.value),["readback"]);
+  assert.equal(ui.get("preview-source-tabs").hidden,true);
+  assert.equal(ui.get("preview-source-readback").attributes["aria-pressed"],"true");
   ui.context.readback["1:advanced"]={state:"available",data:{advanced_mode:"BURST",
     settings:{burst_mode:"gated",gate_polarity:"normal",phase_deg:0}}};
   ui.inspect().refresh();
@@ -5341,6 +5366,7 @@ test("form and resource operations retain keyboard focus without replay or steal
       if (["frequency","apply"].includes(target)) {
   chooseMode(ui,"cw","sine");
       }
+      if(target==="channel-1-output-off")ui.get("channel-1-output-toggle").listeners.get("click")();
       const control=()=>target==="frequency"?ui.field:ui.get(target);
       if (target==="resource") {
         control().value="TCPIP::fixture::INSTR";
@@ -5382,6 +5408,7 @@ test("admitted form and resource jobs retain a landmark until completion", async
       if (!live) {
   chooseMode(ui,"cw","sine");
       }
+      if(target==="channel-1-output-off")ui.get("channel-1-output-toggle").listeners.get("click")();
       const control=()=>target==="frequency"?ui.field:ui.get(target);
       if (target==="resource") {
         control().value="TCPIP::fixture::INSTR";control().listeners.get("input")();
@@ -5927,6 +5954,18 @@ test("instrument-wide and settings details resolve independently through failure
 test("fixed numeric help presents model ranges and conditional limits without submitting",async()=>{
   const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true});
   await settled();
+  for(const key of ["timed-output","software-sequence"]){
+    openWorkspace(ui,"workflows",key);
+    const count=ui.requests.length;
+    const filter=ui.get("workflow-action-filter");
+    const help=()=>ui.get(ui.get("workflow-action-filter").attributes["aria-describedby"]);
+    assert.ok(filter.attributes["aria-describedby"],key);
+    assert.ok(help().textContent.includes("selected category"),key);
+    ui.get("language").listeners.get("click")();
+    assert.ok(help().textContent.includes("所選分類"),key);
+    ui.get("language").listeners.get("click")();
+    assert.equal(ui.requests.length,count);
+  }
   openWorkspace(ui,"workflows","amplitude-ramp");
   assert.ok(ui.get("help-workflow-frequency_hz").textContent.includes("0.000001 – 20000000 Hz"),"ramp frequency");
   assert.ok(ui.get("help-workflow-start_vpp").textContent.includes("0.001 – 10 Vpp"),"ramp voltage");
@@ -5975,4 +6014,147 @@ test("fixed numeric help presents model ranges and conditional limits without su
   checkDirectRanges(false);
   assert.equal(ui.requests.length,before);
   assert.deepEqual(ui.requests.filter(r=>r.method==="POST").map(r=>r.url),["/api/workflows/import"]);
+});
+
+test("preview sources and single-view presentation remain local",async()=>{
+  const ui=browser();await settled();chooseMode(ui,"cw","sine");
+  const before=ui.requests.length;
+  assert.equal(ui.get("preview-source-tabs").hidden,false);
+  assert.equal(ui.get("preview-source-draft").attributes["aria-pressed"],"true");
+  assert.equal(ui.get("preview-view-field").hidden,true);
+  for(const id of ["workspace-channel","operating-family","operating-type","planning-model","backend","preview-start"])
+    assert.ok(ui.get(id+"-help").textContent.length);
+  ui.get("preview-source-readback").listeners.get("click")();
+  assert.equal(ui.get("preview-source-readback").attributes["aria-pressed"],"true");
+  ui.get("preview-source-draft").listeners.get("click")();
+  chooseMode(ui,"modulation","am");
+  assert.equal(ui.get("preview-view-field").hidden,false);
+  assert.equal(ui.requests.length,before);
+  const dry=browser({selection:{mode:"dry-run"}});await settled();chooseMode(dry,"cw","sine");
+  assert.equal(dry.get("preview-source-tabs").hidden,true);
+  assert.equal(dry.get("preview-source-readback").disabled,true);
+});
+
+test("state controls do not infer OFF from unknown or stale evidence",async()=>{
+  const ui=browser({lostPath:"/api/jobs",rejectMutation:true});await settled();
+  openWorkspace(ui,"output","output");
+  const toggle=ui.get("workspace-output-toggle"),on=ui.get("workspace-on"),off=ui.get("workspace-off");
+  assert.equal(toggle.hidden,false);assert.equal(on.hidden,true);assert.equal(off.hidden,true);
+  const count=ui.requests.length;toggle.listeners.get("click")();
+  assert.equal(on.hidden,false);assert.equal(off.hidden,false);assert.equal(ui.requests.length,count);
+  ui.context.readback["1:basic"]={state:"available",data:{output_state:"on"}};
+  ui.inspect().refresh();
+  assert.equal(ui.get("channel-1-output-off").hidden,false);
+  assert.equal(ui.get("channel-1-output-on").hidden,true);
+  ui.context.readback["1:basic"].state="stale";ui.inspect().refresh();
+  assert.equal(ui.get("channel-1-output-toggle").hidden,false);
+  assert.ok(ui.get("channel-1-output-toggle").textContent.includes("Unknown"));
+  assert.equal(ui.requests.length,count);
+  const live=browser({selection:{mode:"live",resource:"fixture",detected_model:"keysight-33521b",authorized:false}});
+  await settled();openWorkspace(live,"output","output");
+  assert.equal(live.get("workspace-off").hidden,false);
+  assert.equal(live.get("workspace-off").disabled,false);
+  assert.equal(live.get("workspace-on").disabled,true);
+  openWorkspace(live,"trigger-sync","sync-output");
+  assert.equal(live.get("sync-off").hidden,false);
+  assert.equal(live.get("sync-off").disabled,false);
+  assert.equal(live.get("sync-on").disabled,true);
+
+  const joint=browser({selection:{planning_model:"keysight-33512b",readback:{
+    topology:{state:"available",data:{frequency_coupling:{enabled:false}}},
+  }},lostPath:"/api/jobs",rejectMutation:true});
+  await settled();openWorkspace(joint,"dual-channel","frequency-coupling");
+  const pair=()=>joint.get("stage4-frequency-coupling-toggle").attributes["aria-controls"].split(" ").map(id=>joint.get(id));
+  const ratio=()=>joint.get("stage4-ratio");
+  const editRatio=value=>{ratio().value=value;ratio().listeners.get("input")();};
+  const before=joint.requests.length;
+  assert.equal(pair()[0].hidden,false);assert.equal(pair()[0].disabled,false);
+  for(const value of ["0","1001",""]){
+    editRatio(value);
+    const [enable,disable]=pair();
+    assert.equal(enable.hidden,false);assert.equal(enable.disabled,true);
+    assert.ok(enable.textContent.includes("Enable coupling"));
+    assert.ok(enable.title&&enable.textContent.includes(enable.title));
+    assert.equal(disable.hidden,true);
+    await enable.listeners.get("click")();
+  }
+  joint.get("language").listeners.get("click")();
+  assert.ok(pair()[0].textContent.includes("啟用耦合"));
+  assert.ok(pair()[0].textContent.includes("請檢查設定數值與已選欄位"));
+  joint.get("language").listeners.get("click")();
+  assert.equal(joint.requests.length,before);
+  editRatio("2");
+  assert.equal(pair()[0].disabled,false);
+  assert.equal(pair()[0].hidden,false);
+  assert.ok(!pair()[0].textContent.includes("Check the setting"));
+  // Unknown evidence still provides the available explicit OFF action.
+  editRatio("0");joint.context.readback.topology.state="stale";
+  joint.peer.get("message")();await settled();
+  assert.equal(pair()[1].hidden,false);assert.equal(pair()[1].disabled,false);
+  assert.ok(pair()[1].textContent.includes("Unknown"));
+  joint.context.readback.topology.state="available";
+  joint.peer.get("message")();await settled();editRatio("2");
+  await pair()[0].listeners.get("click")();await settled();
+  const posts=joint.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs");
+  assert.equal(posts.length,1);
+  assert.deepEqual(JSON.parse(posts[0].body).arguments,{state:"on",mode:"ratio",reference_channel:1,ratio:2});
+});
+test("memory clear is collapsed and native sequence duplicate is local",async()=>{
+  const ui=browser({selection:{planning_model:"keysight-33512b"}});await settled();
+  const walk=node=>[node,...(node.children??[]).flatMap(walk)];
+  openWorkspace(ui,"arbitrary","arbitrary-memory");
+  assert.equal(ui.get("stage4-clear-memory").open,false);
+  assert.ok(ui.get("stage4-memory-catalog").textContent.includes("Free points"));
+  const clear=ui.get("stage4-clear-memory"),confirm=ui.get("stage4-confirm-clear");
+  const clearButton=walk(clear).find(n=>n.textContent==="Clear all"&&n.listeners?.has("click"));
+  clear.open=true;clear.listeners.get("toggle")();confirm.checked=true;confirm.listeners.get("change")();
+  assert.equal(clearButton.disabled,false);
+  clear.open=false;clear.listeners.get("toggle")();assert.equal(confirm.checked,false);assert.equal(clearButton.disabled,true);
+  openWorkspace(ui,"arbitrary","native-sequence");
+  const card=ui.get("stage4-step-0");
+  const wrapper=walk(ui.get("workspace-info")).find(n=>n.className?.split(" ").includes("native-step-card")&&n.contains(card));
+  const header=wrapper.children[0],fields=wrapper.children[1];
+  const summary=ui.get("stage4-step-summary-0");
+  assert.equal(header.children[0]===card,true,"title precedes step actions in header");
+  assert.equal(summary.attributes["aria-controls"],fields.id);
+  assert.equal(fields.hidden,true);
+  assert.ok(header.children[1].children.some(n=>n.textContent==="Duplicate step"));
+  card.open=true;card.listeners.get("toggle")();
+  assert.equal(fields.hidden,false);
+  const wave=ui.get("stage4-step-wave-0");wave.value="WAVE_A";wave.listeners.get("input")();
+  const before=ui.requests.length;
+  const duplicate=walk(ui.get("workspace-info")).find(n=>n.textContent==="Duplicate step"&&n.listeners?.has("click"));
+  card.open=false;card.listeners.get("toggle")();
+  assert.equal(fields.hidden,true);
+  assert.ok(header.children[1].contains(duplicate));
+  duplicate.listeners.get("click")();
+  assert.ok(ui.get("stage4-step-summary-1").textContent.includes("WAVE_A"));
+  assert.equal(ui.get("stage4-step-wave-1").value,"WAVE_A");
+  assert.equal(ui.get("stage4-step-1").open,true);
+  assert.equal(ui.get("stage4-step-fields-1").hidden,false);
+  assert.equal(ui.requests.length,before);
+});
+
+test("single-channel dual workspaces retain disabled settings without dispatch",async()=>{
+  const ui=browser();await settled();
+  const walk=node=>[node,...(node.children??[]).flatMap(walk)];
+  for(const [key,field] of [["frequency-coupling","stage4-reference_channel"],["voltage-coupling","stage4-update_channel"],
+      ["tracking","editor-carrier"],["combine","stage4-receiver"],["group-output",null],["dual-channel-status",null]]){
+    openWorkspace(ui,"dual-channel",key);
+    assert.ok(ui.get("workspace-reason").textContent.toLowerCase().includes("not support"));
+    if(field)assert.equal(ui.get(field).disabled,true,key);
+    if(key==="dual-channel-status"){
+      const status=()=>ui.get("workspace-info").textContent;
+      assert.ok(status().includes("Frequency coupling: Unavailable"));
+      assert.ok(status().includes("Voltage coupling: Unavailable"));
+      ui.get("language").listeners.get("click")();
+      assert.ok(status().includes("頻率耦合：不可用")||status().includes("頻率耦合: 不可用"));
+      assert.ok(status().includes("電壓耦合：不可用")||status().includes("電壓耦合: 不可用"));
+      ui.get("language").listeners.get("click")();
+    }
+    for(const node of [...walk(ui.get("workspace-info")),...walk(ui.get("workspace-extra-actions")),...walk(ui.get("workspace-read-actions"))]){
+      if(node.listeners?.has("click")){assert.equal(node.disabled,true,key);await node.listeners.get("click")();}
+    }
+    assert.equal(ui.requests.filter(r=>r.method==="POST").length,0,key);
+  }
 });
