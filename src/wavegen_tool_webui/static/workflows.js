@@ -65,6 +65,18 @@ const WorkflowEditor = (() => {
       else { renderReview(); renderPreview(); update(); }
     }
     function field(parent, id, text, owner, key, spec = {}, changed = change) {
+      // Present existing Core capability limits without a second validator.
+      // Frequency step size is not a carrier frequency.
+      if (spec.type === "number" && !spec.range) {
+        const limits = model()?.settings_metadata?.limits;
+        const carrierFrequency = (action === "run-amplitude-ramp" && key === "frequency_hz")
+          || (action === "run-frequency-step" && ["start_frequency_hz","stop_frequency_hz"].includes(key));
+        const range = carrierFrequency ? limits?.frequency_hz
+          : action === "run-frequency-step" && key === "dwell_s" ? limits?.list_dwell_s
+          : action === "run-amplitude-ramp" && ["start_vpp","stop_vpp"].includes(key)
+            ? limits?.voltage_by_load?.["50"]?.amplitude_vpp : undefined;
+        if (range) spec = {...spec,range};
+      }
       const wrap = node("label");
       text = SettingsEditor.fixedLabel(text,spec.units);
       const title = node("span", text);

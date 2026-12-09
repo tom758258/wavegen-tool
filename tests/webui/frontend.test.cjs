@@ -5830,3 +5830,50 @@ test("instrument-wide trigger evidence preserves configuration and workflow trig
   assert.deepEqual(review.arguments.document.steps,[{action:"trigger",arguments:{}}]);
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
+
+test("instrument-wide and settings details resolve independently through failure and late arrival",async()=>{
+  const cfg={...completed,job_id:"cfg-independent",action:"configure-sine",variant:"counted",channel:1,mode:"simulate",model_id:"keysight-33521b",result:{executed:true,frequency_hz:2345}};
+  const trg={...completed,job_id:"trigger-independent",action:"trigger",channel:null,mode:"simulate",model_id:"keysight-33521b",result:{executed:true}};
+  for(const missing of [cfg,trg]){
+    const ui=browser({selection:{latest_results:{"configure-sine:1:counted":cfg.job_id,trigger:trg.job_id}}});
+    ui.setDetail(cfg.job_id,missing===cfg?null:cfg);ui.setDetail(trg.job_id,missing===trg?null:trg);
+    await settled();chooseBus(ui);await settled();
+    const gets=ui.requests.filter(r=>r.url==="/api/jobs/"+cfg.job_id||r.url==="/api/jobs/"+trg.job_id);
+    assert.equal(gets.length,2);
+    const result=ui.get("latest-result").textContent;
+    assert.ok(result.includes("Result detail unavailable"));
+    if(missing===cfg)assert.ok(result.includes("playback completion is not confirmed"));
+    else assert.ok(result.includes("2.345 kHz"));
+    assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+  }
+  const ui=browser({selection:{latest_results:{"configure-sine:1:counted":cfg.job_id,trigger:trg.job_id}}});
+  ui.setDetail(cfg.job_id,cfg);ui.setDetail(trg.job_id,trg);
+  await settled();const release=ui.holdDetail(cfg.job_id);
+  chooseBus(ui);await settled();
+  assert.ok(ui.get("latest-result").textContent.includes("playback completion is not confirmed"));
+  chooseMode(ui,"cw","sine");release();await settled();
+  assert.ok(!ui.get("latest-result").textContent.includes("2.345 kHz"));
+  assert.ok(!ui.get("latest-result").textContent.includes("playback completion is not confirmed"));
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+});
+
+test("fixed numeric help presents model ranges and conditional limits without submitting",async()=>{
+  const ui=browser({selection:{planning_model:"keysight-33512b"}});
+  await settled();
+  openWorkspace(ui,"workflows","amplitude-ramp");
+  assert.ok(ui.get("help-workflow-frequency_hz").textContent.includes("0.000001 – 20000000 Hz"),"ramp frequency");
+  assert.ok(ui.get("help-workflow-start_vpp").textContent.includes("0.001 – 10 Vpp"),"ramp voltage");
+  openWorkspace(ui,"workflows","frequency-step");
+  assert.ok(ui.get("help-workflow-start_frequency_hz").textContent.includes("20000000 Hz"),"step frequency");
+  assert.ok(ui.get("help-workflow-frequency_step_hz").textContent.includes("point count"),"step increment");
+  openWorkspace(ui,"output","output-setup");
+  assert.ok(ui.get("editor-help-voltage_limit_low").textContent.includes("model and output load"),"output low");
+  assert.ok(ui.get("editor-help-voltage_limit_high").textContent.includes("0.001 V"),"output high");
+  openWorkspace(ui,"arbitrary","arbitrary-waveform");
+  assert.ok(ui.get("help-stage4-playback-amplitude").textContent.includes("model, load, offset"),"arb amplitude");
+  assert.ok(ui.get("help-stage4-playback-amplitude").textContent.includes("50 Ω: 0.001 – 10 Vpp"),"arb nominal envelope");
+  assert.ok(ui.get("help-stage4-playback-offset").textContent.includes("model, load and amplitude"),"arb offset");
+  ui.get("language").listeners.get("click")();await settled();
+  assert.ok(ui.get("help-stage4-playback-amplitude").textContent.includes("機型、負載、偏移"),"translated range help");
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+});

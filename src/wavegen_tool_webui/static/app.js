@@ -2526,7 +2526,8 @@ function renderLatest() {
     panel.append(s4Node("p",s4("Instrument-wide operation; playback completion is not confirmed.","全儀器操作；未確認播放完成。"),"muted"));
     panel.append(resultValues({...trigger.result,...(trigger.error?{error:trigger.error}:{})},trigger).root);
   }
-  const id = settingsId && !present?.result ? settingsId : triggerId && !trigger?.result ? triggerId : undefined;
+  const missing = [...new Set([settingsId && !present?.result ? settingsId : null,
+    triggerId && !trigger?.result ? triggerId : null].filter(Boolean))];
   if (!settingsId && !triggerId && !evidence.some(([,record])=>record)) panel.append(s4Node("p",t("noResult"),"muted"));
   if (settingsId || evidence.some(([,record])=>record) || entry.category === "arbitrary") {
     renderCurrentEvidence(panel,entry,presentation.evidence,presentation.sharedBasic);
@@ -2535,25 +2536,36 @@ function renderLatest() {
     $("workspace-info").replaceChildren();
     renderSystemInformation($("workspace-info"),currentModel());
   }
-  if (!id) { ++latestRequest; latestPending = null; return; }
-  panel.append(s4Node("p","—","muted"));
-  if (latestPending === id) return;
-  latestPending = id;
-  const ticket = ++latestRequest;
-  const current = () => ticket === latestRequest && !latestContextReason()
+  if (!missing.length) { ++latestRequest; latestPending = null; return; }
+  // Independent lookups: one missing result must not hide its companion.
+  // A normal later observation may retry; our own render must not loop.
+  const key = JSON.stringify([settingsId,triggerId]);
+  if (latestPending?.key !== key) {
+    latestPending = {key, ticket: ++latestRequest, pending: new Set(), failed: new Set()};
+  }
+  const batch = latestPending;
+  const current = id => batch.ticket === latestRequest && latestPending === batch
+    && !latestContextReason()
     && [latestJobId(),latestTriggerId(commandByKey.get(selectedCommand))].includes(id);
-  api("/api/jobs/" + id).then(detail => {
-    if (!current()) return;
-    if (detail.job_id === id && terminal.has(detail.status) && detail.result) {
-      rememberJob(detail); renderLatest();
-    } else panel.append(s4Node("p",t("latestUnavailable"),"muted"));
-  }).catch(() => {
-    if (current()) {
-      panel.append(s4Node("p",t("latestUnavailable"),"muted"));
-    }
-  }).finally(() => {
-    if (ticket === latestRequest) latestPending = null;
-  });
+  for (const id of missing) {
+    const label = id === triggerId ? s4("Bus Trigger (instrument-wide)","軟體觸發（全儀器）")
+      : triggerId ? s4("Settings result","設定結果") : "";
+    panel.append(s4Node("p",[label,batch.failed.has(id) ? t("latestUnavailable") : "—"].filter(Boolean).join(" · "),"muted"));
+    if (batch.pending.has(id) || batch.failed.has(id)) continue;
+    batch.pending.add(id);
+    const finish = detail => {
+      batch.pending.delete(id);
+      if (current(id)) {
+        if (detail?.job_id === id && terminal.has(detail.status) && detail.result) {
+          rememberJob(detail);
+          if (!history.get(id)?.result) batch.failed.add(id);
+        } else batch.failed.add(id);
+        renderLatest();
+      }
+      if (latestPending === batch && !batch.pending.size) latestPending = null;
+    };
+    api("/api/jobs/" + id).then(finish,() => finish(null));
+  }
 }
 
 function workspaceSourceKey(entry) {
@@ -2684,7 +2696,8 @@ function s4Field(parent, owner, key, title, options = {}) {
     else { updateStage4Buttons(); s4SequencePreview(); drawStage4Preview(commandByKey.get(selectedCommand)); renderLatest(); }
   });
   label.append(control);
-  const guidance = editorFieldHelp({key,units,range:numeric && (min != null || max != null) ? [min ?? -Infinity,max ?? Infinity] : undefined});
+  const guidance = editorFieldHelp({key,units,type:numeric ? "number" : undefined,
+    range:numeric && (min != null || max != null) ? [min ?? -Infinity,max ?? Infinity] : undefined});
   if (guidance.trim()) {
     const help = s4Node("small",guidance.trim(),"field-help");
     help.id = "help-" + id; control.setAttribute("aria-label",title); control.setAttribute("aria-describedby",help.id); label.append(help);
@@ -4110,8 +4123,8 @@ function editorFieldHelp(spec) {
     "hold_time_s": ["Time held at the stop frequency.", "終止頻率的保持時間。"],
     "return_time_s": ["Time returning to the start frequency.", "返回起始頻率的時間。"],
     "frequencies_hz": ["Ordered list of frequency points; duplicates retain their order.", "有序頻率點清單；重複點保留原有順序。"],
-    "voltage_limit_low": ["Lowest allowed programmed voltage; set together with the upper limit.", "允許設定的最低電壓，須與上限成對設定。"],
-    "voltage_limit_high": ["Highest allowed programmed voltage; at least 0.001 V above the lower limit.", "允許設定的最高電壓，須至少比下限高 0.001 V。"],
+    "voltage_limit_low": ["Lowest allowed programmed voltage; set together with the upper limit. Allowed bounds depend on the model and output load.", "允許設定的最低電壓，須與上限成對設定。可用上下限取決於機型及輸出負載。"],
+    "voltage_limit_high": ["Highest allowed programmed voltage; at least 0.001 V above the lower limit. Allowed bounds depend on the model and output load.", "允許設定的最高電壓，須至少比下限高 0.001 V。可用上下限取決於機型及輸出負載。"],
     "voltage_limits_enabled": ["Enable or disable the custom voltage setting limits; not a measurement or clamp.", "啟用或停用自訂電壓設定限制，不是即時量測或箝位。"],
     "autorange_enabled": ["Automatically select the internal amplitude range. Disabling may avoid range switching but affect accuracy.", "自動選擇內部振幅量程；停用可減少量程切換，但可能影響精度。"],
     "source_channel": ["Channel providing the source signal.", "提供來源訊號的通道。"],
@@ -4162,9 +4175,39 @@ function editorFieldHelp(spec) {
     : Object.hasOwn(descriptions,spec.key) ? descriptions[spec.key][language === "zh-TW" ? 1 : 0] : "";
   const [unit,factor] = SettingsEditor.fixedUnit(spec.units);
   const range = spec.range?.map(x => Number.isFinite(x) ? String(SettingsEditor.scaleDecimal(x,factor,true)) : x < 0 ? "−∞" : "∞").join(" – ");
-  const rangeText = range ? s4("Nominal range: ","名義範圍：") + range + (unit ? " " + unit : "") : "";
+  const dependentRanges = {
+    amplitude_vpp: ["Allowed amplitude depends on model, load, offset and waveform settings.","可用振幅取決於機型、負載、偏移及波形設定。"],
+    offset_v: ["Allowed offset depends on model, load and amplitude.","可用偏移取決於機型、負載及振幅。"],
+    start_vpp: ["Positive amplitude; allowed endpoints depend on model and load.","振幅須為正值；可用端點取決於機型及負載。"],
+    stop_vpp: ["Positive amplitude; allowed endpoints depend on model and load.","振幅須為正值；可用端點取決於機型及負載。"],
+    step_vpp: ["Positive step; endpoints and point count constrain the allowed increment.","步進須為正值；可用增量受端點與點數限制。"],
+    frequency_step_hz: ["Positive step; endpoints, frequency limits and point count constrain the increment.","步進須為正值；可用增量受端點、頻率限制及點數限制。"],
+    offset_hz: ["Allowed difference depends on both channels' frequency limits and reference frequency.","可用差值取決於兩通道的頻率限制及參考頻率。"],
+    dwell_s: ["Positive dwell; allowed duration depends on the operation and number of points.","停留時間須為正值；可用時間取決於操作及點數。"],
+    duration_s: ["Positive duration within the host timer and workflow limits.","持續時間須為正值，並符合主機計時器及工作流程限制。"],
+    on_s: ["Positive duration within the host timer and workflow limits.","持續時間須為正值，並符合主機計時器及工作流程限制。"],
+    off_s: ["Positive duration within the host timer and workflow limits.","持續時間須為正值，並符合主機計時器及工作流程限制。"],
+    seconds: ["Non-negative wait within the host timer range.","等待時間須為非負值，並符合主機計時器範圍。"],
+    loopCount: ["Integer 1–10000; total execution units are also limited.","整數 1–10000；總執行單元數也有限制。"],
+    cycles: ["Integer 1–10000; total execution units are also limited.","整數 1–10000；總執行單元數也有限制。"],
+    repeat_count: ["Integer 1–1000000.","整數 1–1000000。"],
+    voltage_limit_low: ["",""], voltage_limit_high: ["",""],
+  };
+  const fallback = spec.type === "number" && !range
+    ? s4(...(dependentRanges[spec.key] ?? ["No standalone numeric range is available here; Core checks the submitted settings.","此處沒有可獨立列出的數值範圍；由 Core 驗證提交的設定。"])) : "";
+  const rangeText = range ? s4("Nominal range: ","名義範圍：") + range + (unit ? " " + unit : "") : fallback;
+  // For editors with a separate load control, show both nominal envelopes
+  // instead of a stale load-specific limit. Joint voltage checks remain in Core.
+  const voltageKey = spec.key === "amplitude_vpp" ? "amplitude_vpp" : spec.key === "offset_v" ? "offset_v" : null;
+  const byLoad = currentModel()?.settings_metadata?.limits?.voltage_by_load;
+  const voltageRanges = spec.type === "number" && !range && voltageKey ? ["50","high-z"].flatMap(load => {
+    const bounds = byLoad?.[load]?.[voltageKey];
+    return bounds?.length === 2 && bounds.every(Number.isFinite)
+      ? [(load === "50" ? "50 Ω" : "High Z") + ": " + bounds.join(" – ") + (voltageKey === "amplitude_vpp" ? " Vpp" : " V")] : [];
+  }) : [];
+  const envelopeText = voltageRanges.length ? s4("Nominal ranges by load: ","各負載名義範圍：") + voltageRanges.join(" / ") : "";
   const count = spec.length ? s4("Points: ","點數：") + spec.length.join(" – ") : "";
-  return [desc, rangeText, count].filter(Boolean).join(" ");
+  return [desc, rangeText, envelopeText, count].filter(Boolean).join(" ");
 }
 
 // The standalone output form presents all fields, while the existing shared
