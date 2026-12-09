@@ -66,10 +66,11 @@ const WorkflowEditor = (() => {
     }
     function field(parent, id, text, owner, key, spec = {}, changed = change) {
       const wrap = node("label");
+      text = SettingsEditor.fixedLabel(text,spec.units);
       const title = node("span", text);
       const el = node(spec.options ? "select" : "input");
       el.id = id;
-      let factor = draft.units[id] ?? (spec.units?.find(([, n]) => n === 1)?.[1] ?? spec.units?.[0]?.[1] ?? 1);
+      const [,factor] = SettingsEditor.fixedUnit(spec.units);
       const value = () => {
         const raw = owner[key] ?? spec.defaultValue;
         return spec.displayValue ? spec.displayValue(raw) : raw;
@@ -107,18 +108,8 @@ const WorkflowEditor = (() => {
       });
       markInvalid();
       if (spec.type === "check") { wrap.className = "editor-check"; wrap.append(el, title); }
-      else if (spec.units) {
-        const row = node("div", null, "editor-number"), units = node("select");
-        units.id = id + "-unit";
-        units.setAttribute("aria-label", text + " " + h.t("unitLabel"));
-        h.options(units, spec.units.map(([name, n]) => [String(n), name]), String(factor));
-        units.addEventListener("change", () => {
-          if (h.lock()) return;
-          factor = Number(units.value); draft.units[id] = factor; display();
-        });
-        controls.push(units); row.append(el, units); wrap.append(title, row);
-      } else wrap.append(title, el);
-      if (spec.range) el.title = spec.range.join(" – ");
+      else wrap.append(title, el);
+      if (spec.range) el.title = spec.range.map(x=>Number.isFinite(x)?SettingsEditor.scaleDecimal(x,factor,true):"∞").join(" – ");
       const guidance=h.fieldHelp({...spec,key});
       if (guidance) {
         const help=node("small",guidance,"field-help");
@@ -278,7 +269,7 @@ const WorkflowEditor = (() => {
           for (const [i] of list.entries()) {
             const row = node("tr",null,"editor-point");
             const cell = node("td"), actionCell = node("td"), actions = node("div",null,"row");
-            const title = label(spec.key)+" "+(i+1);
+            const title = SettingsEditor.fixedLabel(label(spec.key),spec.units)+" "+(i+1);
             const input = num(cell,prefix+"-"+spec.key+"-"+i,title,list,i,spec.units,false,changed);
             input.setAttribute("aria-label",title);
             input.setAttribute("aria-describedby",help.id);

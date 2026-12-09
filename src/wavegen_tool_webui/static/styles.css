@@ -518,3 +518,9 @@ input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; marg
 .workspace-evidence { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
 .workspace-evidence > .muted { margin: 0 0 6px; }
 .basic-control-card h3 { font-size: 13px; margin: 0 0 8px; }
+
+/* Stable output editor: one selection row, independent of the fixed fields. */
+.output-update-group { display:grid; gap:6px; }
+.output-update-group > p { margin:0; font-weight:600; }
+.output-update-choices { justify-content:flex-start; flex-wrap:wrap; gap:8px 16px; }
+.output-update-choices .editor-check { margin:0; }
