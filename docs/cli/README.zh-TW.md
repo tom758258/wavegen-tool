@@ -21,13 +21,7 @@ uv run wavegen-tool <command> --help
 
 需要 Python 3.10 或更新版本。已安裝的 console entry point 也稱為 `wavegen-tool`。
 
-一般安裝需要 `pyvisa`，不會安裝 `pyvisa-py`。使用 `--backend @py` 的開發者須在 `uv sync` 之後手動安裝：
-
-```powershell
-uv pip install pyvisa-py
-```
-
-`uv sync` 執行精確同步，可能移除手動安裝的套件；請先同步環境，再安裝 `pyvisa-py`。
+一般安裝包含 `pyvisa`、`pyvisa-py`、`psutil` 及 `zeroconf`。鎖定的環境支援 `--backend @py` TCPIP/LAN，不需另行安裝。
 
 預設 `--backend system` 需要系統提供的 VISA 執行環境，例如 Keysight IO Libraries Suite。它呼叫 `pyvisa.ResourceManager()` 並使用 PyVISA 自身的預設 Backend 解析，不保證選用 `@ivi`。明確指定 `--backend @py` 則呼叫 `pyvisa.ResourceManager("@py")`。Wavegen 不提供 Backend fallback。Product Live 仍接受 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN；`@py` 搭配 USB 遭拒絕，`@bt` 沒有 Product Live 範圍。
 
@@ -165,7 +159,7 @@ uv run wavegen-tool list-resources --backend system --live-only
 uv run wavegen-tool list-resources --backend system --live-only --json
 ```
 
-使用另行安裝的 PyVISA-py 檢查 TCPIP/LAN 資源探索：
+使用 PyVISA-py 檢查 TCPIP/LAN 資源探索：
 
 ```powershell
 uv run wavegen-tool list-resources --backend '@py' --live-only --json
@@ -941,7 +935,7 @@ Full Static 與 Sweep 案例使用 `--verify-waveform-readback`，在輸出 OFF 
 | `-Target` | 選用 | 必要 | Preflight 為 `all`；Live 為一個精確已註冊型號 |
 | `-Connection` | 不使用 | 必要 | `usb` 或 `tcpip`（LAN），須符合 Resource 前綴 |
 | `-Resource` | 不使用 | 必要 | 操作人員明確選擇的 VISA Resource，包含 PlanOnly |
-| `-Backend` | 不使用 | 選用 | `system`；Full 需要 System VISA |
+| `-Backend` | 不使用 | 選用 | `system`（USB/TCPIP）；Full 亦接受 `@py`（僅 TCPIP） |
 | `-PlanOnly` | 不使用 | 選用 Switch | 不建立 VISA Manager、不執行硬體 I/O、重設或輸出 |
 | `-Python` | 選用 | 選用 | `.\.venv\Scripts\python.exe`；Full 需要專案 Python |
 | `-OutputRoot` | 選用 | 選用 | `.tmp_tests\cli_preflight` / `.tmp_tests\cli_live` |
@@ -980,7 +974,7 @@ Real Full 前應檢查示波器／終端負載、適用時的外部觸發來源�
 
 Full 在建立產物前需要可讀取的 Git HEAD 及乾淨的工作樹，並記錄 `git_head` 與 `git_clean=true`。Smoke 不要求乾淨的工作樹。Full Preflight 亦需要 Windows 上的 Windows PowerShell Desktop 與專案 Python 環境。
 
-Full 需要 Windows PowerShell、專案 `.venv/Scripts/python.exe` 及 `-Backend system`。使用 `-Connection usb` 對應明確的 `USB...` Resource，或 `-Connection tcpip` 對應明確的 `TCPIP...`（LAN）Resource。Real Live 偵測到的身分須精確符合 `-Target`。若要進行 Full 接收驗證，請對下列每個命令加入 `-Suite full`。Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。對目前已允許的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據，不代表自動擴大支援。僅供貢獻者的 Arbitrary/Sequence 結果不開放 Product Live；33510B 仍不具 Product Live 資格。
+Full 需要 Windows PowerShell 及專案 `.venv/Scripts/python.exe`。使用 `-Connection usb -Backend system` 對應明確的 `USB...` Resource，或使用 `-Connection tcpip` 搭配 `-Backend system` 或 `-Backend '@py'` 對應明確的 `TCPIP...`（LAN）Resource。其他 Backend／傳輸方式組合會遭拒絕。LAN PlanOnly 與 Real Full 應選用相同的預定 Backend；證據僅適用於實際執行的 Backend 與傳輸方式。Real Live 偵測到的身分須精確符合 `-Target`。若要進行 Full 接收驗證，請對下列每個命令加入 `-Suite full`。Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。對目前已允許的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據，不代表自動擴大支援。僅供貢獻者的 Arbitrary/Sequence 結果不開放 Product Live；33510B 仍不具 Product Live 資格。
 參閱 [完整案例清單與接收規則](../CONTRIBUTING.md#real-live)。
 
 ### 無硬體 Preflight

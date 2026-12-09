@@ -55,7 +55,7 @@ Core 不匯入 CLI 或 WebUI。Adapter 透過 Core 取得儀器命令、型號�
 - **Python 3.10+**：應用程式與貢獻者命令
 - **PyVISA** (`pyvisa`)：必要的 Python 依賴套件
 - **System VISA 執行環境**（例如 Keysight IO Libraries Suite）：供文件中的預設 `--backend system` 實機途徑使用，不隨套件提供
-- **PyVISA-py** (`pyvisa-py`)：選用套件，使用 `--backend @py` TCPIP/LAN 時須另行安裝
+- **PyVISA-py** (`pyvisa-py`)：必要的 Python 依賴套件，供 `--backend @py` TCPIP/LAN 使用，並包含網路探索所需的 `psutil` 與 `zeroconf`
 - **uv**：用於文件說明的貢獻者工作流程；**pytest**、**Ruff** 與 **build** 由專案開發依賴提供
 
 - **FastAPI**、**Pydantic** 與 **Uvicorn** 包含於 `webui` extra
@@ -71,13 +71,7 @@ uv sync --all-extras --locked --link-mode=copy
 uv run wavegen-tool --help
 ```
 
-若使用選用的 `@py` Backend，請在同步**之後**安裝 `pyvisa-py`：
-
-```powershell
-uv pip install pyvisa-py
-```
-
-後續的 `uv sync` 可能移除手動安裝的套件。預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫，也不會 fallback 至其他 Backend。安裝 Backend 不會擴大 Product Live 範圍：`system` 接受 USB 與 TCPIP/LAN，`@py` 僅接受 TCPIP/LAN，`@bt` 沒有 Product Live 範圍。參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#installation-and-invocation)。
+鎖定的環境包含 PyVISA-py 及其網路探索依賴，不需另行安裝。預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍：`system` 接受 USB 與 TCPIP/LAN，`@py` 僅接受 TCPIP/LAN，`@bt` 沒有 Product Live 範圍。參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#installation-and-invocation)。
 
 ## 快速開始
 

@@ -24,15 +24,9 @@ uv run wavegen-tool <command> --help
 Python 3.10 or newer is required. The installed console entry point is also
 named `wavegen-tool`.
 
-Normal installation requires `pyvisa` and does not install `pyvisa-py`.
-Developers using `--backend @py` must install it manually after `uv sync`:
-
-```powershell
-uv pip install pyvisa-py
-```
-
-`uv sync` performs an exact sync and may remove manually installed packages;
-sync the environment first, then install `pyvisa-py`.
+Normal installation includes `pyvisa`, `pyvisa-py`, `psutil`, and `zeroconf`.
+The locked environment supports `--backend @py` TCPIP/LAN use without a
+separate installation step.
 
 The default `--backend system` requires a system-provided VISA runtime, such as
 Keysight IO Libraries Suite. It calls `pyvisa.ResourceManager()` using PyVISA's
@@ -204,7 +198,7 @@ uv run wavegen-tool list-resources --backend system --live-only
 uv run wavegen-tool list-resources --backend system --live-only --json
 ```
 
-For a TCPIP/LAN discovery check using separately installed PyVISA-py:
+For a TCPIP/LAN discovery check using PyVISA-py:
 
 ```powershell
 uv run wavegen-tool list-resources --backend '@py' --live-only --json
@@ -1336,7 +1330,7 @@ requires the operator to type `CLEAR` separately at that exact step.
 | `-Target` | Optional | Required | Preflight `all`; Live one exact registered model |
 | `-Connection` | Not used | Required | `usb` or `tcpip` (LAN), matching the resource prefix |
 | `-Resource` | Not used | Required | Explicit operator-chosen VISA resource, including PlanOnly |
-| `-Backend` | Not used | Optional | `system`; Full requires System VISA |
+| `-Backend` | Not used | Optional | `system` (USB/TCPIP); Full also accepts `@py` (TCPIP only) |
 | `-PlanOnly` | Not used | Optional switch | No VISA manager, hardware I/O, reset or output |
 | `-Python` | Optional | Optional | `.\.venv\Scripts\python.exe`; Full requires project Python |
 | `-OutputRoot` | Optional | Optional | `.tmp_tests\cli_preflight` / `.tmp_tests\cli_live` |
@@ -1388,9 +1382,12 @@ are created, and records `git_head` and `git_clean=true`. Smoke has no clean-tre
 requirement. Full preflight also requires Windows PowerShell Desktop on Windows
 and the project Python environment.
 
-Full requires Windows PowerShell, the project `.venv/Scripts/python.exe`, and
-`-Backend system`. Use `-Connection usb` for an explicit `USB...` resource or
-`-Connection tcpip` for an explicit `TCPIP...` (LAN) resource. The identity
+Full requires Windows PowerShell and the project `.venv/Scripts/python.exe`.
+Use `-Connection usb -Backend system` for an explicit `USB...` resource, or
+`-Connection tcpip` with `-Backend system` or `-Backend '@py'` for an explicit
+`TCPIP...` (LAN) resource. Other backend/transport combinations are rejected.
+For LAN PlanOnly, select the intended backend and use the same backend for
+Real Full; evidence applies only to the exercised backend and transport. The identity
 detected during Real Live must exactly match `-Target`. Add `-Suite full` to
 each command below for Full admission. Preflight Full, PlanOnly Full, and
 Real Full must all pass, with all required cases PASS, successful cleanup,

@@ -145,7 +145,9 @@ $env:WAVEGEN_TOOL_RESOURCE = "USB0::...::INSTR"
 exact model ID; `all` is not accepted. For LAN PlanOnly and Real Live, use
 `-Connection tcpip` and pass the selected `TCPIP...` resource. For USB, use
 `-Connection usb` and pass the selected `USB...` resource. `-Backend` defaults
-to `system`. The runner also accepts `-Python` and `-OutputRoot`. The live
+to `system`; for LAN, `-Backend '@py'` is also accepted by Full. Use the
+same explicit resource and backend for PlanOnly and Real Full. The runner
+also accepts `-Python` and `-OutputRoot`. The live
 output root defaults to `.tmp_tests\cli_live`.
 
 PlanOnly does not create a VISA resource manager, open VISA, perform hardware
@@ -212,8 +214,10 @@ on Windows and project Python; it has no connection/backend parameters.
 
 Full admission is limited to Windows PowerShell, the project's
 `.venv/Scripts/python.exe`, an explicit operator-supplied USB or TCPIP (LAN)
-resource with a matching `-Connection`, and `-Backend system`. Full rejects
-`@py` for either connection. Detected `*IDN?` must exactly match `-Target`.
+resource with a matching `-Connection`, and an admitted backend: `system`
+for USB or TCPIP, or `@py` for TCPIP only. Full rejects `@py` for USB,
+`@bt`, and unknown backends before opening VISA or creating artifacts.
+Detected `*IDN?` must exactly match `-Target`.
 Neither suite scans, guesses, recalls a setup, or changes coupling/tracking
 automatically. Smoke, Full Preflight, and Full PlanOnly never reset the
 instrument. Real Live Full alone performs a bounded `*RST`

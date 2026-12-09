@@ -771,8 +771,13 @@ try {
             $backendName = "system"
         }
     }
-    if ($Suite -eq 'full' -and ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop' -or $backendName -cne 'system')) {
-        throw 'Full requires Windows PowerShell and Backend system.'
+    if ($Suite -eq 'full') {
+        if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop') {
+            throw 'Full requires Windows PowerShell Desktop on Windows.'
+        }
+        if ($backendName -cne 'system' -and -not ($backendName -ceq '@py' -and $connectionName -eq 'tcpip')) {
+            throw 'Full supports Backend system for usb or tcpip, or @py for tcpip only.'
+        }
     }
     if ($Suite -eq 'full' -and (Get-FullPath -Path $Python -BaseRoot $repoRoot) -ine (Join-Path $repoRoot '.venv\Scripts\python.exe')) {
         throw 'Full requires the project Python environment (.venv/Scripts/python.exe).'
@@ -800,7 +805,7 @@ $report = [pscustomobject][ordered]@{
     target = $expectedModel
     expected_model = $expectedModel
     target_capability_model = $targetCapabilityModel
-    reference_environment = if ($Suite -eq 'full') { "Windows PowerShell; project Python; explicit $($connectionName.ToUpperInvariant()) resource; system VISA" } else { $null }
+    reference_environment = if ($Suite -eq 'full') { "Windows PowerShell; project Python; explicit $($connectionName.ToUpperInvariant()) resource; Backend $backendName" } else { $null }
     connection = $connectionName
     backend = $backendName
     resource = $Resource
