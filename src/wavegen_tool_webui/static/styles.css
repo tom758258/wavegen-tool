@@ -186,8 +186,8 @@ button.icon { min-width: 34px; font-size: 17px; }
 }
 [data-state="failed"]::before { background: var(--danger); }
 [data-state="running"]::before, [data-state="reconnecting"]::before { background: var(--accent); }
-.channel-card { white-space: pre-line; overflow-wrap: anywhere; border-top: 3px solid var(--ch1); }
-.channel-card.ch2 { border-top-color: var(--ch2); }
+.channel-card { white-space: pre-line; overflow-wrap: anywhere; border-top: 3px solid var(--accent); }
+.channel-card.ch2 { border-top-color: var(--channel-two); }
 .channel-card .row { margin-top: 12px; white-space: normal; }
 .relationship { margin-top: 12px; }
 .relationship h3, .workspace-panel h3 { font-size: 14px; margin: 0; }
@@ -231,7 +231,7 @@ button.icon { min-width: 34px; font-size: 17px; }
   .state-grid, .channel-grid, .fields, .options { grid-template-columns: 1fr; }
 }
 
-#sine-form, #editor-readback, #editor-preview { display: flex; flex-direction: column; gap: 8px; }
+#sine-form, #editor-preview { display: flex; flex-direction: column; gap: 8px; }
 #editor-preview { border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
 #editor-preview summary { cursor: pointer; font-weight: 600; }
 #editor-preview .row { margin: 8px 0; }
@@ -361,7 +361,7 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 .supported-devices-table,.history-table { width:100%; border-collapse:collapse; font-size:12px; }
 .supported-devices-table th,.supported-devices-table td,.history-table th,.history-table td { text-align:left; border-bottom:1px solid var(--line); padding:8px; }
 .state-grid { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
-.state-grid > div,.channel-card,.relationship { background:var(--panel-soft); border-radius:var(--radius-sm); }
+.state-grid > div,.channel-card,.relationship { background:var(--panel); border-radius:var(--radius-sm); }
 .state-grid > div { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:36px; padding:7px 12px; overflow-wrap:anywhere; }
 .state-grid > div span { font-weight:600; }
 .channel-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); }
@@ -376,7 +376,7 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 .command-list-scroll { flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; }
 .category-rail button,#command-list button { white-space:normal; overflow-wrap:anywhere; }
 .workspace-panel { gap:0; container-type:inline-size; }
-.workspace-head { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:linear-gradient(180deg,var(--panel),var(--panel-soft)); flex:none; }
+.workspace-head { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:linear-gradient(180deg,var(--panel),var(--panel)); flex:none; }
 .workspace-heading,.workspace-actions,.workspace-operation-actions { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .workspace-actions { display:flex; align-items:flex-end; justify-content:flex-end; flex-wrap:wrap; gap:8px; }
 .workspace-operation-actions { justify-content:flex-end; }
@@ -428,8 +428,8 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 
 .channel-card { display:flex; flex-direction:column; gap:5px; white-space:normal; }
 .channel-card::before { display:none; }
-.channel-card-heading { color:var(--ch1); font-size:14px; margin-bottom:5px; }
-.channel-card.ch2 .channel-card-heading { color:var(--ch2); }
+.channel-card-heading { color:var(--accent); font-size:14px; margin-bottom:5px; }
+.channel-card.ch2 .channel-card-heading { color:var(--channel-two); }
 .channel-card-heading::before { content:""; display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:7px; background:#98a6b4; }
 .channel-card[data-state="on"] .channel-card-heading::before { background:var(--ok); }
 .channel-card[data-state="off"] .channel-card-heading::before { background:var(--muted); }
@@ -439,7 +439,7 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 .workspace-progress { flex:none; max-height:20%; overflow:auto; padding:6px 16px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .workspace-progress progress { width:100%; accent-color:var(--accent); }
 .workspace-parameters:has(#workspace-channel[hidden]) { display:none; }
-.workspace-result { margin-top:6px; overflow:hidden; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel-soft); }
+.workspace-result { margin-top:6px; overflow:hidden; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel); }
 .workspace-result > h3 { padding:9px 12px; border-bottom:1px solid var(--line); }
 .workspace-result-content { padding:10px 12px; min-width:0; overflow:auto; overflow-wrap:anywhere; }
 .detail-readback-field { display:grid; gap:4px; max-width:420px; margin:8px 0; }
@@ -498,3 +498,23 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 .channel-card-heading { display:flex; align-items:center; gap:6px; }
 .channel-card-heading::before { flex:0 0 9px; margin-right:0; }
 .channel-card { border-radius:var(--radius-sm); padding:10px 12px; box-shadow:var(--shadow); }
+
+/* Status cards and controls share the channel layout, not the status LED. */
+.basic-channel-card, .basic-control-card {
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--panel); padding: 10px 12px; min-width: 0;
+}
+.basic-channel-card { border-top: 3px solid var(--accent); display: grid; gap: 10px; }
+.basic-channel-card.ch2 { border-top-color: var(--channel-two); }
+.basic-channel-heading { color: var(--accent); }
+.basic-channel-card.ch2 .basic-channel-heading { color: var(--channel-two); }
+.basic-common-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr)); gap: 12px; margin-top: 12px; }
+.basic-control-card h3 { margin-bottom: 8px; }
+input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+.workspace-evidence-heading { font-size: 12px; margin: 12px 0 6px; }
+.workspace-evidence { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+.workspace-evidence > .muted { margin: 0 0 6px; }
+.basic-control-card h3 { font-size: 13px; margin: 0 0 8px; }

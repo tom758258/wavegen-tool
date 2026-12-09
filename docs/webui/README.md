@@ -45,10 +45,12 @@ dependency. Help uses the current WebUI language and theme.
 
 The page starts in Live mode with no
 resource selected. For hardware-free operation, choose Dry-run or Simulate
-in Device Options and select a planning model. Channel Controls shows the
-applicable channels, programmed waveform and active mode, readback validity,
-and selected-channel output controls. Read Status is an explicit refresh;
-there is no background instrument monitor. Dual-channel topology is observed
+in Device Options and select a planning model. Live Data shows applicable
+channels, programmed waveform, operating mode, available trigger sources and
+readback validity. Basic Controls provides independent channel cards with
+Waveform, Operating Mode, Output Setup and explicit output actions, plus a
+shared Bus Trigger. Read Live Data is an explicit refresh; there is no
+background instrument monitor. Dual-channel topology is observed
 in Simulate, not Product Live.
 
 Expand Command Workbench to browse commands by category, filter the current
@@ -69,17 +71,19 @@ or stale readback is not confirmed OFF. Bus Trigger does not wait for playback
 completion. Diagnostics drains error entries only on request and retains
 bounded error codes, not arbitrary raw instrument text.
 
-The workspace separates editable drafts, readback, and latest successful
-results in a shared result area. Channel selections belong to the command
+The workspace separates editable settings from the bottom Latest Successful
+Result area, which presents current readback and successful job results with
+separate source, timestamp and validity labels. Channel selections belong to the command
 fields. System Information has an explicit read-only snapshot in Simulate
 and after Live identification; Dry-run displays planning information only.
-Channel Status and Advanced Mode Readback are grouped under Channel Status.
-Inspect original job results through Result History or select a retained
-current-context readback source in Result Detail. Drafts are retained per context, channel, command and carrier.
-Shared editors expose applicable parameters and units for the selected
-model and mode. Read Settings explicitly refreshes applicable sources;
-Use Readback Values copies compatible values into the draft without writing
-to the instrument. Full waveform, output and Sync settings readback are
+Operating Mode unifies Continuous, Modulation, Burst and Sweep using the
+existing model-dependent editors and trigger parameters. Inspect original job
+results through Result History or select a retained current-context readback
+source in Result Detail. Settings are retained per context, channel, command
+and carrier. Read Settings explicitly refreshes applicable sources, copies
+fresh compatible values without writing to the instrument, and requires
+confirmation before replacing unapplied edits. Failed or cancelled reads and
+rejected overwrite confirmation preserve the settings. Full waveform, output and Sync settings readback are
 available in Simulate; Live uses admitted Basic and Advanced readback.
 Output Setup writes only checked fields. Sync configuration and Sync ON
 are available in Simulate, with Dry-run planning for configuration; explicit
