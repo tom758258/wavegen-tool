@@ -2396,10 +2396,15 @@ function latestDisplay(job, evidence) {
   };
   const direct = directKeys[job.action];
   const directKey = ["sync","topology"].includes(direct) ? direct : direct && job.channel + ":" + direct;
-  const sameScope = job.context_revision === context?.revision && job.status === "finished" && !job.error;
+  // The Host's latest-result reference already scopes the job to the current
+  // selection and Live identification generation. Authorization alone advances
+  // the context revision without replacing readback or the retained job.
+  const sameScope = latestJobId() === job.job_id && job.status === "finished" && !job.error;
+  const sameObservationScope = record => record?.context_revision === job.context_revision
+    || (record?.context_revision == null && job.context_revision === context?.revision);
   const sameDirect = sameScope && evidence.some(([key,record]) => {
     const time=observationTime(record?.last_success_at);
-    return key === directKey && sourceCurrent(record,key) && Number.isFinite(time)
+    return key === directKey && sourceCurrent(record,key) && sameObservationScope(record) && Number.isFinite(time)
       && time>=start && time<=end && sameData(record.data,job.result);
   });
   if (sameDirect) return null;
@@ -2412,7 +2417,7 @@ function latestDisplay(job, evidence) {
     let changed = false;
     for (const [key,source] of Object.entries(sources)) {
       const record = evidence.find(([name]) => name === key)?.[1];
-      if (!sameScope || !sourceCurrent(record,key) || !source?.last_success_at
+      if (!sameScope || !sourceCurrent(record,key) || !sameObservationScope(record) || !source?.last_success_at
           || source.last_success_at !== record.last_success_at || source.attempted_at !== record.attempted_at
           || source.state !== "available" || source.error || !sameData(source.data,record.data)) continue;
       delete sources[key]; changed = true;
@@ -3853,8 +3858,8 @@ function finishEditorRead(job, intent) {
   const records = editorReadRecords(job,intent.action,channel);
   let entry = commandByKey.get(selectedCommand), carrier = editorCarrier;
   let target = editorDraft;
+  const observed = observedOperatingEntry(channel,records,record => record?.state === "available");
   if (selectedCategory === "operating-mode") {
-    const observed = observedOperatingEntry(channel,records,record => record?.state === "available");
     if (observed && !entryReason(commandByKey.get(observed.key))) {
       entry = commandByKey.get(observed.key); carrier = observed.carrier;
       const key = JSON.stringify([...draftScope(entry),carrier]);
@@ -3890,7 +3895,15 @@ function finishEditorRead(job, intent) {
     if (!sameData(next[key],previous[key]) || (Object.hasOwn(incoming,key) && sameData(next[key],incoming[key])))
       baseline[key] = next[key];
   }
-  target.values = next; target.cleanValues = JSON.stringify(baseline); target.selectionDirty = false;
+  target.values = next; target.cleanValues = JSON.stringify(baseline);
+  // Copying fresh carrier fields is not confirmation of an unread operating
+  // mode. Clear an explicit selection only if its own evidence was accepted.
+  const selectionRead = entry.key === "tracking"
+    ? waveformEntry((records[channel + ":waveform"] ?? records[channel + ":basic"])?.data) === carrier
+    : observed?.key === entry.key && observed.carrier === carrier
+      && (entry.key !== "am" || (Object.hasOwn(incoming,"am_type") && next.am_type === incoming.am_type))
+      && (entry.key !== "frequency-sweep" || (Object.hasOwn(incoming,"spacing") && next.spacing === incoming.spacing));
+  if (selectionRead) target.selectionDirty = false;
   renderWorkspace();
   $("editor-copy-note").textContent = editorReadNotice(previous,next,incoming,omitted);
   if (job.result.ok === false) $("editor-copy-note").textContent += " " + t("readbackPartial");

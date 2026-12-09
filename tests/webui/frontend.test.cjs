@@ -5190,6 +5190,34 @@ test("history labels, affected channels and same-observation results preserve pr
   assert.deepEqual(JSON.parse(ui.get("result").textContent).data,result);
   for (const label of ["取樣率","電壓下限","電壓上限","頻率","來源內部","模式計數突發"])
     assert.ok(ui.get("latest-result").textContent.includes(label),label);
+  // Authorization changes the context revision, not the observation or the
+  // retained latest-result reference within the same Live identity.
+  const liveJob={...job,job_id:"live-status-record",mode:"live"};
+  const liveObservation={...observation,context_revision:1};
+  const live=browser({job:liveJob,complete:liveJob,activeJob:null,selection:{
+    mode:"live",resource:"TCPIP::fixture::INSTR",detected_model:"keysight-33521b",authorized:true,
+    readback:{"1:basic":liveObservation},latest_results:{"status:1":liveJob.job_id}}});
+  await settled();
+  live.get("category-channel-status").listeners.get("click")();
+  live.get("command-status").listeners.get("click")();
+  await settled();
+  const occurrences=()=>live.get("latest-result").textContent.split("7.654321 MHz").length-1;
+  assert.equal(occurrences(),1);
+  live.context.authorized=false;live.context.revision++;
+  live.peer.get("message")();await settled();
+  assert.equal(occurrences(),1);
+  // A later observation must not be suppressed, even with identical values.
+  live.context.readback["1:basic"]={...liveObservation,context_revision:2,last_success_at:"2026-12-04T00:00:01.000004Z"};
+  live.peer.get("message")();await settled();
+  assert.equal(occurrences(),2);
+  // Losing the authoritative latest-result reference must drop the old job,
+  // not leave its data in the active workspace.
+  live.context.latest_results={};
+  live.context.readback["1:basic"]={...live.context.readback["1:basic"],data:{...result,frequency_hz:1234}};
+  live.peer.get("message")();await settled();
+  assert.equal(occurrences(),0);
+  assert.ok(live.get("latest-result").textContent.includes("1.234 kHz"));
+  assert.ok(live.requests.every(r=>r.method==="GET"));
   // A newer observation with identical numbers is distinct, including sub-ms precision.
   ui.context.readback["1:basic"]={...observation,last_success_at:"2026-12-04T00:00:01.000004Z"};
   ui.peer.get("message")();await settled();
@@ -5645,4 +5673,36 @@ test("operating mode reads select supported observed subtypes without sending a 
   ui.get("channel").value="1";ui.get("channel").listeners.get("change")();
   assert.equal(ui.get("operating-type").value,"list-sweep");
   assert.equal(ui.requests.filter(r=>r.method==="POST").length,2);
+
+  // A partial read may confirm carrier fields but cannot consume an unapplied
+  // mode selection. The next full read must still ask before replacing it.
+  let accept=true, partialPrompts=0;
+  const partialUi=browser({acceptReads:true,confirmGroupOn:()=>{partialPrompts++;return accept;}});
+  await settled();
+  chooseMode(partialUi,"modulation","am");
+  const full=records("CW",{});
+  full["1:waveform"].data.settings.frequency_hz=2345;
+  full["1:basic"]={state:"available",data:{channel:1,function:"SIN",frequency_hz:2345,
+    amplitude:.1,amplitude_unit:"VPP",offset_v:0,output_state:"off",load:50}};
+  await readEditor(partialUi,{records:{...full,"1:advanced":{state:"error",error:{code:"readback_failed"}}}});
+  assert.equal(partialUi.get("operating-family").value,"modulation");
+  assert.equal(partialUi.get("operating-type").value,"am");
+  assert.equal(partialUi.get("editor-frequency_hz").value,"2345");
+  assert.equal(partialPrompts,1);
+  accept=false;
+  await readEditor(partialUi,{records:full});
+  assert.equal(partialPrompts,2);
+  assert.equal(partialUi.get("operating-family").value,"modulation");
+  assert.equal(partialUi.get("operating-type").value,"am");
+  assert.ok(partialUi.get("latest-result").textContent.includes("Continuous"));
+  accept=true;
+  await readEditor(partialUi,{records:full});
+  assert.equal(partialPrompts,3);
+  assert.equal(partialUi.get("operating-family").value,"cw");
+  assert.equal(partialUi.get("editor-frequency_hz").value,"2345");
+  await readEditor(partialUi,{records:full});
+  assert.equal(partialPrompts,3);
+  assert.equal(partialUi.requests.filter(r=>r.method==="POST").length,4);
+  for(const r of partialUi.requests.filter(r=>r.method==="POST"))
+    assert.equal(JSON.parse(r.body).action,"read-settings");
 });
