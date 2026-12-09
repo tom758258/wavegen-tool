@@ -5746,7 +5746,35 @@ test("output setup retains fixed fields and submits only explicitly selected gro
   const change=(key,value)=>{const input=ui.get("editor-"+key);input.value=String(value);ui.get("sine-form").listeners.get("input")({target:input});};
   assert.equal(ui.get("apply").disabled,true);
   assert.equal(ui.get("editor-load_ohm").disabled,true);
-  toggle("load",true);change("load_ohm",75);
+  const reason=()=>ui.get("workspace-reason").textContent;
+  toggle("load",true);
+  for (const value of [0,10001,""]) {
+    change("load_ohm",value);
+    assert.equal(ui.get("apply").disabled,true);
+    assert.ok(reason().includes("Resistance") && reason().includes("1 to 10000"));
+  }
+  await ui.get("sine-form").listeners.get("submit")({preventDefault(){}});
+  assert.ok(reason().includes("Resistance") && reason().includes("1 to 10000"));
+  assert.equal(ui.requests.filter(r=>r.method==="POST").length,0);
+  ui.get("language").listeners.get("click")();await settled();
+  assert.ok(reason().includes("電阻") && reason().includes("1 至 10000"));
+  ui.get("language").listeners.get("click")();await settled();
+  // An invalid retained resistance must not block High Z or another group.
+  change("load_ohm",0);change("load_mode","high-z");
+  assert.equal(ui.get("apply").disabled,false);
+  assert.equal(reason(),"");
+  change("load_mode","resistance");
+  assert.equal(ui.get("apply").disabled,true);
+  assert.ok(reason().includes("Resistance"));
+  toggle("load",false);toggle("voltage_limits_enabled",true);
+  change("voltage_limits_enabled","false");
+  assert.equal(ui.get("apply").disabled,false);
+  assert.equal(reason(),"");
+  toggle("voltage_limits_enabled",false);toggle("load",true);
+  assert.equal(ui.get("editor-load_ohm").value,"0");
+  assert.equal(ui.get("apply").disabled,true);
+  change("load_ohm",75);
+  assert.equal(reason(),"");
   assert.equal(ui.get("editor-load_ohm").disabled,false);
   change("load_mode","high-z");assert.equal(ui.get("editor-load_ohm").disabled,true);
   change("load_mode","resistance");assert.equal(ui.get("editor-load_ohm").value,"75");
@@ -5755,7 +5783,17 @@ test("output setup retains fixed fields and submits only explicitly selected gro
   toggle("voltage_limit_low",true);assert.equal(ui.get("editor-voltage_limit_high").disabled,false);
   assert.equal(ui.get("apply").disabled,true);
   toggle("voltage_limits_enabled",true);
-  change("voltage_limit_low",-2);change("voltage_limit_high",2);change("voltage_limits_enabled","true");
+  change("voltage_limit_low","");change("voltage_limit_high",2);
+  assert.equal(ui.get("apply").disabled,true);
+  assert.ok(reason().includes("Voltage limit low") && reason().includes("valid number"));
+  change("voltage_limit_low",-2);change("voltage_limit_high","");
+  assert.equal(ui.get("apply").disabled,true);
+  assert.ok(reason().includes("Voltage limit high") && reason().includes("valid number"));
+  change("voltage_limit_high",-2);
+  assert.equal(ui.get("apply").disabled,true);
+  assert.ok(reason().includes("0.001 V"));
+  change("voltage_limit_high",2);change("voltage_limits_enabled","true");
+  assert.equal(reason(),"");
   toggle("polarity",true);change("polarity","inverted");
   assert.deepEqual(fields(),before);
   assert.equal(ui.get("editor-autorange_enabled").disabled,true);

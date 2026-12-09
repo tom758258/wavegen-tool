@@ -4217,6 +4217,23 @@ function editorFieldHelp(spec) {
 // The standalone output form presents all fields, while the existing shared
 // fields/payload functions keep explicit partial writes (also used by workflows).
 function outputUpdateGuidance(values) {
+  // Validate only fields selected for this partial write, not the disabled
+  // placeholders shown by outputEditorFields. Use the shared editor rules.
+  const entry = commandByKey.get("output-setup");
+  const specs = SettingsEditor.fields(entry,null,values,currentModel(),context?.mode,s4Channel());
+  const invalid = specs.find(spec => !SettingsEditor.valid(spec,values[spec.key]));
+  if (invalid) {
+    const label = SettingsEditor.fixedLabel(editorLabel(invalid.key),invalid.units);
+    if (invalid.type === "number") {
+      if (invalid.range?.every(Number.isFinite)) {
+        const [,factor] = SettingsEditor.fixedUnit(invalid.units);
+        const [min,max] = invalid.range.map(value => SettingsEditor.scaleDecimal(value,factor,true));
+        return s4(`${label}: enter a value from ${min} to ${max}.`,`${label}：請輸入 ${min} 至 ${max} 的數值。`);
+      }
+      return s4(`${label}: enter a valid number.`,`${label}：請輸入有效數值。`);
+    }
+    return s4(`${label}: select a valid value.`,`${label}：請選擇有效設定值。`);
+  }
   if (values.update_voltage_limits_enabled && values.voltage_limits_enabled && !values.update_voltage_limit_low)
     return s4("Select Voltage range when enabling voltage limits.","啟用電壓限制時，請一併勾選電壓範圍。");
   if (values.update_load && values.update_voltage_limit_low && !values.update_voltage_limits_enabled)
@@ -5210,7 +5227,11 @@ $("copy-result").addEventListener("click", async () => {
 sine.addEventListener("submit", (event) => {
   event.preventDefault();
   const request = editorPayload();
-  if (!request) { $("workspace-reason").textContent = t("draftInvalid"); return; }
+  if (!request) {
+    $("workspace-reason").textContent = (commandByKey.get(selectedCommand)?.key === "output-setup" && editorDraft
+      ? outputUpdateGuidance(editorDraft.values) : "") || t("draftInvalid");
+    return;
+  }
   const draft = editorDraft, applied = JSON.stringify(draft.values);
   submitCommand(request.action, request.args, job => {
     if (job.status === "finished" && !job.error && job.result?.executed === true) {
