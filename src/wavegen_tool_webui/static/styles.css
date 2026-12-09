@@ -537,7 +537,6 @@ input::file-selector-button { border:1px solid var(--line-strong); border-radius
 
 .state-action-group { display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100%; min-width:0; }
 .state-action-group button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
-.state-action-toggle { order:-1; }
 
 .sequence-editor,.sequence-preview { display:grid; gap:8px; }
 .sequence-editor .stage4-panel { gap:8px; }

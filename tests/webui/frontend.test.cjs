@@ -2663,6 +2663,21 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
   const descendants = node => [node,...(node.children??[]).flatMap(descendants)];
   const button = label => [...descendants(ui.get("workspace-info")),...descendants(ui.get("workspace-extra-actions"))].find(n=>n.textContent===label&&n.listeners?.has("click"));
   const post = () => JSON.parse(ui.requests.filter(x=>x.url==="/api/jobs"&&x.method==="POST").at(-1).body);
+  // Revealed actions follow their disclosure in DOM/forward keyboard order.
+  for (const key of ["frequency-coupling","voltage-coupling","group-output"]) {
+    open("dual-channel",key);
+    const toggle=ui.get("stage4-"+key+"-toggle");
+    const group=descendants(ui.get("workspace-extra-actions")).find(n=>n.children?.includes(toggle));
+    const actions=toggle.attributes["aria-controls"].split(" ").map(id=>ui.get(id));
+    const before=ui.requests.length;
+    assert.equal(toggle.hidden,false);
+    toggle.listeners.get("click")();
+    assert.equal(toggle.attributes["aria-expanded"],"true");
+    assert.deepEqual(group.children.filter(n=>!n.hidden&&!n.disabled).map(n=>n.id),[toggle.id,...actions.map(n=>n.id)]);
+    toggle.listeners.get("click")();
+    assert.ok(actions.every(n=>n.hidden));
+    assert.equal(ui.requests.length,before);
+  }
   open("dual-channel","frequency-coupling");
   assert.equal(button("Enable coupling").disabled,false);
   for (const label of ["Enable coupling","Disable coupling","Update frequency"]) assert.ok(ui.get("workspace-extra-actions").contains(button(label)));
@@ -6040,6 +6055,49 @@ test("state controls do not infer OFF from unknown or stale evidence",async()=>{
   assert.equal(live.get("workspace-off").hidden,false);
   assert.equal(live.get("workspace-off").disabled,false);
   assert.equal(live.get("workspace-on").disabled,true);
+  openWorkspace(live,"trigger-sync","sync-output");
+  assert.equal(live.get("sync-off").hidden,false);
+  assert.equal(live.get("sync-off").disabled,false);
+  assert.equal(live.get("sync-on").disabled,true);
+
+  const joint=browser({selection:{planning_model:"keysight-33512b",readback:{
+    topology:{state:"available",data:{frequency_coupling:{enabled:false}}},
+  }},lostPath:"/api/jobs",rejectMutation:true});
+  await settled();openWorkspace(joint,"dual-channel","frequency-coupling");
+  const pair=()=>joint.get("stage4-frequency-coupling-toggle").attributes["aria-controls"].split(" ").map(id=>joint.get(id));
+  const ratio=()=>joint.get("stage4-ratio");
+  const editRatio=value=>{ratio().value=value;ratio().listeners.get("input")();};
+  const before=joint.requests.length;
+  assert.equal(pair()[0].hidden,false);assert.equal(pair()[0].disabled,false);
+  for(const value of ["0","1001",""]){
+    editRatio(value);
+    const [enable,disable]=pair();
+    assert.equal(enable.hidden,false);assert.equal(enable.disabled,true);
+    assert.ok(enable.textContent.includes("Enable coupling"));
+    assert.ok(enable.title&&enable.textContent.includes(enable.title));
+    assert.equal(disable.hidden,true);
+    await enable.listeners.get("click")();
+  }
+  joint.get("language").listeners.get("click")();
+  assert.ok(pair()[0].textContent.includes("啟用耦合"));
+  assert.ok(pair()[0].textContent.includes("請檢查設定數值與已選欄位"));
+  joint.get("language").listeners.get("click")();
+  assert.equal(joint.requests.length,before);
+  editRatio("2");
+  assert.equal(pair()[0].disabled,false);
+  assert.equal(pair()[0].hidden,false);
+  assert.ok(!pair()[0].textContent.includes("Check the setting"));
+  // Unknown evidence still provides the available explicit OFF action.
+  editRatio("0");joint.context.readback.topology.state="stale";
+  joint.peer.get("message")();await settled();
+  assert.equal(pair()[1].hidden,false);assert.equal(pair()[1].disabled,false);
+  assert.ok(pair()[1].textContent.includes("Unknown"));
+  joint.context.readback.topology.state="available";
+  joint.peer.get("message")();await settled();editRatio("2");
+  await pair()[0].listeners.get("click")();await settled();
+  const posts=joint.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs");
+  assert.equal(posts.length,1);
+  assert.deepEqual(JSON.parse(posts[0].body).arguments,{state:"on",mode:"ratio",reference_channel:1,ratio:2});
 });
 test("memory clear is collapsed and native sequence duplicate is local",async()=>{
   const ui=browser({selection:{planning_model:"keysight-33512b"}});await settled();

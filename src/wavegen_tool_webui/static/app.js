@@ -1276,7 +1276,10 @@ function updateStateSwitch(item) {
   const state=read(),shown=visible();
   const known=state==="on"||state==="off";
   const preferred=state==="on"?off:on,alternate=preferred===on?off:on;
-  const direct=state==="mixed"&&!off.disabled ? off
+  // A locally invalid enable draft must not turn a confirmed OFF state
+  // into an unexplained Disable action. Other admission/OFF paths are unchanged.
+  const blockedOn=state==="off"&&on.disabled&&!off.disabled&&item.invalidOn?.();
+  const direct=blockedOn ? on : state==="mixed"&&!off.disabled ? off
     : known?(!preferred.disabled||alternate.disabled?preferred:alternate)
     : on.disabled!==off.disabled?(on.disabled?off:on):null;
   const scope=stateMenuScope(item);
@@ -1284,6 +1287,7 @@ function updateStateSwitch(item) {
   const stateText=state==="mixed"?s4("Mixed","混合"):t(known?state:"unknown");
   const prefix=label()+": "+stateText;
   on.textContent=onLabel();off.textContent=offLabel();
+  if(blockedOn)on.textContent+=" · "+on.title;
   on.setAttribute("aria-label",prefix+" — "+on.textContent);
   off.setAttribute("aria-label",prefix+" — "+off.textContent);
   if(direct)direct.textContent=prefix+" — "+direct.textContent;
@@ -1310,7 +1314,8 @@ function newStateSwitch(parent,id,on,off,label,read,scope) {
   toggle.id=id;
   const onText=on.textContent,offText=off.textContent;
   const item={toggle,on,off,label,read,scope,onLabel:()=>onText,offLabel:()=>offText};
-  parent.append(toggle);
+  // The disclosure precedes its revealed controls in both visual and Tab order.
+  parent.replaceChildren(toggle,on,off);
   return item;
 }
 function workspaceOutputSwitch() {
@@ -1726,7 +1731,7 @@ function renderReadback() {
     });
     const item=newStateSwitch(stateGroup,`channel-${ch}-output-toggle`,...pair,
       ()=>t("output"),()=>confirmedOutputState(ch));
-    stateGroup.append(...pair);actions.append(stateGroup);
+    actions.append(stateGroup);
     channelSwitches.push(item);updateStateSwitch(item);
     control.append(actions);
     controls.push(control);
@@ -2838,6 +2843,7 @@ function s4StateSwitch(parent,entry,onLabel,offLabel,action,onArgs,offArgs,valid
   const off=s4Button(group,offLabel,action,offArgs,()=>true,"danger");
   const read=()=>entryReason(entry)?"unknown":entry.key==="group-output"?groupOutputState():topologyState(entry.key.replace("-","_"));
   const item=newStateSwitch(group,"stage4-"+entry.key+"-toggle",on,off,()=>localized(entry),read);
+  item.invalidOn=()=>!valid();
   stage4Switches.push(item);parent.append(group);
 }
 function s4Actions(part) {
