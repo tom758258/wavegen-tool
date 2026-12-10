@@ -943,18 +943,18 @@ const WorkflowEditor = (() => {
       if(source==="immediate")return tr("Immediate trigger","立即觸發");
       return null;
     }
-    function plannedWaveLabel(value,step={}){
+    function plannedWaveLabel(value,step={},includeCarrier=true){
       const carrier=value.replace(/-(list-)?sweep$/, "");
       const entry=h.entry(carrier);
       if(!entry)return "—";
-      const parts=[h.localized(entry)];
+      const parts=includeCarrier?[h.localized(entry)]:[];
       if(value.endsWith("-sweep")){
         parts.push(value.endsWith("-list-sweep")?tr("List sweep","清單掃頻"):tr("Sweep","掃頻"));
         parts.push(plannedTriggerLabel(step.trigger_source));
       }else if(step.burst){
-        // Core serializes CountedBurstConfig/GatedBurstConfig without a mode field.
-        if(step.burst.count!=null){
-          parts.push(tr("Counted burst","計數突發"),plannedTriggerLabel(step.burst.trigger_source));
+        // A Core plan omits mode; the reviewed tracked-waveform request retains it.
+        if(step.burst.mode==="counted" || step.burst.count!=null){
+          parts.push(tr("Counted burst","計數突發"),plannedTriggerLabel(step.burst.trigger_source??"immediate"));
         }else{
           parts.push(tr("Gated burst","閘控突發"),tr("External gate required","須有外部閘控訊號"));
         }
@@ -1077,29 +1077,46 @@ const WorkflowEditor = (() => {
       // A combined signal has unknown composite geometry, not an unknown carrier.
       // Keep the underlying carrier so explicit release restores its display.
       const combined=new Set();
+      // reviewCurrent() has already matched the complete payload and context revision.
+      // Joint Core plans omit nested waveform settings; match the reviewed request
+      // by its one-based step number rather than parsing SCPI text.
+      const reviewedSteps=inputPayload()?.document?.steps??[];
       let start=0;
       for(const step of steps){
         const selected=step.channel==="all"?channels:[step.channel];
+        const ordinary=staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep");
+        let configurationLabel=null;
+        if(ordinary){
+          configurationLabel=plannedWaveLabel(step.action.slice(10),step);
+        }else if(step.action==="configure-tracked-waveform" && step.waveform){
+          const request=reviewedSteps[step.step-1];
+          const args=request?.arguments;
+          const settings=request?.action===step.action && args?.waveform===step.waveform &&
+            (args.arguments?.channel??1)===step.channel ? args.arguments : {};
+          configurationLabel=plannedWaveLabel(step.waveform,settings);
+        }else if(["configure-arbitrary","configure-arbitrary-sequence"].includes(step.action)){
+          configurationLabel=[step.name??"—",plannedTriggerLabel(step.trigger_source)].filter(Boolean).join(" · ");
+        }
         if(step.action==="output"){
           const output = step.channel==="all" ? step.requested_output_state :
             typeof step.enabled==="boolean" ? (step.enabled?"on":"off") : null;
           for(const c of selected)if(state.has(c))
             state.get(c).output=["on","off"].includes(output)?output.toUpperCase():tr("Unknown","未知");
-        } else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
-          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:plannedWaveLabel(step.action.slice(10),step)});
+        } else if(ordinary){
+          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:configurationLabel});
         } else if(step.action==="configure-output" || step.action==="upload-arbitrary"){
           // Output settings and memory upload do not select another waveform.
           // Successful upload requires the selected output to be OFF.
           for(const c of selected)if(state.has(c))state.get(c).output="OFF";
         } else if(["configure-arbitrary","configure-arbitrary-sequence"].includes(step.action)){
-          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:[step.name??"—",plannedTriggerLabel(step.trigger_source)].filter(Boolean).join(" · ")});
+          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:configurationLabel});
         } else if(step.output_state==="off" && Array.isArray(step.channels)){
           // Joint Core plans require OFF on their declared channels. Tracking
           // can copy a carrier; coupling changes settings, not its function.
           for(const c of step.channels)if(state.has(c)){
             const info=state.get(c);
             info.output="OFF";
-            if(step.action==="configure-tracked-waveform")info.wave=step.waveform?plannedWaveLabel(step.waveform):"—";
+            if(step.action==="configure-tracked-waveform")info.wave=configurationLabel??"—";
             else if(step.action==="configure-combine" && c===step.channel){
               if(step.source==="none")combined.delete(c);
               else combined.add(c);
@@ -1129,7 +1146,9 @@ const WorkflowEditor = (() => {
           const output=step.action==="output"?state.get(affected[0])?.output:null;
           const timing=step.action==="trigger"?tr("Trigger timing unknown","觸發時間未知"):
             tr("Operation duration unknown","操作時間未知");
-          previewPanel.append(node("div",[operation,scope,output,timing].filter(Boolean).join(" · "),
+          // Ordinary configuration actions already name their carrier.
+          const settings=ordinary?plannedWaveLabel(step.action.slice(10),step,false):configurationLabel;
+          previewPanel.append(node("div",[operation,scope,output,settings,timing].filter(Boolean).join(" · "),
             "muted workflow-preview-step"));
         }
       }

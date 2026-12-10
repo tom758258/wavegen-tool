@@ -4074,6 +4074,45 @@ test("workflow schedules preserve reviewed burst and trigger conditions without 
   assert.ok(preview().textContent.includes("does not establish playback start or completion"));
   ui.get("language").listeners.get("click")();
   assert.ok(rows().every(n=>n.children[1].textContent.includes("計數突發 · 須由 BUS 觸發")));
+  ui.get("language").listeners.get("click")();
+  const operations=()=>walk(preview()).filter(n=>n.className?.includes("workflow-preview-step"));
+  // A Core joint plan supplies the carrier/channel, not the nested settings.
+  const tracking={action:"configure-tracking",arguments:{mode:"on",reference_channel:1}};
+  const tracked={action:"configure-tracked-waveform",arguments:{waveform:"sine",arguments:software[0].arguments}};
+  const group=enabled=>({action:"output",arguments:{channel:"all",enabled}});
+  const trackedSteps=[tracking,tracked,group(true),software[2],software[3],software[4],group(false)];
+  const trackedPlan={action:"configure-tracked-waveform",channel:1,waveform:"sine",channels:[1,2],output_state:"off"};
+  const trackingPlan={action:"configure-tracking",tracking:"on",reference_channel:1,channels:[1,2],output_state:"off"};
+  const groupPlan=enabled=>({action:"output",channel:"all",channels:[1,2],requested_output_state:enabled?"on":"off"});
+  Object.assign(review,{step_count:7,execution_units:7,channels:[1,2],total_wait_seconds:4,steps:[
+    trackingPlan,trackedPlan,groupPlan(true),wait(1),{action:"trigger"},wait(3),groupPlan(false),
+  ].map((step,i)=>({...step,step:i+1}))});
+  await load({version:1,steps:trackedSteps});
+  assert.deepEqual(rows().map(row=>row.children.slice(1).map(n=>n.textContent)),[
+    ["CH1 · ON · Sine · Counted burst · BUS trigger required","CH2 · ON · Sine · Counted burst · BUS trigger required"],
+    ["CH1 · ON · Sine · Counted burst · BUS trigger required","CH2 · ON · Sine · Counted burst · BUS trigger required"],
+  ]);
+  assert.ok(operations().some(n=>n.textContent.includes("Sine · Counted burst · BUS trigger required")));
+  ui.get("language").listeners.get("click")();
+  assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes("計數突發 · 須由 BUS 觸發"))));
+  ui.get("language").listeners.get("click")();
+  // Zero scheduled waits still expose known configuration/trigger information.
+  const noWait=[software[0],software[1],software[3],software[5]];
+  Object.assign(review,{step_count:4,execution_units:4,channels:[1],total_wait_seconds:0,steps:[
+    {...configure,burst},output(true),{action:"trigger"},output(false),
+  ].map((step,i)=>({...step,step:i+1}))});
+  await load({version:1,steps:noWait});
+  assert.equal(rows().length,0);
+  assert.ok(operations().some(n=>n.textContent.includes("Counted burst · BUS trigger required")));
+  assert.ok(preview().textContent.includes("No scheduled waits."));
+  ui.get("language").listeners.get("click")();
+  assert.ok(operations().some(n=>n.textContent.includes("計數突發 · 須由 BUS 觸發")));
+  ui.get("language").listeners.get("click")();
+  const remove=walk(ui.get("workspace-info")).find(n=>n.id?.match(/^workflow-step-\d+-remove$/));
+  assert.ok(remove);
+  await remove.listeners.get("click")();
+  assert.ok(!preview().textContent.includes("BUS trigger required"));
+  assert.equal(ui.get("workflow-run").disabled,true);
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
