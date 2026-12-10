@@ -6,6 +6,7 @@ Use Wavegen Tool WebUI to configure a supported waveform generator, read channel
 
 ## Quick start in Simulate
 
+- Open the Launcher and select Start. The default browser opens when the WebUI is ready. Select the URL in the Launcher to reopen the same WebUI if you close its browser tab.
 - Open Device / Resource and select the gear for Device options. Set Execution mode to Simulate and choose a Planning model, such as Keysight 33512B.
 - Under Basic Controls, choose Waveform Setup for CH1. In the workspace, select Continuous and Sine.
 - Enter 1000 Hz, 0.1 Vpp and 0 V offset. Select High Z for load. Apply saves these settings in the simulator with the output OFF.
@@ -27,7 +28,13 @@ Use Wavegen Tool WebUI to configure a supported waveform generator, read channel
 - Simulate uses a selected planning model and an in-memory device. Its readings describe the simulator.
 - Live requires an exact VISA resource, successful identification, and support for the detected model and requested operation. Live writes require separate authorization for the current selection.
 
-The WebUI starts in Live with no selected resource. Use Supported Devices to check model and connection support. Keysight 33510B has two 20 MHz channels and is available in Simulate and Dry-run. Keysight 33512B has two 20 MHz channels, and Keysight 33521B has one 30 MHz channel. Both allow supported Live operations. Arbitrary is available on 33512B and 33521B in Simulate and Dry-run, up to 250 MSa/s. Applicable frequencies and other limits depend on waveform and settings.
+The WebUI starts in Live with no selected resource. Use Supported Devices to check model and connection support.
+
+- Keysight 33510B: two channels, up to 20 MHz; Simulate and Dry-run only. No Arbitrary support.
+- Keysight 33512B: two channels, up to 20 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 160 MSa/s.
+- Keysight 33521B: one channel, up to 30 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 250 MSa/s.
+
+Applicable frequencies and other limits depend on waveform and settings.
 
 For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Changing the backend requires reauthorization. Clear Resource in Device options clears the selection.
 
@@ -53,6 +60,7 @@ Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, 
 ## Work with two channels and synchronize phase
 
 - Frequency Coupling and Voltage Coupling link settings across CH1 and CH2. Read Dual Channel Status before changing a coupled value if the relationship is unknown or stale.
+- Enabling Voltage Coupling alone does not specify the resulting voltage. Read settings to confirm it. The coupled voltage update preview requires confirmed enabled coupling and compatible current settings for both channels.
 - Tracking copies the reference channel's configuration and can invert it. Combine adds a selected source to the receiving channel. Release conflicting relationships explicitly before applying an independent change.
 - Group Output controls both channels. Confirm Group ON explicitly. Switching may occur at different times on each channel.
 - Phase Sync establishes a common phase reference. With the main outputs OFF, set the desired phases, synchronize, and enable output separately if needed. On a single-channel model, Phase Sync can synchronize the main waveform with an internal Sum signal. Read settings to check programmed phases.
@@ -90,17 +98,25 @@ Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loa
 
 ## Read results and stop a job
 
-The host runs one foreground job across tabs. Stop requests cancellation at a supported checkpoint. Quick Output Preset cannot be stopped once it starts. Closing or disconnecting the browser alone does not stop a job.
+The host runs one foreground job across tabs. Stop requests cancellation at a supported checkpoint; it is not an emergency stop. Quick Output Preset cannot be stopped once it starts. Closing or disconnecting the browser alone does not stop a job.
 
 - Check Result History for completion, cancellation or failure. Progress reflects completed execution units when available.
 - Open a job or a readback source in Result Detail to inspect the original JSON. The summary shows the most relevant settings and errors. Long lists may be shortened in the summary.
+- If a request times out, do not assume it was rejected. Wait for the current state to be reconciled and check the job result before explicitly retrying.
 - After a stop or failure, wait for the final result. For workflows, check which channels were confirmed OFF in the cleanup result. If OFF could not be confirmed, verify the affected outputs directly before proceeding.
 
 ## Change preferences or close the WebUI
 
 Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.
 
-If you opened the WebUI from the Launcher, stop any active work and check the outputs before choosing Quit in the Launcher. To start a new session, open the Launcher and choose Start. If the host has been replaced, reload the page and reselect the device. Authorization and job results are local to the host session.
+If you opened the WebUI from the Launcher, stop any active work and check the outputs before choosing Quit.
+
+- Quit stops new work, requests cancellation where available, and waits for existing work and cleanup. It does not send an extra Output OFF command and is not an emergency stop.
+- If output is ON or cannot be confirmed OFF, including output from earlier Live contexts, the Launcher warns you. Verify the physical instrument before acknowledging the warning.
+- If waiting for work to finish or temporary-file cleanup fails, keep the Launcher open. When work has finished, retry or use Return to controls from the context menu (right-click or F10) to check the outputs. An output-only cleanup failure retains the failed job and any output warning.
+- If cleanup of an earlier instrument session cannot be confirmed, normal closure remains blocked even after a later successful operation. Retrying cannot close that completed session. Keep the Launcher open, check the instrument, and return to controls if needed.
+
+To start a new session, open the Launcher and choose Start. If the host has been replaced, reload the page and reselect the device. Authorization and job results are local to the host session.
 
 ## Common questions
 
