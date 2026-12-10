@@ -29,6 +29,7 @@ const WorkflowEditor = (() => {
 
   function create(h) {
     let draft = null, panel = null, controls = [], buttons = [], reviewPanel = null, previewPanel = null;
+    const inactiveControls = new WeakSet();
     let action = null, revision = null, runButton = null, runMessage = null, cycleWaveform = null;
     const tr = (en, zh) => h.language() === "zh-TW" ? zh : en;
     const label = key => SettingsEditor.label(key, h.language() === "zh-TW");
@@ -49,7 +50,7 @@ const WorkflowEditor = (() => {
       div.append(node("h3", text));
       parent.append(div); return div;
     }
-    function note(parent, text) { parent.append(node("p", text, "muted")); }
+    function note(parent, text) { parent.append(node("p", text, parent.className==="fields"?"muted editor-full":"muted")); }
     function button(parent, id, text, handler, unavailable = () => false, cls = "secondary") {
       const el = node("button", text, cls);
       el.id = id; el.type = "button";
@@ -91,7 +92,7 @@ const WorkflowEditor = (() => {
         spec.type === "number" ? String(SettingsEditor.scaleDecimal(value(), factor, true)) : String(value()); };
       const markInvalid = () => {
         if(!spec.options && spec.type!=="check")
-          el.setAttribute("aria-invalid",String(!validNumbers(value())));
+          el.setAttribute("aria-invalid",String(!spec.inactive && !validNumbers(value())));
       };
       if (spec.options) {
         // Keep a context-incompatible imported choice visible; Core decides its admission.
@@ -110,7 +111,7 @@ const WorkflowEditor = (() => {
         display();
       }
       el.addEventListener(spec.options || spec.type === "check" ? "change" : "input", () => {
-        if (h.lock()) return;
+        if (el.disabled || spec.inactive || h.lock()) return;
         const old = value();
         owner[key] = spec.options ? spec.options.find(v => String(v) === el.value) ?? el.value :
           spec.type === "check" ? Boolean(el.checked) :
@@ -130,6 +131,7 @@ const WorkflowEditor = (() => {
         const help=node("small",guidance,"field-help");
         help.id="help-"+id; el.setAttribute("aria-label",text); el.setAttribute("aria-describedby",help.id); wrap.append(help);
       }
+      if (spec.inactive) inactiveControls.add(el);
       controls.push(el); parent.append(wrap); return el;
     }
     function num(parent, id, text, owner, key, units, integer = false, changed = change) {
@@ -258,6 +260,10 @@ const WorkflowEditor = (() => {
       let duty = null;
       const updateDuty = () => { if (duty) duty.textContent = h.t("dutyDerived") + ": " + SettingsEditor.pulseDuty(f.values); };
       const changed = (focus, key, old) => {
+        // Match the top-level Voltage range selection without changing the
+        // shared payload's paired-bound validation or the portable document.
+        if (f.entry.key==="output-setup" && key==="update_voltage_limit_low")
+          f.values.update_voltage_limit_high=f.values.update_voltage_limit_low;
         if (key) SettingsEditor.convertForm(f.values,key,old);
         commitForm(record); updateDuty(); change(focus);
         const summary = document.getElementById(prefix+"-summary");
@@ -268,7 +274,20 @@ const WorkflowEditor = (() => {
         field(parent,prefix+"-carrier",h.t("carrier"),f,"carrier",
           {options:SettingsEditor.carriers(f.entry,model()),conditional:true},(focus)=>{commitForm(record);change(focus);});
       }
-      for (const spec of SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),action === software ? f.channel : ch())) {
+      const channel=action === software ? f.channel : ch();
+      const specs=f.entry.key==="output-setup"
+        ? SettingsEditor.outputEditorFields(f.entry,f.values,model(),mode(),channel)
+        : SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),channel);
+      let choices=null, sharedHelpId=null;
+      if (f.entry.key==="output-setup") {
+        const group=node("div",null,"editor-full output-update-group");
+        choices=node("div",null,"row output-update-choices");
+        const help=node("small",h.fieldHelp({key:"output_update_group"}),"field-help");
+        sharedHelpId=prefix+"-output-update-help"; help.id=sharedHelpId;
+        group.append(node("p",tr("Select settings to modify","選擇要修改的設定")),choices,help);
+        parent.append(group);
+      }
+      for (const spec of specs) {
         if (spec.key === "verify_waveform_readback") continue;
         if (spec.type === "list") {
           const list = f.values[spec.key], part = node("div",null,"editor-full editor-list");
@@ -296,9 +315,14 @@ const WorkflowEditor = (() => {
           button(toolbar,prefix+"-list-add",h.t("addPoint"),()=>{list.push(list.at(-1)??1000);commitForm(record);change(prefix+"-"+spec.key+"-"+(list.length-1));},()=>list.length>=spec.length[1]);
           part.append(toolbar,scroll,help); parent.append(part); continue;
         }
-        const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7))
+        if (choices && spec.key==="update_voltage_limit_high") continue;
+        const name=choices && spec.key==="update_voltage_limit_low" ? tr("Voltage range","電壓範圍")
+          : choices && spec.key==="update_polarity" ? tr("Output polarity","輸出極性")
+          : spec.key.startsWith("update_") ? (choices?"":h.t("updateField")+": ")+label(spec.key.slice(7))
           : spec.bits ? tr("Count (bits)","計數（位元）") : label(spec.key);
-        field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
+        if (choices && spec.type==="check" && spec.key.startsWith("update_"))
+          field(choices,prefix+"-"+spec.key,name,f.values,spec.key,{...spec,sharedHelpId},changed);
+        else field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
       }
       if (mode() === "live" && f.values.delay_enabled &&
           (Object.hasOwn(record.arguments, "trigger_delay_s") ||
@@ -538,7 +562,7 @@ const WorkflowEditor = (() => {
       const filterField=node("label",null,"workflow-action-filter-field");
       const filterHelp=node("small",tr("Filter available actions in the selected category by name or command.","依名稱或指令篩選所選分類中的可用操作。"),"field-help");
       filterHelp.id="help-workflow-action-filter";filter.setAttribute("aria-describedby",filterHelp.id);
-      filterField.append(filter,filterHelp);part.append(filterField);
+      filterField.append(filter,filterHelp);fields.append(filterField);
       const list=node("div",null,"workflow-action-list");part.append(list);
       let choiceButtons=[];
       function populate(){
@@ -895,7 +919,7 @@ const WorkflowEditor = (() => {
         const description=tr("Current waveform: ","目前波形：")+(observed??tr("Unknown","未知"));
         if(cycleWaveform.textContent!==description)cycleWaveform.textContent=description;
       }
-      for(const control of controls)control.disabled=locked||Boolean(reason);
+      for(const control of controls)control.disabled=locked||Boolean(reason)||inactiveControls.has(control);
       for(const {el,unavailable} of buttons)el.disabled=locked||Boolean(reason)||Boolean(unavailable());
       if(runMessage){
         const why=lock?h.t(lock):executionReason();
@@ -923,7 +947,8 @@ const WorkflowEditor = (() => {
       operationRow.hidden=false;
       if(action===quick){
         const part=section(panel,tr("Fixed waveform preset","固定波形預設"));
-        field(part,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
+        const fields=node("div",null,"fields");part.append(fields);
+        field(fields,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
         note(part,"1 kHz · 0.1 Vpp · 0 V · High Z · 0°"+(draft.preset==="square"?" · 50%":""));
         note(part,tr("Apply requires initial OFF and leaves output OFF. No instrument preset or reset.","套用要求初始 OFF，並保持輸出 OFF；不執行儀器預設或重設。"));
       }else if(action==="run-output-cycle"){
@@ -1002,8 +1027,9 @@ const WorkflowEditor = (() => {
         chooser(files,action===timed);
         if(action===software){
           const loops=section(panel,tr("Loop","循環"));
-          field(loops,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
-          if(draft.loop)num(loops,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
+          const fields=node("div",null,"fields");loops.append(fields);
+          field(fields,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
+          if(draft.loop)num(fields,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
           note(loops,tr("1–250 steps, 1–10,000 loops, maximum 1,000,000 execution units. Creation steps require one loop.","1–250 步、1–10,000 次循環、最多 1,000,000 執行單位。建立波形或序列須為一次循環。"));
         }
         renderSteps(panel);
@@ -1017,7 +1043,8 @@ const WorkflowEditor = (() => {
       preview.addEventListener("toggle",()=>{
         if(draft===previewDraft && document.getElementById(preview.id)===preview)previewDraft.previewOpen=preview.open;
       });
-      field(preview,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
+      const previewFields=node("div",null,"fields");preview.append(previewFields);
+      field(previewFields,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
       previewPanel=node("div");preview.append(previewPanel);
       const row=operationRow;
       const reviewButton=button(row,"workflow-review",tr("Review","檢查"),()=>{
