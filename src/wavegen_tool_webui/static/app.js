@@ -3694,7 +3694,16 @@ function s4PreviewOperations(entry,d) {
     const enable=["enable",s4("Tracking configuration","追蹤設定")];
     const update=["update",s4("Tracked waveform","追蹤波形")];
     const tracking=confirmed?.channel_status?.[s4Channel()]?.tracking;
-    if(["on","inv","invert","inverted"].includes(tracking))return d.tracking==="off"?[update]:[enable,update];
+    if(["on","inv","invert","inverted"].includes(tracking)){
+      if(d.tracking==="off")return [update];
+      // A configuration preview copies the observed reference waveform,
+      // whereas an update uses the editable waveform. Prefer the latter
+      // when the former lacks a usable reference and the update can be drawn.
+      // Keep applicable choices when edits/limits make a draft invalid.
+      if(!s4BuildRequest(s4ObservedRequest(d.reference_channel),null)
+          && s4DualPreview(entry,{...d,previewOperation:"update"},d.preview.view))return [update];
+      return [enable,update];
+    }
     // Do not reset an explicit choice during an unconfirmed observation.
     return [tracking!=="off"&&d.previewOperation==="update"?update:enable];
   }
@@ -3726,7 +3735,27 @@ function s4VoltagePreviewReason(d) {
   if(requests.some(req=>req.kind==="dc"))
     return s4("Voltage update preview requires two non-DC waveforms.","電壓更新預覽須兩個非 DC 波形。");
   if(!s4Finite(d.amplitude_vpp)||d.amplitude_vpp<=0||!s4Finite(d.offset_v))return t("draftInvalid");
-  return s4("Cannot preview both channels with these settings or current relationships and voltage limits. Check the channel settings and limits.","目前設定、通道關係或電壓限制無法產生雙通道預覽，請確認通道設定及限制。");
+  const changes={voltage_form:"amplitude",amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v};
+  // Use the same field metadata and payload validation as the preview itself.
+  // Only voltage fields changed from the already compatible observations.
+  const updated=[];
+  for(const [i,req] of requests.entries()){
+    const values={...req.values,...changes};
+    const invalid=SettingsEditor.fields(req.entry,req.kind,values,currentModel(),"simulate",i+1)
+      .filter(spec=>["amplitude_vpp","offset_v"].includes(spec.key)&&!SettingsEditor.valid(spec,values[spec.key]));
+    if(invalid.length)return s4("Invalid voltage setting: ","無效的電壓設定：")+"CH"+(i+1)+" · "+
+      invalid.map(spec=>SettingsEditor.label(spec.key,language==="zh-TW")).join(" / ");
+    const next=s4Revalidate(req,i+1,changes);
+    if(!next)return s4("Invalid amplitude / offset combination: ","無效的振幅／偏移組合：")+"CH"+(i+1);
+    updated.push(next);
+  }
+  for(const [i,req] of updated.entries()){
+    let model=s4BuildRequest(req,updated[1-i]);
+    if(s4Polarity(i+1,topology.data)==="inverted")model=WavegenPreview.inverted(model,s4Offset(req.args));
+    if(model&&s4VoltageEvidence(model,i+1,req.args.load)==="exceeded")
+      return s4("Voltage limits exceeded: ","超出電壓限制：")+"CH"+(i+1);
+  }
+  return s4("Cannot preview both channels with the current channel relationships or waveform settings. Check the channel settings.","目前通道關係或波形設定無法產生雙通道預覽，請確認通道設定。");
 }
 function drawStage4Preview(entry) {
   if(!entry||!stage4Draft||$("editor-preview").hidden)return;

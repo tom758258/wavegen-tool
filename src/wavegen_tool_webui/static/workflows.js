@@ -765,6 +765,22 @@ const WorkflowEditor = (() => {
       if(mode()==="live" && result.writes && !ctx()?.authorized)return h.t("live_write_not_authorized");
       return "";
     }
+    function reviewedWaveformSettings(step){
+      // These are the explicit settings of the accepted document, not readback
+      // or inferred defaults. Use the existing labels and engineering units.
+      const a=step.arguments;
+      const fields=[["frequency_hz","Hz"],["bandwidth_hz","Hz"],["bit_rate_bps","bps"],
+        ["amplitude_vpp","Vpp"],["offset_v","V"],["high_level_v","V"],["low_level_v","V"],["voltage_v","V"],
+        ["phase_deg","°"],["duty_cycle_percent","%"],["symmetry_percent","%"],["pulse_width_s","s"],
+        ["edge_time_s","s"],["leading_edge_s","s"],["trailing_edge_s","s"],["pattern",""]];
+      const values=fields.filter(([key])=>a[key]!=null).map(([key,unit])=>
+        label(key)+": "+h.engineeringValue(a[key],unit));
+      if(a.load!=null){
+        const load=String(a.load).trim().toLowerCase();
+        values.push(label("load")+": "+(load==="high-z"?"High Z":load+" Ω"));
+      }
+      return values.join(" · ");
+    }
     function renderReview(){
       if(!reviewPanel)return;
       const review=reviewCurrent();
@@ -787,6 +803,8 @@ const WorkflowEditor = (() => {
         } else {
           if(action===timed) {
             add("Waveform","波形",stepTitle(draft.steps[0],false));
+            const settings=reviewedWaveformSettings(draft.steps[0]);
+            if(settings)add("Waveform settings","波形設定",settings);
             add("Output duration","輸出時間",eng(draft.steps[0].duration_s,"s"));
           } else if(action==="run-output-cycle") {
             add("ON / OFF duration","ON／OFF 時間",eng(draft.on_s,"s")+" / "+eng(draft.off_s,"s"));
@@ -811,6 +829,8 @@ const WorkflowEditor = (() => {
         }
         for(const [name,value] of pairs){const p=node("div");p.append(node("span",name,"muted"),node("strong",String(value)));fields.append(p);}
         reviewPanel.append(fields);
+        if(action===waveSequence)note(reviewPanel,tr("Reviewed steps: ","已檢查步驟：")+
+          draft.steps.map((step,index)=>(index+1)+". "+stepTitle(step,false)+" · "+eng(step.duration_s,"s")).join(" / "));
       }
       if(review?.writes)note(reviewPanel,tr("Controlled outputs must already be OFF. Run may change waveform, output, topology or memory; no automatic restore.","受控輸出必須事先 OFF。執行可能變更波形、輸出、通道關係或記憶體；不自動還原。"));
       if(review?.enables_output)note(reviewPanel,tr("Output ON requires explicit confirmation at Run.","執行時須明確確認 Output ON。"));

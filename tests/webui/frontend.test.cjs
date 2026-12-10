@@ -3520,6 +3520,25 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   ui.context.readback["2:output"]=output();
   ui.inspect().refresh();
   assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
+  change(ui,"stage4-offset_v",.5,"input");
+  assert.equal(ui.inspect().stage4Preview().traces[0].low,-.5);
+  assert.equal(ui.inspect().stage4Preview().traces[1].high,1.5);
+  ui.get("preview-source-readback").listeners.get("click")();
+  assert.equal(ui.inspect().stage4Preview().traces[1].high,.5);
+  assert.equal(ui.get("preview-operation-single").hidden,true);
+  ui.get("preview-source-draft").listeners.get("click")();
+  assert.equal(ui.inspect().stage4Preview().traces[1].high,1.5);
+  change(ui,"stage4-amplitude_vpp",100,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  assert.ok(ui.get("preview-note").textContent.includes("Invalid"));
+  assert.ok(ui.get("preview-note").textContent.includes("Amplitude"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(ui.get("preview-note").textContent.includes("無效"));
+  assert.ok(ui.get("preview-note").textContent.includes("振幅"));
+  ui.get("language").listeners.get("click")();
+  change(ui,"stage4-amplitude_vpp",2,"input");
+  change(ui,"stage4-offset_v",0,"input");
+  assert.ok(ui.inspect().stage4Preview());
 
   // Compare the conservative joint envelope rather than the smaller normal
   // AM drawing. The legal trace itself must keep the half-carrier amplitude.
@@ -3661,6 +3680,32 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     assert.equal(trackingUi.requests.filter(r=>r.method==="POST").length,1);
   }
 
+  // Active tracking can preview the editable waveform before either
+  // channel's current waveform has been read. Do not default to an empty
+  // reference-copy preview or show a redundant choice in that case.
+  const activeTopology={state:"available",data:{frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{polarity:"NORM",tracking:"on",combine_source:"none"},
+      "2":{polarity:"NORM",tracking:"on",combine_source:"none"}}}};
+  const unread=browser({selection:{planning_model:"keysight-33512b",readback:{topology:activeTopology}}});
+  await settled();
+  open(unread,"dual-channel","tracking");
+  assert.equal(unread.get("preview-operation-fields").hidden,true);
+  assert.equal(unread.get("preview-operation-single").textContent,"Tracked waveform");
+  assert.ok(unread.inspect().stage4Preview());
+  unread.get("preview-source-readback").listeners.get("click")();
+  assert.equal(unread.get("preview-operation-single").hidden,true);
+  assert.equal(unread.inspect().stage4Preview(),null);
+  unread.get("preview-source-draft").listeners.get("click")();
+  assert.ok(unread.inspect().stage4Preview());
+  unread.context.readback["1:waveform"]=wave(.5);
+  unread.context.readback["1:advanced"]=cw;
+  unread.inspect().refresh();
+  assert.equal(unread.get("preview-operation-fields").hidden,false);
+  assert.equal(unread.get("stage4-previewOperation").value,"update");
+  change(unread,"stage4-previewOperation","enable");
+  assert.ok(unread.inspect().stage4Preview());
+  assert.equal(unread.requests.filter(r=>r.method==="POST").length,0);
+
   // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
   // compatible carrier while explicitly disclosing the retained draft mode.
   open(ui,"dual-channel","tracking");
@@ -3723,9 +3768,9 @@ test("workflow review gates execution and ordered steps remain local until expli
 
 
 test("all workflow reviews share Latest Result with command-relevant plan details", async () => {
-  const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:{
-    status:"planned",step_count:1,loop_count:1,execution_units:1,channels:[1],total_wait_seconds:1,
-    writes:true,enables_output:false,contains_trigger:false,steps:[]}});
+  const review={status:"planned",step_count:1,loop_count:1,execution_units:1,channels:[1],total_wait_seconds:1,
+    writes:true,enables_output:false,contains_trigger:false,steps:[]};
+  const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:review});
   await settled();
   for(const [command,label] of [
     ["quick-output-preset","Planned output"],["timed-output","Output duration"],
@@ -3734,7 +3779,17 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
     ["software-sequence","Execution units"]
   ]){
     openWorkspace(ui,"workflows",command);
-    if(command==="waveform-sequence")ui.get("workflow-add-sine").listeners.get("click")();
+    Object.assign(review,{step_count:1,execution_units:1,total_wait_seconds:1});
+    if(command==="timed-output"){
+      const freq=ui.get("workflow-step-1-frequency_hz");freq.value="2345";freq.listeners.get("input")();
+    }
+    if(command==="waveform-sequence"){
+      ui.get("workflow-add-sine").listeners.get("click")();
+      ui.get("workflow-add-square").listeners.get("click")();
+      const card=ui.get("workflow-step-2");card.open=true;card.listeners.get("toggle")();
+      const duration=ui.get("workflow-step-2-duration");duration.value="3";duration.listeners.get("input")();
+      Object.assign(review,{step_count:2,execution_units:2,total_wait_seconds:4});
+    }
     if(command==="software-sequence"){
       const category=ui.get("workflow-action-category");category.value="wait";category.listeners.get("change")();
       ui.get("workflow-add-wait").listeners.get("click")();
@@ -3754,15 +3809,34 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
       const rows=Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
       assert.equal(rows.Waveform,"Sine");
       assert.equal(rows["Output duration"],"1 s");
+      assert.ok(rows["Waveform settings"].includes("2.345 kHz"));
+      assert.ok(rows["Waveform settings"].includes("100 mVpp"));
+      assert.ok(rows["Waveform settings"].includes("0 V"));
+      assert.ok(rows["Waveform settings"].includes("50 Ω"));
+      const sent=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
+      assert.equal(sent.arguments.waveform.arguments.frequency_hz,2345);
       assert.ok(!Object.hasOwn(rows,"Scheduled wait"));
-    } else assert.ok(plan.textContent.includes("Scheduled wait"),command);
+    } else {
+      assert.ok(plan.textContent.includes("Scheduled wait"),command);
+      if(command==="waveform-sequence"){
+        assert.ok(plan.textContent.includes("1. Sine · 1 s"));
+        assert.ok(plan.textContent.includes("2. Square · 3 s"));
+        assert.ok(plan.textContent.includes("4 s"));
+      }
+    }
     ui.get("language").listeners.get("click")();
     assert.ok(plan.textContent.includes("檢查通過"),command);
     if(command==="timed-output") {
       const rows=Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
       assert.equal(rows["波形"],"正弦波");
       assert.equal(rows["輸出時間"],"1 s");
+      assert.ok(rows["波形設定"].includes("頻率"));
+      assert.ok(rows["波形設定"].includes("2.345 kHz"));
       assert.ok(!Object.hasOwn(rows,"排程等待"));
+    }
+    if(command==="waveform-sequence"){
+      assert.ok(plan.textContent.includes("1. 正弦波 · 1 s"));
+      assert.ok(plan.textContent.includes("2. 方波 · 3 s"));
     }
     ui.get("language").listeners.get("click")();
   }
