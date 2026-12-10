@@ -276,6 +276,8 @@ Object.assign(en, {
   reason_independent_frequency: "Independent operation is blocked by frequency coupling.",
   reason_independent_voltage: "Independent operation is blocked by voltage coupling.",
   reason_independent_tracking: "Independent operation is blocked by channel tracking.",
+  individualOffRequiresGroup: "Frequency or voltage coupling or tracking is active. Use Dual Channel > Group Output > Turn All OFF.",
+  arbitraryNameExists: "This name already exists in the confirmed memory catalog. Choose another name or explicitly clear memory.",
   reason_independent_combine: "Independent operation is blocked by active or unknown Combine.",
   reason_independent_modulation: "Independent operation is blocked by active or unknown other-channel modulation.",
   reason_coupled_frequency_cw: "Coupled frequency updates require CW frequency mode.",
@@ -353,6 +355,8 @@ Object.assign(zh, {
   reason_independent_frequency: "獨立操作受頻率耦合限制。",
   reason_independent_voltage: "獨立操作受電壓耦合限制。",
   reason_independent_tracking: "獨立操作受通道追蹤限制。",
+  individualOffRequiresGroup: "目前已啟用頻率或電壓耦合或追蹤。請使用雙通道 > 群組輸出 > 全部關閉。",
+  arbitraryNameExists: "已確認的記憶體目錄中已有此名稱。請改用其他名稱或明確清除記憶體。",
   reason_independent_combine: "獨立操作受啟用或未知的合併關係限制。",
   reason_independent_modulation: "獨立操作受啟用或未知的其他通道調變限制。",
   reason_coupled_frequency_cw: "耦合頻率更新需要 CW 頻率模式。",
@@ -1474,7 +1478,14 @@ function operationPrecondition(action, args = {}) {
   }
   if (action === "upload-arbitrary" && confirmedOutputState(args.channel) === "on")
     return "reason_arbitrary_output_off";
-  // Preserve explicit OFF and contributor receiver reconfiguration. Core
+  // Independent OFF exempts cross-dependencies, not coupling or tracking.
+  if (count === 2 && action === "output" && args.enabled === false && independentRelationshipReason(facts, false))
+    return "individualOffRequiresGroup";
+  const newName = action === "upload-arbitrary" ? args.name
+    : action === "configure-arbitrary-sequence" ? args.document?.name : undefined;
+  if (s4Name(newName) && s4CatalogNames(observed(args.channel+":catalog"))
+      .some(name => s4BaseName(name).toLowerCase() === newName.toLowerCase())) return "arbitraryNameExists";
+  // Preserve legal OFF and contributor receiver reconfiguration. Core
   // decides unobserved relationships, limits, and complex recovery conditions.
   if (count === 2 && (action === "output" && args.enabled || action === "sync-output" && args.state === "on"
           || editorConfigureActions.has(action) && action !== "configure-tracked-waveform"
@@ -1612,7 +1623,7 @@ function updateButtons() {
   if(entry?.category==="dual-channel"&&entryReason(entry))$("channel").disabled=true;
   const channel = Number($("channel").value);
   applyReason($("workspace-on"), actionReason("output", channel, true) || operationPrecondition("output",{channel,enabled:true}));
-  applyReason($("workspace-off"), actionReason("output", channel, false));
+  applyReason($("workspace-off"), actionReason("output", channel, false) || operationPrecondition("output",{channel,enabled:false}));
   updateStateSwitch(workspaceOutputSwitch());
   $("workspace-output-control").hidden=entry?.editor!=="output";
   if(entry?.key!=="sync-output")expandedStateMenus.delete("sync-state-toggle");
@@ -1629,11 +1640,11 @@ function updateButtons() {
   const writeReason = SettingsEditor.isEditor(entry) ? actionReason(SettingsEditor.action(entry, editorCarrier),
     entry.key === "sync-output" ? null : channel) || operationPrecondition(SettingsEditor.action(entry, editorCarrier), editorPayload()?.args)
       || (!editorPayload() && !["sync-output","output-setup"].includes(entry.key) ? "draftInvalid" : "")
-    : entry?.editor === "output" ? actionReason("output", channel, true) || operationPrecondition("output",{channel,enabled:true})
+    : entry?.editor === "output" ? actionReason("output", channel, true) || operationPrecondition("output",{channel,enabled:false}) || operationPrecondition("output",{channel,enabled:true})
       : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor) || entry?.key === "information"
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
-    : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason)
+    : writeReason ? (entry?.editor === "output" && writeReason !== "individualOffRequiresGroup" ? t("turnOn") + ": " : "") + t(writeReason)
     : entry?.key === "output-setup" && editorDraft ? outputUpdateGuidance(editorDraft.values) : "";
   const toolState = hostInvalid ? "hostError" : !initialized || !context ? "checking"
     : context.availability === "stopping" ? "cancel_requested"
@@ -1815,7 +1826,8 @@ function renderWorkspaceRelationship() {
   const relations = relevant ? confirmedRelationships() : [];
   $("workspace-relationship").hidden = !relations.length;
   $("workspace-relationship-status").textContent = relations.length
-    ? relations.join(" · ") + " — " + t("relationshipRestriction") : "";
+    ? [relations.join(" · ") + " — " + t("relationshipRestriction"),
+       operationPrecondition("output",{channel:1,enabled:false}) && t("individualOffRequiresGroup")].filter(Boolean).join(" ") : "";
 }
 
 function renderRelationship(count) {
@@ -1823,7 +1835,8 @@ function renderRelationship(count) {
   $("basic-relationship").hidden = count !== 2;
   const guidance = $("relationship-guidance");
   guidance.hidden = !confirmedRelationships().length;
-  guidance.textContent = guidance.hidden ? "" : t("relationshipRestriction");
+  const offReason = operationPrecondition("output",{channel:1,enabled:false});
+  guidance.textContent = guidance.hidden ? "" : [t("relationshipRestriction"), offReason && t(offReason)].filter(Boolean).join(" ");
   if (count !== 2) return;
   const topology = context?.readback?.topology;
   const data = topology?.data;

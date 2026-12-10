@@ -1419,9 +1419,10 @@ test("confirmed channel relationships guide independent operations without repla
     ["Other-channel modulation", {}, {"1:advanced": available({advanced_mode: "AM", settings: {source: "ch2"}})}],
   ];
   for (const [label, topology, sources] of cases) {
+    const requiresGroup = ["Frequency coupling","Voltage coupling","Tracking"].includes(label);
     const ui = browser({selection: {planning_model: "keysight-33512b", readback: {
-      "1:basic": available({function: "SIN", output_state: "off"}),
-      "2:basic": available({function: "SIN", output_state: "off"}),
+      "1:basic": available({function: "SIN", output_state: requiresGroup ? "on" : "off"}),
+      "2:basic": available({function: "SIN", output_state: requiresGroup ? "on" : "off"}),
       "1:advanced": available({advanced_mode: "CW", settings: {}}),
       "2:advanced": available({advanced_mode: "CW", settings: {}}),
       topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
@@ -1439,9 +1440,17 @@ test("confirmed channel relationships guide independent operations without repla
       assert.ok(ui.get("workspace-relationship-status").textContent.includes(label));
        buttons[1].listeners.get("click")();
       assert.equal(ui.get("workspace-relationship").hidden, false);
-      ui.get("category-output").listeners.get("click")();
+      openWorkspace(ui,"output","output");
       assert.equal(ui.get("workspace-relationship").hidden, false);
-      assert.equal(ui.get("workspace-off").disabled, false);
+      assert.equal(ui.get("workspace-off").disabled, requiresGroup);
+      assert.equal(ui.get("channel-"+ch+"-output-off").disabled, requiresGroup);
+      if (requiresGroup) {
+        assert.ok(ui.get("workspace-reason").textContent.includes("Turn All OFF"),ui.get("workspace-reason").textContent);
+        assert.ok(ui.get("relationship-guidance").textContent.includes("Turn All OFF"),ui.get("relationship-guidance").textContent);
+        await ui.get("workspace-off").listeners.get("click")();await settled();
+        await ui.get("channel-"+ch+"-output-off").listeners.get("click")();await settled();
+        assert.ok(ui.requests.every(r => r.method==="GET"));
+      }
       assert.equal(ui.get("read-status").disabled, false);
        assert.equal(chooseBus(ui).disabled,false);
     }
@@ -1451,6 +1460,14 @@ test("confirmed channel relationships guide independent operations without repla
      ui.get("category-operating-mode").listeners.get("click")();
     ui.get("language").listeners.get("click")();
     assert.ok(ui.get("workspace-relationship-status").textContent.includes("通道關係"));
+    if (requiresGroup) {
+      assert.ok(ui.get("relationship-guidance").textContent.includes("全部關閉"));
+      openWorkspace(ui,"dual-channel","group-output");
+      const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+      const off=walk(ui.get("workspace-extra-actions")).find(n=>n.textContent.includes("全部關閉")&&n.listeners?.has("click"));
+      assert.equal(off.disabled,false);
+      openWorkspace(ui,"output","output");
+    }
     const previous = ui.context.readback;
     ui.context.readback = Object.fromEntries(Object.entries(previous).map(([key, entry]) =>
       [key, {...entry, state: "stale"}]));
@@ -1458,6 +1475,7 @@ test("confirmed channel relationships guide independent operations without repla
     await settled();
     assert.equal(ui.get("relationship-guidance").hidden, true);
     assert.equal(ui.get("workspace-relationship").hidden, true);
+    assert.equal(ui.get("workspace-off").disabled,false);
     ui.context.readback = {};
     ui.peer.get("focus")();
     await settled();
@@ -3023,8 +3041,20 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   catalog.data.names=["WAVE_A"];
   catalog.data.known_segments.WAVE_A=inspection;
   open("dual-channel","group-output"); open("arbitrary","arbitrary-waveform");
-  assert.equal(button("Upload CSV").disabled,false);
+  assert.equal(button("Upload CSV").disabled,true);
+  assert.ok(ui.get("stage4-reason").textContent.includes("name already exists"));
   assert.equal(button("Apply playback").disabled,false);
+  const beforeDuplicate=ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length;
+  await button("Upload CSV").listeners.get("click")(); await settled();
+  assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,beforeDuplicate);
+  change("stage4-csv-name","WAVE_B","input");
+  assert.equal(button("Upload CSV").disabled,false);
+  change("stage4-csv-name","WAVE_A","input");
+  assert.equal(button("Upload CSV").disabled,true);
+  catalog.state="stale";ui.peer.get("focus")();await settled();
+  assert.equal(button("Upload CSV").disabled,false);
+  catalog.state="available";ui.peer.get("focus")();await settled();
+  assert.equal(button("Upload CSV").disabled,true);
   const replacement=ui.get("stage4-file-csv");
   replacement.files=[{name:"invalid.csv"}];
   replacement.focus();
@@ -6784,4 +6814,32 @@ test("reviewed independent workflows block confirmed coupling but joint recovery
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(ui.get("workflow-run").disabled,false,ui.get("workflow-run").title);
   assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
+});
+
+test("confirmed Arbitrary names block new sequence creation but not local editing or unknown catalog", async () => {
+  const available=data=>({state:"available",data});
+  const catalog=available({names:["INT:\\BUILTIN\\TEST_SEQ.ARB"],catalog_truncated:true});
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const document={version:1,name:"TEST_SEQ",sample_rate_hz:1e6,amplitude_vpp:.1,offset_v:0,load:"50",trigger_source:"bus",steps:[{waveform:"WAVE_A",play_control:"once"}]};
+  for (const mode of ["simulate","dry-run"]) {
+    const ui=browser({selection:{mode,planning_model:"keysight-33512b",readback:{"1:catalog":catalog}},stagedSequence:document});
+    await settled();openWorkspace(ui,"arbitrary","native-sequence");
+    const chooser=ui.get("stage4-file-sequence");chooser.files=[{name:"valid.json"}];
+    await chooser.listeners.get("change")();await settled();
+    const find=()=>walk(ui.get("workspace-extra-actions")).find(n=>n.textContent===(mode==="simulate"?"Apply":"Run")&&n.listeners?.has("click"));
+    const setName=name=>{const f=ui.get("stage4-sequence-name");f.value=name;f.listeners.get("input")();};
+    assert.equal(find().disabled,mode==="simulate");
+    if(mode==="dry-run")continue;
+    assert.ok(ui.get("stage4-reason").textContent.includes("name already exists"));
+    await find().listeners.get("click")();await settled();
+    assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
+    setName("OTHER_SEQ");assert.equal(find().disabled,false);
+    setName("test_seq");assert.equal(find().disabled,true);
+    ui.get("language").listeners.get("click")();
+    assert.ok(ui.get("stage4-reason").textContent.includes("已有此名稱"));
+    ui.get("language").listeners.get("click")();
+    catalog.state="stale";ui.peer.get("focus")();await settled();assert.equal(find().disabled,false);
+    catalog.state="available";catalog.data.names=["OTHER"];ui.peer.get("focus")();await settled();assert.equal(find().disabled,false);
+    catalog.data.names=["TEST_SEQ"];ui.peer.get("focus")();await settled();assert.equal(find().disabled,true);
+  }
 });
