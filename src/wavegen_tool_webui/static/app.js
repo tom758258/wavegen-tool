@@ -855,7 +855,7 @@ const workflowEditor = WorkflowEditor.create({
   engineeringValue,
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized, confirmedOutputState,
-  workflowRelationshipReason,
+  workflowRelationshipReason, operationPrecondition,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
   entries:()=>commandEntries, entry:key=>commandByKey.get(key),
   categoryLabel:id=>localized(editorCategories.find(item=>item.id===id)),

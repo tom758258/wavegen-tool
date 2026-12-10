@@ -6816,6 +6816,73 @@ test("reviewed independent workflows block confirmed coupling but joint recovery
   assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
 });
 
+test("reviewed software sequence shares initial operation guards without predicting later state", async () => {
+  const available=data=>({state:"available",data});
+  const state={tracking:"off",combine_source:"none",function:"SIN",output_state:"off"};
+  const step=(action,args)=>({action,arguments:args});
+  const voltage=step("update-coupled-voltage",{channel:1,amplitude_vpp:.2,offset_v:.05});
+  const frequency=step("update-coupled-frequency",{channel:1,frequency_hz:1000});
+  const enable=step("configure-voltage-coupling",{state:"on"});
+  const upload=step("upload-arbitrary",{channel:1,name:"TEST",path:"portable.csv"});
+  const native=step("configure-arbitrary-sequence",{channel:1,document:{version:1,name:"TEST",
+    sample_rate_hz:1e6,amplitude_vpp:.1,offset_v:0,load:"50",trigger_source:"bus",
+    steps:[{waveform:"WAVE_A",play_control:"once"}]}});
+  for(const [steps,plans,reason,zh,fix] of [
+    [[voltage],[{action:voltage.action,channel:1,channels:[1,2]}],"Voltage coupling must be active","電壓耦合","voltage"],
+    [[step("wait",{seconds:0}),frequency],[{action:"wait",seconds:0},{action:frequency.action,channel:1,channels:[1,2]}],"Frequency coupling must be active","頻率耦合","frequency"],
+    [[upload],[{action:upload.action,channel:1,name:"TEST"}],"name already exists","已有此名稱","catalog"],
+    [[native],[{action:native.action,channel:1,name:"TEST"}],"name already exists","已有此名稱","catalog"],
+    [[enable,voltage],[{action:enable.action,state:"on",channels:[1,2]},{action:voltage.action,channel:1,channels:[1,2]}],"","",""],
+  ]){
+    for(const mode of ["simulate","dry-run"]){
+      const topology={frequency_coupling:{enabled:false},voltage_coupling:false,channel_status:{"1":state,"2":state}};
+      const catalog=available({names:["TEST","WAVE_A"],catalog_truncated:true});
+      const readback={topology:available(topology),"1:basic":available(state),"2:basic":available(state),"1:catalog":catalog};
+      const ui=browser({selection:{mode,planning_model:"keysight-33512b",readback},confirmGroupOn:()=>true,
+        stagedFile:{file_token:"initial-guard-token",inspection:{sample_count:8}},
+        workflowReview:{status:"planned",execution_units:steps.length,step_count:steps.length,loop_count:1,channels:[1,2],
+          total_wait_seconds:0,writes:true,enables_output:false,steps:plans}});
+      await settled();openWorkspace(ui,"workflows","software-sequence");
+      const file=ui.get("workflow-load");file.files=[{size:500,text:async()=>JSON.stringify({version:1,steps})}];
+      await file.listeners.get("change")();await settled();
+      if(steps[0].action==="upload-arbitrary"){
+        const card=ui.get("workflow-step-1");card.open=true;card.listeners.get("toggle")();
+        const csv=ui.get("workflow-step-1-csv");csv.files=[{name:"test.csv"}];await csv.listeners.get("change")();await settled();
+      }
+      assert.equal(ui.get("workflow-review").disabled,false,steps[0].action+" review");
+      await ui.get("workflow-review").listeners.get("click")();await settled();
+      const blocked=mode==="simulate"&&Boolean(reason);
+      assert.equal(ui.get("workflow-run").disabled,blocked,steps[0].action+" "+mode+" "+ui.get("workflow-run").title);
+      if(!blocked)continue;
+      const index=steps[0].action==="wait"?2:1;
+      assert.ok(ui.get("workflow-run-reason").textContent.includes("Step "+index));
+      assert.ok(ui.get("workflow-run-reason").textContent.includes(reason),ui.get("workflow-run").title);
+      await ui.get("workflow-run").listeners.get("click")();await settled();
+      assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
+      ui.get("language").listeners.get("click")();
+      assert.ok(ui.get("workflow-run-reason").textContent.includes("步驟 "+index));
+      assert.ok(ui.get("workflow-run-reason").textContent.includes(zh));
+      if(fix==="catalog"){
+        catalog.state="stale";ui.peer.get("focus")();await settled();
+        assert.equal(ui.get("workflow-run").disabled,false);
+        catalog.state="available";ui.peer.get("focus")();await settled();
+        assert.equal(ui.get("workflow-run").disabled,true);
+        catalog.data.names=["WAVE_A"];
+      }else{
+        readback.topology.state="stale";ui.peer.get("focus")();await settled();
+        assert.equal(ui.get("workflow-run").disabled,true);
+        assert.ok(ui.get("workflow-run-reason").textContent.includes("讀取雙通道狀態"));
+        readback.topology.state="available";
+        if(fix==="voltage")topology.voltage_coupling=true;
+        else topology.frequency_coupling.enabled=true;
+      }
+      ui.peer.get("focus")();await settled();
+      assert.equal(ui.get("workflow-run").disabled,false,ui.get("workflow-run").title);
+      assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
+    }
+  }
+});
+
 test("confirmed Arbitrary names block new sequence creation but not local editing or unknown catalog", async () => {
   const available=data=>({state:"available",data});
   const catalog=available({names:["INT:\\BUILTIN\\TEST_SEQ.ARB"],catalog_truncated:true});

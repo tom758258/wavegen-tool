@@ -766,6 +766,19 @@ const WorkflowEditor = (() => {
       if(mode()!=="dry-run" && result.writes){
         const relationshipReason=h.workflowRelationshipReason(result.steps??[]);
         if(relationshipReason)return h.t(relationshipReason);
+        if(action===software && mode()==="simulate"){
+          // Review binds this exact document, including nested creation arguments.
+          // Only the first state-changing step can use the initial observation;
+          // earlier reads and waits do not change topology, output or memory.
+          const steps=input.value.document.steps;
+          const index=steps.findIndex(step=>!["wait","status","readback-advanced",
+            "dual-channel-status","list-arbitrary-memory","read-errors"].includes(step.action));
+          if(index!==-1){
+            const step=steps[index];
+            const blocked=h.operationPrecondition(step.action,step.arguments);
+            if(blocked)return tr("Step ","步驟 ")+(index+1)+" · "+h.t(blocked);
+          }
+        }
         // The reviewed plan already identifies controlled channels. Read-only
         // steps do not add an output prerequisite; Core checks unknown states.
         const guarded=new Set();
