@@ -276,11 +276,21 @@ Object.assign(en, {
   reason_independent_frequency: "Independent operation is blocked by frequency coupling.",
   reason_independent_voltage: "Independent operation is blocked by voltage coupling.",
   reason_independent_tracking: "Independent operation is blocked by channel tracking.",
+  individualOffRequiresGroup: "Frequency or voltage coupling or tracking is active. Use Dual Channel > Group Output > Turn All OFF.",
+  arbitraryNameExists: "This name already exists in the confirmed memory catalog. Choose another name or explicitly clear memory.",
   reason_independent_combine: "Independent operation is blocked by active or unknown Combine.",
   reason_independent_modulation: "Independent operation is blocked by active or unknown other-channel modulation.",
   reason_coupled_frequency_cw: "Coupled frequency updates require CW frequency mode.",
   reason_coupled_frequency_limit: "A resulting channel frequency exceeds its limits.",
   reason_joint_voltage_limit: "A resulting channel voltage exceeds its rating or programmed limits.",
+  coupledFrequencyWaveform: "Choose a waveform that supports frequency coupling on both channels.",
+  coupledFrequencyRange: "Enter a frequency within the supported model range.",
+  coupledFrequencyOffsetRange: "Enter an offset within the positive or negative model frequency limit.",
+  coupledVoltageRange: "Enter 0.001–20 Vpp with absolute offset plus half the amplitude at most 10 V.",
+  historySummary: "Result summary", historyCleanupFailed: "Cleanup failed; verify the device state.",
+  readTopologyRequired: "Read dual-channel status to confirm the required channel relationship first.",
+  historyResources: "Resources found", historyQueueLimit: "Error queue read limit reached",
+  historyQueueErrors: "Instrument errors found", historyQueueEmpty: "Error queue empty confirmed",
   reason_combine_dc: "DC cannot be combined.",
   reason_coupled_voltage_dc: "The selected DC/non-DC combination does not support this voltage coupling operation.",
 });
@@ -345,11 +355,21 @@ Object.assign(zh, {
   reason_independent_frequency: "獨立操作受頻率耦合限制。",
   reason_independent_voltage: "獨立操作受電壓耦合限制。",
   reason_independent_tracking: "獨立操作受通道追蹤限制。",
+  individualOffRequiresGroup: "目前已啟用頻率或電壓耦合或追蹤。請使用雙通道 > 群組輸出 > 全部關閉。",
+  arbitraryNameExists: "已確認的記憶體目錄中已有此名稱。請改用其他名稱或明確清除記憶體。",
   reason_independent_combine: "獨立操作受啟用或未知的合併關係限制。",
   reason_independent_modulation: "獨立操作受啟用或未知的其他通道調變限制。",
   reason_coupled_frequency_cw: "耦合頻率更新需要 CW 頻率模式。",
   reason_coupled_frequency_limit: "推導出的通道頻率超出限制。",
   reason_joint_voltage_limit: "推導出的通道電壓超出額定或已設定限制。",
+  coupledFrequencyWaveform: "請在兩個通道選擇支援頻率耦合的波形。",
+  coupledFrequencyRange: "請輸入型號支援範圍內的頻率。",
+  coupledFrequencyOffsetRange: "請輸入型號頻率上限正負範圍內的差值。",
+  coupledVoltageRange: "請輸入 0.001–20 Vpp，偏移絕對值加上振幅的一半不可超過 10 V。",
+  historySummary: "結果摘要", historyCleanupFailed: "清理失敗，請確認裝置狀態。",
+  readTopologyRequired: "請先讀取雙通道狀態，確認必要的通道關係。",
+  historyResources: "找到資源數", historyQueueLimit: "已達錯誤佇列讀取上限",
+  historyQueueErrors: "發現儀器錯誤", historyQueueEmpty: "已確認錯誤佇列為空",
   reason_combine_dc: "DC 不可合併。",
   reason_coupled_voltage_dc: "所選 DC／非 DC 組合不支援此電壓耦合操作。",
 });
@@ -580,6 +600,7 @@ const eventNames = ["accepted", "started", "cancel_requested", ...terminal];
 const drafts = new Map();
 const draftLimit = 64;
 const history = new Map();
+const historyDetailPending = new Map();
 let selectedCategory = "operating-mode";
 let selectedCommand = "sine";
 const operatingChoices = new Map();
@@ -833,7 +854,8 @@ const workflowEditor = WorkflowEditor.create({
   headerActions:()=> $("workspace-extra-actions"), reviewPanel:()=> $("workflow-review-result"), fieldHelp:editorFieldHelp, actionLabel:historyLabel,
   engineeringValue,
   language:()=>language, channel:()=>Number($("channel").value||1),
-  model:currentModel, context:()=>context, lock:lockReason, t, localized,
+  model:currentModel, context:()=>context, lock:lockReason, t, localized, confirmedOutputState,
+  workflowRelationshipReason, operationPrecondition,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
   entries:()=>commandEntries, entry:key=>commandByKey.get(key),
   categoryLabel:id=>localized(editorCategories.find(item=>item.id===id)),
@@ -898,6 +920,7 @@ function invalidateHost() {
   active = null;
   context = null;
   history.clear();
+  historyDetailPending.clear();
   drafts.clear();
   draftKey = null;
   editorDraft = null;
@@ -1061,6 +1084,59 @@ function jobChannelLabel(job) {
   return all || (job.variant==="all" || job.channel==="all" ? s4("All channels","全部通道") : null);
 }
 
+function operatorErrorSummary(error) {
+  const key = typeof error?.reason === "string" ? "reason_" + error.reason : "";
+  const message = Object.hasOwn(en, key) ? t(key)
+    : Object.hasOwn(en, error?.code) ? t(error.code) : t("requestFailed");
+  return [message, error?.cleanup_failed ? t("historyCleanupFailed") : ""].filter(Boolean).join(" · ");
+}
+
+function historySummary(job) {
+  if (job.error || job.status === "failed") {
+    return job.error ? operatorErrorSummary(job.error) : t("latestUnavailable");
+  }
+  if (job.status !== "finished") return t(job.status);
+  if (job.result?.refresh?.ok === false) return t("refreshFailed");
+  if (["read-status", "read-settings"].includes(job.action) && job.result?.ok === false) return t("readbackPartial");
+  if (job.mode === "dry-run" || resultKind(job) === "planned") return t("planned");
+  const result = job.result;
+  if (!result) return t("latestUnavailable");
+  if (job.action === "scan" && Number.isInteger(result.resource_count))
+    return t("historyResources") + ": " + result.resource_count;
+  if (job.action === "read-errors") {
+    if (result.limit_reached) return t("historyQueueLimit");
+    if (result.has_errors === true) return t("historyQueueErrors");
+    if (result.empty_confirmed === true) return t("historyQueueEmpty");
+  }
+  if (["output","sync-output"].includes(job.action) && ["on","off"].includes(result.output_state))
+    return t("output") + ": " + t(result.output_state);
+  return t(resultKind(job) || "finished");
+}
+
+function readJobDetail(id) {
+  if (historyDetailPending.has(id)) return historyDetailPending.get(id);
+  const request = api("/api/jobs/" + id).finally(() => {
+    if (historyDetailPending.get(id) === request) historyDetailPending.delete(id);
+  });
+  historyDetailPending.set(id, request);
+  return request;
+}
+
+function hydrateHistoryDetails(jobs, skipId) {
+  // Only bounded retained terminal records from this observation. Details are
+  // read-only; an unavailable detail must not lock controls or replay a job.
+  for (const snapshot of jobs) {
+    const id = snapshot.job_id, job = history.get(id);
+    if (!job || !terminal.has(job.status) || id === skipId || id === activeStream?.jobId
+        || job.status === "cancelled" || job.result || job.error) continue;
+    readJobDetail(id).then(detail => {
+      if (hostInvalid || !history.has(id) || detail?.job_id !== id || !terminal.has(detail.status)) return;
+      rememberJob(detail);
+      renderHistory();
+    }, () => { /* Keep the row and its unavailable summary; a later observation or click can retry. */ });
+  }
+}
+
 function renderHistory() {
   const focused = document.activeElement?.id;
   let restoreFocus;
@@ -1088,6 +1164,10 @@ function renderHistory() {
       cell.textContent = value ?? "—";
       row.append(cell);
     }
+    const summary = document.createElement("td");
+    summary.className = "history-summary";
+    summary.textContent = historySummary(job);
+    row.append(summary);
     return row;
   }));
   restoreFocus?.focus?.({preventScroll: true});
@@ -1251,13 +1331,184 @@ function actionReason(action, channel = null, enabled = false) {
   return "";
 }
 
+// Static draft limits apply in planning too. Use published model metadata for
+// frequency and the joint voltage plan's load-independent absolute envelope.
+function coupledDraftReason(action, args) {
+  const range = currentModel()?.settings_metadata?.limits?.frequency_hz;
+  const maximum = range?.[1];
+  if (action === "update-coupled-frequency" &&
+      (!s4Finite(args.frequency_hz) || args.frequency_hz < (range?.[0] ?? 1e-6)
+       || (s4Finite(maximum) && args.frequency_hz > maximum))) return "coupledFrequencyRange";
+  if (action === "configure-frequency-coupling" && args.state === "on" && args.mode === "offset" &&
+      (!s4Finite(args.offset_hz) || (s4Finite(maximum) && Math.abs(args.offset_hz) > maximum)))
+    return "coupledFrequencyOffsetRange";
+  if (action === "update-coupled-voltage" &&
+      (!s4Finite(args.amplitude_vpp) || args.amplitude_vpp < .001 || args.amplitude_vpp > 20
+       || !s4Finite(args.offset_v) || Math.abs(args.offset_v) + args.amplitude_vpp / 2 > 10))
+    return "coupledVoltageRange";
+  return "";
+}
+
+// Presentation-only guards use current observations, not draft settings.
+// Core remains authoritative and checks every submitted operation.
+function currentTopologyFacts() {
+  const count = currentModel().capabilities.channel_count;
+  const sources = context.readback ?? {};
+  const observed = key => sourceCurrent(sources[key], key) ? sources[key].data : undefined;
+  const topology = observed("topology");
+  const channels = count === 2 ? [1,2] : [1];
+  const states = channels.map(ch => topology?.channel_status?.[String(ch)]);
+  const tracking = states.map(state => state?.tracking);
+  const tracked = tracking.some(value => ["on","inv","invert","inverted"].includes(value));
+  const trackingOff = tracking.every(value => value === "off");
+  const trackingConfirmed = tracking.every(value => ["on","inv","invert","inverted"].includes(value))
+    && (tracking.every(value => value === "on") || tracking.every(value => value !== "on"));
+  const frequency = topology?.frequency_coupling?.enabled;
+  const voltage = topology?.voltage_coupling;
+  const combined = states.map(state => state?.combine_source);
+  const hasCombine = combined.some(value => ["ch1","ch2"].includes(value));
+  const carriers = channels.map((ch,i) => String(observed(ch+":basic")?.function ?? states[i]?.function ?? "").toUpperCase());
+  const otherSources = channels.map(ch => observed(ch+":advanced")?.settings?.source);
+  const receivers = channels.filter(ch => /^ch[12]$/i.test(otherSources[ch-1] ?? ""));
+  return {count, observed, channels, states, tracking, tracked, trackingOff, trackingConfirmed,
+    frequency, voltage, combined, hasCombine, carriers, otherSources, receivers};
+}
+
+function independentRelationshipReason(facts, checkDependencies = true, recoveryReceiver = null) {
+  const {frequency, voltage, tracked, hasCombine, receivers} = facts;
+  if (frequency === true) return "reason_independent_frequency";
+  if (voltage === true) return "reason_independent_voltage";
+  if (tracked) return "reason_independent_tracking";
+  if (checkDependencies) {
+    if (hasCombine) return "reason_independent_combine";
+    if (receivers.some(ch => ch !== recoveryReceiver)) return "reason_independent_modulation";
+  }
+  return "";
+}
+
+// Only reject an independent sequence's initial relationship. Joint plans may
+// explicitly release topology before a later independent step; do not apply
+// the initial snapshot to all of their steps. Core rechecks on execution.
+function workflowRelationshipReason(steps) {
+  if (context?.mode !== "simulate" || currentModel()?.capabilities.channel_count !== 2) return "";
+  const joint = step => step.action === "output" && step.channel === "all"
+    || (stage4Actions.has(step.action) && !arbitraryActions.has(step.action))
+    || SettingsEditor.modulation.some(key => /^ch[12]$/i.test(step[key]?.source ?? ""));
+  if (steps.some(joint)) return "";
+  const controlled = steps.filter(step => Number.isInteger(step.channel) &&
+    (editorConfigureActions.has(step.action) || arbitraryActions.has(step.action) && step.action !== "list-arbitrary-memory"
+     || ["output","update-sine-amplitude","run-sine-list-sweep-once"].includes(step.action)));
+  if (!controlled.length) return "";
+  return independentRelationshipReason(currentTopologyFacts(),
+    controlled.some(step => !(step.action === "output" && step.enabled === false)));
+}
+
+function operationPrecondition(action, args = {}) {
+  if (!currentModel()) return "";
+  const draftReason = coupledDraftReason(action, args);
+  if (draftReason || context?.mode !== "simulate") return draftReason;
+  const facts = currentTopologyFacts();
+  const {count, observed, channels, states, tracking, tracked, trackingOff, trackingConfirmed,
+    frequency, voltage, combined, hasCombine, carriers, otherSources, receivers} = facts;
+  const group = action === "output" && args.channel === "all";
+  const joint = group || (stage4Actions.has(action) && !arbitraryActions.has(action));
+  if (joint) {
+    if (group && !args.enabled) return "";
+    if (channels.some((ch,i) => confirmedOutputState(ch) === "on" || states[i]?.output_state === "on"))
+      return "reason_joint_outputs_off";
+    if (action === "update-coupled-frequency" || action === "update-coupled-voltage") {
+      const isFrequency = action === "update-coupled-frequency";
+      const enabled = isFrequency ? frequency : voltage;
+      if (enabled === false || tracked)
+        return isFrequency ? "reason_frequency_coupling_required" : "reason_voltage_coupling_required";
+      if (enabled !== true || !trackingOff) return "readTopologyRequired";
+      if (!isFrequency && carriers.includes("DC")) return "reason_coupled_voltage_dc";
+    }
+    if (action === "configure-frequency-coupling" && args.state === "on" && (tracked || frequency === true))
+      return "reason_frequency_coupling_conflict";
+    if (action === "update-coupled-frequency" || action === "configure-frequency-coupling" && args.state === "on") {
+      if (carriers.some(value => ["DC","NOIS","NOISE","PRBS","ARB","ARBITRARY"].includes(value)))
+        return "coupledFrequencyWaveform";
+      if (channels.some(ch => /sweep|list/i.test(observed(ch+":advanced")?.advanced_mode ?? "")))
+        return "reason_coupled_frequency_cw";
+    }
+    if (action === "configure-voltage-coupling" && args.state === "on") {
+      if (tracked) return "reason_tracking_conflict";
+      if (carriers.every(Boolean) && carriers.filter(value => value === "DC").length === 1)
+        return "reason_coupled_voltage_dc";
+    }
+    const trackingMemoryConflict = () => carriers.some(value => ["ARB","ARBITRARY"].includes(value))
+      || channels.some(ch => {
+        const catalog = observed(ch+":catalog");
+        // Core's default built-in name is a full catalog path. Only current,
+        // confirmed entries can establish a conflict, even in a truncated list.
+        const names = catalog ? s4CatalogNames(catalog) : [];
+        return names.length > 1 || names.some(name => String(name).toLowerCase() !== "int:\\builtin\\exp_rise.arb");
+      });
+    if (action === "configure-tracking" && args.mode !== "off") {
+      if (frequency === true || voltage === true || hasCombine) return "reason_topology_conflict";
+      if (observed("sync")?.settings?.sync_state === "on") return "reason_tracking_sync_off";
+      if (trackingMemoryConflict()) return "reason_tracking_memory";
+      if (/^ch[12]$/i.test(otherSources[(args.reference_channel ?? 1)-1] ?? ""))
+        return "reason_tracking_modulation_conflict";
+    }
+    if (action === "configure-tracked-waveform") {
+      if (trackingOff || frequency === true || voltage === true || hasCombine) return "reason_tracking_required";
+      if (!trackingConfirmed) return "readTopologyRequired";
+      if (trackingMemoryConflict()) return "reason_tracking_memory";
+    }
+    if (action === "configure-combine" && args.source !== "none") {
+      if (tracked || ["ch1","ch2"].includes(combined[2-args.channel])) return "reason_combine_conflict";
+      if (carriers.includes("DC")) return "reason_combine_dc";
+    }
+    // The Core topology consistency gate does not apply to phase sync or
+    // explicit release operations. Keep these recovery paths available.
+    const releasing = (["configure-frequency-coupling","configure-voltage-coupling"].includes(action) && args.state === "off")
+      || action === "configure-tracking" && args.mode === "off"
+      || action === "configure-combine" && args.source === "none";
+    if (count === 2 && action !== "phase-sync" && !releasing) {
+      const modes = tracking.map(value => ["inv","invert","inverted"].includes(value) ? "inv" : value);
+      const modesKnown = modes.every(value => ["off","on","inv"].includes(value));
+      if (modesKnown && modes[0] !== modes[1] || tracked && (frequency === true || voltage === true || hasCombine)
+          || combined.every(value => ["ch1","ch2"].includes(value)) || receivers.length === 2
+          || tracked && receivers.length) return "reason_topology_unknown";
+      if (group && tracked && trackingMemoryConflict()) return "reason_tracking_memory";
+    }
+    return "";
+  }
+  if (action === "upload-arbitrary" && confirmedOutputState(args.channel) === "on")
+    return "reason_arbitrary_output_off";
+  // Independent OFF exempts cross-dependencies, not coupling or tracking.
+  if (count === 2 && action === "output" && args.enabled === false && independentRelationshipReason(facts, false))
+    return "individualOffRequiresGroup";
+  const newName = action === "upload-arbitrary" ? args.name
+    : action === "configure-arbitrary-sequence" ? args.document?.name : undefined;
+  if (s4Name(newName) && s4CatalogNames(observed(args.channel+":catalog"))
+      .some(name => s4BaseName(name).toLowerCase() === newName.toLowerCase())) return "arbitraryNameExists";
+  // Preserve legal OFF and contributor receiver reconfiguration. Core
+  // decides unobserved relationships, limits, and complex recovery conditions.
+  if (count === 2 && (action === "output" && args.enabled || action === "sync-output" && args.state === "on"
+          || editorConfigureActions.has(action) && action !== "configure-tracked-waveform"
+          || arbitraryActions.has(action) && action !== "list-arbitrary-memory")) {
+    const waveform = editorConfigureActions.has(action) && !["configure-output","configure-sync"].includes(action);
+    const relationshipReason = independentRelationshipReason(facts, true, waveform ? args.channel : null);
+    if (relationshipReason) return relationshipReason;
+    const otherModulation = SettingsEditor.modulation.some(key => /^ch[12]$/i.test(args[key]?.source ?? ""));
+    if (waveform && (receivers.length || otherModulation)
+        && channels.some((ch,i) => confirmedOutputState(ch) === "on" || states[i]?.output_state === "on"))
+      return "reason_joint_outputs_off";
+  }
+  return "";
+}
+
 function applyReason(button, reason) {
   button.disabled = Boolean(reason);
   button.title = reason ? t(reason) : "";
 }
 
 function submitCommand(action, args, onComplete = null) {
-  if (actionReason(action, args?.channel ?? null, args?.enabled ?? (args?.state === "on"))) return;
+  if (actionReason(action, args?.channel ?? null, args?.enabled ?? (args?.state === "on"))
+      || operationPrecondition(action, args)) return;
   return perform(() => startJob(action, args, onComplete));
 }
 
@@ -1322,6 +1573,7 @@ function workspaceOutputSwitch() {
   return {toggle:$("workspace-output-toggle"),on:$("workspace-on"),off:$("workspace-off"),
     label:()=>t("output"),read:()=>confirmedOutputState(Number($("channel").value||1)),
     onLabel:()=>t("turnOn"),offLabel:()=>t("turnOff"),
+    invalidOn:()=>Boolean(operationPrecondition("output",{channel:Number($("channel").value||1),enabled:true})),
     scope:()=>Number($("channel").value||1),visible:()=>commandByKey.get(selectedCommand)?.editor==="output"};
 }
 function syncOutputSwitch() {
@@ -1331,6 +1583,7 @@ function syncOutputSwitch() {
       return !hostInvalid&&!mutationUncertain&&context?.mode==="simulate"&&sourceCurrent(record,"sync")
         ? record.data?.settings?.sync_state : "unknown";
     },onLabel:()=>t("syncTurnOn"),offLabel:()=>t("syncTurnOff"),
+    invalidOn:()=>Boolean(operationPrecondition("sync-output",{state:"on"})),
     visible:()=>selectedCommand==="sync-output"};
 }
 function topologyState(key) {
@@ -1363,14 +1616,14 @@ function updateButtons() {
   updateStage4Buttons();
   workflowEditor.update();
   for (const {button, channel, enabled, navigation} of channelButtons) {
-    applyReason(button, navigation ? lockReason() || (!currentModel() ? "identify_required" : "") : actionReason("output", channel, enabled));
+    applyReason(button, navigation ? lockReason() || (!currentModel() ? "identify_required" : "") : actionReason("output", channel, enabled) || operationPrecondition("output",{channel,enabled}));
   }
   for(const item of channelSwitches)updateStateSwitch(item);
   const entry = commandByKey.get(selectedCommand);
   if(entry?.category==="dual-channel"&&entryReason(entry))$("channel").disabled=true;
   const channel = Number($("channel").value);
-  applyReason($("workspace-on"), actionReason("output", channel, true));
-  applyReason($("workspace-off"), actionReason("output", channel, false));
+  applyReason($("workspace-on"), actionReason("output", channel, true) || operationPrecondition("output",{channel,enabled:true}));
+  applyReason($("workspace-off"), actionReason("output", channel, false) || operationPrecondition("output",{channel,enabled:false}));
   updateStateSwitch(workspaceOutputSwitch());
   $("workspace-output-control").hidden=entry?.editor!=="output";
   if(entry?.key!=="sync-output")expandedStateMenus.delete("sync-state-toggle");
@@ -1385,12 +1638,13 @@ function updateButtons() {
   $("max-reads").disabled = locked;
   const reason = entry ? entryReason(entry) : "";
   const writeReason = SettingsEditor.isEditor(entry) ? actionReason(SettingsEditor.action(entry, editorCarrier),
-    entry.key === "sync-output" ? null : channel)
-    : entry?.editor === "output" ? actionReason("output", channel, true)
+    entry.key === "sync-output" ? null : channel) || operationPrecondition(SettingsEditor.action(entry, editorCarrier), editorPayload()?.args)
+      || (!editorPayload() && !["sync-output","output-setup"].includes(entry.key) ? "draftInvalid" : "")
+    : entry?.editor === "output" ? actionReason("output", channel, true) || operationPrecondition("output",{channel,enabled:false}) || operationPrecondition("output",{channel,enabled:true})
       : ["read", "trigger", "diagnostics", "dual"].includes(entry?.editor) || entry?.key === "information"
         ? actionReason(executeAction, executeChannel) : "";
   $("workspace-reason").textContent = reason ? t(reason)
-    : writeReason ? (entry?.editor === "output" ? t("turnOn") + ": " : "") + t(writeReason)
+    : writeReason ? (entry?.editor === "output" && writeReason !== "individualOffRequiresGroup" ? t("turnOn") + ": " : "") + t(writeReason)
     : entry?.key === "output-setup" && editorDraft ? outputUpdateGuidance(editorDraft.values) : "";
   const toolState = hostInvalid ? "hostError" : !initialized || !context ? "checking"
     : context.availability === "stopping" ? "cancel_requested"
@@ -1572,7 +1826,8 @@ function renderWorkspaceRelationship() {
   const relations = relevant ? confirmedRelationships() : [];
   $("workspace-relationship").hidden = !relations.length;
   $("workspace-relationship-status").textContent = relations.length
-    ? relations.join(" · ") + " — " + t("relationshipRestriction") : "";
+    ? [relations.join(" · ") + " — " + t("relationshipRestriction"),
+       operationPrecondition("output",{channel:1,enabled:false}) && t("individualOffRequiresGroup")].filter(Boolean).join(" ") : "";
 }
 
 function renderRelationship(count) {
@@ -1580,7 +1835,8 @@ function renderRelationship(count) {
   $("basic-relationship").hidden = count !== 2;
   const guidance = $("relationship-guidance");
   guidance.hidden = !confirmedRelationships().length;
-  guidance.textContent = guidance.hidden ? "" : t("relationshipRestriction");
+  const offReason = operationPrecondition("output",{channel:1,enabled:false});
+  guidance.textContent = guidance.hidden ? "" : [t("relationshipRestriction"), offReason && t(offReason)].filter(Boolean).join(" ");
   if (count !== 2) return;
   const topology = context?.readback?.topology;
   const data = topology?.data;
@@ -1725,12 +1981,13 @@ function renderReadback() {
     const pair=[true,false].map(enabled=>{
       const button=makeButton(t(enabled?"turnOn":"turnOff"),()=>setOutput(ch,enabled),enabled?"primary":"danger");
       button.id=`channel-${ch}-output-${enabled?"on":"off"}`;
-      applyReason(button,actionReason("output",ch,enabled));
+      applyReason(button,actionReason("output",ch,enabled) || operationPrecondition("output",{channel:ch,enabled}));
       channelButtons.push({button,channel:ch,enabled});
       return button;
     });
     const item=newStateSwitch(stateGroup,`channel-${ch}-output-toggle`,...pair,
       ()=>t("output"),()=>confirmedOutputState(ch));
+    item.invalidOn=()=>Boolean(operationPrecondition("output",{channel:ch,enabled:true}));
     actions.append(stateGroup);
     channelSwitches.push(item);updateStateSwitch(item);
     control.append(actions);
@@ -2674,12 +2931,13 @@ function renderLatest() {
         if (detail?.job_id === id && terminal.has(detail.status) && detail.result) {
           rememberJob(detail);
           if (!history.get(id)?.result) batch.failed.add(id);
+          renderHistory();
         } else batch.failed.add(id);
         renderLatest();
       }
       if (latestPending === batch && !batch.pending.size) latestPending = null;
     };
-    api("/api/jobs/" + id).then(finish,() => finish(null));
+    readJobDetail(id).then(finish,() => finish(null));
   }
 }
 
@@ -2825,12 +3083,13 @@ function s4Field(parent, owner, key, title, options = {}) {
 }
 function s4Button(parent, label, action, args, valid = () => true, cls = "secondary", handler = null) {
   const button = makeButton(label, () => {
-    if (button.disabled || lockReason() || entryReason(commandByKey.get(selectedCommand)) || !valid()) return;
+    if (button.disabled || lockReason() || entryReason(commandByKey.get(selectedCommand)) || !valid()
+        || (action && operationPrecondition(action,args?.()))) return;
     if (handler) return handler();
     return submitCommand(action, args());
   },cls);
   button.id = "stage4-button-" + (action ?? "local") + "-" + stage4Buttons.length;
-  stage4Buttons.push({button,action,args,valid});
+  stage4Buttons.push({button,action,args,valid,label});
   parent.append(button); return button;
 }
 function updateStage4Buttons() {
@@ -2839,12 +3098,17 @@ function updateStage4Buttons() {
   const lock = lockReason() || entryReason(entry);
   for (const control of stage4Controls) control.disabled = Boolean(lock);
   $("stage4-previewOperation").disabled = $("preview-operation-fields").hidden || Boolean(lock);
-  for (const {button,action,args,valid} of stage4Buttons) {
+  const guidance = [];
+  for (const {button,action,args,valid,label} of stage4Buttons) {
     const a = args?.();
-    applyReason(button, lock || (action ? actionReason(action,a?.channel ?? null,a?.enabled) : "")
-      || (!valid() ? "draftInvalid" : ""));
+    const base = lock || (action ? actionReason(action,a?.channel ?? null,a?.enabled) : "");
+    const reason = (action ? operationPrecondition(action,a) : "") || (!valid() ? "draftInvalid" : "");
+    applyReason(button, base || reason);
+    if (!base && reason && action) guidance.push(label + ": " + t(reason));
   }
   for(const item of stage4Switches)updateStateSwitch(item);
+  $("stage4-reason").textContent = guidance.join(" · ");
+  $("stage4-reason").hidden = !guidance.length;
 }
 function s4StateSwitch(parent,entry,onLabel,offLabel,action,onArgs,offArgs,valid,handler=null) {
   const group=s4Node("div",null,"state-action-group");
@@ -2852,7 +3116,7 @@ function s4StateSwitch(parent,entry,onLabel,offLabel,action,onArgs,offArgs,valid
   const off=s4Button(group,offLabel,action,offArgs,()=>true,"danger");
   const read=()=>entryReason(entry)?"unknown":entry.key==="group-output"?groupOutputState():topologyState(entry.key.replace("-","_"));
   const item=newStateSwitch(group,"stage4-"+entry.key+"-toggle",on,off,()=>localized(entry),read);
-  item.invalidOn=()=>!valid();
+  item.invalidOn=()=>!valid() || Boolean(operationPrecondition(action,onArgs()));
   stage4Switches.push(item);parent.append(group);
 }
 function s4Actions(part) {
@@ -3908,6 +4172,8 @@ function renderWorkspace() {
   $("workspace-output-control").hidden=true;
   if(stage4Draft)stage4Draft.confirmClear=false;
   stage4Draft = null;stage4Controls=[];stage4Buttons=[];stage4Switches=[];
+  $("stage4-reason").textContent = "";
+  $("stage4-reason").hidden = true;
   stage4MemoryControl = null;stage4SequenceControls=[];stage4CatalogPanel=null;
   secondaryPreviewGeometry = null;
   $("preview-canvas-secondary").hidden = true;
@@ -4708,7 +4974,7 @@ function updateSettingsButtons() {
   if (!SettingsEditor.isEditor(entry)) return;
   const channel = entry.key === "sync-output" ? null : Number($("channel").value || 1);
   const action = SettingsEditor.action(entry, editorCarrier);
-  const reason = actionReason(action, channel);
+  const reason = actionReason(action, channel) || operationPrecondition(action, editorPayload()?.args);
   applyReason($("apply"), (entry.key==="tracking"?entryReason(entry):"") || reason || (!editorPayload() ? "draftInvalid" : ""));
   const read = editorReadAction(entry);
   const unavailable = entry.key === "tracking" ? entryReason(entry) : "";
@@ -4723,7 +4989,7 @@ function updateSettingsButtons() {
   for (const {input, spec} of editorControls) input.disabled = locked || Boolean(spec.inactive);
   if (editorTriggerButton) applyReason(editorTriggerButton, unavailable || actionReason("trigger"));
   for (const [button, unavailable] of editorListButtons) button.disabled = locked || unavailable;
-  applyReason($("sync-on"), actionReason("sync-output", null, true));
+  applyReason($("sync-on"), actionReason("sync-output", null, true) || operationPrecondition("sync-output",{state:"on"}));
   applyReason($("sync-off"), actionReason("sync-output", null, false));
   updateStateSwitch(syncOutputSwitch());
 }
@@ -4961,7 +5227,7 @@ function releaseUnavailableJob(subscription) {
   return true;
 }
 
-async function refreshContext(skipScanDetail = null, observeOnly = false) {
+async function refreshContext(skipDetailId = null, observeOnly = false) {
   if (hostInvalid) return;
   const ticket = ++syncRevision;
   syncing = true;
@@ -5018,7 +5284,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
     // Recover only its current detail, never a new discovery operation.
     if (latestScan?.status === "finished" && latestScan.job_id === scanJobId
       && !scanResourcesLoaded && activeStream?.jobId !== scanJobId) {
-      if (scanJobId !== skipScanDetail) {
+      if (scanJobId !== skipDetailId) {
         try {
           const detail = await api("/api/jobs/" + latestScan.job_id);
           if (ticket !== syncRevision) return;
@@ -5034,6 +5300,7 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
       }
     }
     renderHistory();
+    hydrateHistoryDetails(jobs, skipDetailId ?? (latestScan?.status === "finished" ? latestScan.job_id : null));
     contextUncertain = false;
     mutationUncertain = false;
   } finally {
@@ -5049,11 +5316,12 @@ async function refreshContext(skipScanDetail = null, observeOnly = false) {
 
 function renderDetailSummary() {
   const detail = shownDetailSummary;
+  const summary = detail?.summary ? historySummary(detail.summary) : "";
+  const kind = detail?.summary ? resultKind(detail.summary) : null;
   $("result-summary").textContent = detail?.readbackSource ? [t("readback"),detailReadbackLabel(detail.readbackSource),
     t(detail.mode),displayModel(detail.modelId),t(detail.readbackState),displayTime(detail.completedAt)].join(" · ") : detail ? [
     historyLabel(detail), t(detail.mode), displayModel(detail.modelId), jobChannelLabel(detail),
-    t(detail.status), displayTime(detail.completedAt), detail.kind ? t(detail.kind) : null,
-    detail.refreshFailed ? t("refreshFailed") : null, detail.errorCode,
+    t(detail.status), displayTime(detail.completedAt), kind && t(kind) !== summary ? t(kind) : null, summary,
   ].filter(Boolean).join(" · ") : "";
   $("copy-status").textContent = copyStatusKey ? t(copyStatusKey) : "";
   $("copy-result").disabled = !detail || !$("result").textContent;
@@ -5063,7 +5331,7 @@ async function showDetail(jobId, supplied = null, expand = true) {
   const request = ++detailRequest;
   let job;
   try {
-    job = supplied ?? await api("/api/jobs/" + jobId);
+    job = supplied ?? await readJobDetail(jobId);
   } catch (error) {
     if (request === detailRequest && jobId === scanJobId && error.status === 404) {
       clearScanResources();
@@ -5089,8 +5357,12 @@ async function showDetail(jobId, supplied = null, expand = true) {
   shownDetailSummary = {
     action: job.action, mode: job.mode, modelId: job.model_id, channel: job.channel,
     variant:job.variant, affected_channels:job.affected_channels,
-    status: job.status, completedAt: job.completed_at, kind: resultKind(job),
-    refreshFailed: job.result?.refresh?.ok === false, errorCode: job.error?.code,
+    status: job.status, completedAt: job.completed_at,
+    summary: {action:job.action, status:job.status, mode:job.mode,
+      result: job.result && Object.fromEntries(["executed","status","ok","refresh","resource_count",
+        "limit_reached","has_errors","empty_confirmed","output_state"].filter(key => Object.hasOwn(job.result,key))
+        .map(key => [key,key === "refresh" ? {ok:job.result.refresh?.ok} : job.result[key]])),
+      error: job.error && {code:job.error.code,reason:job.error.reason,cleanup_failed:job.error.cleanup_failed}},
   };
   $("result").textContent = JSON.stringify(result, null, 2);
   copyStatusKey = "";
@@ -5170,7 +5442,7 @@ function watch(job, showResult = true, onComplete = null) {
         activeStream = null;
         renderStatus();
         // Do not immediately repeat an exhausted terminal detail retry.
-        await refreshContext(next.action === "scan" ? next.job_id : null);
+        await refreshContext(next.job_id);
         if (completedDetail) subscription.onComplete?.(completedDetail);
       }
     }

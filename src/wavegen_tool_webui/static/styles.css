@@ -397,6 +397,7 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 .history-scroll { max-height:220px; overflow:auto; scrollbar-gutter:stable; }
 .history-table thead th { position:sticky; top:0; z-index:1; background:var(--panel-soft); }
 .history-table td { white-space:nowrap; }
+.history-table td.history-summary { white-space:normal; min-width:12rem; overflow-wrap:anywhere; }
 #history { margin:0; }
 #history button { width:auto; border:0; background:none; color:var(--accent-strong); padding:2px 4px; min-height:24px; text-align:left; }
 :root { --history-ok:#17683e; --history-ok-bg:#e5f4eb; --history-warn:#805600; --history-warn-bg:#fff1cb; --history-danger-bg:#fce5e3; }
