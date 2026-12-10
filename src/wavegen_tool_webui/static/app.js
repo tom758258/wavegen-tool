@@ -4456,7 +4456,7 @@ function editorFieldHelp(spec) {
 // fields/payload functions keep explicit partial writes (also used by workflows).
 function outputUpdateGuidance(values) {
   // Validate only fields selected for this partial write, not the disabled
-  // placeholders shown by outputEditorFields. Use the shared editor rules.
+  // placeholders shown by the shared output editor. Use the shared editor rules.
   const entry = commandByKey.get("output-setup");
   const specs = SettingsEditor.fields(entry,null,values,currentModel(),context?.mode,s4Channel());
   const invalid = specs.find(spec => !SettingsEditor.valid(spec,values[spec.key]));
@@ -4481,22 +4481,6 @@ function outputUpdateGuidance(values) {
     return s4("Voltage high must be at least 0.001 V above low.","電壓上限必須至少比下限高 0.001 V。");
   return "";
 }
-function outputEditorFields(values) {
-  const entry = commandByKey.get("output-setup");
-  const all = {...values, load_mode:"resistance",
-    ...Object.fromEntries(SettingsEditor.outputFields.map(k => ["update_" + k,true]))};
-  const specs = SettingsEditor.fields(entry,null,all,currentModel(),context?.mode,Number($("channel").value || 1));
-  const byKey = key => specs.find(spec => spec.key === key);
-  const choices = ["load","polarity","voltage_limit_low","voltage_limits_enabled","autorange_enabled"];
-  const fields = [
-    ["load_mode","load"],["load_ohm","load"],["polarity","polarity"],
-    ["autorange_enabled","autorange_enabled"],["voltage_limit_low","voltage_limit_low"],
-    ["voltage_limit_high","voltage_limit_high"],["voltage_limits_enabled","voltage_limits_enabled"],
-  ];
-  return [...choices.map(key => byKey("update_" + key)),
-    ...fields.map(([key,group]) => ({...byKey(key), inactive:!values["update_" + group]
-      || (key === "load_ohm" && values.load_mode === "high-z")}))];
-}
 function renderSettingsEditor(entry) {
   restoreDraft();
   if (!editorDraft) return;
@@ -4514,7 +4498,7 @@ function renderSettingsEditor(entry) {
   const values = editorDraft.values;
   editorTriggerButton = null;
   const output = entry.key === "output-setup";
-  const specs = output ? outputEditorFields(values) : SettingsEditor.fields(entry, editorCarrier, values, currentModel(), context?.mode, Number($("channel").value || 1));
+  const specs = output ? SettingsEditor.outputEditorFields(entry, values, currentModel(), context?.mode, Number($("channel").value || 1)) : SettingsEditor.fields(entry, editorCarrier, values, currentModel(), context?.mode, Number($("channel").value || 1));
   const checks = document.createElement("div"); checks.className = "row output-update-choices";
   if (output) {
     const group = s4Node("div",null,"editor-full output-update-group");

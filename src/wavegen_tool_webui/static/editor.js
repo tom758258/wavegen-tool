@@ -379,6 +379,24 @@ const SettingsEditor = (() => {
     return true;
   }
 
+  // Presentation only: keep unselected settings visible but inactive. Payload
+  // validation still uses fields() with the actual selection.
+  function outputEditorFields(entry, values, model, mode, channel) {
+    const all = {...values, load_mode:"resistance",
+      ...Object.fromEntries(outputFields.map(k => ["update_" + k,true]))};
+    const specs = fields(entry,null,all,model,mode,channel);
+    const byKey = key => specs.find(spec => spec.key === key);
+    const choices = ["load","polarity","voltage_limit_low","voltage_limits_enabled","autorange_enabled"];
+    const fieldGroups = [
+      ["load_mode","load"],["load_ohm","load"],["polarity","polarity"],
+      ["autorange_enabled","autorange_enabled"],["voltage_limit_low","voltage_limit_low"],
+      ["voltage_limit_high","voltage_limit_high"],["voltage_limits_enabled","voltage_limits_enabled"],
+    ];
+    return [...choices.map(key => byKey("update_" + key)),
+      ...fieldGroups.map(([key,group]) => ({...byKey(key), inactive:!values["update_" + group]
+        || (key === "load_ohm" && values.load_mode === "high-z")}))];
+  }
+
   function payload(entry, carrier, values, model, mode, channel, {preview = false, observed = false} = {}) {
     const op = action(entry, carrier);
     if (!op) return null;
@@ -660,7 +678,7 @@ const SettingsEditor = (() => {
       ? frequency_hz * pulse_width_s * 100 : NaN;
     return Number.isFinite(duty) ? String(duty) : "—";
   }
-  return {isEditor, isAdvanced, carriers, action, defaults, fields, valid, payload, retainedReadbackFields, pulseDuty,
+  return {isEditor, isAdvanced, carriers, action, defaults, fields, outputEditorFields, valid, payload, retainedReadbackFields, pulseDuty,
     convertForm, readbackValues, mergeReadback, scaleDecimal, fixedUnit, fixedLabel, label, option, modulation, outputFields};
 })();
 export {SettingsEditor};

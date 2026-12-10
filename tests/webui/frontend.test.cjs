@@ -4275,7 +4275,36 @@ test("workflow imports display Core-accepted choices and defaults without changi
       for(const choice of outputGroup.children)
         assert.equal(choice.children[0].attributes["aria-describedby"],shared.id);
       const toggle=(key,checked)=>{const el=get("2-update_"+key);el.checked=checked;el.listeners.get("change")();};
+      // Both Output Setup surfaces keep unselected fields visible and inactive.
+      const visibleField=key=>walk(get("2")).find(n=>n.id===get("2").id+"-"+key);
+      const checkDisabled=(key,disabled)=>{
+        assert.ok(visibleField(key),key+" must remain visible");
+        assert.equal(visibleField(key).disabled,disabled);
+      };
+      for(const key of ["voltage_limit_low","voltage_limit_high","voltage_limits_enabled","load_ohm"])
+        checkDisabled(key,true);
+      for(const key of ["load_mode","polarity","autorange_enabled"])checkDisabled(key,false);
+      toggle("load",false);
+      checkDisabled("load_mode",true);checkDisabled("load_ohm",true);
+      const onlySelected=await reviewDraft();
+      assert.deepEqual(onlySelected.document.steps[1].arguments,{channel:1,polarity:"normal",autorange_enabled:true});
+      toggle("load",true);
+      assert.equal(get("2-load_mode").value,"high-z");
+      checkDisabled("load_ohm",true);
+      get("2-load_mode").value="resistance";get("2-load_mode").listeners.get("change")();
+      checkDisabled("load_ohm",false);
+      setNumber("2-load_ohm","0");
+      assert.equal(ui.get("workflow-review").disabled,true);
+      toggle("load",false);
+      checkDisabled("load_ohm",true);
+      assert.deepEqual((await reviewDraft()).document.steps[1].arguments,onlySelected.document.steps[1].arguments);
+      toggle("load",true);
+      assert.equal(get("2-load_ohm").value,"0");
+      assert.equal(ui.get("workflow-review").disabled,true);
+      get("2-load_mode").value="high-z";get("2-load_mode").listeners.get("change")();
+      checkDisabled("load_ohm",true);
       toggle("voltage_limit_low",true);
+      checkDisabled("voltage_limit_low",false);checkDisabled("voltage_limit_high",false);
       assert.equal(ui.get("workflow-review").disabled,true); // load + bounds requires explicit limit state
       toggle("voltage_limits_enabled",true);
       setNumber("2-voltage_limit_low","-2");
@@ -4286,6 +4315,7 @@ test("workflow imports display Core-accepted choices and defaults without changi
       assert.deepEqual(pair.document.steps[1].arguments,{channel:1,load:"high-z",polarity:"normal",
         voltage_limit_low:-2,voltage_limit_high:2,voltage_limits_enabled:false,autorange_enabled:true});
       toggle("voltage_limit_low",false);
+      checkDisabled("voltage_limit_low",true);checkDisabled("voltage_limit_high",true);
       const withoutPair=await reviewDraft();
       assert.ok(!Object.hasOwn(withoutPair.document.steps[1].arguments,"voltage_limit_low"));
       assert.ok(!Object.hasOwn(withoutPair.document.steps[1].arguments,"voltage_limit_high"));

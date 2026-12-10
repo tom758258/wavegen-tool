@@ -29,6 +29,7 @@ const WorkflowEditor = (() => {
 
   function create(h) {
     let draft = null, panel = null, controls = [], buttons = [], reviewPanel = null, previewPanel = null;
+    const inactiveControls = new WeakSet();
     let action = null, revision = null, runButton = null, runMessage = null, cycleWaveform = null;
     const tr = (en, zh) => h.language() === "zh-TW" ? zh : en;
     const label = key => SettingsEditor.label(key, h.language() === "zh-TW");
@@ -91,7 +92,7 @@ const WorkflowEditor = (() => {
         spec.type === "number" ? String(SettingsEditor.scaleDecimal(value(), factor, true)) : String(value()); };
       const markInvalid = () => {
         if(!spec.options && spec.type!=="check")
-          el.setAttribute("aria-invalid",String(!validNumbers(value())));
+          el.setAttribute("aria-invalid",String(!spec.inactive && !validNumbers(value())));
       };
       if (spec.options) {
         // Keep a context-incompatible imported choice visible; Core decides its admission.
@@ -110,7 +111,7 @@ const WorkflowEditor = (() => {
         display();
       }
       el.addEventListener(spec.options || spec.type === "check" ? "change" : "input", () => {
-        if (h.lock()) return;
+        if (el.disabled || spec.inactive || h.lock()) return;
         const old = value();
         owner[key] = spec.options ? spec.options.find(v => String(v) === el.value) ?? el.value :
           spec.type === "check" ? Boolean(el.checked) :
@@ -130,6 +131,7 @@ const WorkflowEditor = (() => {
         const help=node("small",guidance,"field-help");
         help.id="help-"+id; el.setAttribute("aria-label",text); el.setAttribute("aria-describedby",help.id); wrap.append(help);
       }
+      if (spec.inactive) inactiveControls.add(el);
       controls.push(el); parent.append(wrap); return el;
     }
     function num(parent, id, text, owner, key, units, integer = false, changed = change) {
@@ -272,7 +274,10 @@ const WorkflowEditor = (() => {
         field(parent,prefix+"-carrier",h.t("carrier"),f,"carrier",
           {options:SettingsEditor.carriers(f.entry,model()),conditional:true},(focus)=>{commitForm(record);change(focus);});
       }
-      const specs=SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),action === software ? f.channel : ch());
+      const channel=action === software ? f.channel : ch();
+      const specs=f.entry.key==="output-setup"
+        ? SettingsEditor.outputEditorFields(f.entry,f.values,model(),mode(),channel)
+        : SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),channel);
       let choices=null, sharedHelpId=null;
       if (f.entry.key==="output-setup") {
         const group=node("div",null,"editor-full output-update-group");
@@ -914,7 +919,7 @@ const WorkflowEditor = (() => {
         const description=tr("Current waveform: ","目前波形：")+(observed??tr("Unknown","未知"));
         if(cycleWaveform.textContent!==description)cycleWaveform.textContent=description;
       }
-      for(const control of controls)control.disabled=locked||Boolean(reason);
+      for(const control of controls)control.disabled=locked||Boolean(reason)||inactiveControls.has(control);
       for(const {el,unavailable} of buttons)el.disabled=locked||Boolean(reason)||Boolean(unavailable());
       if(runMessage){
         const why=lock?h.t(lock):executionReason();
