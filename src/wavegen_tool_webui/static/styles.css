@@ -289,6 +289,30 @@ label.editor-check { display:grid; grid-template-columns:auto minmax(0,1fr); ali
 .workflow-review-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .workflow-review-grid > div { display:flex; flex-direction:column; gap:3px; overflow-wrap:anywhere; }
 .workflow-preview > summary { cursor: pointer; font-weight: 600; }
+.workflow-plot { margin:8px 0; }
+.workflow-plot figcaption { font-weight:600; margin-bottom:8px; }
+.workflow-plot-chart { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:stretch; gap:4px 8px; }
+.workflow-plot-scale,.workflow-plot-axis { display:flex; justify-content:space-between; gap:8px; font-size:11px; }
+.workflow-plot-scale { flex-direction:column; color:var(--muted); }
+.workflow-plot-scale:has(> :only-child) { justify-content:center; }
+.workflow-plot-axis { grid-column:2; }
+.workflow-plot-track { display:flex; min-height:22px; }
+.workflow-plot-segment { position:relative; min-width:0; flex-grow:var(--duration); flex-basis:0; background:var(--accent); }
+.workflow-plot-track:not(.workflow-plot-steps) .workflow-plot-segment:nth-child(even) { background:var(--primary); }
+.workflow-plot-track:not(.workflow-plot-steps) .workflow-plot-segment + .workflow-plot-segment { box-shadow:inset 1px 0 var(--panel); }
+.workflow-plot-steps { min-height:90px; margin:7px 0; border-inline:1px solid var(--line); }
+.workflow-plot-steps .workflow-plot-segment { background:transparent; }
+.workflow-plot-steps .workflow-plot-segment::before,
+.workflow-plot-steps .workflow-plot-segment::after { content:""; position:absolute; background:var(--accent); }
+.workflow-plot-steps .workflow-plot-segment::before { top:var(--level); width:100%; height:2px; }
+.workflow-plot-steps .workflow-plot-segment::after { right:-1px; top:var(--next-level); width:2px; height:var(--rise); }
+.workflow-waveform-order { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr)); gap:4px 24px; padding-inline-start:24px; }
+@media (forced-colors:active) {
+  .workflow-plot-segment { border:1px solid CanvasText; }
+  .workflow-plot-steps .workflow-plot-segment { border:0; }
+  .workflow-plot-steps .workflow-plot-segment::before { border-top:2px solid CanvasText; }
+  .workflow-plot-steps .workflow-plot-segment::after { border-right:2px solid CanvasText; }
+}
 .workflow-preview-step,.workflow-timeline-row { padding:6px 8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .workflow-timeline-row { display:flex; flex-wrap:wrap; gap:8px; }
 .workflow-step > .fields { margin:8px 0; }
@@ -482,7 +506,6 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 }
 
 .workflow-step-chooser { flex:1 1 100%; min-width:0; border-top:1px solid var(--line); padding-top:8px; }
-.workflow-step-chooser .workflow-action-filter-field { display:grid; gap:4px; }
 
 /* Shared operator-facing navigation and status components. */
 .command-browser { grid-template-rows:auto minmax(0,1fr); }
@@ -537,6 +560,8 @@ input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; marg
 
 /* Keep interactive buttons rectangular; status badges retain their own shape. */
 input::file-selector-button { border:1px solid var(--line-strong); border-radius:var(--radius-sm); background:var(--operation-panel); color:var(--operation-ink); padding:6px 12px; font:inherit; cursor:pointer; }
+#stage4-file-csv { height:34px; padding:1px 6px 1px 1px; }
+#stage4-file-csv::file-selector-button { height:30px; padding:0 8px; }
 
 .state-action-group { display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100%; min-width:0; }
 .state-action-group button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }

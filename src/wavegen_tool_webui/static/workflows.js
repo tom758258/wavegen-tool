@@ -24,7 +24,7 @@ const WorkflowEditor = (() => {
       start_frequency_hz: 1000, stop_frequency_hz: 5000, frequency_step_hz: 1000,
       dwell_s: .1, amplitude_vpp: .1, offset_v: 0, load: "50",
       loop: false, loopCount: 2, steps: [], nextId: 1, review: null,
-      units: {}, view: "structure", previewOpen: true, filter: "", category: "waveform", action};
+      units: {}, previewOpen: true, category: "waveform", action};
   }
 
   function create(h) {
@@ -556,31 +556,16 @@ const WorkflowEditor = (() => {
       field(fields,"workflow-action-category",tr("Category","分類"),draft,"category",{options:cats,
         labels:Object.fromEntries(cats.map(id=>[id,id==="wait"?tr("Wait","等待"):h.categoryLabel(id)])),conditional:true},focus=>h.redraw(focus));
       part.append(fields);
-      const filter=node("input");filter.type="text";filter.id="workflow-action-filter";
-      filter.value=draft.filter;filter.setAttribute("aria-label",tr("Filter actions","篩選操作"));
-      filter.placeholder=tr("Filter actions","篩選操作");controls.push(filter);
-      const filterField=node("label",null,"workflow-action-filter-field");
-      const filterHelp=node("small",tr("Filter available actions in the selected category by name or command.","依名稱或指令篩選所選分類中的可用操作。"),"field-help");
-      filterHelp.id="help-workflow-action-filter";filter.setAttribute("aria-describedby",filterHelp.id);
-      filterField.append(filter,filterHelp);fields.append(filterField);
       const list=node("div",null,"workflow-action-list");part.append(list);
-      let choiceButtons=[];
-      function populate(){
-        buttons=buttons.filter(item=>!choiceButtons.includes(item.el));choiceButtons=[];
-        list.replaceChildren();
-        for(const item of options.filter(x=>x.category===draft.category && (x.title+" "+x.op).toLowerCase().includes(draft.filter.toLowerCase()))){
-          const reason=choiceReason(item);
-          const el=button(list,"workflow-add-"+item.id,item.title+(reason?" · "+reason:""),()=>{
-            const next=makeStep(item.entry,item.op,ch());
-            if(single){next.duration_s=draft.steps[0]?.duration_s??1;next.expanded=true;draft.steps=[next];}else draft.steps.push(next);
-            change("workflow-step-"+next.id+"-summary");
-          },()=>Boolean(reason)||(!single&&draft.steps.length>=limit()));
-          el.title=reason;choiceButtons.push(el);
-        }
-        update();
+      for(const item of options.filter(x=>x.category===draft.category)){
+        const reason=choiceReason(item);
+        const el=button(list,"workflow-add-"+item.id,item.title+(reason?" · "+reason:""),()=>{
+          const next=makeStep(item.entry,item.op,ch());
+          if(single){next.duration_s=draft.steps[0]?.duration_s??1;next.expanded=true;draft.steps=[next];}else draft.steps.push(next);
+          change("workflow-step-"+next.id+"-summary");
+        },()=>Boolean(reason)||(!single&&draft.steps.length>=limit()));
+        el.title=reason;
       }
-      filter.addEventListener("input",()=>{if(!h.lock()){draft.filter=filter.value;populate();}});
-      populate();
     }
     function limit(){return action===software?250:action===waveSequence?62:1;}
     function loopCount(){return action===software?(draft.loop?draft.loopCount:1):1;}
@@ -614,11 +599,26 @@ const WorkflowEditor = (() => {
           const row=node("div",null,"row");
           button(row,prefix+"-up",h.t("moveUp"),()=>move(index,-1),()=>index===0);
           button(row,prefix+"-down",h.t("moveDown"),()=>move(index,1),()=>index===draft.steps.length-1);
-          button(row,prefix+"-remove",tr("Remove step","刪除步驟"),()=>{
-            const current=draft;
-            const remove=()=>{current.steps.splice(index,1);current.review=null;current.reviewError=null;if(draft===current)change(current.steps.length?"workflow-step-"+current.steps[Math.min(index,current.steps.length-1)].id+"-summary":"workflow-action-filter");};
-            if(record.file)return h.perform(async()=>{current.review=null;await retireFile(record);remove();},()=>{if(draft===current)h.redraw(prefix+"-summary");});
-            remove();
+          button(row,prefix+"-remove",tr("Remove step","刪除步驟"),async()=>{
+            const current=draft, currentRevision=revision;
+            const next=current.steps[index+1]??current.steps[index-1];
+            const target=next?"workflow-step-"+next.id+"-summary":"workflow-action-category";
+            if(!record.file){
+              current.steps.splice(index,1);
+              change(target);
+              return;
+            }
+            const origin=document.getElementById(prefix+"-remove");
+            const hadFocus=document.activeElement===origin || document.activeElement===document.body;
+            let removed=false;
+            change();
+            await h.perform(async()=>{
+              await retireFile(record);
+              current.steps.splice(index,1);
+              removed=true;
+            },()=>{});
+            if(draft===current && ctx()?.revision===currentRevision)
+              h.redrawFile(origin,hadFocus,removed?target:prefix+"-summary");
           });
           wrapper.append(card,row);
         }else wrapper.append(card);
@@ -926,97 +926,187 @@ const WorkflowEditor = (() => {
         note(reviewPanel,tr("Available Arbitrary memory is not verified by Review.","Review 尚未驗證任意波形可用記憶體容量。"));
       if(mode()==="dry-run")note(reviewPanel,tr("Plan only. No output or simulator state changes.","僅規劃，不變更輸出或模擬器狀態。"));
     }
+    function plannedWaits(steps, readValue){
+      let value;
+      const segments=[];
+      for(const step of steps){
+        value=readValue(step)??value;
+        if(step.action==="wait" && step.seconds>0 && value!=null)
+          segments.push({value,duration:step.seconds});
+      }
+      return segments;
+    }
+    function plannedWaveLabel(value){
+      const carrier=value.replace(/-(list-)?sweep$/, "");
+      const entry=h.entry(carrier);
+      if(!entry)return "—";
+      return h.localized(entry)+(value.endsWith("-list-sweep")?tr(" · List sweep"," · 清單掃頻"):
+        value.endsWith("-sweep")?tr(" · Sweep"," · 掃頻"):"");
+    }
+    function scheduledTime(value){
+      return h.engineeringValue(Number(value.toPrecision(12)),"s");
+    }
+    function schedulePlot(segments, title, total, describe, levels){
+      const figure=node("figure",null,"workflow-plot");
+      figure.append(node("figcaption",title));
+      const chart=node("div",null,"workflow-plot-chart");
+      const scale=node("div",null,"workflow-plot-scale");
+      const plot=node("div",null,"workflow-plot-track");
+      chart.append(scale,plot);
+      if(levels){
+        const {min,max,labelValue}=levels;
+        scale.append(node("span",labelValue(max)));
+        if(max!==min)scale.append(node("span",labelValue(min)));
+        plot.className+=" workflow-plot-steps";
+      }
+      let start=0;
+      const values=segments.map(({value,duration},index)=>{
+        const segment=node("span",null,"workflow-plot-segment");
+        const end=start+duration;
+        const description=describe(value,duration,index);
+        const time=scheduledTime(start)+" → "+scheduledTime(end);
+        segment.title=description+" · "+time;
+        segment.style.setProperty("--duration",100*duration/total);
+        if(levels){
+          const {min,max}=levels;
+          const position=n=>max===min?50:100*(max-n)/(max-min);
+          const y=position(value), next=position(segments[index+1]?.value??value);
+          segment.style.setProperty("--level",y+"%");
+          segment.style.setProperty("--next-level",Math.min(y,next)+"%");
+          segment.style.setProperty("--rise",Math.abs(next-y)+"%");
+        }
+        plot.append(segment);
+        start=end;
+        return description+" ("+time+")";
+      });
+      plot.setAttribute("role","img");
+      plot.setAttribute("aria-label",levels?title+". "+values.join("; "):title);
+      const axis=node("div",null,"muted workflow-plot-axis");
+      axis.append(node("span",scheduledTime(0)),node("span",scheduledTime(total)));
+      chart.append(axis);figure.append(chart);
+      previewPanel.append(figure);
+      return figure;
+    }
+
     function renderPreview(){
       if(!previewPanel)return;
       const review=reviewCurrent();
       previewPanel.replaceChildren();
       if(!review){
-        note(previewPanel,tr("Review to obtain the Core plan. Timing is not measured.","檢查後取得 Core 計畫；時間不是實際量測。"));
-        if(draft.steps.length)for(const [index,s] of draft.steps.entries())previewPanel.append(node("div",(index+1)+" · "+stepTitle(s),"workflow-preview-step"));
+        note(previewPanel,tr("Review the current settings to see the schedule.","檢查目前設定後即可查看排程。"));
         return;
       }
       const steps=review.steps??[];
-      note(previewPanel,tr("One-loop structure. Scheduled waits exclude communication time and unknown trigger timing.","單次循環結構。排程等待不包含通訊時間與未知觸發時間。"));
-      if(draft.view==="structure"){
-        for(const step of steps){
-          const output=step.action==="output"?(step.channel==="all"?step.requested_output_state:
-            typeof step.enabled==="boolean"?(step.enabled?"on":"off"):null):null;
-          const fields=[step.step,h.actionLabel({action:step.action,channel:step.channel}),output?output.toUpperCase():null,
-            step.channel==="all"?tr("All channels","全部通道"):step.channel!=null?"CH"+step.channel:null,
-            step.seconds!==undefined?h.engineeringValue(step.seconds,"s"):null,
-            step.frequency_hz!==undefined?h.engineeringValue(step.frequency_hz,"Hz"):null,
-            step.amplitude_vpp!==undefined?h.engineeringValue(step.amplitude_vpp,"Vpp"):null,
-            step.frequencies_hz?.length?step.frequencies_hz.length+" "+tr("points","點")+" · "+h.engineeringValue(step.frequencies_hz[0],"Hz")+" → "+h.engineeringValue(step.frequencies_hz.at(-1),"Hz"):null];
-          previewPanel.append(node("div",fields.filter(v=>v!=null).join(" · "),"workflow-preview-step"));
-        }
-      } else {
-        const waveLabel=value=>{ const suffix=value.endsWith("-list-sweep")?"-list-sweep":value.endsWith("-sweep")?"-sweep":"";
-          const carrier=suffix?value.slice(0,-suffix.length):value;
-          const labels={sine:["Sine","正弦波"],square:["Square","方波"],ramp:["Ramp","斜坡波"],triangle:["Triangle","三角波"],pulse:["Pulse","脈衝波"],dc:["DC","直流"],noise:["Noise","雜訊"],prbs:["PRBS","PRBS"]};
-          const label=Object.hasOwn(labels,carrier)?tr(...labels[carrier]):"—";
-          return label+(suffix==="-list-sweep"?tr(" · List sweep"," · 清單掃頻"):suffix?tr(" · Sweep"," · 掃頻"):""); };
-        const channels=review.channels??[];
-        const state=new Map(channels.map(c=>[c,{output:tr("Unknown","未知"),wave:"—"}]));
-        // A combined signal has unknown composite geometry, not an unknown carrier.
-        // Keep the underlying carrier so explicit release restores its display.
-        const combined=new Set();
-        let start=0;
-        for(const step of steps){
-          const selected=step.channel==="all"?channels:[step.channel];
-          if(step.action==="output"){
-            const output = step.channel==="all" ? step.requested_output_state :
-              typeof step.enabled==="boolean" ? (step.enabled?"on":"off") : null;
-            for(const c of selected)if(state.has(c))
-              state.get(c).output=["on","off"].includes(output)?output.toUpperCase():tr("Unknown","未知");
-          } else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
-            for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:waveLabel(step.action.replace("configure-",""))});
-          } else if(step.action==="update-sine-amplitude"){
-            for(const c of selected)if(state.has(c))state.get(c).wave=waveLabel("sine")+" · "+h.engineeringValue(step.amplitude_vpp,"Vpp");
-          } else if(step.action==="configure-output" || step.action==="upload-arbitrary"){
-            // Output settings and memory upload do not select another waveform.
-            // Successful upload requires the selected output to be OFF.
-            for(const c of selected)if(state.has(c))state.get(c).output="OFF";
-          } else if(["configure-arbitrary","configure-arbitrary-sequence"].includes(step.action)){
-            for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.name??"—"});
-          } else if(step.output_state==="off" && Array.isArray(step.channels)){
-            // Joint Core plans require OFF on their declared channels. Tracking
-            // can copy a carrier; coupling changes settings, not its function.
-            for(const c of step.channels)if(state.has(c)){
-              const info=state.get(c);
-              info.output="OFF";
-              if(step.action==="configure-tracked-waveform")info.wave=step.waveform?waveLabel(step.waveform):"—";
-              else if(step.action==="configure-combine" && c===step.channel){
-                if(step.source==="none")combined.delete(c);
-                else combined.add(c);
-              }
-            }
-            // Tracking copies the reference carrier, including when inverted.
-            // Unknown reference evidence stays unknown; disabling tracking
-            // does not select another waveform.
-            if(step.action==="configure-tracking" && ["on","invert"].includes(step.tracking)){
-              const wave=state.get(step.reference_channel)?.wave??"—";
-              for(const c of step.channels)if(state.has(c) && c!==step.reference_channel)state.get(c).wave=wave;
-            }
-          }
-          if(step.action==="wait" || step.action==="run-sine-list-sweep-once"){
-            const duration=step.seconds??0;
-            const row=node("div",null,"workflow-timeline-row");
-            row.append(node("span",start+" → "+(start+duration)+" s","muted"));
-            for(const c of channels){
-              const info=state.get(c);
-              row.append(node("span","CH"+c+" · "+(step.action==="run-sine-list-sweep-once"&&step.channel===c
-                ?tr("Native list, one pass","原生清單，單次執行"):info.output+" · "+(combined.has(c)?"—":info.wave))));
-            }
-            previewPanel.append(row);start+=duration;
-          }else if(step.action==="trigger"||step.action.startsWith("configure-")||step.action==="output"
-              ||step.action==="upload-arbitrary"||step.action==="phase-sync"||step.action.startsWith("update-coupled-")){
-            // Trigger/communication timing is unknown, not the programmed
-            // main-output state or previously selected carrier.
-            previewPanel.append(node("div",h.actionLabel({action:step.action,channel:step.channel})+" · "+tr("Communication / timing unknown","通訊／時間未知"),"muted workflow-preview-step"));
-          }
-        }
-        if(!steps.length)note(previewPanel,tr("No scheduled segments.","沒有排程區間。"));
+      const total=review.total_wait_seconds;
+      note(previewPanel,tr("Scheduled time excludes communication and unknown trigger waits.",
+        "排程時間不包含通訊耗時與未知的觸發等待。"));
+      if(action===software){
+        if(review.loop_count>1)
+          note(previewPanel,tr("First loop shown. Total loops: ","顯示第一次循環。總循環次數：")+review.loop_count);
+        renderSoftwareTimeline(review,steps);
+      }else if(action===waveSequence){
+        const segments=plannedWaits(steps,step=>staticWave.has(step.action)?plannedWaveLabel(step.action.slice(10)):null);
+        if(!segments.length)return;
+        const figure=schedulePlot(segments,tr("Waveform schedule","波形排程"),total,
+          (value,duration,index)=>(index+1)+". "+value+" · "+scheduledTime(duration));
+        const order=node("ol",null,"workflow-waveform-order");
+        for(const {value,duration} of segments)
+          order.append(node("li",value+" · "+scheduledTime(duration)));
+        figure.append(order);
+      }else if(action==="run-output-cycle"){
+        const cycle=plannedWaits(steps,step=>step.action==="output"?step.enabled:null);
+        if(!cycle.length)return;
+        const shown=Math.min(3,review.loop_count);
+        const segments=Array.from({length:shown},()=>cycle).flat();
+        const output=value=>value?"ON":"OFF";
+        const end=segments.reduce((sum,segment)=>sum+segment.duration,0);
+        schedulePlot(segments,tr("Output schedule","輸出排程"),end,
+          (value,duration)=>output(value)+" · "+scheduledTime(duration),
+          {min:0,max:1,labelValue:output});
+        if(shown<review.loop_count)
+          note(previewPanel,tr("First ","前 ")+shown+tr(" cycles shown out of "," 次循環，共 ")+review.loop_count+
+            tr(" · Total scheduled time: "," 次 · 總排程時間：")+scheduledTime(total));
+      }else{
+        const amplitude=action==="run-amplitude-ramp";
+        const list=steps.find(step=>step.action==="run-sine-list-sweep-once");
+        const segments=amplitude?plannedWaits(steps,step=>step.amplitude_vpp):
+          list?.frequencies_hz?.map(value=>({value,duration:list.dwell_s}))??[];
+        if(!segments.length)return;
+        const values=segments.map(segment=>segment.value);
+        const unit=amplitude?"Vpp":"Hz";
+        const format=value=>h.engineeringValue(value,unit);
+        schedulePlot(segments,amplitude?tr("Amplitude by scheduled time","振幅與排程時間"):
+          tr("Frequency by scheduled time","頻率與排程時間"),total,
+          (value,duration)=>format(value)+" · "+scheduledTime(duration),
+          {min:Math.min(...values),max:Math.max(...values),labelValue:format});
+        note(previewPanel,segments.length+tr(" points · Dwell per point: "," 點 · 每點停留：")+scheduledTime(segments[0].duration));
       }
+    }
+
+    function renderSoftwareTimeline(review,steps){
+      const channels=review.channels??[];
+      const state=new Map(channels.map(c=>[c,{output:tr("Unknown","未知"),wave:"—"}]));
+      // A combined signal has unknown composite geometry, not an unknown carrier.
+      // Keep the underlying carrier so explicit release restores its display.
+      const combined=new Set();
+      let start=0;
+      for(const step of steps){
+        const selected=step.channel==="all"?channels:[step.channel];
+        if(step.action==="output"){
+          const output = step.channel==="all" ? step.requested_output_state :
+            typeof step.enabled==="boolean" ? (step.enabled?"on":"off") : null;
+          for(const c of selected)if(state.has(c))
+            state.get(c).output=["on","off"].includes(output)?output.toUpperCase():tr("Unknown","未知");
+        } else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
+          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:plannedWaveLabel(step.action.slice(10))});
+        } else if(step.action==="configure-output" || step.action==="upload-arbitrary"){
+          // Output settings and memory upload do not select another waveform.
+          // Successful upload requires the selected output to be OFF.
+          for(const c of selected)if(state.has(c))state.get(c).output="OFF";
+        } else if(["configure-arbitrary","configure-arbitrary-sequence"].includes(step.action)){
+          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.name??"—"});
+        } else if(step.output_state==="off" && Array.isArray(step.channels)){
+          // Joint Core plans require OFF on their declared channels. Tracking
+          // can copy a carrier; coupling changes settings, not its function.
+          for(const c of step.channels)if(state.has(c)){
+            const info=state.get(c);
+            info.output="OFF";
+            if(step.action==="configure-tracked-waveform")info.wave=step.waveform?plannedWaveLabel(step.waveform):"—";
+            else if(step.action==="configure-combine" && c===step.channel){
+              if(step.source==="none")combined.delete(c);
+              else combined.add(c);
+            }
+          }
+          // Tracking copies the reference carrier, including when inverted.
+          // Unknown reference evidence stays unknown; disabling tracking
+          // does not select another waveform.
+          if(step.action==="configure-tracking" && ["on","invert"].includes(step.tracking)){
+            const wave=state.get(step.reference_channel)?.wave??"—";
+            for(const c of step.channels)if(state.has(c) && c!==step.reference_channel)state.get(c).wave=wave;
+          }
+        }
+        if(step.action==="wait"){
+          const duration=step.seconds;
+          const row=node("div",null,"workflow-timeline-row");
+          row.append(node("span",scheduledTime(start)+" → "+scheduledTime(start+duration),"muted"));
+          for(const c of channels){
+            const info=state.get(c);
+            row.append(node("span","CH"+c+" · "+info.output+" · "+(combined.has(c)?"—":info.wave)));
+          }
+          previewPanel.append(row);start+=duration;
+        }else{
+          const operation=h.actionLabel({action:step.action,channel:step.channel});
+          const affected=step.channels??(step.channel==="all"?channels:Number.isInteger(step.channel)?[step.channel]:[]);
+          const scope=affected.map(c=>"CH"+c).join(" / ");
+          const output=step.action==="output"?state.get(affected[0])?.output:null;
+          const timing=step.action==="trigger"?tr("Trigger timing unknown","觸發時間未知"):
+            tr("Operation duration unknown","操作時間未知");
+          previewPanel.append(node("div",[operation,scope,output,timing].filter(Boolean).join(" · "),
+            "muted workflow-preview-step"));
+        }
+      }
+      if(!steps.some(step=>step.action==="wait" && step.seconds>0))
+        note(previewPanel,tr("No scheduled waits.","沒有排程等待。"));
     }
     function update(){
       if(!panel)return;
@@ -1136,23 +1226,25 @@ const WorkflowEditor = (() => {
         if(action===software){
           const loops=section(panel,tr("Loop","循環"));
           const fields=node("div",null,"fields");loops.append(fields);
-          field(fields,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
-          if(draft.loop)num(fields,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
+          field(fields,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true});
+          const countFields=node("div",null,"fields");loops.append(countFields);
+          field(countFields,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",
+            {type:"number",integer:true,inactive:!draft.loop});
           note(loops,tr("1–250 steps, 1–10,000 loops, maximum 1,000,000 execution units. Creation steps require one loop.","1–250 步、1–10,000 次循環、最多 1,000,000 執行單位。建立波形或序列須為一次循環。"));
         }
         renderSteps(panel);
       }
       reviewPanel=h.reviewPanel();
-      const preview=node("details",null,"stage4-section workflow-preview");
-      preview.id="workflow-preview"; preview.open=draft.previewOpen!==false;
-      const previewDraft=draft;
-      preview.append(node("summary",tr("Preview","預覽"))); panel.append(preview);
-      preview.addEventListener("toggle",()=>{
-        if(draft===previewDraft && document.getElementById(preview.id)===preview)previewDraft.previewOpen=preview.open;
-      });
-      const previewFields=node("div",null,"fields");preview.append(previewFields);
-      field(previewFields,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
-      previewPanel=node("div");preview.append(previewPanel);
+      if(action!==quick && action!==timed){
+        const preview=node("details",null,"stage4-section workflow-preview");
+        preview.id="workflow-preview"; preview.open=draft.previewOpen!==false;
+        const previewDraft=draft;
+        preview.append(node("summary",tr("Preview","預覽"))); panel.append(preview);
+        preview.addEventListener("toggle",()=>{
+          if(draft===previewDraft && document.getElementById(preview.id)===preview)previewDraft.previewOpen=preview.open;
+        });
+        previewPanel=node("div");preview.append(previewPanel);
+      }
       const row=operationRow;
       const reviewButton=button(row,"workflow-review",tr("Review","檢查"),()=>{
         const wasFocused=h.workspaceFocused();

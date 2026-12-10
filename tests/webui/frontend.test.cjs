@@ -61,6 +61,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   function element() {
     const node = {
       value: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      style: {setProperty() {}},
       get textContent() { return (this._text ?? "") + this.children.map(child => child.textContent ?? "").join(""); },
       set textContent(value) { this._text = String(value); this.children = []; },
       contains(target) {
@@ -3864,14 +3865,34 @@ test("workflow review gates execution and ordered steps remain local until expli
   ui.get("workflow-step-1-remove").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
   assert.ok(ui.get("workflow-review-result").textContent.includes("Review required"));
+  await ui.get("workflow-step-2-remove").listeners.get("click")();
+  assert.equal(ui.document.activeElement,ui.get("workflow-action-category"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
 
-test("all workflow reviews share Latest Result with command-relevant plan details", async () => {
+test("all workflows show command-relevant review details and applicable schedules", async () => {
   const review={status:"planned",step_count:1,loop_count:1,execution_units:1,channels:[1],total_wait_seconds:1,
     writes:true,enables_output:false,contains_trigger:false,steps:[]};
+  const wait=seconds=>({action:"wait",seconds});
+  const output=enabled=>({action:"output",channel:1,enabled});
+  const schedules={
+    "output-cycle":{loop_count:100,steps:[output(true),wait(2),output(false),wait(1)],total_wait_seconds:300},
+    "amplitude-ramp":{steps:[
+      {action:"configure-sine",amplitude_vpp:.1},output(true),wait(.1),
+      {action:"update-sine-amplitude",amplitude_vpp:.2},wait(.1),output(false),
+    ],total_wait_seconds:.2},
+    "frequency-step":{steps:[
+      {action:"run-sine-list-sweep-once",frequencies_hz:[1000,2000,2500],dwell_s:.1,seconds:.3},
+    ],total_wait_seconds:.3},
+    "waveform-sequence":{steps:[
+      {action:"configure-sine"},output(true),wait(1),output(false),
+      {action:"configure-square"},output(true),wait(3),output(false),
+    ],total_wait_seconds:4},
+    "software-sequence":{steps:[wait(1)]},
+  };
   const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:review});
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   await settled();
   for(const [command,label] of [
     ["quick-output-preset","Planned output"],["timed-output","Output duration"],
@@ -3880,7 +3901,10 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
     ["software-sequence","Execution units"]
   ]){
     openWorkspace(ui,"workflows",command);
-    Object.assign(review,{step_count:1,execution_units:1,total_wait_seconds:1});
+    Object.assign(review,{step_count:1,execution_units:1,total_wait_seconds:1,loop_count:1,steps:[]},schedules[command]);
+    const preview=()=>walk(ui.get("workspace-info")).find(n=>n.id==="workflow-preview");
+    assert.equal(Boolean(preview()),Boolean(schedules[command]),command);
+    if(preview())assert.ok(preview().textContent.includes("Review the current settings"));
     if(command==="timed-output"){
       const freq=ui.get("workflow-step-1-frequency_hz");freq.value="2345";freq.listeners.get("input")();
     }
@@ -3906,6 +3930,19 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
     assert.equal(ui.get("workflow-run").disabled,true,command);
     await ui.get("workflow-review").listeners.get("click")();await settled();
     const plan=ui.get("workflow-review-result");
+    const segments=preview()?walk(preview()).filter(n=>n.className==="workflow-plot-segment"):[];
+    if(command==="output-cycle"){
+      assert.equal(segments.length,6);
+      assert.equal(segments.at(-1).title,"OFF · 1 s · 8 s → 9 s");
+      assert.ok(preview().textContent.includes("100"));
+    }else if(command==="amplitude-ramp" || command==="frequency-step"){
+      assert.equal(segments[0].title,command==="amplitude-ramp"?"100 mVpp · 100 ms · 0 s → 100 ms":"1 kHz · 100 ms · 0 s → 100 ms");
+      assert.equal(segments.at(-1).title,command==="amplitude-ramp"?"200 mVpp · 100 ms · 100 ms → 200 ms":"2.5 kHz · 100 ms · 200 ms → 300 ms");
+    }else if(command==="waveform-sequence"){
+      assert.deepEqual(segments.map(n=>n.title),["1. Sine · 1 s · 0 s → 1 s","2. Square · 3 s · 1 s → 4 s"]);
+    }else if(command==="software-sequence"){
+      assert.ok(preview().textContent.includes("0 s → 1 s"));
+    }
     assert.equal(plan.hidden,false,command);
     assert.ok(plan.textContent.includes(label),command);
     assert.ok(plan.textContent.includes("Review passed"),command);
@@ -4094,11 +4131,13 @@ test("workflow nested editors retain shared Pulse duty, sample-rate units and lo
   const width = ui.get("workflow-step-2-pulse_width_s");
   width.value = "0.0002"; width.listeners.get("input")();
   assert.equal(ui.get("workflow-step-2-duty").textContent, "Derived duty cycle (%): 20");
+  ui.get("command-output-cycle").listeners.get("click")();
   const preview = ui.get("workflow-preview");
   assert.equal(preview.open, true);
   preview.open = false; preview.listeners.get("toggle")();
   ui.get("language").listeners.get("click")();
   assert.equal(ui.get("workflow-preview").open, false);
+  ui.get("command-timed-output").listeners.get("click")();
   assert.ok(ui.get("workflow-step-2-duty").textContent.includes("20"));
   ui.get("command-software-sequence").listeners.get("click")();
   const cat = ui.get("workflow-action-category");
@@ -4439,12 +4478,6 @@ test("workflow timeline shows selected and group output states from the Core pla
   await file.listeners.get("change")();await settled();
   await ui.get("workflow-review").listeners.get("click")();await settled();
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-  const structure=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-preview-step").map(n=>n.textContent);
-  assert.ok(structure[0].includes("ON · All channels"));
-  assert.ok(structure[2].includes("OFF · CH1"));
-  assert.ok(structure[4].includes("OFF · All channels"));
-  const view=ui.get("workflow-preview-view");
-  view.value="timeline";view.listeners.get("change")();
   const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
   assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
     ["CH1 · ON · —","CH2 · ON · —"],
@@ -5037,7 +5070,6 @@ test("workflow timeline retains independent output and carrier evidence across o
   file.files=[{size:1000,text:async()=>JSON.stringify({version:1,steps})}];
   await file.listeners.get("change")();await settled();
   await ui.get("workflow-review").listeners.get("click")();await settled();
-  const view=ui.get("workflow-preview-view");view.value="timeline";view.listeners.get("change")();
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
   assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
@@ -5055,7 +5087,7 @@ test("workflow timeline retains independent output and carrier evidence across o
     ["CH1 · OFF · Sine","CH2 · OFF · Square"],
     ["CH1 · OFF · Sine","CH2 · OFF · Sine"],
   ]);
-  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="Bus Trigger · Communication / timing unknown"));
+  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="Bus Trigger · Trigger timing unknown"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
@@ -6343,18 +6375,24 @@ test("instrument-wide and settings details resolve independently through failure
 test("fixed numeric help presents model ranges and conditional limits without submitting",async()=>{
   const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true});
   await settled();
-  for(const key of ["timed-output","software-sequence"]){
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  for(const key of ["timed-output","waveform-sequence","software-sequence"]){
     openWorkspace(ui,"workflows",key);
-    const count=ui.requests.length;
-    const filter=ui.get("workflow-action-filter");
-    const help=()=>ui.get(ui.get("workflow-action-filter").attributes["aria-describedby"]);
-    assert.ok(filter.attributes["aria-describedby"],key);
-    assert.ok(help().textContent.includes("selected category"),key);
-    ui.get("language").listeners.get("click")();
-    assert.ok(help().textContent.includes("所選分類"),key);
-    ui.get("language").listeners.get("click")();
-    assert.equal(ui.requests.length,count);
+    const fields=walk(ui.get("workspace-info"));
+    assert.ok(fields.some(n=>n.id==="workflow-action-category"),key);
+    assert.ok(fields.some(n=>n.id==="workflow-add-sine"),key);
+    assert.ok(!fields.some(n=>n.id==="workflow-action-filter"),key);
   }
+  const loop=ui.get("workflow-loop"), count=()=>ui.get("workflow-loop-count");
+  assert.ok(count().disabled);
+  assert.ok(ui.get(count().attributes["aria-describedby"]).textContent.includes("1–10000"));
+  loop.checked=true;loop.listeners.get("change")();
+  assert.equal(count().disabled,false);
+  count().value="5";count().listeners.get("input")();
+  const toggle=ui.get("workflow-loop");
+  toggle.checked=false;toggle.listeners.get("change")();
+  assert.equal(count().disabled,true);
+  assert.equal(count().value,"5");
   openWorkspace(ui,"workflows","amplitude-ramp");
   assert.ok(ui.get("help-workflow-frequency_hz").textContent.includes("0.000001 – 20000000 Hz"),"ramp frequency");
   assert.ok(ui.get("help-workflow-start_vpp").textContent.includes("0.001 – 10 Vpp"),"ramp voltage");

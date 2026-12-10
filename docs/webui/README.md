@@ -158,17 +158,21 @@ available only in Simulate and Dry-run. Frequency Step uses one native list
 execution, including its final dwell. Waveform Sequence configures and runs up
 to 62 ordered waveform-duration entries.
 
-Software Sequence uses ordered step cards, an action chooser and an optional
-finite loop count. It supports up to 250 steps, 10,000 loops and 1,000,000 total
-step executions. Creation of Arbitrary segments or native sequences requires
+The Timed Output, Waveform Sequence and Software Sequence choosers present
+actions by category. Software Sequence uses ordered step cards. Its loop
+count stays visible and is editable when Enable loop is selected. With
+looping disabled, the saved and reviewed sequence runs once. It supports up
+to 250 steps, 10,000 loops and 1,000,000 total step executions. Creation of Arbitrary segments or native sequences requires
 one loop. JSON load/save uses the Core document formats; loading does not run
 or authorize a job. For CSV upload steps, explicitly select each CSV again;
 portable JSON paths never grant host filesystem access.
 
 Review a workflow before Run. The offline Core plan reports affected channels,
 execution units, scheduled waits and output/trigger intent. Scheduled timing
-excludes communication and unknown trigger waits. The structure and timeline
-are not measurements. Offline Review does not verify Arbitrary waveform
+excludes communication and unknown trigger waits. The previews show the
+ON/OFF cycle, amplitude or frequency steps, timed waveform changes, or the
+software sequence's planned channel states and waits. Quick Output Preset
+and Timed Output display their plans in the review result. Offline Review does not verify Arbitrary waveform
 references or available memory, including within Software Sequence.
 Live requires an admitted model and operation, exact
 identification and explicit authorization for writes, including OFF-only
