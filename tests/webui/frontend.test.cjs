@@ -1120,6 +1120,8 @@ test("history preserves safe provenance and order while browsing older results",
   await settled();
   const labels = () => ui.get("history").children.map(row => row.textContent);
   const before = labels();
+  assert.ok(before[0].includes("Request failed"));
+  assert.ok(before[1].includes("Executed"));
   assert.ok(before[0].includes("33512B"));
   assert.ok(before[1].includes("33521B"));
   assert.ok(!before.join("").includes("keysight-"));
@@ -1226,7 +1228,8 @@ test("one authoritative observation reconciles every implemented action and curr
           assert.ok(ui.get("readback").children[0].textContent.includes("4.321 kHz"));
         }
         const requests = ui.requests.slice(before);
-        assert.deepEqual(requests.map(r => r.url), ["/api/observation"]);
+        assert.deepEqual(requests.map(r => r.url), status === "running"
+          ? ["/api/observation"] : ["/api/observation", "/api/jobs/peer-job"]);
         assert.ok(requests.every(r => r.method === "GET"));
       }
     }
@@ -2937,6 +2940,9 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   change("stage4-ratio",1000.1,"input");
   assert.equal(ui.inspect().stage4Preview(),null);
   open("arbitrary","arbitrary-waveform");
+  // Active Combine is incompatible with independent Arbitrary writes.
+  topology.data.channel_status["1"].combine_source = "none";
+  ui.inspect().refresh();
   delete ui.context.readback["1:catalog"];
   ui.inspect().refresh();
   assert.ok(descendants(ui.get("latest-result")).some(n=>n.textContent==="Free points: Unknown"));
@@ -6509,5 +6515,146 @@ test("single-channel dual workspaces retain disabled settings without dispatch",
       if(node.listeners?.has("click")){assert.equal(node.disabled,true,key);await node.listeners.get("click")();}
     }
     assert.equal(ui.requests.filter(r=>r.method==="POST").length,0,key);
+  }
+});
+
+test("history summaries use retained job details and translate without replay", async () => {
+  const record = (job_id, sequence, action, status, mode="simulate") => ({
+    ...finished, job_id, sequence, action, status, mode, model_id:"keysight-33512b"
+  });
+  const rows = [
+    [record("coupling",8,"update-coupled-voltage","failed"), {error:{code:"waveform_parameter_error",reason:"voltage_coupling_required"}}, "Voltage coupling must be active"],
+    [record("cleanup",7,"configure-sine","failed"), {error:{code:"waveform_parameter_error",cleanup_failed:true}}, "Cleanup failed"],
+    [record("unknown",6,"configure-sine","failed"), {error:{code:"unknown_fixture",reason:"unknown_reason"}}, "Request failed"],
+    [record("refresh",5,"configure-sine","finished"), {result:{executed:true,refresh:{ok:false}}}, "Status readback could not"],
+    [record("partial",4,"read-settings","finished"), {result:{ok:false}}, "Some status values"],
+    [record("plan",3,"configure-sine","finished","dry-run"), {result:{executed:false}}, "Planned"],
+    [record("stopped",2,"run-timed-output","cancelled"), {}, "Cancelled"],
+    [record("out",1,"output","finished"), {result:{executed:true,output_state:"off"}}, "Output: OFF"],
+  ];
+  const ui=browser();
+  for (const [job,detail] of rows) ui.setDetail(job.job_id,{...job,...detail});
+  ui.setDetail("unknown",null);
+  ui.setJobs(rows.map(([job])=>job));
+  await settled();
+  const summaries=()=>ui.get("history").children.map(row=>row.children.at(-1).textContent);
+  for (const [i, row] of rows.entries()) if(i!==2) assert.ok(summaries()[i].includes(row[2]),row[0].job_id);
+  assert.ok(summaries()[2].includes("unavailable"));
+  assert.equal(ui.get("apply").disabled,false);
+  ui.setDetail("unknown",{...rows[2][0],...rows[2][1]});
+  ui.peer.get("focus")();await settled();
+  assert.ok(summaries()[2].includes("Request failed"));
+  const count=ui.requests.length;
+  ui.get("language").listeners.get("click")();
+  assert.ok(summaries()[0].includes("電壓耦合"));
+  assert.ok(summaries()[1].includes("清理失敗"));
+  assert.ok(summaries()[4].includes("部分"));
+  assert.equal(ui.requests.length,count);
+  assert.equal(ui.get("result-panel").open,undefined);
+  await ui.get("history-coupling").listeners.get("click")();await settled();
+  assert.equal(JSON.parse(ui.get("result").textContent).error.reason,"voltage_coupling_required");
+  assert.ok(ui.get("result-summary").textContent.includes("電壓耦合"));
+  assert.ok(ui.requests.every(request=>request.method==="GET"));
+});
+
+test("joint operation guards follow confirmed state and preserve explicit recovery", async () => {
+  const available=data=>({state:"available",data});
+  const state=(tracking="off",combine_source="none",fn="SIN",output_state="off")=>({tracking,combine_source,function:fn,output_state});
+  const topology={frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":state(),"2":state()}};
+  const readback={topology:available(topology),"1:basic":available({function:"SIN",output_state:"off"}),
+    "2:basic":available({function:"SIN",output_state:"off"})};
+  const ui=browser({selection:{planning_model:"keysight-33512b",readback},
+    lostPath:"/api/jobs",rejectMutation:true});
+  await settled();
+  const descendants=node=>[node,...(node.children??[]).flatMap(descendants)];
+  const button=label=>descendants(ui.get("workspace-extra-actions")).find(n=>n.textContent.includes(label)&&n.listeners?.has("click"));
+  const posts=()=>ui.requests.filter(r=>r.method==="POST").length;
+  const observe=async()=>{ui.peer.get("focus")();await settled();};
+  openWorkspace(ui,"dual-channel","voltage-coupling");
+  assert.equal(button("Update voltage").disabled,true);
+  assert.ok(ui.get("stage4-reason").textContent.includes("Voltage coupling must be active"));
+  await button("Update voltage").listeners.get("click")();await settled();
+  assert.equal(posts(),0);
+  topology.voltage_coupling=true;
+  await observe();
+  assert.equal(button("Update voltage").disabled,false);
+  assert.equal(ui.get("stage4-reason").hidden,true);
+  await button("Update voltage").listeners.get("click")();await settled();
+  assert.equal(posts(),1);
+  // An unrelated draft edit does not establish a coupling state.
+  readback.topology.state="stale";await observe();
+  assert.equal(button("Update voltage").disabled,true);
+  assert.ok(ui.get("stage4-reason").textContent.includes("Read dual-channel status"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(ui.get("stage4-reason").textContent.includes("讀取雙通道狀態"));
+  ui.get("language").listeners.get("click")();
+  readback.topology.state="available";
+  topology.voltage_coupling=false;
+  await observe();
+  openWorkspace(ui,"dual-channel","frequency-coupling");
+  assert.equal(button("Update frequency").disabled,true);
+  topology.frequency_coupling.enabled=true;await observe();
+  assert.equal(button("Update frequency").disabled,false);
+  readback["2:advanced"]=available({advanced_mode:"SWEEP",settings:{}});
+  await observe();
+  assert.equal(button("Update frequency").disabled,true);
+  assert.ok(ui.get("stage4-reason").textContent.includes("CW frequency mode"));
+  delete readback["2:advanced"];topology.frequency_coupling.enabled=false;await observe();
+  openWorkspace(ui,"dual-channel","tracking");
+  assert.equal(ui.get("apply").disabled,true);
+  topology.channel_status={"1":state("on"),"2":state("on")};await observe();
+  assert.equal(ui.get("apply").disabled,false);
+  openWorkspace(ui,"dual-channel","voltage-coupling");
+  assert.equal(button("Update voltage").disabled,true);
+  assert.equal(button("Enable coupling").disabled,true);
+  openWorkspace(ui,"dual-channel","tracking");
+  const track=ui.get("stage4-tracking");track.value="off";track.listeners.get("change")();
+  assert.equal(button("Apply tracking").disabled,false);
+  topology.channel_status={"1":state("off","none","SIN","on"),"2":state()};
+  readback["1:basic"]=available({function:"SIN",output_state:"on"});await observe();
+  openWorkspace(ui,"trigger-sync","phase-sync");
+  assert.equal(button("Synchronize phase").disabled,true);
+  openWorkspace(ui,"dual-channel","group-output");
+  assert.equal(ui.get("stage4-group-output-toggle").disabled,false);
+  const off=button("Turn All OFF");
+  assert.equal(off.disabled,false);
+  assert.equal(posts(),1);
+  // Known non-DC restriction and independent writes after coupling.
+  readback["1:basic"]=available({function:"DC",output_state:"off"});
+  topology.channel_status={"1":state("off","none","DC"),"2":state()};
+  topology.voltage_coupling=true;await observe();
+  openWorkspace(ui,"dual-channel","voltage-coupling");
+  assert.equal(button("Update voltage").disabled,true);
+  assert.ok(ui.get("stage4-reason").textContent.includes("DC/non-DC"));
+  chooseMode(ui,"cw","sine");
+  assert.equal(ui.get("apply").disabled,true);
+  assert.ok(ui.get("workspace-reason").textContent.includes("voltage coupling"));
+  openWorkspace(ui,"trigger-sync","sync-output");
+  assert.equal(ui.get("apply").disabled,true);
+  assert.equal(ui.get("sync-on").disabled,true);
+  assert.equal(ui.get("sync-off").disabled,false);
+  openWorkspace(ui,"dual-channel","voltage-coupling");
+  assert.equal(button("Disable coupling").disabled,false);
+  assert.equal(posts(),1);
+});
+
+test("workflow run blocks confirmed ON controlled output but preserves review and dry-run",async()=>{
+  for(const mode of ["simulate","dry-run"]){
+    const readback={"1:basic":{state:"available",data:{function:"SIN",output_state:"on"}}};
+    const ui=browser({selection:{mode,readback},workflowReview:{
+      status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],
+      total_wait_seconds:0,writes:true,enables_output:false,steps:[{action:"configure-sine",channel:1}]
+    }});
+    await settled();openWorkspace(ui,"workflows","quick-output-preset");
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,mode==="simulate");
+    if(mode==="simulate"){
+      assert.ok(ui.get("workflow-run").title.includes("CH1"));
+      readback["1:basic"].data.output_state="off";
+      ui.peer.get("focus")();await settled();
+      assert.equal(ui.get("workflow-run").disabled,false);
+    }
+    assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
   }
 });

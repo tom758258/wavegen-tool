@@ -763,6 +763,27 @@ const WorkflowEditor = (() => {
       const result=reviewCurrent();
       if(!result)return tr("Review the current draft before running.","執行前請先檢查目前草稿。");
       if(mode()==="live" && result.writes && !ctx()?.authorized)return h.t("live_write_not_authorized");
+      if(mode()!=="dry-run" && result.writes){
+        // The reviewed plan already identifies controlled channels. Read-only
+        // steps do not add an output prerequisite; Core checks unknown states.
+        const guarded=new Set();
+        for(const step of result.steps??[]){
+          const op=step.action;
+          if(op==="trigger" || op==="phase-sync" || op==="output" && step.channel==="all"
+              || op?.startsWith("configure-") && Array.isArray(step.channels)
+              || op?.startsWith("update-coupled-")
+              || SettingsEditor.modulation.some(key=>/^ch[12]$/i.test(step[key]?.source??""))){
+            availableChannels().forEach(c=>guarded.add(c));
+          }else if(Number.isInteger(step.channel) && (op?.startsWith("configure-")
+              || ["output","upload-arbitrary","update-sine-amplitude","run-sine-list-sweep-once"].includes(op))){
+            guarded.add(step.channel);
+          }
+        }
+        if(action!==software)guarded.add(ch());
+        if(result.contains_trigger)availableChannels().forEach(c=>guarded.add(c));
+        const on=[...guarded].filter(c=>h.confirmedOutputState(c)==="on");
+        if(on.length)return tr("Turn off these outputs before running: ","執行前請先關閉以下輸出：")+on.map(c=>"CH"+c).join(", ");
+      }
       return "";
     }
     function reviewedWaveformSettings(step){

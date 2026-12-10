@@ -1875,6 +1875,10 @@ def test_joint_webui_operations_use_core_and_isolate_group_results():
             for ch in (1, 2):
                 assert (await run(client, "configure-sine", channel=ch))["status"] == "finished"
             selected = await run(client, "output", channel=1, enabled=False)
+            rejected = await run(client, "update-coupled-voltage", channel=1,
+                                 amplitude_vpp=0.2, offset_v=0.05)
+            assert rejected["status"] == "failed"
+            assert rejected["error"]["reason"] == "voltage_coupling_required"
             freq = await run(client, "configure-frequency-coupling", state="on", mode="ratio",
                              ratio=2, reference_channel=1)
             assert freq["status"] == "finished", freq

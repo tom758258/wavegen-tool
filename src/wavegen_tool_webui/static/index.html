@@ -146,6 +146,7 @@
           <div id="workspace-progress" class="workspace-progress" hidden><p id="workspace-progress-label" class="muted"></p><progress id="workspace-progress-bar" aria-labelledby="workspace-progress-label"></progress></div>
           <div class="workspace-content">
           <p id="workspace-reason" class="muted" role="status"></p>
+          <p id="stage4-reason" class="muted" role="status" hidden></p>
           <div id="workspace-relationship" hidden>
             <p id="workspace-relationship-status" class="muted"></p>
             <button id="workspace-manage-relationship" class="secondary" type="button" data-text="manage">Manage</button>
@@ -238,7 +239,7 @@
         <button id="history-toggle" class="icon collapse-icon" type="button" aria-expanded="true"
           aria-controls="history-scroll" data-label="results" aria-label="Result History">−</button>
       </div>
-      <div id="history-scroll" class="history-scroll"><table class="history-table"><thead><tr><th data-text="command">Command</th><th data-text="statusHeading">Status</th><th data-text="mode">Mode</th><th data-text="modelHeading">Model</th><th data-text="channel">Channel</th><th data-text="timeHeading">Time</th></tr></thead><tbody id="history"></tbody></table></div>
+      <div id="history-scroll" class="history-scroll"><table class="history-table"><thead><tr><th data-text="command">Command</th><th data-text="statusHeading">Status</th><th data-text="mode">Mode</th><th data-text="modelHeading">Model</th><th data-text="channel">Channel</th><th data-text="timeHeading">Time</th><th data-text="historySummary">Result summary</th></tr></thead><tbody id="history"></tbody></table></div>
     </section>
     <section aria-labelledby="result-detail-heading">
       <h2 id="result-detail-heading" class="sr-only" data-text="resultDetail">Result Detail</h2>
