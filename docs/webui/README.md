@@ -86,7 +86,7 @@ trigger only on explicit action, independent of the selected channel; the
 edited source is not confirmation of the instrument state. Its latest result
 is identified separately from channel settings. Software Sequence retains
 its Trigger step. Sync retains Sync Output and Phase Sync. Inspect original job
-results through Result History or select a retained current-context readback
+results through Job History or select a retained current-context readback
 source in Result Detail. Settings are retained per context, channel, command
 and carrier. Read Settings explicitly refreshes applicable sources, copies
 fresh compatible values without writing to the instrument, and requires

@@ -4102,6 +4102,12 @@ test("workflow schedules preserve reviewed burst and trigger conditions without 
     [{burst:{mode:"counted",count:3,trigger_source:" EXTERNAL "}},"External trigger required","須由外部觸發"],
     [{burst:{mode:"counted",count:3,trigger_source:" TIMER ",trigger_timer_s:1}},"Timer trigger","計時器觸發"],
     [{am:{am_type:" DSSC ",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+    [{burst:{mode:"counted",count:3,trigger_source:"BU\u017f"}},"BUS trigger required","須由 BUS 觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:"\u0085BUS\u0085"}},"BUS trigger required","須由 BUS 觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:"\u001c IMMEDIATE \u001f"}},"Immediate trigger","立即觸發"],
+    [{am:{am_type:"D\u017f\u017fC",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+    [{am:{am_type:"D\u00dfC",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+    [{am:{am_type:"D\u1e9eC",depth_percent:50}},"AM-DSSC","AM-DSSC"],
   ]){
     const imported={...tracked,arguments:{waveform:"sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1,...settings}}};
     await load({version:1,steps:[tracking,imported,...trackedSteps.slice(2)]});
@@ -4110,6 +4116,11 @@ test("workflow schedules preserve reviewed burst and trigger conditions without 
     ui.get("language").listeners.get("click")();
     assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes(zh))),zh);
     assert.ok(operations().some(n=>n.textContent.includes(zh)),zh);
+    // Display normalization must not change the portable document or Review.
+    const submitted=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
+    assert.deepEqual(submitted.arguments.document.steps[1].arguments,imported.arguments);
+    await ui.get("workflow-save").listeners.get("click")();await settled();
+    assert.deepEqual(JSON.parse(ui.downloads.at(-1)).steps[1].arguments,imported.arguments);
     ui.get("language").listeners.get("click")();
   }
   // Sweep action names already identify the mode; add only its trigger condition.

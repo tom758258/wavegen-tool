@@ -19,7 +19,7 @@ Use Wavegen Tool WebUI to configure a supported waveform generator, read channel
 - Live Data shows the latest observed waveform, operating mode, trigger source, output state and channel relationships when available. Refresh it explicitly with Read Live Data.
 - Basic Controls provides Waveform Setup, Output Setup and output controls for each applicable channel. Before a device is selected, the display-only channel cards show unknown information.
 - Show more commands opens the Command Workbench. Select a category, search the current category with Filter commands, then open a command. The search stays in effect when you change categories. Hide more commands preserves drafts and running jobs.
-- The workspace header holds the actions for the selected command. Latest Successful Result displays results and current readback with separate labels. Result History and Result Detail let you inspect earlier jobs.
+- The workspace header holds the actions for the selected command. Latest Successful Result displays results and current readback with separate labels. Job History and Result Detail let you inspect earlier jobs.
 - The indicators track WebUI availability, command progress and device data. Read the label alongside the color. Green signals ready or available, amber signals activity or attention, red signals an error, and gray signals idle or unread.
 
 ## Connect a device and select a mode
@@ -41,7 +41,8 @@ For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device l
 ## Set a waveform or change output
 
 - In Waveform Setup, choose the channel, operating mode and waveform. Enter frequency, amplitude, offset and load where applicable. Use the units and limits beside each field.
-- Read Settings reads the applicable settings and fills compatible fields. If you have unapplied edits, confirm before replacing them. A partial read can fill only values that were obtained.
+- Read Settings reads the applicable settings without writing to the instrument. Simulate supports full waveform, output and Sync settings readback; Live uses admitted Basic and Advanced readback.
+- Only fresh, compatible values from the read are filled in, including partial results. Confirm before replacing unapplied edits. Declining the confirmation, a failed read or a cancelled read leaves the settings unchanged.
 - Apply sends the draft settings and leaves the affected outputs OFF. Output Setup changes selected groups independently, including load, polarity, voltage bounds and autorange. Check each group you intend to change. Enabling voltage limits requires both bounds. When changing load and bounds together, set the limit state explicitly.
 - Output ON is a separate action and requires confirmation. Check the channel, load, levels and physical connections before enabling real output. For OFF, use the available channel or group control and check the result. A busy job still holds the instrument. Use the instrument's physical safety controls if immediate action is required.
 
@@ -101,7 +102,7 @@ Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loa
 
 The host runs one foreground job across tabs. Stop requests cancellation at a supported checkpoint; it is not an emergency stop. Quick Output Preset cannot be stopped once it starts. Closing or disconnecting the browser alone does not stop a job.
 
-- Check Result History for completion, cancellation or failure. Progress reflects completed execution units when available.
+- Check Job History for completion, cancellation or failure. Progress reflects completed execution units when available.
 - Open a job or a readback source in Result Detail to inspect the original JSON. The summary shows the most relevant settings and errors. Long lists may be shortened in the summary.
 - If a request times out, do not assume it was rejected. Wait for the current state to be reconciled and check the job result before explicitly retrying.
 - After a stop or failure, wait for the final result. For workflows, check which channels were confirmed OFF in the cleanup result. If OFF could not be confirmed, verify the affected outputs directly before proceeding.

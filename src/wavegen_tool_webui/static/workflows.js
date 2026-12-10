@@ -936,9 +936,15 @@ const WorkflowEditor = (() => {
       }
       return segments;
     }
+    function reviewedLabelToken(value){
+      // Only for reviewed trigger-source and AM-type labels. Match Core's
+      // strip/casefold for these ASCII enums (including long s and sharp s).
+      // Preserve the portable request and leave validation to Core.
+      return typeof value==="string"?value.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu,"")
+        .toLowerCase().replace(/ſ/g,"s").replace(/ß/g,"ss"):null;
+    }
     function plannedTriggerLabel(source){
-      // Reviewed imports retain Core-accepted spellings; normalize display only.
-      if(typeof source==="string")source=source.trim().toLowerCase();
+      source=reviewedLabelToken(source);
       if(source==="bus")return tr("BUS trigger required","須由 BUS 觸發");
       if(source==="external")return tr("External trigger required","須由外部觸發");
       if(source==="timer")return tr("Timer trigger","計時器觸發");
@@ -962,7 +968,7 @@ const WorkflowEditor = (() => {
         }
       }else{
         const modulation=SettingsEditor.modulation.find(key=>step[key]!=null);
-        if(modulation)parts.push(modulation==="am" && String(step.am.am_type??"").trim().toLowerCase()==="dssc"?"AM-DSSC":
+        if(modulation)parts.push(modulation==="am" && reviewedLabelToken(step.am.am_type)==="dssc"?"AM-DSSC":
           modulation==="sum"?tr("Sum modulation","訊號相加調變"):modulation.toUpperCase());
       }
       return parts.filter(Boolean).join(" · ");
