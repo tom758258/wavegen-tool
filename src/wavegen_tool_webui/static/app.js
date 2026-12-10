@@ -3696,11 +3696,11 @@ function s4PreviewOperations(entry,d) {
     const tracking=confirmed?.channel_status?.[s4Channel()]?.tracking;
     if(["on","inv","invert","inverted"].includes(tracking)){
       if(d.tracking==="off")return [update];
-      // A configuration preview copies the observed reference waveform,
-      // whereas an update uses the editable waveform. Prefer the latter
-      // when the former lacks a usable reference and the update can be drawn.
-      // Keep applicable choices when edits/limits make a draft invalid.
-      if(!s4BuildRequest(s4ObservedRequest(d.reference_channel),null)
+      // Compare complete previews, including peer voltage limits. Prefer a
+      // drawable update over an unavailable automatic configuration preview,
+      // but keep an explicitly selected configuration editable.
+      if(!(d.previewOperationExplicit && d.previewOperation==="enable")
+          && !s4DualPreview(entry,{...d,previewOperation:"enable"},d.preview.view)
           && s4DualPreview(entry,{...d,previewOperation:"update"},d.preview.view))return [update];
       return [enable,update];
     }
@@ -3712,7 +3712,8 @@ function s4PreviewOperations(entry,d) {
 function renderStage4PreviewOperation(entry,d) {
   const choices=d.preview.source==="draft"&&!entryReason(entry)?s4PreviewOperations(entry,d):[];
   if(choices.length&&!choices.some(([key])=>key===d.previewOperation)){
-    d.previewOperation=choices[0][0];d.preview.auto=true;delete d.preview.rangeDraft;
+    d.previewOperation=choices[0][0];d.previewOperationExplicit=false;
+    d.preview.auto=true;delete d.preview.rangeDraft;
   }
   $("preview-operation-fields").hidden=choices.length<=1;
   $("preview-operation-single").hidden=choices.length!==1;
@@ -3827,7 +3828,10 @@ function drawStage4Preview(entry) {
         ? s4VoltagePreviewReason(d)
         : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="enable" && d.tracking==="off"
           ? s4("Disabling tracking does not copy waveform settings. Use Readback to view current waveforms.","停用追蹤不會複製波形設定。請使用讀回值查看目前波形。")
-          : t("previewUnavailable"))+" "+extra;
+          : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="enable" &&
+              d.previewOperationExplicit && !$("preview-operation-fields").hidden
+            ? s4("Cannot preview tracking configuration with the current reference settings or channel limits. Check the settings or select Tracked waveform.","目前參考設定或通道限制無法預覽追蹤設定，請確認設定或選擇追蹤波形。")
+            : t("previewUnavailable"))+" "+extra;
   if(model?.conservativeBounds)$("preview-note").textContent+=" "+t("conservativeBounds");
   renderPreviewRangeFields(model,state);
   for(const id of ["preview-fit","preview-in","preview-out","preview-left","preview-right","preview-set"])$(id).disabled=!automatic;
@@ -5425,7 +5429,7 @@ $("stage4-previewOperation").addEventListener("change",()=>{
   const entry=commandByKey.get(selectedCommand),d=stage4Draft,control=$("stage4-previewOperation");
   if(!entry||!d||d.preview.source!=="draft"||entryReason(entry)||lockReason()||
       !s4PreviewOperations(entry,d).some(([key])=>key===control.value))return;
-  d.previewOperation=control.value;
+  d.previewOperation=control.value;d.previewOperationExplicit=true;
   d.preview.auto=true;delete d.preview.rangeDraft;
   drawStage4Preview(entry);
 });

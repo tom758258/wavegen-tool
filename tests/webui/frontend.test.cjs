@@ -3706,6 +3706,41 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   assert.ok(unread.inspect().stage4Preview());
   assert.equal(unread.requests.filter(r=>r.method==="POST").length,0);
 
+  // A reference can be drawable alone but exceed the copied peer's limits.
+  // The automatic choice should use the valid update, without discarding a
+  // configuration the operator explicitly selected while it was available.
+  const limited=browser({selection:{planning_model:"keysight-33512b",readback:{
+    topology:activeTopology,"1:waveform":wave(2),"2:waveform":wave(.1),
+    "1:advanced":cw,"2:advanced":cw,"1:output":output(),"2:output":output("normal",true,-.2,.2)}}});
+  await settled();
+  open(limited,"dual-channel","tracking");
+  assert.equal(limited.get("preview-operation-fields").hidden,true);
+  assert.equal(limited.get("preview-operation-single").textContent,"Tracked waveform");
+  assert.equal(limited.inspect().stage4Preview().traces[0].low,-.05);
+  assert.equal(limited.inspect().stage4Preview().traces[1].high,.05);
+  limited.get("preview-source-readback").listeners.get("click")();
+  assert.equal(limited.get("preview-operation-single").hidden,true);
+  limited.get("preview-source-draft").listeners.get("click")();
+  assert.equal(limited.get("preview-operation-single").textContent,"Tracked waveform");
+  limited.context.readback["2:output"]=output();
+  limited.inspect().refresh();
+  assert.equal(limited.get("preview-operation-fields").hidden,false);
+  change(limited,"stage4-previewOperation","enable");
+  assert.ok(limited.inspect().stage4Preview());
+  limited.context.readback["2:output"]=output("normal",true,-.2,.2);
+  limited.inspect().refresh();
+  assert.equal(limited.get("preview-operation-fields").hidden,false);
+  assert.equal(limited.get("stage4-previewOperation").value,"enable");
+  assert.equal(limited.inspect().stage4Preview(),null);
+  assert.ok(limited.get("preview-note").textContent.includes("channel limits"));
+  limited.get("language").listeners.get("click")();
+  assert.ok(limited.get("preview-note").textContent.includes("通道限制"));
+  limited.get("language").listeners.get("click")();
+  change(limited,"stage4-previewOperation","update");
+  assert.equal(limited.get("preview-operation-fields").hidden,true);
+  assert.ok(limited.inspect().stage4Preview());
+  assert.equal(limited.requests.filter(r=>r.method==="POST").length,0);
+
   // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
   // compatible carrier while explicitly disclosing the retained draft mode.
   open(ui,"dual-channel","tracking");
