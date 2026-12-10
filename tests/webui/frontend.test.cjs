@@ -3363,8 +3363,15 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   change(sequenceRate,1e6,"input");
   button("Add step").listeners.get("click")();
   assert.equal(ui.document.activeElement.id,"stage4-step-summary-1");
+  assert.ok(ui.get("stage4-step-summary-0").textContent.includes("8 µs"));
+  assert.ok(ui.get("stage4-step-summary-1").textContent.includes("Unknown"));
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("Check the setting values"));
+  assert.equal(nativeApply().disabled,true);
   button("Move down").listeners.get("click")();
   assert.equal(ui.document.activeElement.id,"stage4-step-summary-1");
+  assert.ok(ui.get("stage4-step-summary-1").textContent.includes("8 µs"));
+  assert.ok(ui.get("stage4-step-summary-0").textContent.includes("Unknown"));
+  assert.equal(nativeApply().disabled,true);
 
   // Both supported capacity limits at once: collapsed cards must not own
   // 512 copies of the catalog. Expand, update and close only one step.
@@ -4262,6 +4269,29 @@ test("workflow imports display Core-accepted choices and defaults without changi
       assert.equal(get("2-load_mode").value,"high-z");
       assert.equal(get("2-polarity").value,"normal");
       get("2-autorange_enabled").value="true";get("2-autorange_enabled").listeners.get("change")();
+      const outputGroup=walk(get("2")).find(n=>n.className==="row output-update-choices");
+      assert.equal(outputGroup.children.length,5);
+      const shared=get("2-output-update-help");
+      for(const choice of outputGroup.children)
+        assert.equal(choice.children[0].attributes["aria-describedby"],shared.id);
+      const toggle=(key,checked)=>{const el=get("2-update_"+key);el.checked=checked;el.listeners.get("change")();};
+      toggle("voltage_limit_low",true);
+      assert.equal(ui.get("workflow-review").disabled,true); // load + bounds requires explicit limit state
+      toggle("voltage_limits_enabled",true);
+      setNumber("2-voltage_limit_low","-2");
+      setNumber("2-voltage_limit_high","-2");
+      assert.equal(ui.get("workflow-review").disabled,true); // invalid paired range
+      setNumber("2-voltage_limit_high","2");
+      const pair=await reviewDraft();
+      assert.deepEqual(pair.document.steps[1].arguments,{channel:1,load:"high-z",polarity:"normal",
+        voltage_limit_low:-2,voltage_limit_high:2,voltage_limits_enabled:false,autorange_enabled:true});
+      toggle("voltage_limit_low",false);
+      const withoutPair=await reviewDraft();
+      assert.ok(!Object.hasOwn(withoutPair.document.steps[1].arguments,"voltage_limit_low"));
+      assert.ok(!Object.hasOwn(withoutPair.document.steps[1].arguments,"voltage_limit_high"));
+      toggle("voltage_limit_low",true);
+      assert.equal(get("2-voltage_limit_low").value,"-2");
+      assert.equal(get("2-voltage_limit_high").value,"2");
       assert.equal(get("3-trigger_source").value,"bus");
       assert.equal(get("3-spacing").value,"linear");
       setNumber("3-stop_frequency_hz","3000");
@@ -4288,6 +4318,9 @@ test("workflow imports display Core-accepted choices and defaults without changi
       assert.equal(steps[1].arguments.load,"high-z");
       assert.equal(steps[1].arguments.autorange_enabled,true);
       assert.equal(steps[1].arguments.polarity,"normal");
+      assert.equal(steps[1].arguments.voltage_limit_low,-2);
+      assert.equal(steps[1].arguments.voltage_limit_high,2);
+      assert.equal(steps[1].arguments.voltage_limits_enabled,false);
       assert.equal(steps[2].arguments.trigger_source,"bus");
       assert.equal(steps[2].arguments.stop_frequency_hz,3000);
       assert.equal(steps[2].arguments.spacing,"linear");
@@ -5578,6 +5611,18 @@ test("dual-channel readback and relationship use shared operator labels without 
   }
   assert.deepEqual(ui.context.readback.topology.data,topology);
   assert.ok(ui.requests.every(r=>r.method==="GET"));
+  const dry=browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},lostPath:"/api/jobs",rejectMutation:true});
+  await settled();openWorkspace(dry,"dual-channel","dual-channel-status");
+  const read=dry.get("workspace-execute");
+  assert.equal(read.className,"secondary");
+  assert.equal(read.textContent,"Plan read");
+  dry.get("language").listeners.get("click")();
+  assert.equal(read.textContent,"規劃讀取");
+  assert.equal(read.disabled,false);
+  await read.listeners.get("click")();await settled();
+  const posts=dry.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs");
+  assert.equal(posts.length,1);
+  assert.equal(JSON.parse(posts[0].body).action,"dual-channel-status");
 });
 
 test("device data indicators distinguish failed, partial, stale, reading and unread sources",async()=>{

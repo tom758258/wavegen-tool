@@ -2915,11 +2915,13 @@ function s4PlaybackArgs(d,channel) {
   return {...d.playback,channel,name:d.source==="builtin"?d.builtin:d.source==="memory"?d.memory:d.playback.name,
     ...(d.source==="builtin"?{load_builtin:true}:{})};
 }
-function s4ValidPlayback(doc) {
+function s4ValidSampleRate(rate) {
   const maximum = currentModel()?.capabilities.max_arbitrary_sample_rate_hz;
+  return s4Finite(rate) && rate >= 1e-6 && (!s4Finite(maximum) || rate <= maximum);
+}
+function s4ValidPlayback(doc) {
   const envelope = currentModel()?.settings_metadata?.limits?.voltage_by_load?.[String(doc.load)];
-  return s4Name(doc.name) && s4Finite(doc.sample_rate_hz) && doc.sample_rate_hz >= 1e-6
-    && (!s4Finite(maximum) || doc.sample_rate_hz <= maximum)
+  return s4Name(doc.name) && s4ValidSampleRate(doc.sample_rate_hz)
     && s4Finite(doc.amplitude_vpp) && doc.amplitude_vpp > 0 && s4Finite(doc.offset_v)
     && ["50","high-z"].includes(doc.load)
     && (!envelope || (doc.amplitude_vpp >= envelope.amplitude_vpp[0]
@@ -3190,11 +3192,14 @@ function s4Native(panel,d,channel) {
   s4Note(panel,"512 total steps per channel; remaining step capacity is not read back.",
     "每通道總容量 512 步，剩餘步數容量不提供讀回。");
 }
+function s4ValidSequenceStep(step) {
+  return s4Name(step.waveform) && ["once","repeat","onceWaitTrig","repeatTilTrig"].includes(step.play_control)
+    && (step.play_control!=="repeat" || Number.isInteger(step.repeat_count)&&step.repeat_count>=1&&step.repeat_count<=1000000);
+}
 function s4ValidSequence(doc) {
   return s4ValidPlayback(doc) && ["bus","external"].includes(doc.trigger_source)
     && Array.isArray(doc.steps) && doc.steps.length>=1 && doc.steps.length<=512
-    && doc.steps.every(step=>s4Name(step.waveform) && ["once","repeat","onceWaitTrig","repeatTilTrig"].includes(step.play_control)
-      && (step.play_control!=="repeat" || Number.isInteger(step.repeat_count)&&step.repeat_count>=1&&step.repeat_count<=1000000));
+    && doc.steps.every(s4ValidSequenceStep);
 }
 function s4PlayControlLabel(step) {
   const labels={once:["Once","一次"],repeat:["Repeat","重複"],onceWaitTrig:["Once, wait trigger","一次後等待觸發"],
@@ -3210,13 +3215,16 @@ function s4SequencePreview() {
   const target=$("stage4-sequence-total"), doc=stage4Draft.document;
   if (!target || entryReason(commandByKey.get(selectedCommand))) return;
   const valid=s4ValidSequence(doc), catalog=s4Catalog(), counts=new Map();
-  const timing=valid ? WavegenPreview.sequenceTiming(doc,n=>{
+  // The entire draft must be valid for Apply and a total estimate, but an
+  // incomplete sibling step must not erase an independently known duration.
+  const timing=s4ValidSampleRate(doc.sample_rate_hz) ? WavegenPreview.sequenceTiming(doc,n=>{
+    if (!s4Name(n)) return undefined;
     const key=n.toLowerCase();
     if(!counts.has(key))counts.set(key,s4Segment(catalog,n)?.sample_count);
     return counts.get(key);
   }) : null;
   for (const [i,step] of doc.steps.entries()) {
-    const info=timing?.steps[i], summary=$("stage4-step-summary-"+i);
+    const info=s4ValidSequenceStep(step)?timing?.steps[i]:null, summary=$("stage4-step-summary-"+i);
     if (summary) summary.textContent=s4NativeSummary(step,i)+" · "+
       (info?.duration==null?t("unknown"):engineeringValue(info.duration,"s"))+
       (["onceWaitTrig","repeatTilTrig"].includes(step.play_control)
@@ -3845,9 +3853,9 @@ function renderWorkspace() {
   $("workspace-execute").className = ["diagnostics", "trigger"].includes(entry.editor) ? "primary" : "secondary";
   for (const id of ["editor-read", "apply"]) $(id).hidden = sine.hidden;
   $("workspace-output-control").hidden=$("workspace-output").hidden;
-  $("workspace-execute").textContent = t(entry.key === "information" ? "informationRead"
-    : entry.editor === "trigger" ? "busTrigger" : entry.editor === "diagnostics" ? "drainErrors"
-      : entry.editor === "dual" && context?.mode === "dry-run" ? "run" : "read");
+  $("workspace-execute").textContent = entry.editor === "dual" && context?.mode === "dry-run"
+    ? s4("Plan read","規劃讀取") : t(entry.key === "information" ? "informationRead"
+      : entry.editor === "trigger" ? "busTrigger" : entry.editor === "diagnostics" ? "drainErrors" : "read");
   $("workspace-info").replaceChildren();
   const model = currentModel();
   if (entry.key === "information") renderSystemInformation(info,model);
@@ -4353,6 +4361,7 @@ function editorFieldHelp(spec) {
     "hold_time_s": ["Time held at the stop frequency.", "終止頻率的保持時間。"],
     "return_time_s": ["Time returning to the start frequency.", "返回起始頻率的時間。"],
     "frequencies_hz": ["Ordered list of frequency points; duplicates retain their order.", "有序頻率點清單；重複點保留原有順序。"],
+    "output_update_group": ["Selected settings are included; unchecked settings are not written. Voltage range changes both bounds. Enabling voltage limits requires the range; changing load with the range also requires an explicit limit state.", "只包含勾選的設定；未勾選的設定不會寫入。電壓範圍同時修改上下限；啟用電壓限制須勾選電壓範圍，同時修改負載與電壓範圍須明確指定限制狀態。"],
     "voltage_limit_low": ["Lowest allowed programmed voltage; set together with the upper limit. Allowed bounds depend on the model and output load.", "允許設定的最低電壓，須與上限成對設定。可用上下限取決於機型及輸出負載。"],
     "voltage_limit_high": ["Highest allowed programmed voltage; at least 0.001 V above the lower limit. Allowed bounds depend on the model and output load.", "允許設定的最高電壓，須至少比下限高 0.001 V。可用上下限取決於機型及輸出負載。"],
     "voltage_limits_enabled": ["Enable or disable the custom voltage setting limits; not a measurement or clamp.", "啟用或停用自訂電壓設定限制，不是即時量測或箝位。"],
@@ -4509,7 +4518,7 @@ function renderSettingsEditor(entry) {
   const checks = document.createElement("div"); checks.className = "row output-update-choices";
   if (output) {
     const group = s4Node("div",null,"editor-full output-update-group");
-    const help=s4Node("small",editorFieldHelp({key:"update_load",type:"check"}),"field-help");
+    const help=s4Node("small",editorFieldHelp({key:"output_update_group"}),"field-help");
     help.id="editor-output-update-help";
     group.append(s4Node("p",s4("Select settings to modify","選擇要修改的設定")),checks,help);
     list.push(group);

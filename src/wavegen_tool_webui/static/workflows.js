@@ -258,6 +258,10 @@ const WorkflowEditor = (() => {
       let duty = null;
       const updateDuty = () => { if (duty) duty.textContent = h.t("dutyDerived") + ": " + SettingsEditor.pulseDuty(f.values); };
       const changed = (focus, key, old) => {
+        // Match the top-level Voltage range selection without changing the
+        // shared payload's paired-bound validation or the portable document.
+        if (f.entry.key==="output-setup" && key==="update_voltage_limit_low")
+          f.values.update_voltage_limit_high=f.values.update_voltage_limit_low;
         if (key) SettingsEditor.convertForm(f.values,key,old);
         commitForm(record); updateDuty(); change(focus);
         const summary = document.getElementById(prefix+"-summary");
@@ -273,7 +277,7 @@ const WorkflowEditor = (() => {
       if (f.entry.key==="output-setup") {
         const group=node("div",null,"editor-full output-update-group");
         choices=node("div",null,"row output-update-choices");
-        const help=node("small",h.fieldHelp({key:"update_load",type:"check"}),"field-help");
+        const help=node("small",h.fieldHelp({key:"output_update_group"}),"field-help");
         sharedHelpId=prefix+"-output-update-help"; help.id=sharedHelpId;
         group.append(node("p",tr("Select settings to modify","選擇要修改的設定")),choices,help);
         parent.append(group);
@@ -306,7 +310,10 @@ const WorkflowEditor = (() => {
           button(toolbar,prefix+"-list-add",h.t("addPoint"),()=>{list.push(list.at(-1)??1000);commitForm(record);change(prefix+"-"+spec.key+"-"+(list.length-1));},()=>list.length>=spec.length[1]);
           part.append(toolbar,scroll,help); parent.append(part); continue;
         }
-        const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7))
+        if (choices && spec.key==="update_voltage_limit_high") continue;
+        const name=choices && spec.key==="update_voltage_limit_low" ? tr("Voltage range","電壓範圍")
+          : choices && spec.key==="update_polarity" ? tr("Output polarity","輸出極性")
+          : spec.key.startsWith("update_") ? (choices?"":h.t("updateField")+": ")+label(spec.key.slice(7))
           : spec.bits ? tr("Count (bits)","計數（位元）") : label(spec.key);
         if (choices && spec.type==="check" && spec.key.startsWith("update_"))
           field(choices,prefix+"-"+spec.key,name,f.values,spec.key,{...spec,sharedHelpId},changed);
