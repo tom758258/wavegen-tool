@@ -49,7 +49,7 @@ const WorkflowEditor = (() => {
       div.append(node("h3", text));
       parent.append(div); return div;
     }
-    function note(parent, text) { parent.append(node("p", text, "muted")); }
+    function note(parent, text) { parent.append(node("p", text, parent.className==="fields"?"muted editor-full":"muted")); }
     function button(parent, id, text, handler, unavailable = () => false, cls = "secondary") {
       const el = node("button", text, cls);
       el.id = id; el.type = "button";
@@ -268,7 +268,17 @@ const WorkflowEditor = (() => {
         field(parent,prefix+"-carrier",h.t("carrier"),f,"carrier",
           {options:SettingsEditor.carriers(f.entry,model()),conditional:true},(focus)=>{commitForm(record);change(focus);});
       }
-      for (const spec of SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),action === software ? f.channel : ch())) {
+      const specs=SettingsEditor.fields(f.entry,f.carrier,f.values,model(),mode(),action === software ? f.channel : ch());
+      let choices=null, sharedHelpId=null;
+      if (f.entry.key==="output-setup") {
+        const group=node("div",null,"editor-full output-update-group");
+        choices=node("div",null,"row output-update-choices");
+        const help=node("small",h.fieldHelp({key:"update_load",type:"check"}),"field-help");
+        sharedHelpId=prefix+"-output-update-help"; help.id=sharedHelpId;
+        group.append(node("p",tr("Select settings to modify","選擇要修改的設定")),choices,help);
+        parent.append(group);
+      }
+      for (const spec of specs) {
         if (spec.key === "verify_waveform_readback") continue;
         if (spec.type === "list") {
           const list = f.values[spec.key], part = node("div",null,"editor-full editor-list");
@@ -298,7 +308,9 @@ const WorkflowEditor = (() => {
         }
         const name=spec.key.startsWith("update_") ? h.t("updateField")+": "+label(spec.key.slice(7))
           : spec.bits ? tr("Count (bits)","計數（位元）") : label(spec.key);
-        field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
+        if (choices && spec.type==="check" && spec.key.startsWith("update_"))
+          field(choices,prefix+"-"+spec.key,name,f.values,spec.key,{...spec,sharedHelpId},changed);
+        else field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
       }
       if (mode() === "live" && f.values.delay_enabled &&
           (Object.hasOwn(record.arguments, "trigger_delay_s") ||
@@ -538,7 +550,7 @@ const WorkflowEditor = (() => {
       const filterField=node("label",null,"workflow-action-filter-field");
       const filterHelp=node("small",tr("Filter available actions in the selected category by name or command.","依名稱或指令篩選所選分類中的可用操作。"),"field-help");
       filterHelp.id="help-workflow-action-filter";filter.setAttribute("aria-describedby",filterHelp.id);
-      filterField.append(filter,filterHelp);part.append(filterField);
+      filterField.append(filter,filterHelp);fields.append(filterField);
       const list=node("div",null,"workflow-action-list");part.append(list);
       let choiceButtons=[];
       function populate(){
@@ -923,7 +935,8 @@ const WorkflowEditor = (() => {
       operationRow.hidden=false;
       if(action===quick){
         const part=section(panel,tr("Fixed waveform preset","固定波形預設"));
-        field(part,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
+        const fields=node("div",null,"fields");part.append(fields);
+        field(fields,"workflow-preset",tr("Preset","預設"),draft,"preset",{options:["sine","square","triangle"],conditional:true},change);
         note(part,"1 kHz · 0.1 Vpp · 0 V · High Z · 0°"+(draft.preset==="square"?" · 50%":""));
         note(part,tr("Apply requires initial OFF and leaves output OFF. No instrument preset or reset.","套用要求初始 OFF，並保持輸出 OFF；不執行儀器預設或重設。"));
       }else if(action==="run-output-cycle"){
@@ -1002,8 +1015,9 @@ const WorkflowEditor = (() => {
         chooser(files,action===timed);
         if(action===software){
           const loops=section(panel,tr("Loop","循環"));
-          field(loops,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
-          if(draft.loop)num(loops,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
+          const fields=node("div",null,"fields");loops.append(fields);
+          field(fields,"workflow-loop",tr("Enable loop","啟用循環"),draft,"loop",{type:"check",conditional:true},change);
+          if(draft.loop)num(fields,"workflow-loop-count",tr("Loop count","循環次數"),draft,"loopCount",null,true);
           note(loops,tr("1–250 steps, 1–10,000 loops, maximum 1,000,000 execution units. Creation steps require one loop.","1–250 步、1–10,000 次循環、最多 1,000,000 執行單位。建立波形或序列須為一次循環。"));
         }
         renderSteps(panel);
@@ -1017,7 +1031,8 @@ const WorkflowEditor = (() => {
       preview.addEventListener("toggle",()=>{
         if(draft===previewDraft && document.getElementById(preview.id)===preview)previewDraft.previewOpen=preview.open;
       });
-      field(preview,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
+      const previewFields=node("div",null,"fields");preview.append(previewFields);
+      field(previewFields,"workflow-preview-view",tr("View","檢視"),draft,"view",{options:["structure","timeline"],labels:{structure:tr("Sequence structure","序列結構"),timeline:tr("Channel timeline","通道時間軸")}},()=>renderPreview());
       previewPanel=node("div");preview.append(previewPanel);
       const row=operationRow;
       const reviewButton=button(row,"workflow-review",tr("Review","檢查"),()=>{

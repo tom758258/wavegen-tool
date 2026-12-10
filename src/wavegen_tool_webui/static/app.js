@@ -2736,7 +2736,7 @@ function s4Defaults(entry) {
     source: "csv", playback: s4Playback(), builtin: "EXP_RISE", memory: "",
     file:null,confirmClear:false,clearExpanded:false,previewOperation:"enable",
     document: {version: 1, ...s4Playback("TEST_SEQ"), trigger_source: "bus",
-      steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(), timing: false,
+      steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(),
     preview: {source: s4ReadbackOnly(entry) ? "readback" : "draft",
       view: entry.key === "arbitrary-waveform" ? "normalized" : "stacked", auto: true, range: null},
   };
@@ -2967,6 +2967,7 @@ function s4RefreshReadback() {
   if (stage4MemoryControl && entry.key === "arbitrary-waveform" && d.source === "memory") {
     s4RefreshSegmentControl(stage4MemoryControl,d.memory,s4Channel());
   }
+  if (entry.key === "phase-sync") s4PhaseReadback();
   if (entry.key === "native-sequence") {
     const channel = s4Channel(), catalog = s4Catalog(channel);
     const openRecords = stage4SequenceControls.filter(record => record.card.open);
@@ -3029,6 +3030,18 @@ function s4DualStatus(panel,unavailable=false) {
       ? t(data.voltage_coupling ? "on":"off") : t("unknown"))));
   }
 }
+function s4PhaseReadback() {
+  const target=$("phase-readback");
+  if (!target || selectedCommand!=="phase-sync") return;
+  const count=currentModel()?.capabilities.channel_count ?? 0;
+  const lines=[];
+  for (let ch=1;ch<=count;ch++) {
+    const key=ch+":waveform", record=context?.readback?.[key];
+    const phase=context?.mode==="simulate" && sourceCurrent(record,key) ? record.data.settings?.phase_deg : null;
+    lines.push(s4Node("p","CH"+ch+": "+(s4Finite(phase)?operatorValue("phase_deg",phase):t("unknown"))));
+  }
+  target.replaceChildren(...lines);
+}
 function s4ReadButtons(channel = null) {
   const row = $("workspace-read-actions");
   row.hidden = false;
@@ -3083,7 +3096,7 @@ function s4Native(panel,d,channel) {
       {choices:[["positive",s4("Positive","正緣")],["negative",s4("Negative","負緣")]]});
   } else {
     delete doc.trigger_slope;
-    s4Button(s4Actions(part),t("busTrigger"),"trigger",()=>undefined);
+    s4Button(s4Actions(part),t("busTrigger"),"trigger",()=>undefined,()=>true,"primary");
     s4Note(part,en.busTriggerHelp,zh.busTriggerHelp);
   }
   s4Note(part,"Native sequence; marker lowAtStart. Apply creates and selects it, output remains OFF.",
@@ -3169,14 +3182,8 @@ function s4Native(panel,d,channel) {
     focusVisible("stage4-step-summary-"+(doc.steps.length-1));
   });
   files.append(s4Node("span",doc.steps.length+" / 512","muted native-step-count"));
-  const previewSection=s4Node("div",null,"stage4-section sequence-preview");
-  previewSection.append(s4Node("h3",s4("Sequence preview","序列預覽")));panel.append(previewSection);
-  const control=s4Node("div",null,"row");previewSection.append(control);
-  const structure=s4Button(control,s4("Structure","結構"),null,null,()=>true,"secondary",()=>{d.timing=false;s4SequencePreview();});
-  structure.id="stage4-sequence-structure";
-  const timingButton=s4Button(control,s4("Timing","時間"),null,null,()=>true,"secondary",()=>{d.timing=true;s4SequencePreview();});
-  timingButton.id="stage4-sequence-timing";
-  const preview=s4Node("div");preview.id="stage4-sequence-preview";previewSection.append(preview);
+  const total=s4Node("p",null,"muted"); total.id="stage4-sequence-total";
+  editing.append(total);
   s4SequencePreview();
   s4Button(s4HeaderActions(),context.mode==="dry-run"?t("run"):t("apply"),"configure-arbitrary-sequence",
     ()=>({channel,document:doc}),()=>s4ValidSequence(doc),"primary");
@@ -3200,30 +3207,23 @@ function s4NativeSummary(step,i) {
 }
 function s4SequencePreview() {
   if (selectedCommand !== "native-sequence" || !stage4Draft) return;
-  const target=$("stage4-sequence-preview"), d=stage4Draft, doc=d.document;
+  const target=$("stage4-sequence-total"), doc=stage4Draft.document;
   if (!target || entryReason(commandByKey.get(selectedCommand))) return;
-  $("stage4-sequence-structure").setAttribute("aria-pressed",String(!d.timing));
-  $("stage4-sequence-timing").setAttribute("aria-pressed",String(d.timing));
-  const valid=s4ValidSequence(doc);
-  const catalog=d.timing?s4Catalog():null, counts=new Map();
-  const timing=valid&&d.timing ? WavegenPreview.sequenceTiming(doc,n=>{
+  const valid=s4ValidSequence(doc), catalog=s4Catalog(), counts=new Map();
+  const timing=valid ? WavegenPreview.sequenceTiming(doc,n=>{
     const key=n.toLowerCase();
     if(!counts.has(key))counts.set(key,s4Segment(catalog,n)?.sample_count);
     return counts.get(key);
   }) : null;
-  const lines=doc.steps.map((step,i)=>{
-    const info=timing?.steps[i];
-    const summary=$("stage4-step-summary-"+i);
-    if (summary) summary.textContent=s4NativeSummary(step,i);
-    return s4Node("p",(i+1)+". "+(step.waveform||"—")+" · "+s4PlayControlLabel(step)+
-      (step.play_control==="repeat"?" × "+step.repeat_count:"")+
-      (d.timing?" · "+(info?.duration==null?t("unknown"):engineeringValue(info.duration,"s")):"")+
+  for (const [i,step] of doc.steps.entries()) {
+    const info=timing?.steps[i], summary=$("stage4-step-summary-"+i);
+    if (summary) summary.textContent=s4NativeSummary(step,i)+" · "+
+      (info?.duration==null?t("unknown"):engineeringValue(info.duration,"s"))+
       (["onceWaitTrig","repeatTilTrig"].includes(step.play_control)
-        ?" · "+s4("Wait for trigger (unknown)","等待觸發（未知）"):""));
-  });
-  if (d.timing) lines.unshift(s4Node("p",s4("Total programmed duration: ","總設定時間：")
-    +(!valid?t("draftInvalid"):timing?.total==null?t("unknown"):engineeringValue(timing.total,"s"))));
-  target.replaceChildren(...lines);
+        ?" · "+s4("Wait for trigger (unknown)","等待觸發（未知）"):"");
+  }
+  target.textContent=s4("Estimated sequence duration: ","預估序列播放時間：")+
+    (!valid?t("draftInvalid"):timing?.total==null?t("unknown"):engineeringValue(timing.total,"s"));
 }
 function renderStage4(entry) {
   const panel=s4Node("div",null,"stage4-panel");
@@ -3326,6 +3326,16 @@ function renderStage4(entry) {
       "明確群組操作。不保證同時切換；部分開啟失敗由 Core 嘗試關閉兩通道。"); addRead();
   } else if (entry.key === "phase-sync") {
     s4Button(s4HeaderActions(),s4("Synchronize phase","同步相位"),"phase-sync",()=>({}),()=>true,"primary");
+    const reads=$("workspace-read-actions"); reads.hidden=false;
+    for (let ch=1;ch<=(cap?.channel_count ?? 0);ch++)
+      s4Button(reads,s4("Read CH"+ch+" settings","讀取 CH"+ch+" 設定"),"read-settings",()=>({channel:ch}));
+    const phase=s4Node("div",null,"fields"); phase.id="phase-readback";
+    panel.append(s4Node("h3",s4("Programmed phase (readback)","設定相位（讀回）")),phase);
+    s4PhaseReadback();
+    s4Note(panel,"With main outputs OFF, set the desired phase in Waveform Setup, then synchronize phase to establish a common reference. Enable output explicitly only if needed.",
+      "關閉主輸出後，在波形設定中設定所需相位，再執行相位同步以建立共同參考點。僅在需要時明確開啟輸出。");
+    if (cap?.channel_count===1) s4Note(panel,"On a single-channel model, phase sync can align the main waveform and the internal Sum signal to a common reference.",
+      "單通道機型可用相位同步讓主波形與內部 Sum 訊號使用共同相位參考。");
     s4Note(panel,"Preserves programmed phase and leaves outputs OFF. Physical alignment is not measured.",
       "保留設定相位且輸出保持 OFF。並未量測實際相位對齊。");
   } else if (entry.key === "dual-channel-status") {
@@ -3450,7 +3460,7 @@ function renderStage4(entry) {
     }
   }
   $("editor-preview").hidden = !["frequency-coupling","voltage-coupling","tracking","combine","group-output",
-    "dual-channel-status","phase-sync","arbitrary-waveform"].includes(entry.key);
+    "dual-channel-status","arbitrary-waveform"].includes(entry.key);
   updateStage4Buttons();
 }
 function s4ObservedRequest(channel) {
@@ -3832,6 +3842,7 @@ function renderWorkspace() {
   $("diagnostic-fields").hidden = entry.editor !== "diagnostics";
   const executable = ["read", "trigger", "diagnostics", "dual"].includes(entry.editor) || entry.key === "information";
   $("workspace-execute").hidden = !executable;
+  $("workspace-execute").className = ["diagnostics", "trigger"].includes(entry.editor) ? "primary" : "secondary";
   for (const id of ["editor-read", "apply"]) $(id).hidden = sine.hidden;
   $("workspace-output-control").hidden=$("workspace-output").hidden;
   $("workspace-execute").textContent = t(entry.key === "information" ? "informationRead"
@@ -4498,7 +4509,9 @@ function renderSettingsEditor(entry) {
   const checks = document.createElement("div"); checks.className = "row output-update-choices";
   if (output) {
     const group = s4Node("div",null,"editor-full output-update-group");
-    group.append(s4Node("p",s4("Select settings to modify","選擇要修改的設定")),checks);
+    const help=s4Node("small",editorFieldHelp({key:"update_load",type:"check"}),"field-help");
+    help.id="editor-output-update-help";
+    group.append(s4Node("p",s4("Select settings to modify","選擇要修改的設定")),checks,help);
     list.push(group);
   }
   for (const spec of specs) {
@@ -4527,7 +4540,7 @@ function renderSettingsEditor(entry) {
       }
       editorControls.push({spec, input});
     }
-    const guidance = output && spec.key === "polarity"
+    const guidance = output && spec.type === "check" ? "" : output && spec.key === "polarity"
       ? s4("Normal or inverted output waveform; distinct from trigger or gate polarity.","設定正常或反相輸出波形，與觸發或閘控極性不同。") : editorFieldHelp(spec);
     if (guidance) {
       const help = document.createElement("small"); help.className = "field-help"; help.id = "editor-help-" + spec.key; help.textContent = guidance;
@@ -4535,13 +4548,16 @@ function renderSettingsEditor(entry) {
       if (input) { input.setAttribute("aria-label", caption.textContent); input.setAttribute("aria-describedby", help.id); }
       label.append(help);
     }
-    if (output && spec.type === "check") checks.append(label);
-    else list.push(label);
+    if (output && spec.type === "check") {
+      const input=editorControls.at(-1).input;
+      input.setAttribute("aria-describedby","editor-output-update-help");
+      checks.append(label);
+    } else list.push(label);
     if (spec.key === "trigger_source" && spec.options.includes("bus") && values.trigger_source === "bus") {
       const row = s4Node("div",null,"editor-full");
       const button = makeButton(t("busTrigger"), () => {
         if (editorTriggerButton === button && !button.disabled) return submitCommand("trigger");
-      },"secondary");
+      },"primary");
       editorTriggerButton = button;
       editorTriggerButton.id = "editor-bus-trigger";
       row.append(editorTriggerButton,s4Node("p",t("busTriggerHelp"),"field-help"));

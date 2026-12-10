@@ -108,7 +108,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     addEventListener(name, callback) { this.listeners.set(name, callback); },
     body: {},
     getElementById(id) {
-      if (id === "stage4-sequence-preview" && !elements.has(id)) return null;
+      if (["stage4-sequence-total","phase-readback"].includes(id) && !elements.has(id)) return null;
       if (!elements.has(id)) {
         const next = element();
         if (id === "max-reads") next.value = "20";
@@ -2321,6 +2321,7 @@ test("system information reads explicitly in simulation and retains only context
     const ui=browser({lostPath:"/api/jobs",rejectMutation:true,selection:{mode,detected_model:detected,
       resource:mode==="live"?"TCPIP::fixture::INSTR":""}});
     await settled();open(ui);
+    assert.equal(ui.get("workspace-execute").className,"secondary");
     assert.equal(ui.get("workspace-execute").disabled,!enabled);
     if(enabled) {
       ui.get("workspace-execute").listeners.get("click")();await settled();
@@ -3302,30 +3303,30 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   const firstCard=ui.get("stage4-step-0");
   firstCard.open=true; firstCard.listeners.get("toggle")();
   change("stage4-step-wave-0","WAVE_A");
-  const timing=button("Timing");
-  timing.focus(); timing.listeners.get("click")();
-  assert.equal(ui.document.activeElement,button("Timing"));
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("8 µs"));
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("8 µs"));
+  assert.ok(ui.get("stage4-step-summary-0").textContent.includes("8 µs"));
+  assert.ok(!descendants(ui.get("workspace-info")).some(n=>["Structure","Timing"].includes(n.textContent)&&n.listeners?.has("click")));
   catalog.data.names=["WAVE_A","WAVE_A","UNIQUE"];
   catalog.data.catalog_truncated=true;
   catalog.data.known_segments.UNIQUE={sample_count:16};
   ui.inspect().refresh();
   assert.equal(ui.get("stage4-step-wave-0").value,"WAVE_A");
   assert.ok(ui.get("stage4-step-wave-0").children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Unknown"));
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("Unknown"));
   change("stage4-step-wave-0","UNIQUE");
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("16 µs"));
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("16 µs"));
   catalog.data.names=["WAVE_A"];
   catalog.data.catalog_truncated=false;
   delete catalog.data.known_segments.UNIQUE;
   ui.inspect().refresh();
   change("stage4-step-wave-0","WAVE_A");
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("8 µs"));
-  const structure=button("Structure");
-  structure.focus(); structure.listeners.get("click")();
-  assert.equal(ui.document.activeElement,button("Structure"));
-  assert.ok(!ui.get("stage4-sequence-preview").children[0].textContent.includes("Total programmed duration"));
-  timing.focus(); timing.listeners.get("click")();
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("8 µs"));
+  change("stage4-step-mode-0","repeat");
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("16 µs"));
+  change("stage4-step-mode-0","onceWaitTrig");
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("Unknown"));
+  assert.ok(ui.get("stage4-step-summary-0").textContent.includes("Wait for trigger"));
+  change("stage4-step-mode-0","once");
   const step=ui.get("stage4-step-wave-0");
   step.focus();
   catalog.data.names.push("NEW_WAVE");
@@ -3338,7 +3339,7 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   ui.inspect().refresh();
   assert.ok(step.children.some(o=>o.value==="WAVE_A"&&o.label.includes("Not confirmed")));
   assert.equal(step.value,"WAVE_A");
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Unknown"));
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("Unknown"));
   change("stage4-step-wave-0","NEW_WAVE");
   assert.equal(step.value,"NEW_WAVE");
   catalog.data.names=["WAVE_A","NEW_WAVE"];
@@ -3348,8 +3349,8 @@ test("Stage 4 invalid preview bounds, native timing, and stacked/step interactio
   change("stage4-sequence-sample-rate",160000001,"input");
   const nativeApply=()=>descendants(ui.get("workspace-extra-actions")).find(n=>n.textContent==="Apply"&&n.listeners?.has("click"));
   assert.equal(nativeApply().disabled,true);
-  assert.ok(ui.get("stage4-sequence-preview").children[0].textContent.includes("Check the setting values"));
-  assert.ok(!ui.get("stage4-sequence-preview").children[1].textContent.includes("0.000008"));
+  assert.ok(ui.get("stage4-sequence-total").textContent.includes("Check the setting values"));
+  assert.ok(ui.get("stage4-step-summary-0").textContent.includes("Unknown"));
   const sequenceRate="stage4-sequence-sample-rate";
   change(sequenceRate,1e-6,"input");
   assert.equal(Number(ui.get(sequenceRate).min),1e-6);
@@ -3425,15 +3426,18 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     "1:waveform":wave(),"1:advanced":cw,"1:output":output("inverted")}}});
   await settled();
   open(single,"trigger-sync","phase-sync");
-  assert.equal(single.get("preview-source-tabs").hidden,true);
-  assert.equal(single.get("preview-source-readback").attributes["aria-pressed"],"true");
-  assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)+1)<1e-12);
-  single.context.readback["1:output"]=output();
+  assert.equal(single.get("editor-preview").hidden,true);
+  assert.ok(single.get("phase-readback").textContent.includes("CH1"));
+  assert.ok(single.get("phase-readback").textContent.includes("0°") || single.get("phase-readback").textContent.includes("0 °"));
+  assert.equal(single.get("phase-readback").children.length,1);
+  assert.equal(single.get("workspace-read-actions").children.length,1);
+  single.context.readback["1:waveform"].data.settings.phase_deg=90;
   single.inspect().refresh();
-  assert.ok(Math.abs(single.inspect().stage4Preview().value(.00025)-1)<1e-12);
-  single.context.readback["1:output"].state="stale";
+  assert.ok(single.get("phase-readback").textContent.includes("90"));
+  single.context.readback["1:waveform"].state="stale";
   single.inspect().refresh();
-  assert.equal(single.inspect().stage4Preview(),null);
+  assert.ok(single.get("phase-readback").textContent.includes("Unknown"));
+  single.context.readback["1:waveform"].state="available";
   open(single,"dual-channel","tracking");
   assert.equal(single.get("apply").disabled,true);
   assert.equal(single.get("editor-preview").hidden,false);
@@ -5769,6 +5773,9 @@ test("output setup retains fixed fields and submits only explicitly selected gro
   await settled();openWorkspace(ui,"output","output-setup");
   const fields=()=>ui.get("editor-fields").children.map(n=>n.children[0]?.textContent);
   const before=fields();
+  const shared=ui.get("editor-output-update-help");
+  for (const key of ["load","polarity","voltage_limit_low","voltage_limits_enabled","autorange_enabled"])
+    assert.equal(ui.get("editor-update_"+key).attributes["aria-describedby"],shared.id);
   const toggle=(key,value)=>{const input=ui.get("editor-update_"+key);input.checked=value;ui.get("sine-form").listeners.get("input")({target:input});};
   const change=(key,value)=>{const input=ui.get("editor-"+key);input.value=String(value);ui.get("sine-form").listeners.get("input")({target:input});};
   assert.equal(ui.get("apply").disabled,true);
