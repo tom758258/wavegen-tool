@@ -781,6 +781,23 @@ const WorkflowEditor = (() => {
       }
       return values.join(" · ");
     }
+    function reviewedAdvancedSettings(step){
+      const a=step.arguments;
+      const advanced=SettingsEditor.modulation.map(key=>a[key]).find(Boolean)??a.burst;
+      if(!advanced)return "";
+      const fields=[["source",null],["shape",null],["modulation_frequency_hz","Hz"],
+        ["am_type",null],["depth_percent","%"],["deviation_hz","Hz"],["deviation_deg","°"],
+        ["hop_frequency_hz","Hz"],["rate_hz","Hz"],["phase_shift_deg","°"],
+        ["deviation_s","s"],["amplitude_percent","%"],["start_phase_deg","°"],["count",""],
+        ["polarity",null],["trigger_source",null],["period_s","s"],["trigger_timer_s","s"],
+        ["trigger_slope",null],["trigger_delay_s","s"]];
+      return fields.filter(([key])=>advanced[key]!=null).map(([key,unit])=>{
+        const name=key==="count" && step.action==="configure-prbs"
+          ? tr("Count (bits)","計數（位元）"):label(key);
+        return name+": "+(unit===null?option(String(advanced[key]).trim().toLowerCase()):
+          h.engineeringValue(advanced[key],unit));
+      }).join(" · ");
+    }
     function renderReview(){
       if(!reviewPanel)return;
       const review=reviewCurrent();
@@ -805,14 +822,19 @@ const WorkflowEditor = (() => {
             add("Waveform","波形",stepTitle(draft.steps[0],false));
             const settings=reviewedWaveformSettings(draft.steps[0]);
             if(settings)add("Waveform settings","波形設定",settings);
+            const advanced=reviewedAdvancedSettings(draft.steps[0]);
+            if(advanced)add("Advanced settings","進階設定",advanced);
             add("Output duration","輸出時間",eng(draft.steps[0].duration_s,"s"));
           } else if(action==="run-output-cycle") {
             add("ON / OFF duration","ON／OFF 時間",eng(draft.on_s,"s")+" / "+eng(draft.off_s,"s"));
             add("Cycles","循環次數",draft.cycles);
           } else if(action==="run-amplitude-ramp") {
+            add("Waveform settings","波形設定",option("sine")+" · "+label("frequency_hz")+": "+eng(draft.frequency_hz,"Hz")+" · 0 V · 50 Ω");
             add("Amplitude range","振幅範圍",eng(draft.start_vpp,"Vpp")+" → "+eng(draft.stop_vpp,"Vpp"));
             add("Step / dwell","步進／停留",eng(draft.step_vpp,"Vpp")+" / "+eng(draft.dwell_s,"s"));
           } else if(action==="run-frequency-step") {
+            add("Waveform settings","波形設定",option("sine")+" · "+label("amplitude_vpp")+": "+eng(draft.amplitude_vpp,"Vpp")+" · "+
+              label("offset_v")+": "+eng(draft.offset_v,"V")+" · "+label("load")+": "+option(draft.load));
             add("Frequency range","頻率範圍",eng(draft.start_frequency_hz,"Hz")+" → "+eng(draft.stop_frequency_hz,"Hz"));
             add("Step / dwell","步進／停留",eng(draft.frequency_step_hz,"Hz")+" / "+eng(draft.dwell_s,"s"));
           } else if(action===waveSequence) {

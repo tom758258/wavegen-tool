@@ -2804,6 +2804,10 @@ function s4Field(parent, owner, key, title, options = {}) {
   }
   control.addEventListener(choices ? "change" : "input", () => {
     if (control.disabled||lockReason()||entryReason(commandByKey.get(selectedCommand))) return;
+    if(selectedCommand==="tracking" && stage4Draft?.preview.source==="draft" &&
+        stage4Draft.previewOperation==="enable" && ["reference_channel","tracking"].includes(key) &&
+        ["on","inv","invert","inverted"].includes(context?.readback?.topology?.data?.channel_status?.[s4Channel()]?.tracking))
+      stage4Draft.previewOperationExplicit=true;
     owner[key] = choices ? (dynamicChoices ? control.value
       : choices.find(([v]) => String(v) === control.value)?.[0])
       : numeric ? control.value === "" ? "" : SettingsEditor.scaleDecimal(control.value,factor) : control.value;
@@ -3696,12 +3700,12 @@ function s4PreviewOperations(entry,d) {
     const tracking=confirmed?.channel_status?.[s4Channel()]?.tracking;
     if(["on","inv","invert","inverted"].includes(tracking)){
       if(d.tracking==="off")return [update];
-      // Compare complete previews, including peer voltage limits. Prefer a
-      // drawable update over an unavailable automatic configuration preview,
-      // but keep an explicitly selected configuration editable.
-      if(!(d.previewOperationExplicit && d.previewOperation==="enable")
-          && !s4DualPreview(entry,{...d,previewOperation:"enable"},d.preview.view)
-          && s4DualPreview(entry,{...d,previewOperation:"update"},d.preview.view))return [update];
+      // Choose symmetrically from complete previews, including peer limits.
+      // Retain an explicitly selected unavailable operation for correction.
+      const available=[enable,update].filter(([key])=>
+        s4DualPreview(entry,{...d,previewOperation:key},d.preview.view));
+      if(available.length===1 && (!d.previewOperationExplicit ||
+          available[0][0]===d.previewOperation))return available;
       return [enable,update];
     }
     // Do not reset an explicit choice during an unconfirmed observation.
@@ -3831,7 +3835,10 @@ function drawStage4Preview(entry) {
           : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="enable" &&
               d.previewOperationExplicit && !$("preview-operation-fields").hidden
             ? s4("Cannot preview tracking configuration with the current reference settings or channel limits. Check the settings or select Tracked waveform.","目前參考設定或通道限制無法預覽追蹤設定，請確認設定或選擇追蹤波形。")
-            : t("previewUnavailable"))+" "+extra;
+            : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="update" &&
+                d.previewOperationExplicit && !$("preview-operation-fields").hidden
+              ? s4("Cannot preview tracked waveform with the current draft settings or channel limits. Check the settings or select Tracking configuration.","目前草稿設定或通道限制無法預覽追蹤波形，請確認設定或選擇追蹤設定。")
+              : t("previewUnavailable"))+" "+extra;
   if(model?.conservativeBounds)$("preview-note").textContent+=" "+t("conservativeBounds");
   renderPreviewRangeFields(model,state);
   for(const id of ["preview-fit","preview-in","preview-out","preview-left","preview-right","preview-set"])$(id).disabled=!automatic;
@@ -4675,6 +4682,8 @@ function storeEditorFields(event) {
     const value = spec.type === "check" ? Boolean(input.checked)
       : spec.type === "select" ? spec.options.find(x => String(x) === input.value)
         : input.value === "" ? "" : SettingsEditor.scaleDecimal(input.value, factor ?? 1);
+    if (old !== value && selectedCommand==="tracking" && stage4Draft?.preview.source==="draft" &&
+        stage4Draft.previewOperation==="update") stage4Draft.previewOperationExplicit=true;
     if (index !== undefined) values[spec.key][index] = value;
     else {
       values[spec.key] = value;

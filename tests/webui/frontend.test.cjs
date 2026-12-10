@@ -3741,6 +3741,36 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   assert.ok(limited.inspect().stage4Preview());
   assert.equal(limited.requests.filter(r=>r.method==="POST").length,0);
 
+  // Automatic selection must work in both directions, not just when the
+  // reference becomes unavailable. Check every availability transition.
+  const availability={both:[.02,.2],enable:[.02,.02],update:[2,.2],neither:[2,.02]};
+  const evidenceFor=(target,state)=>{
+    const [amplitude,limit]=availability[state];
+    Object.assign(target.context.readback,{"1:waveform":wave(amplitude),"2:waveform":wave(amplitude),
+      "1:advanced":cw,"2:advanced":cw,"1:output":output("normal",true,-limit,limit),
+      "2:output":output("normal",true,-limit,limit)});
+  };
+  for(const from of Object.keys(availability))for(const to of Object.keys(availability)){
+    const candidate=browser({selection:{planning_model:"keysight-33512b",readback:{topology:activeTopology}}});
+    evidenceFor(candidate,from);await settled();open(candidate,"dual-channel","tracking");
+    evidenceFor(candidate,to);candidate.inspect().refresh();
+    assert.equal(Boolean(candidate.inspect().stage4Preview()),to!=="neither",from+" → "+to);
+    assert.equal(candidate.get("preview-operation-fields").hidden,["enable","update"].includes(to),from+" → "+to);
+    if(to==="enable"||to==="update")assert.equal(candidate.get("preview-operation-single").textContent,
+      to==="enable"?"Tracking configuration":"Tracked waveform");
+    assert.equal(candidate.requests.filter(r=>r.method==="POST").length,0);
+  }
+  for(const intent of ["enable","update"])for(const to of Object.keys(availability)){
+    const candidate=browser({selection:{planning_model:"keysight-33512b",readback:{topology:activeTopology}}});
+    evidenceFor(candidate,"both");await settled();open(candidate,"dual-channel","tracking");
+    change(candidate,"stage4-previewOperation",intent);evidenceFor(candidate,to);candidate.inspect().refresh();
+    const hidden=candidate.get("preview-operation-fields").hidden;
+    assert.equal(hidden?candidate.get("preview-operation-single").textContent:candidate.get("stage4-previewOperation").value,
+      hidden?(intent==="enable"?"Tracking configuration":"Tracked waveform"):intent);
+    assert.equal(Boolean(candidate.inspect().stage4Preview()),to==="both"||to===intent);
+    assert.equal(candidate.requests.filter(r=>r.method==="POST").length,0);
+  }
+
   // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
   // compatible carrier while explicitly disclosing the retained draft mode.
   open(ui,"dual-channel","tracking");
@@ -3818,6 +3848,14 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
     if(command==="timed-output"){
       const freq=ui.get("workflow-step-1-frequency_hz");freq.value="2345";freq.listeners.get("input")();
     }
+    if(command==="amplitude-ramp"){
+      const freq=ui.get("workflow-frequency_hz");freq.value="2345";freq.listeners.get("input")();
+    }
+    if(command==="frequency-step"){
+      const amp=ui.get("workflow-amplitude_vpp");amp.value="0.25";amp.listeners.get("input")();
+      const offset=ui.get("workflow-offset_v");offset.value="0.1";offset.listeners.get("input")();
+      const load=ui.get("workflow-load");load.value="high-z";load.listeners.get("change")();
+    }
     if(command==="waveform-sequence"){
       ui.get("workflow-add-sine").listeners.get("click")();
       ui.get("workflow-add-square").listeners.get("click")();
@@ -3853,6 +3891,8 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
       assert.ok(!Object.hasOwn(rows,"Scheduled wait"));
     } else {
       assert.ok(plan.textContent.includes("Scheduled wait"),command);
+      if(command==="amplitude-ramp")assert.ok(plan.textContent.includes("2.345 kHz"));
+      if(command==="frequency-step")for(const value of ["250 mVpp","100 mV","High Z"])assert.ok(plan.textContent.includes(value));
       if(command==="waveform-sequence"){
         assert.ok(plan.textContent.includes("1. Sine · 1 s"));
         assert.ok(plan.textContent.includes("2. Square · 3 s"));
@@ -3873,6 +3913,36 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
       assert.ok(plan.textContent.includes("1. 正弦波 · 1 s"));
       assert.ok(plan.textContent.includes("2. 方波 · 3 s"));
     }
+    ui.get("language").listeners.get("click")();
+  }
+  // Timed Output accepts advanced waveforms, not just CW. Compare the
+  // accepted request's mode-specific settings with the reviewed summary.
+  openWorkspace(ui,"workflows","timed-output");
+  const desc=n=>[n,...(n.children??[]).flatMap(desc)];
+  for(const [category,mode,key,value,en,zh,expected] of [
+    ["modulation","am","depth_percent","73","Depth","深度","73"],
+    ["modulation","fm","deviation_hz","123","Frequency deviation","頻率偏移","123 Hz"],
+    ["modulation","pm","deviation_deg","37","Phase deviation","相位偏移","37 °"],
+    ["modulation","fsk","hop_frequency_hz","3456","Hop frequency","跳頻頻率","3.456 kHz"],
+    ["modulation","bpsk","phase_shift_deg","90","Phase shift","相位移","90 °"],
+    ["modulation","pwm","deviation_s","0.00002","Width deviation","寬度偏移","20 µs"],
+    ["modulation","sum","amplitude_percent","13","Sum amplitude","相加振幅","13"],
+    ["burst","counted","count","7","Count (cycles)","計數（週期）","7"],
+    ["burst","gated","start_phase_deg","30","Burst start phase","突發起始相位","30 °"]
+  ]){
+    const select=ui.get("workflow-action-category");select.value=category;select.listeners.get("change")();
+    ui.get("workflow-add-"+mode).listeners.get("click")();
+    const card=desc(ui.get("workspace-info")).find(n=>/^workflow-step-\d+$/.test(n.id??""));
+    const field=ui.get(card.id+"-"+key);field.value=value;field.listeners.get("input")();
+    assert.equal(ui.get("workflow-run").disabled,true,mode);
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    const plan=ui.get("workflow-review-result");
+    const rows=()=>Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
+    assert.ok(rows()["Advanced settings"].includes(en),mode);
+    assert.ok(rows()["Advanced settings"].includes(expected),mode);
+    ui.get("language").listeners.get("click")();
+    assert.ok(rows()["進階設定"].includes(zh),mode);
+    assert.ok(rows()["進階設定"].includes(expected),mode);
     ui.get("language").listeners.get("click")();
   }
   openWorkspace(ui,"output","output");
