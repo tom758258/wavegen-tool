@@ -764,6 +764,8 @@ const WorkflowEditor = (() => {
       if(!result)return tr("Review the current draft before running.","執行前請先檢查目前草稿。");
       if(mode()==="live" && result.writes && !ctx()?.authorized)return h.t("live_write_not_authorized");
       if(mode()!=="dry-run" && result.writes){
+        const relationshipReason=h.workflowRelationshipReason(result.steps??[]);
+        if(relationshipReason)return h.t(relationshipReason);
         // The reviewed plan already identifies controlled channels. Read-only
         // steps do not add an output prerequisite; Core checks unknown states.
         const guarded=new Set();

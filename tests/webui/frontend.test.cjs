@@ -6658,3 +6658,130 @@ test("workflow run blocks confirmed ON controlled output but preserves review an
     assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
   }
 });
+
+test("coupling drafts reject absolute limits in planning and simulation, preserving legal recovery", async () => {
+  for (const mode of ["simulate","dry-run"]) {
+    const available=data=>({state:"available",data});
+    const state={tracking:"off",combine_source:"none",function:"SIN",output_state:"off"};
+    const topology={frequency_coupling:{enabled:true},voltage_coupling:true,channel_status:{"1":state,"2":state}};
+    const readback={topology:available(topology),"1:basic":available({function:"SIN",output_state:"off"}),
+      "2:basic":available({function:"SIN",output_state:"off"})};
+    const ui=browser({selection:{mode,planning_model:"keysight-33512b",readback},lostPath:"/api/jobs",rejectMutation:true});
+    await settled();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    const button=label=>walk(ui.get("workspace-extra-actions")).find(n=>n.textContent.includes(label)&&n.listeners?.has("click"));
+    const edit=(key,value,event="input")=>{const field=ui.get("stage4-"+key);field.value=String(value);field.listeners.get(event)();};
+    const posts=()=>ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length;
+    openWorkspace(ui,"dual-channel","voltage-coupling");
+    for(const [amp,offset] of [[21,0],[.0009,0],[20,.1],[2,9.1]]) {
+      edit("amplitude_vpp",amp);edit("offset_v",offset);
+      assert.equal(button("Update voltage").disabled,true);
+      assert.ok(ui.get("stage4-reason").textContent.includes("0.001"));
+      await button("Update voltage").listeners.get("click")();await settled();
+      assert.equal(posts(),0);
+    }
+    edit("amplitude_vpp",20);edit("offset_v",0);
+    assert.equal(button("Update voltage").disabled,false);
+    edit("amplitude_vpp",.001);
+    assert.equal(button("Update voltage").disabled,false);
+    assert.equal(button("Disable coupling").disabled,false);
+    openWorkspace(ui,"dual-channel","frequency-coupling");
+    for(const value of [.0000001,20000001]){
+      edit("frequency_hz",value);assert.equal(button("Update frequency").disabled,true);
+      await button("Update frequency").listeners.get("click")();await settled();
+      assert.equal(posts(),0);
+    }
+    for(const value of [.000001,20000000]){
+      edit("frequency_hz",value);assert.equal(button("Update frequency").disabled,false);
+    }
+    topology.frequency_coupling.enabled=false;ui.peer.get("focus")();await settled();
+    edit("mode","offset","change");edit("offset_hz",20000001);
+    assert.equal(button("Enable coupling").disabled,true);
+    edit("offset_hz",-20000001);assert.equal(button("Enable coupling").disabled,true);
+    edit("offset_hz",-20000000);assert.equal(button("Enable coupling").disabled,false);
+    assert.equal(posts(),0);
+  }
+});
+
+test("confirmed catalog and inconsistent topology guard tracking and group ON without blocking release", async () => {
+  const available=data=>({state:"available",data});
+  const state=(tracking="off",combine_source="none")=>({tracking,combine_source,function:"SIN",output_state:"off"});
+  const topology={frequency_coupling:{enabled:false},voltage_coupling:false,channel_status:{"1":state(),"2":state()}};
+  const readback={topology:available(topology),"1:basic":available({function:"SIN",output_state:"off"}),
+    "2:basic":available({function:"SIN",output_state:"off"}),sync:available({settings:{sync_state:"off"}}),
+    "1:catalog":available({names:["CUSTOM"],free_points:100})};
+  const ui=browser({selection:{planning_model:"keysight-33512b",readback},lostPath:"/api/jobs",rejectMutation:true});
+  await settled();
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const button=label=>walk(ui.get("workspace-extra-actions")).find(n=>n.textContent.includes(label)&&n.listeners?.has("click"));
+  const observe=async()=>{ui.peer.get("focus")();await settled();};
+  const track=mode=>{const f=ui.get("stage4-tracking");f.value=mode;f.listeners.get("change")();};
+  const posts=()=>ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length;
+  openWorkspace(ui,"dual-channel","tracking");track("on");
+  assert.equal(button("Apply tracking").disabled,true);
+  assert.ok(ui.get("stage4-reason").textContent.includes("compatible waveform memory"));
+  await button("Apply tracking").listeners.get("click")();await settled();assert.equal(posts(),0);
+  readback["1:catalog"].state="stale";await observe();assert.equal(button("Apply tracking").disabled,false);
+  readback["1:catalog"]=available({names:["INT:\\BUILTIN\\EXP_RISE.ARB"]});await observe();
+  assert.equal(button("Apply tracking").disabled,false);
+  readback["1:catalog"]=available({names:[]});await observe();assert.equal(button("Apply tracking").disabled,false);
+  readback["1:catalog"]=available({names:["CUSTOM"]});
+  topology.channel_status={"1":state("on"),"2":state("on")};await observe();
+  assert.equal(ui.get("apply").disabled,true);
+  track("off");assert.equal(button("Apply tracking").disabled,false);
+  openWorkspace(ui,"dual-channel","group-output");assert.equal(button("Turn All ON").disabled,true);
+  delete readback["1:catalog"];topology.frequency_coupling.enabled=true;await observe();
+  assert.equal(button("Turn All ON").disabled,true);
+  assert.equal(button("Turn All OFF").disabled,false);
+  await button("Turn All ON").listeners.get("click")();await settled();assert.equal(posts(),0);
+  openWorkspace(ui,"trigger-sync","phase-sync");assert.equal(button("Synchronize phase").disabled,false);
+  openWorkspace(ui,"dual-channel","frequency-coupling");assert.equal(button("Disable coupling").disabled,false);
+  topology.frequency_coupling.enabled=false;topology.channel_status={"1":state("off","ch2"),"2":state("off","ch1")};
+  await observe();openWorkspace(ui,"dual-channel","group-output");
+  assert.equal(button("Turn All ON").disabled,true);
+  topology.channel_status={"1":state(),"2":state()};await observe();
+  assert.equal(button("Turn All ON").disabled,false);
+  assert.equal(posts(),0);
+});
+
+test("reviewed independent workflows block confirmed coupling but joint recovery and unknown state remain available", async () => {
+  const available=data=>({state:"available",data});
+  const state={tracking:"off",combine_source:"none",function:"SIN",output_state:"off"};
+  for (const mode of ["simulate","dry-run"]) {
+    const topology={frequency_coupling:{enabled:false},voltage_coupling:true,channel_status:{"1":state,"2":state}};
+    const readback={topology:available(topology),"1:basic":available({function:"SIN",output_state:"off"}),
+      "2:basic":available({function:"SIN",output_state:"off"})};
+    const ui=browser({selection:{mode,planning_model:"keysight-33512b",readback},workflowReview:{
+      status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1],
+      total_wait_seconds:0,writes:true,enables_output:false,steps:[{action:"configure-sine",channel:1}]
+    }});
+    await settled();openWorkspace(ui,"workflows","quick-output-preset");
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,mode==="simulate");
+    if(mode==="simulate"){
+      assert.ok(ui.get("workflow-run").title.includes("voltage coupling"));
+      await ui.get("workflow-run").listeners.get("click")();await settled();
+      assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
+      ui.get("language").listeners.get("click")();
+      assert.ok(ui.get("workflow-run").title.includes("電壓耦合"));
+      readback.topology.state="stale";ui.peer.get("focus")();await settled();
+      assert.equal(ui.get("workflow-run").disabled,false);
+      readback.topology.state="available";topology.voltage_coupling=false;ui.peer.get("focus")();await settled();
+      assert.equal(ui.get("workflow-run").disabled,false);
+    }
+  }
+  const topology={frequency_coupling:{enabled:false},voltage_coupling:true,channel_status:{"1":state,"2":state}};
+  const readback={topology:available(topology),"1:basic":available({function:"SIN",output_state:"off"}),
+    "2:basic":available({function:"SIN",output_state:"off"})};
+  const ui=browser({selection:{planning_model:"keysight-33512b",readback},confirmGroupOn:()=>true,workflowReview:{
+    status:"planned",execution_units:1,step_count:1,loop_count:1,channels:[1,2],
+    total_wait_seconds:0,writes:true,enables_output:false,steps:[{action:"output",channel:"all",requested_output_state:"off"}]
+  }});
+  await settled();openWorkspace(ui,"workflows","software-sequence");
+  const file=ui.get("workflow-load");file.files=[{size:120,text:async()=>JSON.stringify({version:1,steps:[
+    {action:"output",arguments:{channel:"all",enabled:false}}
+  ]})}];await file.listeners.get("change")();await settled();
+  await ui.get("workflow-review").listeners.get("click")();await settled();
+  assert.equal(ui.get("workflow-run").disabled,false,ui.get("workflow-run").title);
+  assert.equal(ui.requests.filter(r=>r.method==="POST"&&r.url==="/api/jobs").length,0);
+});

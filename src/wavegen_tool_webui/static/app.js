@@ -282,6 +282,9 @@ Object.assign(en, {
   reason_coupled_frequency_limit: "A resulting channel frequency exceeds its limits.",
   reason_joint_voltage_limit: "A resulting channel voltage exceeds its rating or programmed limits.",
   coupledFrequencyWaveform: "Choose a waveform that supports frequency coupling on both channels.",
+  coupledFrequencyRange: "Enter a frequency within the supported model range.",
+  coupledFrequencyOffsetRange: "Enter an offset within the positive or negative model frequency limit.",
+  coupledVoltageRange: "Enter 0.001–20 Vpp with absolute offset plus half the amplitude at most 10 V.",
   historySummary: "Result summary", historyCleanupFailed: "Cleanup failed; verify the device state.",
   readTopologyRequired: "Read dual-channel status to confirm the required channel relationship first.",
   historyResources: "Resources found", historyQueueLimit: "Error queue read limit reached",
@@ -356,6 +359,9 @@ Object.assign(zh, {
   reason_coupled_frequency_limit: "推導出的通道頻率超出限制。",
   reason_joint_voltage_limit: "推導出的通道電壓超出額定或已設定限制。",
   coupledFrequencyWaveform: "請在兩個通道選擇支援頻率耦合的波形。",
+  coupledFrequencyRange: "請輸入型號支援範圍內的頻率。",
+  coupledFrequencyOffsetRange: "請輸入型號頻率上限正負範圍內的差值。",
+  coupledVoltageRange: "請輸入 0.001–20 Vpp，偏移絕對值加上振幅的一半不可超過 10 V。",
   historySummary: "結果摘要", historyCleanupFailed: "清理失敗，請確認裝置狀態。",
   readTopologyRequired: "請先讀取雙通道狀態，確認必要的通道關係。",
   historyResources: "找到資源數", historyQueueLimit: "已達錯誤佇列讀取上限",
@@ -845,6 +851,7 @@ const workflowEditor = WorkflowEditor.create({
   engineeringValue,
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized, confirmedOutputState,
+  workflowRelationshipReason,
   reason:()=>entryReason(commandByKey.get(selectedCommand)), liveResourceReason,
   entries:()=>commandEntries, entry:key=>commandByKey.get(key),
   categoryLabel:id=>localized(editorCategories.find(item=>item.id===id)),
@@ -1320,10 +1327,27 @@ function actionReason(action, channel = null, enabled = false) {
   return "";
 }
 
+// Static draft limits apply in planning too. Use published model metadata for
+// frequency and the joint voltage plan's load-independent absolute envelope.
+function coupledDraftReason(action, args) {
+  const range = currentModel()?.settings_metadata?.limits?.frequency_hz;
+  const maximum = range?.[1];
+  if (action === "update-coupled-frequency" &&
+      (!s4Finite(args.frequency_hz) || args.frequency_hz < (range?.[0] ?? 1e-6)
+       || (s4Finite(maximum) && args.frequency_hz > maximum))) return "coupledFrequencyRange";
+  if (action === "configure-frequency-coupling" && args.state === "on" && args.mode === "offset" &&
+      (!s4Finite(args.offset_hz) || (s4Finite(maximum) && Math.abs(args.offset_hz) > maximum)))
+    return "coupledFrequencyOffsetRange";
+  if (action === "update-coupled-voltage" &&
+      (!s4Finite(args.amplitude_vpp) || args.amplitude_vpp < .001 || args.amplitude_vpp > 20
+       || !s4Finite(args.offset_v) || Math.abs(args.offset_v) + args.amplitude_vpp / 2 > 10))
+    return "coupledVoltageRange";
+  return "";
+}
+
 // Presentation-only guards use current observations, not draft settings.
 // Core remains authoritative and checks every submitted operation.
-function operationPrecondition(action, args = {}) {
-  if (context?.mode !== "simulate" || !currentModel()) return "";
+function currentTopologyFacts() {
   const count = currentModel().capabilities.channel_count;
   const sources = context.readback ?? {};
   const observed = key => sourceCurrent(sources[key], key) ? sources[key].data : undefined;
@@ -1341,6 +1365,47 @@ function operationPrecondition(action, args = {}) {
   const hasCombine = combined.some(value => ["ch1","ch2"].includes(value));
   const carriers = channels.map((ch,i) => String(observed(ch+":basic")?.function ?? states[i]?.function ?? "").toUpperCase());
   const otherSources = channels.map(ch => observed(ch+":advanced")?.settings?.source);
+  const receivers = channels.filter(ch => /^ch[12]$/i.test(otherSources[ch-1] ?? ""));
+  return {count, observed, channels, states, tracking, tracked, trackingOff, trackingConfirmed,
+    frequency, voltage, combined, hasCombine, carriers, otherSources, receivers};
+}
+
+function independentRelationshipReason(facts, checkDependencies = true, recoveryReceiver = null) {
+  const {frequency, voltage, tracked, hasCombine, receivers} = facts;
+  if (frequency === true) return "reason_independent_frequency";
+  if (voltage === true) return "reason_independent_voltage";
+  if (tracked) return "reason_independent_tracking";
+  if (checkDependencies) {
+    if (hasCombine) return "reason_independent_combine";
+    if (receivers.some(ch => ch !== recoveryReceiver)) return "reason_independent_modulation";
+  }
+  return "";
+}
+
+// Only reject an independent sequence's initial relationship. Joint plans may
+// explicitly release topology before a later independent step; do not apply
+// the initial snapshot to all of their steps. Core rechecks on execution.
+function workflowRelationshipReason(steps) {
+  if (context?.mode !== "simulate" || currentModel()?.capabilities.channel_count !== 2) return "";
+  const joint = step => step.action === "output" && step.channel === "all"
+    || (stage4Actions.has(step.action) && !arbitraryActions.has(step.action))
+    || SettingsEditor.modulation.some(key => /^ch[12]$/i.test(step[key]?.source ?? ""));
+  if (steps.some(joint)) return "";
+  const controlled = steps.filter(step => Number.isInteger(step.channel) &&
+    (editorConfigureActions.has(step.action) || arbitraryActions.has(step.action) && step.action !== "list-arbitrary-memory"
+     || ["output","update-sine-amplitude","run-sine-list-sweep-once"].includes(step.action)));
+  if (!controlled.length) return "";
+  return independentRelationshipReason(currentTopologyFacts(),
+    controlled.some(step => !(step.action === "output" && step.enabled === false)));
+}
+
+function operationPrecondition(action, args = {}) {
+  if (!currentModel()) return "";
+  const draftReason = coupledDraftReason(action, args);
+  if (draftReason || context?.mode !== "simulate") return draftReason;
+  const facts = currentTopologyFacts();
+  const {count, observed, channels, states, tracking, tracked, trackingOff, trackingConfirmed,
+    frequency, voltage, combined, hasCombine, carriers, otherSources, receivers} = facts;
   const group = action === "output" && args.channel === "all";
   const joint = group || (stage4Actions.has(action) && !arbitraryActions.has(action));
   if (joint) {
@@ -1368,21 +1433,42 @@ function operationPrecondition(action, args = {}) {
       if (carriers.every(Boolean) && carriers.filter(value => value === "DC").length === 1)
         return "reason_coupled_voltage_dc";
     }
+    const trackingMemoryConflict = () => carriers.some(value => ["ARB","ARBITRARY"].includes(value))
+      || channels.some(ch => {
+        const catalog = observed(ch+":catalog");
+        // Core's default built-in name is a full catalog path. Only current,
+        // confirmed entries can establish a conflict, even in a truncated list.
+        const names = catalog ? s4CatalogNames(catalog) : [];
+        return names.length > 1 || names.some(name => String(name).toLowerCase() !== "int:\\builtin\\exp_rise.arb");
+      });
     if (action === "configure-tracking" && args.mode !== "off") {
       if (frequency === true || voltage === true || hasCombine) return "reason_topology_conflict";
       if (observed("sync")?.settings?.sync_state === "on") return "reason_tracking_sync_off";
-      if (carriers.some(value => ["ARB","ARBITRARY"].includes(value))) return "reason_tracking_memory";
+      if (trackingMemoryConflict()) return "reason_tracking_memory";
       if (/^ch[12]$/i.test(otherSources[(args.reference_channel ?? 1)-1] ?? ""))
         return "reason_tracking_modulation_conflict";
     }
     if (action === "configure-tracked-waveform") {
       if (trackingOff || frequency === true || voltage === true || hasCombine) return "reason_tracking_required";
       if (!trackingConfirmed) return "readTopologyRequired";
-      if (carriers.some(value => ["ARB","ARBITRARY"].includes(value))) return "reason_tracking_memory";
+      if (trackingMemoryConflict()) return "reason_tracking_memory";
     }
     if (action === "configure-combine" && args.source !== "none") {
       if (tracked || ["ch1","ch2"].includes(combined[2-args.channel])) return "reason_combine_conflict";
       if (carriers.includes("DC")) return "reason_combine_dc";
+    }
+    // The Core topology consistency gate does not apply to phase sync or
+    // explicit release operations. Keep these recovery paths available.
+    const releasing = (["configure-frequency-coupling","configure-voltage-coupling"].includes(action) && args.state === "off")
+      || action === "configure-tracking" && args.mode === "off"
+      || action === "configure-combine" && args.source === "none";
+    if (count === 2 && action !== "phase-sync" && !releasing) {
+      const modes = tracking.map(value => ["inv","invert","inverted"].includes(value) ? "inv" : value);
+      const modesKnown = modes.every(value => ["off","on","inv"].includes(value));
+      if (modesKnown && modes[0] !== modes[1] || tracked && (frequency === true || voltage === true || hasCombine)
+          || combined.every(value => ["ch1","ch2"].includes(value)) || receivers.length === 2
+          || tracked && receivers.length) return "reason_topology_unknown";
+      if (group && tracked && trackingMemoryConflict()) return "reason_tracking_memory";
     }
     return "";
   }
@@ -1393,13 +1479,9 @@ function operationPrecondition(action, args = {}) {
   if (count === 2 && (action === "output" && args.enabled || action === "sync-output" && args.state === "on"
           || editorConfigureActions.has(action) && action !== "configure-tracked-waveform"
           || arbitraryActions.has(action) && action !== "list-arbitrary-memory")) {
-    if (frequency === true) return "reason_independent_frequency";
-    if (voltage === true) return "reason_independent_voltage";
-    if (tracked) return "reason_independent_tracking";
-    if (hasCombine) return "reason_independent_combine";
-    const receivers = channels.filter(ch => /^ch[12]$/i.test(otherSources[ch-1] ?? ""));
     const waveform = editorConfigureActions.has(action) && !["configure-output","configure-sync"].includes(action);
-    if (receivers.some(ch => !waveform || ch !== args.channel)) return "reason_independent_modulation";
+    const relationshipReason = independentRelationshipReason(facts, true, waveform ? args.channel : null);
+    if (relationshipReason) return relationshipReason;
     const otherModulation = SettingsEditor.modulation.some(key => /^ch[12]$/i.test(args[key]?.source ?? ""));
     if (waveform && (receivers.length || otherModulation)
         && channels.some((ch,i) => confirmedOutputState(ch) === "on" || states[i]?.output_state === "on"))
