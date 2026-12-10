@@ -1305,6 +1305,13 @@ test("command workbench consolidates operating modes and retains operator entrie
     ui.get("category-"+id).listeners.get("click")();
     const commands=entries();
     assert.equal(commands.length,count);
+    if(id==="dual-channel") {
+      const order=["group-output","dual-channel-status","frequency-coupling","voltage-coupling","tracking","combine"].map(key=>"command-"+key);
+      assert.deepEqual(commands.map(c=>c.id),order);
+      ui.get("language").listeners.get("click")();
+      assert.deepEqual(entries().map(c=>c.id),order);
+      ui.get("language").listeners.get("click")();
+    }
     assert.ok(ui.get("command-list").children.every(panel=>panel.children.every(button=>!button.id.startsWith("group-"))));
     for(const command of commands) {
       const key=command.id.slice("command-".length);
@@ -2912,8 +2919,8 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.ok(Math.abs(ui.inspect().stage4Preview().traces[0].value(.000125)-1.7071067811865475)<1e-12);
   open("dual-channel","voltage-coupling");
   assert.equal(ui.inspect().stage4Preview(),null);
-  change("stage4-previewOperation","update");
-  assert.equal(ui.inspect().stage4Preview(),null);
+  assert.equal(ui.get("preview-operation-fields").hidden,true);
+  assert.ok(ui.get("preview-note").textContent.includes("Enable voltage coupling"));
   topology.data.voltage_coupling=true;
   const voltage=ui.inspect().stage4Preview();
   assert.ok(voltage && Math.abs(voltage.traces[1].high-.05)<1e-12);
@@ -3501,7 +3508,8 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   ui.context.readback["1:advanced"]=cw;
   open(ui,"dual-channel","voltage-coupling");
   topology.data.voltage_coupling=true;
-  change(ui,"stage4-previewOperation","update");
+  ui.inspect().refresh();
+  assert.equal(ui.get("preview-operation-fields").hidden,true);
   change(ui,"stage4-amplitude_vpp",2,"input");
   ui.context.readback["2:output"]=output("normal",true,-.2,.2);
   ui.inspect().refresh();
@@ -3540,7 +3548,6 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   topology.data.channel_status["2"].tracking="off";
   topology.data.voltage_coupling=true;
   open(ui,"dual-channel","voltage-coupling");
-  change(ui,"stage4-previewOperation","update");
   change(ui,"stage4-amplitude_vpp",1,"input");
   assert.equal(ui.inspect().stage4Preview(),null);
   change(ui,"stage4-amplitude_vpp",.5,"input");
@@ -3674,11 +3681,53 @@ test("workflow review gates execution and ordered steps remain local until expli
   assert.deepEqual(JSON.parse(review[0].body).arguments.document,
     {version:1,loop_count:1,steps:[{action:"wait",arguments:{seconds:1}},{action:"wait",arguments:{seconds:1}}]});
   assert.equal(ui.get("workflow-run").disabled,false);
+  assert.ok(ui.get("workflow-review-result").textContent.includes("Review passed"));
+  assert.ok(!ui.get("workspace-info").textContent.includes("Execution Review"));
   ui.get("workflow-step-1-remove").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
+  assert.ok(ui.get("workflow-review-result").textContent.includes("Review required"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
+
+test("all workflow reviews share Latest Result with command-relevant plan details", async () => {
+  const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:{
+    status:"planned",step_count:1,loop_count:1,execution_units:1,channels:[1],total_wait_seconds:1,
+    writes:true,enables_output:false,contains_trigger:false,steps:[]}});
+  await settled();
+  for(const [command,label] of [
+    ["quick-output-preset","Planned output"],["timed-output","Output duration"],
+    ["output-cycle","ON / OFF duration"],["amplitude-ramp","Amplitude range"],
+    ["frequency-step","Frequency range"],["waveform-sequence","Waveform steps"],
+    ["software-sequence","Execution units"]
+  ]){
+    openWorkspace(ui,"workflows",command);
+    if(command==="waveform-sequence")ui.get("workflow-add-sine").listeners.get("click")();
+    if(command==="software-sequence"){
+      const category=ui.get("workflow-action-category");category.value="wait";category.listeners.get("change")();
+      ui.get("workflow-add-wait").listeners.get("click")();
+    }
+    assert.equal(ui.get("workflow-run").disabled,true,command);
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    const plan=ui.get("workflow-review-result");
+    assert.equal(plan.hidden,false,command);
+    assert.ok(plan.textContent.includes(label),command);
+    assert.ok(plan.textContent.includes("Review passed"),command);
+    assert.ok(!ui.get("workspace-info").textContent.includes("Execution Review"),command);
+    assert.equal(ui.get("workflow-run").disabled,false,command);
+    if(command==="quick-output-preset"){
+      assert.ok(!plan.textContent.includes("Execution units"));
+      assert.ok(!plan.textContent.includes("Scheduled wait"));
+    }
+    ui.get("language").listeners.get("click")();
+    assert.ok(plan.textContent.includes("檢查通過"),command);
+    ui.get("language").listeners.get("click")();
+  }
+  openWorkspace(ui,"output","output");
+  assert.equal(ui.get("workflow-review-result").hidden,true);
+  assert.equal(ui.get("workflow-review-result").textContent,"");
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
 
 test("Live workflow Run shares explicit resource admission and explains authorization", async () => {
   const selected = {mode:"live",resource:"fixture-original",detected_model:"keysight-33521b",authorized:true};
@@ -4025,7 +4074,7 @@ test("nested workflow native import preserves review until confirmed replacement
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(ui.get("workflow-run").disabled,false);
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-  const text=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+  const text=()=>walk(ui.get("workflow-review-result")).map(n=>n.textContent).join(" ");
   assert.ok(text().includes("Arbitrary waveform references and available memory are not verified"));
   const requests=ui.requests.length;
   ui.get("language").listeners.get("click")();
@@ -4083,7 +4132,7 @@ test("workflow review rejection retains structured reason and translates on lang
     await file.listeners.get("change")();await settled();
     await ui.get("workflow-review").listeners.get("click")();await settled();
     const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-    const texts=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+    const texts=()=>walk(ui.get("workflow-review-result")).map(n=>n.textContent).join(" ");
     assert.ok(texts().includes(english));
     if(limit)assert.ok(texts().includes(limit));
     if(["modulation_frequency_range","fsk_hop_frequency_range","fm_deviation_range","ramp_triangle_frequency_range"].includes(reason))
@@ -4205,7 +4254,7 @@ test("workflow imports retain hidden verification through unrelated edits and sh
   assert.equal(request.arguments.document.steps[0].arguments.frequency_hz,2000);
   assert.equal(request.arguments.document.steps[0].arguments.verify_readback,true);
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-  const texts=walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+  const texts=walk(ui.get("workflow-review-result")).map(n=>n.textContent).join(" ");
   assert.ok(texts.includes("Drain error queue"));
   assert.ok(texts.includes("Load built-in waveform if needed"));
   assert.ok(texts.includes("EXP_RISE"));
@@ -4504,7 +4553,7 @@ test("workflow cross-channel modulation is identified in all waveform reviews",a
     const file=ui.get("workflow-load");file.files=[{size:400,text:async()=>JSON.stringify(doc)}];await file.listeners.get("change")();await settled();
     await ui.get("workflow-review").listeners.get("click")();await settled();
     const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-    assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent?.includes("Configure other-channel modulation: CH2")));
+    assert.ok(walk(ui.get("workflow-review-result")).some(n=>n.textContent?.includes("Configure other-channel modulation: CH2")));
   }
 });
 

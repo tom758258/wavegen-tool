@@ -38,7 +38,7 @@ Use Show more commands in Basic Controls to open the workbench, and Hide more co
 
 Waveform, modulation, burst, sweep, output and Sync editors depend on the selected model and mode. Sync configuration and Sync ON are simulated, with Dry-run configuration planning; admitted Live allows explicit Sync OFF. Bus Trigger does not wait for playback completion. Diagnostics explicitly drains a bounded number of error entries.
 
-When both preview sources are applicable, use the Settings and Readback tabs. A single applicable source or view is labelled without a selector. Changing the preview source, view or display range does not issue instrument commands. Dual-channel workspaces that are not supported remain visible with disabled settings and actions; check the reason in the workspace header.
+When both preview sources are applicable, use the Settings and Readback tabs. A single applicable source or view is labelled without a selector. Dual-channel preview shows the applicable local operation; choose the preview content only when more than one operation is available. Voltage coupling update preview requires confirmed coupling and compatible current settings for both channels. Enabling alone does not specify the resulting voltage; read back to confirm. Changing the preview source, view or display range does not issue instrument commands. Dual-channel workspaces that are not supported remain visible with disabled settings and actions; check the reason in the workspace header.
 
 ## Dual-channel and Arbitrary
 
@@ -58,7 +58,7 @@ Read catalog shows the selected channel, free points, names and readback validit
 - Waveform Sequence runs up to 62 waveform-duration entries.
 - Software Sequence supports up to 250 steps, 10,000 loops and 1,000,000 total step executions. Arbitrary creation steps require one loop.
 
-Load or save portable JSON without executing a job. Reselect each upload CSV; paths in JSON do not grant file access. Review before Run. The offline plan describes affected channels, execution units, scheduled waits, and output/trigger intent, not measured timing or verified memory. Live requires admitted operations and explicit write authorization even for an OFF-only Software Sequence. Confirm workflows containing Output ON. Controlled outputs must already be OFF. Settings are not automatically restored.
+Load or save portable JSON without executing a job. Reselect each upload CSV; paths in JSON do not grant file access. Review before Run. Workflow Latest Result shows the current review plan separately from the latest successful execution. Review is required again after changing settings; it does not execute the workflow. Failed and cancelled executions remain available in Job History and Result Detail. The offline plan describes affected channels, execution units, scheduled waits, and output/trigger intent, not measured timing or verified memory. Live requires admitted operations and explicit write authorization even for an OFF-only Software Sequence. Confirm workflows containing Output ON. Controlled outputs must already be OFF. Settings are not automatically restored.
 
 ## Jobs, results and Stop
 

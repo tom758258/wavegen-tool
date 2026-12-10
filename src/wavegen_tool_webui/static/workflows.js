@@ -769,19 +769,47 @@ const WorkflowEditor = (() => {
       if(!reviewPanel)return;
       const review=reviewCurrent();
       reviewPanel.replaceChildren();
-      const result=review??{};
-      const fields=node("div",null,"workflow-review-grid");
-      const pairs=[
-        [tr("Mode","模式"),h.t(mode())],[tr("Model","型號"),model()?.display_name??"—"],
-        [tr("Affected channels","受影響通道"),review?(result.channels??[]).map(n=>"CH"+n).join(", ")||"—":action===software?"—":"CH"+ch()],
-        [tr("Steps / Loops","步驟／循環"),review?result.step_count+" / "+result.loop_count:"—"],
-        [tr("Execution units","執行單位"),result.execution_units??"—"],
-        [tr("Scheduled wait","排程等待"),review?result.total_wait_seconds+" s":"—"],
-        [tr("Output ON","開啟輸出"),review?(result.enables_output?tr("Yes","是"):tr("No","否")):"—"],
-        [tr("Bus trigger","匯流排觸發"),review?(result.contains_trigger?tr("Yes","是"):tr("No","否")):"—"],
-      ];
-      for(const [name,value] of pairs){const p=node("div");p.append(node("span",name,"muted"),node("strong",String(value)));fields.append(p);}
-      reviewPanel.append(fields);
+      reviewPanel.append(node("h4",review?tr("Review passed — plan only","檢查通過 — 執行計畫"):
+        draft.reviewError?tr("Review failed","檢查失敗"):tr("Review required for current settings","目前設定須先檢查"),"workspace-evidence-heading"));
+      if(review) {
+        const result=review;
+        const fields=node("div",null,"workflow-review-grid");
+        const pairs=[
+          [tr("Mode","模式"),h.t(mode())],[tr("Model","型號"),model()?.display_name??"—"],
+          [tr("Affected channels","受影響通道"),(result.channels??[]).map(n=>"CH"+n).join(", ")||"—"],
+        ];
+        const add=(en,zh,value)=>pairs.push([tr(en,zh),value]);
+        const eng=(n,u)=>h.engineeringValue(n,u);
+        if(action===quick) {
+          add("Waveform","波形",option(draft.preset));
+          add("Preset settings","預設設定","1 kHz · 0.1 Vpp · 0 V · High Z · 0°"+(draft.preset==="square"?" · 50%":""));
+          add("Planned output","預計輸出","OFF");
+        } else {
+          if(action===timed) {
+            add("Waveform","波形",stepTitle(draft.steps[0]));
+            add("Output duration","輸出時間",eng(draft.steps[0].duration_s,"s"));
+          } else if(action==="run-output-cycle") {
+            add("ON / OFF duration","ON／OFF 時間",eng(draft.on_s,"s")+" / "+eng(draft.off_s,"s"));
+            add("Cycles","循環次數",draft.cycles);
+          } else if(action==="run-amplitude-ramp") {
+            add("Amplitude range","振幅範圍",eng(draft.start_vpp,"Vpp")+" → "+eng(draft.stop_vpp,"Vpp"));
+            add("Step / dwell","步進／停留",eng(draft.step_vpp,"Vpp")+" / "+eng(draft.dwell_s,"s"));
+          } else if(action==="run-frequency-step") {
+            add("Frequency range","頻率範圍",eng(draft.start_frequency_hz,"Hz")+" → "+eng(draft.stop_frequency_hz,"Hz"));
+            add("Step / dwell","步進／停留",eng(draft.frequency_step_hz,"Hz")+" / "+eng(draft.dwell_s,"s"));
+          } else if(action===waveSequence) {
+            add("Waveform steps","波形步驟",draft.steps.length);
+          } else {
+            add("Steps / Loops","步驟／循環",result.step_count+" / "+result.loop_count);
+            add("Execution units","執行單位",result.execution_units);
+          }
+          add("Scheduled wait","排程等待",eng(result.total_wait_seconds,"s"));
+          add("Output ON","開啟輸出",result.enables_output?tr("Yes","是"):tr("No","否"));
+          if(result.contains_trigger)add("Bus trigger","匯流排觸發",tr("Yes","是"));
+        }
+        for(const [name,value] of pairs){const p=node("div");p.append(node("span",name,"muted"),node("strong",String(value)));fields.append(p);}
+        reviewPanel.append(fields);
+      }
       if(review?.writes)note(reviewPanel,tr("Controlled outputs must already be OFF. Run may change waveform, output, topology or memory; no automatic restore.","受控輸出必須事先 OFF。執行可能變更波形、輸出、通道關係或記憶體；不自動還原。"));
       if(review?.enables_output)note(reviewPanel,tr("Output ON requires explicit confirmation at Run.","執行時須明確確認 Output ON。"));
       if(review && draft.steps.length){
@@ -1034,8 +1062,7 @@ const WorkflowEditor = (() => {
         }
         renderSteps(panel);
       }
-      const review=section(panel,tr("Execution Review","執行檢查"));
-      reviewPanel=node("div");review.append(reviewPanel);
+      reviewPanel=h.reviewPanel();
       const preview=node("details",null,"stage4-section workflow-preview");
       preview.id="workflow-preview"; preview.open=draft.previewOpen!==false;
       const previewDraft=draft;
@@ -1104,7 +1131,7 @@ const WorkflowEditor = (() => {
       if(action!==quick)note(panel,tr("Stop is cooperative; wait for cleanup. It is not an emergency stop.","停止為合作式取消，須等候清理；不是緊急停止。"));
       renderReview();renderPreview();update();
     }
-    function clear(){const header=h.headerActions();header.replaceChildren();header.hidden=true;panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;controls=[];buttons=[];draft=null;action=null;}
+    function clear(){const header=h.headerActions();header.replaceChildren();header.hidden=true;h.reviewPanel().replaceChildren();h.reviewPanel().hidden=true;panel=null;reviewPanel=null;previewPanel=null;runButton=null;runMessage=null;cycleWaveform=null;controls=[];buttons=[];draft=null;action=null;}
     return {render,update,clear,actions};
   }
   return {create,actions};
