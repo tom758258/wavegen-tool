@@ -243,9 +243,9 @@ button.icon { min-width: 34px; font-size: 17px; }
 .device-options-panel .checkbox { flex-wrap:wrap; }
 .device-options-panel .checkbox .field-help { flex-basis:100%; }
 .fields > .editor-full { grid-column: 1 / -1; }
-label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+label:has(> input[type="checkbox"]):not(.editor-check) { display: flex; align-items: center; gap: 6px; min-height: 34px; }
 label > input[type="checkbox"] { flex: none; width: auto; margin: 0; }
-label.editor-check { display:grid; grid-template-columns:auto minmax(0,1fr); align-content:start; align-items:center; gap:4px 6px; padding-top:7px; }
+label.editor-check { display:grid; grid-template-columns:auto minmax(0,1fr); align-content:start; align-items:center; gap:4px 6px; min-height:34px; padding-top:7px; }
 .editor-check > span { font-size:12px; font-weight:600; }
 .editor-check > .field-help { grid-column:1 / -1; }
 .editor-number { display: flex; align-items: center; gap: 4px; }

@@ -4024,6 +4024,59 @@ test("all workflows show command-relevant review details and applicable schedule
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
+test("workflow schedules preserve reviewed burst and trigger conditions without promising playback", async () => {
+  const burst={count:3,trigger_source:"bus",period_s:null,start_phase_deg:0};
+  const configure={action:"configure-sine",channel:1,frequency_hz:1000,amplitude_vpp:.1};
+  const output=enabled=>({action:"output",channel:1,enabled});
+  const wait=seconds=>({action:"wait",seconds});
+  const review={status:"planned",step_count:8,loop_count:1,execution_units:8,channels:[1],
+    total_wait_seconds:4,writes:true,enables_output:true,contains_trigger:false,steps:[
+      configure,output(true),wait(1),output(false),{...configure,burst},output(true),wait(3),output(false),
+    ]};
+  const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:review,confirmGroupOn:()=>true});
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  async function load(doc){
+    const file=ui.get("workflow-load");
+    file.files=[{size:500,text:async()=>JSON.stringify(doc)}];
+    await file.listeners.get("change")();await settled();
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,false);
+  }
+  await settled();
+  openWorkspace(ui,"workflows","waveform-sequence");
+  const cw={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1}};
+  const counted={...cw,arguments:{...cw.arguments,burst:{mode:"counted",count:3,trigger_source:"bus"}}};
+  await load([{waveform:cw,duration_s:1},{waveform:counted,duration_s:3}]);
+  const preview=()=>ui.get("workflow-preview");
+  const segments=()=>walk(preview()).filter(n=>n.className==="workflow-plot-segment");
+  assert.deepEqual(segments().map(n=>n.title),["1. Sine · 1 s · 0 s → 1 s",
+    "2. Sine · Counted burst · BUS trigger required · 3 s · 1 s → 4 s"]);
+  assert.ok(preview().textContent.includes("No BUS trigger is scheduled"));
+  assert.ok(preview().textContent.includes("not guaranteed waveform playback durations"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(preview().textContent.includes("計數突發 · 須由 BUS 觸發"));
+  ui.get("language").listeners.get("click")();
+  openWorkspace(ui,"workflows","software-sequence");
+  const software=[{...counted,arguments:{...counted.arguments,channel:1}},
+    {action:"output",arguments:{channel:1,enabled:true}},{action:"wait",arguments:{seconds:1}},
+    {action:"trigger",arguments:{}},{action:"wait",arguments:{seconds:3}},
+    {action:"output",arguments:{channel:1,enabled:false}}];
+  Object.assign(review,{step_count:6,execution_units:6,contains_trigger:true,steps:[
+    {...configure,burst},output(true),wait(1),{action:"trigger"},wait(3),output(false),
+  ]});
+  await load({version:1,steps:software});
+  const rows=()=>walk(preview()).filter(n=>n.className==="workflow-timeline-row");
+  assert.deepEqual(rows().map(n=>n.children[1].textContent),[
+    "CH1 · ON · Sine · Counted burst · BUS trigger required",
+    "CH1 · ON · Sine · Counted burst · BUS trigger required",
+  ]);
+  assert.ok(preview().textContent.includes("Bus Trigger · Trigger timing unknown"));
+  assert.ok(preview().textContent.includes("does not establish playback start or completion"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(rows().every(n=>n.children[1].textContent.includes("計數突發 · 須由 BUS 觸發")));
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
 test("Live workflow Run shares explicit resource admission and explains authorization", async () => {
   const selected = {mode:"live",resource:"fixture-original",detected_model:"keysight-33521b",authorized:true};
   const cases = [

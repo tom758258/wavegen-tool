@@ -936,12 +936,34 @@ const WorkflowEditor = (() => {
       }
       return segments;
     }
-    function plannedWaveLabel(value){
+    function plannedTriggerLabel(source){
+      if(source==="bus")return tr("BUS trigger required","須由 BUS 觸發");
+      if(source==="external")return tr("External trigger required","須由外部觸發");
+      if(source==="timer")return tr("Timer trigger","計時器觸發");
+      if(source==="immediate")return tr("Immediate trigger","立即觸發");
+      return null;
+    }
+    function plannedWaveLabel(value,step={}){
       const carrier=value.replace(/-(list-)?sweep$/, "");
       const entry=h.entry(carrier);
       if(!entry)return "—";
-      return h.localized(entry)+(value.endsWith("-list-sweep")?tr(" · List sweep"," · 清單掃頻"):
-        value.endsWith("-sweep")?tr(" · Sweep"," · 掃頻"):"");
+      const parts=[h.localized(entry)];
+      if(value.endsWith("-sweep")){
+        parts.push(value.endsWith("-list-sweep")?tr("List sweep","清單掃頻"):tr("Sweep","掃頻"));
+        parts.push(plannedTriggerLabel(step.trigger_source));
+      }else if(step.burst){
+        // Core serializes CountedBurstConfig/GatedBurstConfig without a mode field.
+        if(step.burst.count!=null){
+          parts.push(tr("Counted burst","計數突發"),plannedTriggerLabel(step.burst.trigger_source));
+        }else{
+          parts.push(tr("Gated burst","閘控突發"),tr("External gate required","須有外部閘控訊號"));
+        }
+      }else{
+        const modulation=SettingsEditor.modulation.find(key=>step[key]!=null);
+        if(modulation)parts.push(modulation==="am" && step.am.am_type==="dssc"?"AM-DSSC":
+          modulation==="sum"?tr("Sum modulation","訊號相加調變"):modulation.toUpperCase());
+      }
+      return parts.filter(Boolean).join(" · ");
     }
     function scheduledTime(value){
       return h.engineeringValue(Number(value.toPrecision(12)),"s");
@@ -1003,10 +1025,16 @@ const WorkflowEditor = (() => {
       if(action===software){
         if(review.loop_count>1)
           note(previewPanel,tr("First loop shown. Total loops: ","顯示第一次循環。總循環次數：")+review.loop_count);
+        note(previewPanel,tr("Trigger conditions describe the planned configuration. A scheduled trigger does not establish playback start or completion.",
+          "觸發條件描述計畫中的設定；排程中的觸發操作不代表波形已開始或完成播放。"));
         renderSoftwareTimeline(review,steps);
       }else if(action===waveSequence){
-        const segments=plannedWaits(steps,step=>staticWave.has(step.action)?plannedWaveLabel(step.action.slice(10)):null);
+        const segments=plannedWaits(steps,step=>staticWave.has(step.action)?plannedWaveLabel(step.action.slice(10),step):null);
         if(!segments.length)return;
+        note(previewPanel,tr("These are output-enable windows, not guaranteed waveform playback durations.",
+          "這些區段是開啟輸出的時間窗口，不保證波形實際播放的時長。"));
+        if(steps.some(step=>step.burst?.trigger_source==="bus") && !steps.some(step=>step.action==="trigger"))
+          note(previewPanel,tr("No BUS trigger is scheduled in this plan.","此計畫未安排 BUS 觸發操作。"));
         const figure=schedulePlot(segments,tr("Waveform schedule","波形排程"),total,
           (value,duration,index)=>(index+1)+". "+value+" · "+scheduledTime(duration));
         const order=node("ol",null,"workflow-waveform-order");
@@ -1058,13 +1086,13 @@ const WorkflowEditor = (() => {
           for(const c of selected)if(state.has(c))
             state.get(c).output=["on","off"].includes(output)?output.toUpperCase():tr("Unknown","未知");
         } else if(staticWave.has(step.action)||step.action.startsWith("configure-")&&step.action.endsWith("-sweep")){
-          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:plannedWaveLabel(step.action.slice(10))});
+          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:plannedWaveLabel(step.action.slice(10),step)});
         } else if(step.action==="configure-output" || step.action==="upload-arbitrary"){
           // Output settings and memory upload do not select another waveform.
           // Successful upload requires the selected output to be OFF.
           for(const c of selected)if(state.has(c))state.get(c).output="OFF";
         } else if(["configure-arbitrary","configure-arbitrary-sequence"].includes(step.action)){
-          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:step.name??"—"});
+          for(const c of selected)if(state.has(c))state.set(c,{output:"OFF",wave:[step.name??"—",plannedTriggerLabel(step.trigger_source)].filter(Boolean).join(" · ")});
         } else if(step.output_state==="off" && Array.isArray(step.channels)){
           // Joint Core plans require OFF on their declared channels. Tracking
           // can copy a carrier; coupling changes settings, not its function.
