@@ -937,6 +937,8 @@ const WorkflowEditor = (() => {
       return segments;
     }
     function plannedTriggerLabel(source){
+      // Reviewed imports retain Core-accepted spellings; normalize display only.
+      if(typeof source==="string")source=source.trim().toLowerCase();
       if(source==="bus")return tr("BUS trigger required","須由 BUS 觸發");
       if(source==="external")return tr("External trigger required","須由外部觸發");
       if(source==="timer")return tr("Timer trigger","計時器觸發");
@@ -949,7 +951,7 @@ const WorkflowEditor = (() => {
       if(!entry)return "—";
       const parts=includeCarrier?[h.localized(entry)]:[];
       if(value.endsWith("-sweep")){
-        parts.push(value.endsWith("-list-sweep")?tr("List sweep","清單掃頻"):tr("Sweep","掃頻"));
+        if(includeCarrier)parts.push(value.endsWith("-list-sweep")?tr("List sweep","清單掃頻"):tr("Sweep","掃頻"));
         parts.push(plannedTriggerLabel(step.trigger_source));
       }else if(step.burst){
         // A Core plan omits mode; the reviewed tracked-waveform request retains it.
@@ -960,7 +962,7 @@ const WorkflowEditor = (() => {
         }
       }else{
         const modulation=SettingsEditor.modulation.find(key=>step[key]!=null);
-        if(modulation)parts.push(modulation==="am" && step.am.am_type==="dssc"?"AM-DSSC":
+        if(modulation)parts.push(modulation==="am" && String(step.am.am_type??"").trim().toLowerCase()==="dssc"?"AM-DSSC":
           modulation==="sum"?tr("Sum modulation","訊號相加調變"):modulation.toUpperCase());
       }
       return parts.filter(Boolean).join(" · ");
@@ -1146,7 +1148,7 @@ const WorkflowEditor = (() => {
           const output=step.action==="output"?state.get(affected[0])?.output:null;
           const timing=step.action==="trigger"?tr("Trigger timing unknown","觸發時間未知"):
             tr("Operation duration unknown","操作時間未知");
-          // Ordinary configuration actions already name their carrier.
+          // Ordinary configuration actions already name their carrier and sweep mode.
           const settings=ordinary?plannedWaveLabel(step.action.slice(10),step,false):configurationLabel;
           previewPanel.append(node("div",[operation,scope,output,settings,timing].filter(Boolean).join(" · "),
             "muted workflow-preview-step"));

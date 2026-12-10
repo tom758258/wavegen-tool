@@ -4096,6 +4096,37 @@ test("workflow schedules preserve reviewed burst and trigger conditions without 
   ui.get("language").listeners.get("click")();
   assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes("計數突發 · 須由 BUS 觸發"))));
   ui.get("language").listeners.get("click")();
+  // Portable imports retain Core-accepted spellings; only the preview is normalized.
+  for(const [settings,en,zh] of [
+    [{burst:{mode:"counted",count:3,trigger_source:" BUS "}},"BUS trigger required","須由 BUS 觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:" EXTERNAL "}},"External trigger required","須由外部觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:" TIMER ",trigger_timer_s:1}},"Timer trigger","計時器觸發"],
+    [{am:{am_type:" DSSC ",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+  ]){
+    const imported={...tracked,arguments:{waveform:"sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1,...settings}}};
+    await load({version:1,steps:[tracking,imported,...trackedSteps.slice(2)]});
+    assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes(en))),en);
+    assert.ok(operations().some(n=>n.textContent.includes(en)),en);
+    ui.get("language").listeners.get("click")();
+    assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes(zh))),zh);
+    assert.ok(operations().some(n=>n.textContent.includes(zh)),zh);
+    ui.get("language").listeners.get("click")();
+  }
+  // Sweep action names already identify the mode; add only its trigger condition.
+  const sweeps=[
+    {action:"configure-sine-sweep",arguments:{channel:1,start_frequency_hz:1000,stop_frequency_hz:2000,spacing:"linear",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"external"}},
+    {action:"configure-sine-list-sweep",arguments:{channel:1,frequencies_hz:[1000,2000],amplitude_vpp:.1,trigger_source:"bus"}},
+  ];
+  Object.assign(review,{step_count:2,execution_units:2,channels:[1],total_wait_seconds:0,steps:sweeps.map((s,i)=>({
+    action:s.action,step:i+1,...s.arguments
+  }))});
+  await load({version:1,steps:sweeps});
+  assert.ok(operations().some(n=>/Sine · Frequency Sweep · CH1 · External trigger required/i.test(n.textContent)));
+  assert.ok(operations().some(n=>/Sine · List Sweep · CH1 · BUS trigger required/i.test(n.textContent)));
+  ui.get("language").listeners.get("click")();
+  assert.ok(operations().some(n=>n.textContent.includes("正弦波 · 頻率掃頻 · CH1 · 須由外部觸發")));
+  assert.ok(operations().some(n=>n.textContent.includes("正弦波 · 清單掃頻 · CH1 · 須由 BUS 觸發")));
+  ui.get("language").listeners.get("click")();
   // Zero scheduled waits still expose known configuration/trigger information.
   const noWait=[software[0],software[1],software[3],software[5]];
   Object.assign(review,{step_count:4,execution_units:4,channels:[1],total_wait_seconds:0,steps:[
