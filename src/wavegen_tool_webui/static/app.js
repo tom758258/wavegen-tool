@@ -417,12 +417,12 @@ const editorCategories = [
     ["native-sequence", "Native Arbitrary Sequence", "原生任意波形序列", ["configure-arbitrary-sequence"]],
   ]],
   ["dual-channel", "Dual Channel", "雙通道", [
+    ["group-output", "Group Output", "群組輸出", ["output"]],
+    ["dual-channel-status", "Dual Channel Status", "雙通道狀態", ["dual-channel-status"], "dual"],
     ["frequency-coupling", "Frequency Coupling", "頻率耦合", ["configure-frequency-coupling", "update-coupled-frequency"]],
     ["voltage-coupling", "Voltage Coupling", "電壓耦合", ["configure-voltage-coupling", "update-coupled-voltage"]],
     ["tracking", "Tracking", "追蹤", ["configure-tracking", "configure-tracked-waveform"]],
     ["combine", "Combine", "合併", ["configure-combine"]],
-    ["group-output", "Group Output", "群組輸出", ["output"]],
-    ["dual-channel-status", "Dual Channel Status", "雙通道狀態", ["dual-channel-status"], "dual"],
   ]],
   ["workflows", "Workflows", "工作流程", [
     ["quick-output-preset", "Quick Output Preset", "快速輸出預設", ["apply-quick-output-preset"]],
@@ -830,7 +830,7 @@ function focusVisible(id) {
   }
 }
 const workflowEditor = WorkflowEditor.create({
-  headerActions:()=> $("workspace-extra-actions"), fieldHelp:editorFieldHelp, actionLabel:historyLabel,
+  headerActions:()=> $("workspace-extra-actions"), reviewPanel:()=> $("workflow-review-result"), fieldHelp:editorFieldHelp, actionLabel:historyLabel,
   engineeringValue,
   language:()=>language, channel:()=>Number($("channel").value||1),
   model:currentModel, context:()=>context, lock:lockReason, t, localized,
@@ -2600,7 +2600,10 @@ function latestTriggerId(entry) {
 function renderLatest() {
   const panel = $("latest-result"), entry = commandByKey.get(selectedCommand);
   $("latest-result-panel").hidden = !entry;
+  const workflow=entry?.editor==="workflow";
+  $("latest-result-title").textContent=workflow?s4("Latest Result","最新結果"):t("latestResult");
   const reason = latestContextReason();
+  $("workflow-review-result").hidden=!workflow||Boolean(reason)||!currentModel();
   if (reason || !entry) {
     if (selectedCommand === "information") {
       $("workspace-info").replaceChildren();
@@ -2613,6 +2616,7 @@ function renderLatest() {
   const evidence = workspaceEvidence(entry);
   const settingsId = latestJobId(), triggerId = latestTriggerId(entry);
   panel.replaceChildren();
+  if(workflow)panel.append(s4Node("h4",t("latestResult"),"workspace-evidence-heading"));
   const present = settingsId && history.get(settingsId);
   const trigger = triggerId && history.get(triggerId);
   let presentation = {evidence};
@@ -2734,7 +2738,7 @@ function s4Defaults(entry) {
     mode: "ratio", ratio: 1, offset_hz: 0, reference_channel: 1, update_channel: 1, frequency_hz: 1000,
     amplitude_vpp: .1, offset_v: 0, receiver: 1, combine: "none", tracking: "on",
     source: "csv", playback: s4Playback(), builtin: "EXP_RISE", memory: "",
-    file:null,confirmClear:false,clearExpanded:false,previewOperation:"enable",
+    file:null,confirmClear:false,clearExpanded:false,previewOperation:entry.key==="voltage-coupling"?"update":"enable",
     document: {version: 1, ...s4Playback("TEST_SEQ"), trigger_source: "bus",
       steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(),
     preview: {source: s4ReadbackOnly(entry) ? "readback" : "draft",
@@ -2800,6 +2804,10 @@ function s4Field(parent, owner, key, title, options = {}) {
   }
   control.addEventListener(choices ? "change" : "input", () => {
     if (control.disabled||lockReason()||entryReason(commandByKey.get(selectedCommand))) return;
+    if(selectedCommand==="tracking" && stage4Draft?.preview.source==="draft" &&
+        stage4Draft.previewOperation==="enable" && ["reference_channel","tracking"].includes(key) &&
+        ["on","inv","invert","inverted"].includes(context?.readback?.topology?.data?.channel_status?.[s4Channel()]?.tracking))
+      stage4Draft.previewOperationExplicit=true;
     owner[key] = choices ? (dynamicChoices ? control.value
       : choices.find(([v]) => String(v) === control.value)?.[0])
       : numeric ? control.value === "" ? "" : SettingsEditor.scaleDecimal(control.value,factor) : control.value;
@@ -2830,6 +2838,7 @@ function updateStage4Buttons() {
   if (!stage4Keys.has(entry?.key)) return;
   const lock = lockReason() || entryReason(entry);
   for (const control of stage4Controls) control.disabled = Boolean(lock);
+  $("stage4-previewOperation").disabled = $("preview-operation-fields").hidden || Boolean(lock);
   for (const {button,action,args,valid} of stage4Buttons) {
     const a = args?.();
     applyReason(button, lock || (action ? actionReason(action,a?.channel ?? null,a?.enabled) : "")
@@ -3274,8 +3283,6 @@ function renderStage4(entry) {
     s4Field(update.fields,d,"frequency_hz",t("frequency"),freq);
     s4Button(s4HeaderActions(),s4("Update frequency","更新頻率"),"update-coupled-frequency",
       ()=>({channel:d.update_channel,frequency_hz:d.frequency_hz}),()=>s4Finite(d.frequency_hz)&&d.frequency_hz>0,"primary");
-    s4Field(panel,d,"previewOperation",s4("Settings preview operation","設定預覽操作"),
-      {choices:[["enable",s4("Enable","啟用")],["update",s4("Update","更新")]]});
     s4Note(part,"Readback ratio or offset is normalized to CH1. The original reference is not read back.",
       "讀回比例或差值以 CH1 為基準，無法讀回原始參考通道。");
     addRead();
@@ -3291,8 +3298,6 @@ function renderStage4(entry) {
     s4Button(s4HeaderActions(),s4("Update voltage","更新電壓"),"update-coupled-voltage",
       ()=>({channel:d.update_channel,amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v}),
       ()=>s4Finite(d.amplitude_vpp)&&d.amplitude_vpp>0&&s4Finite(d.offset_v),"primary");
-    s4Field(panel,d,"previewOperation",s4("Settings preview operation","設定預覽操作"),
-      {choices:[["enable",s4("Enable","啟用")],["update",s4("Update","更新")]]});
     s4Note(part,"Enable has no explicit reference voltage; its resulting values require readback. Update preview needs confirmed active voltage coupling.",
       "啟用未指定參考電壓，結果須讀回確認。更新預覽須確認電壓耦合已啟用。");
     s4Note(part,"DC pair may couple offset; voltage update requires two non-DC waveforms. Load, units and limits are verified by Core.",
@@ -3306,8 +3311,6 @@ function renderStage4(entry) {
       ()=>({mode:d.tracking,reference_channel:d.reference_channel}),()=>true,"primary");
     s4Note(part,"Enabling tracking overwrites the peer settings and changes the Sync source. Sync and both main outputs must be OFF. Active Arbitrary or incompatible memory is rejected.",
       "啟用追蹤會覆蓋另一通道設定及變更 Sync 來源。Sync 與兩主輸出須 OFF。不相容任意波形或記憶體會被拒絕。");
-    s4Field(panel,d,"previewOperation",s4("Settings preview operation","設定預覽操作"),
-      {choices:[["enable",s4("Tracking configuration","追蹤設定")],["update",s4("Tracked waveform","追蹤波形")]]});
     addRead();
     panel.append(s4Node("h3",s4("Configure tracked waveform","設定追蹤波形")));
   } else if (entry.key === "combine") {
@@ -3679,6 +3682,86 @@ function showDualPreviewLegend(dual = false, stacked = false) {
   $("preview-legend-secondary").hidden = !dual || !stacked;
 }
 
+// Preview intent is local and never issues an instrument action.
+function s4PreviewOperations(entry,d) {
+  const topology=context?.readback?.topology;
+  const confirmed=sourceCurrent(topology,"topology")?topology.data:null;
+  if(entry.key==="voltage-coupling")
+    return [["update",s4("Update coupled voltage","更新耦合電壓")]];
+  if(entry.key==="frequency-coupling") {
+    const enable=["enable",s4("Enable frequency coupling","啟用頻率耦合")];
+    const update=["update",s4("Update coupled frequency","更新耦合頻率")];
+    const enabled=confirmed?.frequency_coupling?.enabled;
+    return [enabled===true|| (enabled!==false&&d.previewOperation==="update")?update:enable];
+  }
+  if(entry.key==="tracking") {
+    const enable=["enable",s4("Tracking configuration","追蹤設定")];
+    const update=["update",s4("Tracked waveform","追蹤波形")];
+    const tracking=confirmed?.channel_status?.[s4Channel()]?.tracking;
+    if(["on","inv","invert","inverted"].includes(tracking)){
+      if(d.tracking==="off")return [update];
+      // Choose symmetrically from complete previews, including peer limits.
+      // Retain an explicitly selected unavailable operation for correction.
+      const available=[enable,update].filter(([key])=>
+        s4DualPreview(entry,{...d,previewOperation:key},d.preview.view));
+      if(available.length===1 && (!d.previewOperationExplicit ||
+          available[0][0]===d.previewOperation))return available;
+      return [enable,update];
+    }
+    // Do not reset an explicit choice during an unconfirmed observation.
+    return [tracking!=="off"&&d.previewOperation==="update"?update:enable];
+  }
+  return [];
+}
+function renderStage4PreviewOperation(entry,d) {
+  const choices=d.preview.source==="draft"&&!entryReason(entry)?s4PreviewOperations(entry,d):[];
+  if(choices.length&&!choices.some(([key])=>key===d.previewOperation)){
+    d.previewOperation=choices[0][0];d.previewOperationExplicit=false;
+    d.preview.auto=true;delete d.preview.rangeDraft;
+  }
+  $("preview-operation-fields").hidden=choices.length<=1;
+  $("preview-operation-single").hidden=choices.length!==1;
+  $("preview-operation-single").textContent=choices.length===1?choices[0][1]:"";
+  const control=$("stage4-previewOperation");
+  if(choices.length>1)replaceOptions(control,choices,d.previewOperation);
+  control.disabled=choices.length<=1||Boolean(lockReason());
+  $("preview-operation-label").textContent=s4("Preview content","預覽內容");
+  $("preview-operation-help").textContent=s4("Select which local settings to preview.","選擇要預覽的本地設定。");
+}
+function s4VoltagePreviewReason(d) {
+  const topology=context?.readback?.topology;
+  if(!sourceCurrent(topology,"topology") || typeof topology.data?.voltage_coupling!=="boolean")
+    return s4("Read Dual Channel Status to confirm voltage coupling.","請讀取雙通道狀態以確認電壓耦合。");
+  if(!topology.data.voltage_coupling)
+    return s4("Enable voltage coupling and read back its state before previewing an update. Enabling alone has no specified reference voltage; its resulting values require readback.","預覽更新前須啟用電壓耦合並確認讀回狀態。啟用本身未指定參考電壓，結果須讀回確認。");
+  const requests=[s4ObservedRequest(1),s4ObservedRequest(2)];
+  const missing=[1,2].filter(ch=>!requests[ch-1]);
+  if(missing.length)return s4("Current compatible waveform settings required: ","需要目前相容的波形設定：")+missing.map(ch=>"CH"+ch).join(" / ");
+  if(requests.some(req=>req.kind==="dc"))
+    return s4("Voltage update preview requires two non-DC waveforms.","電壓更新預覽須兩個非 DC 波形。");
+  if(!s4Finite(d.amplitude_vpp)||d.amplitude_vpp<=0||!s4Finite(d.offset_v))return t("draftInvalid");
+  const changes={voltage_form:"amplitude",amplitude_vpp:d.amplitude_vpp,offset_v:d.offset_v};
+  // Use the same field metadata and payload validation as the preview itself.
+  // Only voltage fields changed from the already compatible observations.
+  const updated=[];
+  for(const [i,req] of requests.entries()){
+    const values={...req.values,...changes};
+    const invalid=SettingsEditor.fields(req.entry,req.kind,values,currentModel(),"simulate",i+1)
+      .filter(spec=>["amplitude_vpp","offset_v"].includes(spec.key)&&!SettingsEditor.valid(spec,values[spec.key]));
+    if(invalid.length)return s4("Invalid voltage setting: ","無效的電壓設定：")+"CH"+(i+1)+" · "+
+      invalid.map(spec=>SettingsEditor.label(spec.key,language==="zh-TW")).join(" / ");
+    const next=s4Revalidate(req,i+1,changes);
+    if(!next)return s4("Invalid amplitude / offset combination: ","無效的振幅／偏移組合：")+"CH"+(i+1);
+    updated.push(next);
+  }
+  for(const [i,req] of updated.entries()){
+    let model=s4BuildRequest(req,updated[1-i]);
+    if(s4Polarity(i+1,topology.data)==="inverted")model=WavegenPreview.inverted(model,s4Offset(req.args));
+    if(model&&s4VoltageEvidence(model,i+1,req.args.load)==="exceeded")
+      return s4("Voltage limits exceeded: ","超出電壓限制：")+"CH"+(i+1);
+  }
+  return s4("Cannot preview both channels with the current channel relationships or waveform settings. Check the channel settings.","目前通道關係或波形設定無法產生雙通道預覽，請確認通道設定。");
+}
 function drawStage4Preview(entry) {
   if(!entry||!stage4Draft||$("editor-preview").hidden)return;
   const d=stage4Draft,state=d.preview,arb=entry.key==="arbitrary-waveform";
@@ -3687,6 +3770,7 @@ function drawStage4Preview(entry) {
       ...(entry.key==="combine"?[["source",s4("Source","來源")],["receiver",s4("Receiver","接收")],["result",s4("Result","結果")]]:[])];
   if(!choices.some(([v])=>v===state.view))state.view=choices[0][0];
   renderPreviewSources(entry,state);
+  renderStage4PreviewOperation(entry,d);
   renderPreviewViews(choices,state.view);
   if(entryReason(entry)){
     $("preview-canvas-secondary").hidden=true;showDualPreviewLegend();
@@ -3744,7 +3828,17 @@ function drawStage4Preview(entry) {
     {...model.traces[1],tooltipTraces:model.traces},range,previewColors("2")) : null;
   $("preview-note").textContent=model&&automatic&&(previewGeometry||secondaryPreviewGeometry||!$("preview-canvas").getContext)
     ? (model.traces?"CH1 / CH2 · ":"CH"+traceChannel+" · ")+t(model.quality)+" · "+t("previewDisclaimer")+" "+extra
-    : t("previewUnavailable")+" "+extra;
+    : (entry.key==="voltage-coupling" && state.source==="draft"
+        ? s4VoltagePreviewReason(d)
+        : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="enable" && d.tracking==="off"
+          ? s4("Disabling tracking does not copy waveform settings. Use Readback to view current waveforms.","停用追蹤不會複製波形設定。請使用讀回值查看目前波形。")
+          : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="enable" &&
+              d.previewOperationExplicit && !$("preview-operation-fields").hidden
+            ? s4("Cannot preview tracking configuration with the current reference settings or channel limits. Check the settings or select Tracked waveform.","目前參考設定或通道限制無法預覽追蹤設定，請確認設定或選擇追蹤波形。")
+            : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="update" &&
+                d.previewOperationExplicit && !$("preview-operation-fields").hidden
+              ? s4("Cannot preview tracked waveform with the current draft settings or channel limits. Check the settings or select Tracking configuration.","目前草稿設定或通道限制無法預覽追蹤波形，請確認設定或選擇追蹤設定。")
+              : t("previewUnavailable"))+" "+extra;
   if(model?.conservativeBounds)$("preview-note").textContent+=" "+t("conservativeBounds");
   renderPreviewRangeFields(model,state);
   for(const id of ["preview-fit","preview-in","preview-out","preview-left","preview-right","preview-set"])$(id).disabled=!automatic;
@@ -3817,6 +3911,8 @@ function renderWorkspace() {
   stage4MemoryControl = null;stage4SequenceControls=[];stage4CatalogPanel=null;
   secondaryPreviewGeometry = null;
   $("preview-canvas-secondary").hidden = true;
+  $("preview-operation-fields").hidden = true;
+  $("preview-operation-single").hidden = true;
   showDualPreviewLegend();
   renderWorkspaceRelationship();
   if (!entry) {
@@ -4383,7 +4479,6 @@ function editorFieldHelp(spec) {
     "tracking": ["Choose disabled, equal or inverted tracking.", "選擇停用、同相或反相追蹤。"],
     "receiver": ["Channel receiving the combined signal.", "接收合併訊號的通道。"],
     "combine": ["Select the additional source or disable combination.", "選擇附加來源或停用合併。"],
-    "previewOperation": ["Select the local settings operation to preview.", "選擇要預覽的本地設定操作。"],
     "builtin": ["Select a built-in arbitrary waveform.", "選擇內建任意波形。"],
     "memory": ["Select a stored arbitrary waveform.", "選擇已儲存的任意波形。"],
     "channel": ["Channel targeted by this operation.", "此操作的目標通道。"],
@@ -4587,6 +4682,8 @@ function storeEditorFields(event) {
     const value = spec.type === "check" ? Boolean(input.checked)
       : spec.type === "select" ? spec.options.find(x => String(x) === input.value)
         : input.value === "" ? "" : SettingsEditor.scaleDecimal(input.value, factor ?? 1);
+    if (old !== value && selectedCommand==="tracking" && stage4Draft?.preview.source==="draft" &&
+        stage4Draft.previewOperation==="update") stage4Draft.previewOperationExplicit=true;
     if (index !== undefined) values[spec.key][index] = value;
     else {
       values[spec.key] = value;
@@ -4673,6 +4770,8 @@ function drawEditorPreview() {
   if (!editorDraft || !editorCarrier || !SettingsEditor.isEditor(entry) || $("editor-preview").hidden) return;
   const state = editorDraft.preview;
   renderPreviewSources(entry,state);
+  $("preview-operation-fields").hidden=true;
+  $("preview-operation-single").hidden=true;
   const request = state.source === "readback" ? readbackPreviewPayload(entry) : editorPayload(true);
   let other = null;
   const m = request?.args?.[entry.key];
@@ -5334,6 +5433,14 @@ function setPreviewChoice(key,value) {
 for(const key of ["draft","readback"]) $("preview-source-"+key).addEventListener("click",()=>{
   const entry=commandByKey.get(selectedCommand);
   if(entry&&previewSources(entry).includes(key))setPreviewChoice("source",key);
+});
+$("stage4-previewOperation").addEventListener("change",()=>{
+  const entry=commandByKey.get(selectedCommand),d=stage4Draft,control=$("stage4-previewOperation");
+  if(!entry||!d||d.preview.source!=="draft"||entryReason(entry)||lockReason()||
+      !s4PreviewOperations(entry,d).some(([key])=>key===control.value))return;
+  d.previewOperation=control.value;d.previewOperationExplicit=true;
+  d.preview.auto=true;delete d.preview.rangeDraft;
+  drawStage4Preview(entry);
 });
 $("preview-view").addEventListener("change",()=>setPreviewChoice("view",$("preview-view").value));
 $("preview-fit").addEventListener("click", () => {

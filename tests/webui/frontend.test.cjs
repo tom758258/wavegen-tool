@@ -1305,6 +1305,13 @@ test("command workbench consolidates operating modes and retains operator entrie
     ui.get("category-"+id).listeners.get("click")();
     const commands=entries();
     assert.equal(commands.length,count);
+    if(id==="dual-channel") {
+      const order=["group-output","dual-channel-status","frequency-coupling","voltage-coupling","tracking","combine"].map(key=>"command-"+key);
+      assert.deepEqual(commands.map(c=>c.id),order);
+      ui.get("language").listeners.get("click")();
+      assert.deepEqual(entries().map(c=>c.id),order);
+      ui.get("language").listeners.get("click")();
+    }
     assert.ok(ui.get("command-list").children.every(panel=>panel.children.every(button=>!button.id.startsWith("group-"))));
     for(const command of commands) {
       const key=command.id.slice("command-".length);
@@ -2912,8 +2919,8 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   assert.ok(Math.abs(ui.inspect().stage4Preview().traces[0].value(.000125)-1.7071067811865475)<1e-12);
   open("dual-channel","voltage-coupling");
   assert.equal(ui.inspect().stage4Preview(),null);
-  change("stage4-previewOperation","update");
-  assert.equal(ui.inspect().stage4Preview(),null);
+  assert.equal(ui.get("preview-operation-fields").hidden,true);
+  assert.ok(ui.get("preview-note").textContent.includes("Enable voltage coupling"));
   topology.data.voltage_coupling=true;
   const voltage=ui.inspect().stage4Preview();
   assert.ok(voltage && Math.abs(voltage.traces[1].high-.05)<1e-12);
@@ -3501,7 +3508,8 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   ui.context.readback["1:advanced"]=cw;
   open(ui,"dual-channel","voltage-coupling");
   topology.data.voltage_coupling=true;
-  change(ui,"stage4-previewOperation","update");
+  ui.inspect().refresh();
+  assert.equal(ui.get("preview-operation-fields").hidden,true);
   change(ui,"stage4-amplitude_vpp",2,"input");
   ui.context.readback["2:output"]=output("normal",true,-.2,.2);
   ui.inspect().refresh();
@@ -3512,6 +3520,25 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   ui.context.readback["2:output"]=output();
   ui.inspect().refresh();
   assert.equal(ui.inspect().stage4Preview().voltageLimitsUncertain,false);
+  change(ui,"stage4-offset_v",.5,"input");
+  assert.equal(ui.inspect().stage4Preview().traces[0].low,-.5);
+  assert.equal(ui.inspect().stage4Preview().traces[1].high,1.5);
+  ui.get("preview-source-readback").listeners.get("click")();
+  assert.equal(ui.inspect().stage4Preview().traces[1].high,.5);
+  assert.equal(ui.get("preview-operation-single").hidden,true);
+  ui.get("preview-source-draft").listeners.get("click")();
+  assert.equal(ui.inspect().stage4Preview().traces[1].high,1.5);
+  change(ui,"stage4-amplitude_vpp",100,"input");
+  assert.equal(ui.inspect().stage4Preview(),null);
+  assert.ok(ui.get("preview-note").textContent.includes("Invalid"));
+  assert.ok(ui.get("preview-note").textContent.includes("Amplitude"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(ui.get("preview-note").textContent.includes("無效"));
+  assert.ok(ui.get("preview-note").textContent.includes("振幅"));
+  ui.get("language").listeners.get("click")();
+  change(ui,"stage4-amplitude_vpp",2,"input");
+  change(ui,"stage4-offset_v",0,"input");
+  assert.ok(ui.inspect().stage4Preview());
 
   // Compare the conservative joint envelope rather than the smaller normal
   // AM drawing. The legal trace itself must keep the half-carrier amplitude.
@@ -3540,7 +3567,6 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   topology.data.channel_status["2"].tracking="off";
   topology.data.voltage_coupling=true;
   open(ui,"dual-channel","voltage-coupling");
-  change(ui,"stage4-previewOperation","update");
   change(ui,"stage4-amplitude_vpp",1,"input");
   assert.equal(ui.inspect().stage4Preview(),null);
   change(ui,"stage4-amplitude_vpp",.5,"input");
@@ -3619,7 +3645,130 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
       assert.equal(Boolean(trackingUi.inspect().stage4Preview()),!refLimited&&!peerLimited,
         `Update CH${ref}: ref=${refLimited}, peer=${peerLimited}`);
     }
+    signals[ref+":output"]=output();
+    signals[peer+":output"]=output();
+    trackingUi.inspect().refresh();
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,false);
+    change(trackingUi,"stage4-previewOperation","enable");
+    change(trackingUi,"stage4-tracking","off");
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,true);
+    assert.equal(trackingUi.get("preview-operation-single").textContent,"Tracked waveform");
+    assert.ok(trackingUi.inspect().stage4Preview());
+    trackingUi.get("preview-source-readback").listeners.get("click")();
+    assert.equal(trackingUi.get("preview-operation-single").hidden,true);
+    assert.ok(trackingUi.inspect().stage4Preview());
+    trackingUi.get("preview-source-draft").listeners.get("click")();
+    assert.equal(trackingUi.get("preview-operation-single").textContent,"Tracked waveform");
+    trackingTopology.state="stale";
+    trackingUi.inspect().refresh();
+    assert.equal(trackingUi.get("preview-operation-single").textContent,"Tracked waveform");
+    assert.equal(trackingUi.inspect().stage4Preview(),null);
+    trackingTopology.state="available";
+    trackingUi.inspect().refresh();
+    change(trackingUi,"stage4-tracking","on");
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,false);
+    assert.equal(trackingUi.get("stage4-previewOperation").value,"update");
+    trackingTopology.data.channel_status["1"].tracking="off";
+    trackingTopology.data.channel_status["2"].tracking="off";
+    trackingUi.inspect().refresh();
+    change(trackingUi,"stage4-tracking","off");
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,true);
+    assert.equal(trackingUi.inspect().stage4Preview(),null);
+    assert.ok(trackingUi.get("preview-note").textContent.includes("Disabling tracking"));
+    trackingUi.get("language").listeners.get("click")();
+    assert.ok(trackingUi.get("preview-note").textContent.includes("停用追蹤"));
     assert.equal(trackingUi.requests.filter(r=>r.method==="POST").length,1);
+  }
+
+  // Active tracking can preview the editable waveform before either
+  // channel's current waveform has been read. Do not default to an empty
+  // reference-copy preview or show a redundant choice in that case.
+  const activeTopology={state:"available",data:{frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{polarity:"NORM",tracking:"on",combine_source:"none"},
+      "2":{polarity:"NORM",tracking:"on",combine_source:"none"}}}};
+  const unread=browser({selection:{planning_model:"keysight-33512b",readback:{topology:activeTopology}}});
+  await settled();
+  open(unread,"dual-channel","tracking");
+  assert.equal(unread.get("preview-operation-fields").hidden,true);
+  assert.equal(unread.get("preview-operation-single").textContent,"Tracked waveform");
+  assert.ok(unread.inspect().stage4Preview());
+  unread.get("preview-source-readback").listeners.get("click")();
+  assert.equal(unread.get("preview-operation-single").hidden,true);
+  assert.equal(unread.inspect().stage4Preview(),null);
+  unread.get("preview-source-draft").listeners.get("click")();
+  assert.ok(unread.inspect().stage4Preview());
+  unread.context.readback["1:waveform"]=wave(.5);
+  unread.context.readback["1:advanced"]=cw;
+  unread.inspect().refresh();
+  assert.equal(unread.get("preview-operation-fields").hidden,false);
+  assert.equal(unread.get("stage4-previewOperation").value,"update");
+  change(unread,"stage4-previewOperation","enable");
+  assert.ok(unread.inspect().stage4Preview());
+  assert.equal(unread.requests.filter(r=>r.method==="POST").length,0);
+
+  // A reference can be drawable alone but exceed the copied peer's limits.
+  // The automatic choice should use the valid update, without discarding a
+  // configuration the operator explicitly selected while it was available.
+  const limited=browser({selection:{planning_model:"keysight-33512b",readback:{
+    topology:activeTopology,"1:waveform":wave(2),"2:waveform":wave(.1),
+    "1:advanced":cw,"2:advanced":cw,"1:output":output(),"2:output":output("normal",true,-.2,.2)}}});
+  await settled();
+  open(limited,"dual-channel","tracking");
+  assert.equal(limited.get("preview-operation-fields").hidden,true);
+  assert.equal(limited.get("preview-operation-single").textContent,"Tracked waveform");
+  assert.equal(limited.inspect().stage4Preview().traces[0].low,-.05);
+  assert.equal(limited.inspect().stage4Preview().traces[1].high,.05);
+  limited.get("preview-source-readback").listeners.get("click")();
+  assert.equal(limited.get("preview-operation-single").hidden,true);
+  limited.get("preview-source-draft").listeners.get("click")();
+  assert.equal(limited.get("preview-operation-single").textContent,"Tracked waveform");
+  limited.context.readback["2:output"]=output();
+  limited.inspect().refresh();
+  assert.equal(limited.get("preview-operation-fields").hidden,false);
+  change(limited,"stage4-previewOperation","enable");
+  assert.ok(limited.inspect().stage4Preview());
+  limited.context.readback["2:output"]=output("normal",true,-.2,.2);
+  limited.inspect().refresh();
+  assert.equal(limited.get("preview-operation-fields").hidden,false);
+  assert.equal(limited.get("stage4-previewOperation").value,"enable");
+  assert.equal(limited.inspect().stage4Preview(),null);
+  assert.ok(limited.get("preview-note").textContent.includes("channel limits"));
+  limited.get("language").listeners.get("click")();
+  assert.ok(limited.get("preview-note").textContent.includes("通道限制"));
+  limited.get("language").listeners.get("click")();
+  change(limited,"stage4-previewOperation","update");
+  assert.equal(limited.get("preview-operation-fields").hidden,true);
+  assert.ok(limited.inspect().stage4Preview());
+  assert.equal(limited.requests.filter(r=>r.method==="POST").length,0);
+
+  // Automatic selection must work in both directions, not just when the
+  // reference becomes unavailable. Check every availability transition.
+  const availability={both:[.02,.2],enable:[.02,.02],update:[2,.2],neither:[2,.02]};
+  const evidenceFor=(target,state)=>{
+    const [amplitude,limit]=availability[state];
+    Object.assign(target.context.readback,{"1:waveform":wave(amplitude),"2:waveform":wave(amplitude),
+      "1:advanced":cw,"2:advanced":cw,"1:output":output("normal",true,-limit,limit),
+      "2:output":output("normal",true,-limit,limit)});
+  };
+  for(const from of Object.keys(availability))for(const to of Object.keys(availability)){
+    const candidate=browser({selection:{planning_model:"keysight-33512b",readback:{topology:activeTopology}}});
+    evidenceFor(candidate,from);await settled();open(candidate,"dual-channel","tracking");
+    evidenceFor(candidate,to);candidate.inspect().refresh();
+    assert.equal(Boolean(candidate.inspect().stage4Preview()),to!=="neither",from+" → "+to);
+    assert.equal(candidate.get("preview-operation-fields").hidden,["enable","update"].includes(to),from+" → "+to);
+    if(to==="enable"||to==="update")assert.equal(candidate.get("preview-operation-single").textContent,
+      to==="enable"?"Tracking configuration":"Tracked waveform");
+    assert.equal(candidate.requests.filter(r=>r.method==="POST").length,0);
+  }
+  for(const intent of ["enable","update"])for(const to of Object.keys(availability)){
+    const candidate=browser({selection:{planning_model:"keysight-33512b",readback:{topology:activeTopology}}});
+    evidenceFor(candidate,"both");await settled();open(candidate,"dual-channel","tracking");
+    change(candidate,"stage4-previewOperation",intent);evidenceFor(candidate,to);candidate.inspect().refresh();
+    const hidden=candidate.get("preview-operation-fields").hidden;
+    assert.equal(hidden?candidate.get("preview-operation-single").textContent:candidate.get("stage4-previewOperation").value,
+      hidden?(intent==="enable"?"Tracking configuration":"Tracked waveform"):intent);
+    assert.equal(Boolean(candidate.inspect().stage4Preview()),to==="both"||to===intent);
+    assert.equal(candidate.requests.filter(r=>r.method==="POST").length,0);
   }
 
   // LIST/SWEEP are observed modes, not writable tracked modes. Copy the
@@ -3674,11 +3823,133 @@ test("workflow review gates execution and ordered steps remain local until expli
   assert.deepEqual(JSON.parse(review[0].body).arguments.document,
     {version:1,loop_count:1,steps:[{action:"wait",arguments:{seconds:1}},{action:"wait",arguments:{seconds:1}}]});
   assert.equal(ui.get("workflow-run").disabled,false);
+  assert.ok(ui.get("workflow-review-result").textContent.includes("Review passed"));
+  assert.ok(!ui.get("workspace-info").textContent.includes("Execution Review"));
   ui.get("workflow-step-1-remove").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
+  assert.ok(ui.get("workflow-review-result").textContent.includes("Review required"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
+
+test("all workflow reviews share Latest Result with command-relevant plan details", async () => {
+  const review={status:"planned",step_count:1,loop_count:1,execution_units:1,channels:[1],total_wait_seconds:1,
+    writes:true,enables_output:false,contains_trigger:false,steps:[]};
+  const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:review});
+  await settled();
+  for(const [command,label] of [
+    ["quick-output-preset","Planned output"],["timed-output","Output duration"],
+    ["output-cycle","ON / OFF duration"],["amplitude-ramp","Amplitude range"],
+    ["frequency-step","Frequency range"],["waveform-sequence","Waveform steps"],
+    ["software-sequence","Execution units"]
+  ]){
+    openWorkspace(ui,"workflows",command);
+    Object.assign(review,{step_count:1,execution_units:1,total_wait_seconds:1});
+    if(command==="timed-output"){
+      const freq=ui.get("workflow-step-1-frequency_hz");freq.value="2345";freq.listeners.get("input")();
+    }
+    if(command==="amplitude-ramp"){
+      const freq=ui.get("workflow-frequency_hz");freq.value="2345";freq.listeners.get("input")();
+    }
+    if(command==="frequency-step"){
+      const amp=ui.get("workflow-amplitude_vpp");amp.value="0.25";amp.listeners.get("input")();
+      const offset=ui.get("workflow-offset_v");offset.value="0.1";offset.listeners.get("input")();
+      const load=ui.get("workflow-load");load.value="high-z";load.listeners.get("change")();
+    }
+    if(command==="waveform-sequence"){
+      ui.get("workflow-add-sine").listeners.get("click")();
+      ui.get("workflow-add-square").listeners.get("click")();
+      const card=ui.get("workflow-step-2");card.open=true;card.listeners.get("toggle")();
+      const duration=ui.get("workflow-step-2-duration");duration.value="3";duration.listeners.get("input")();
+      Object.assign(review,{step_count:2,execution_units:2,total_wait_seconds:4});
+    }
+    if(command==="software-sequence"){
+      const category=ui.get("workflow-action-category");category.value="wait";category.listeners.get("change")();
+      ui.get("workflow-add-wait").listeners.get("click")();
+    }
+    assert.equal(ui.get("workflow-run").disabled,true,command);
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    const plan=ui.get("workflow-review-result");
+    assert.equal(plan.hidden,false,command);
+    assert.ok(plan.textContent.includes(label),command);
+    assert.ok(plan.textContent.includes("Review passed"),command);
+    assert.ok(!ui.get("workspace-info").textContent.includes("Execution Review"),command);
+    assert.equal(ui.get("workflow-run").disabled,false,command);
+    if(command==="quick-output-preset"){
+      assert.ok(!plan.textContent.includes("Execution units"));
+      assert.ok(!plan.textContent.includes("Scheduled wait"));
+    } else if(command==="timed-output") {
+      const rows=Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
+      assert.equal(rows.Waveform,"Sine");
+      assert.equal(rows["Output duration"],"1 s");
+      assert.ok(rows["Waveform settings"].includes("2.345 kHz"));
+      assert.ok(rows["Waveform settings"].includes("100 mVpp"));
+      assert.ok(rows["Waveform settings"].includes("0 V"));
+      assert.ok(rows["Waveform settings"].includes("50 Ω"));
+      const sent=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
+      assert.equal(sent.arguments.waveform.arguments.frequency_hz,2345);
+      assert.ok(!Object.hasOwn(rows,"Scheduled wait"));
+    } else {
+      assert.ok(plan.textContent.includes("Scheduled wait"),command);
+      if(command==="amplitude-ramp")assert.ok(plan.textContent.includes("2.345 kHz"));
+      if(command==="frequency-step")for(const value of ["250 mVpp","100 mV","High Z"])assert.ok(plan.textContent.includes(value));
+      if(command==="waveform-sequence"){
+        assert.ok(plan.textContent.includes("1. Sine · 1 s"));
+        assert.ok(plan.textContent.includes("2. Square · 3 s"));
+        assert.ok(plan.textContent.includes("4 s"));
+      }
+    }
+    ui.get("language").listeners.get("click")();
+    assert.ok(plan.textContent.includes("檢查通過"),command);
+    if(command==="timed-output") {
+      const rows=Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
+      assert.equal(rows["波形"],"正弦波");
+      assert.equal(rows["輸出時間"],"1 s");
+      assert.ok(rows["波形設定"].includes("頻率"));
+      assert.ok(rows["波形設定"].includes("2.345 kHz"));
+      assert.ok(!Object.hasOwn(rows,"排程等待"));
+    }
+    if(command==="waveform-sequence"){
+      assert.ok(plan.textContent.includes("1. 正弦波 · 1 s"));
+      assert.ok(plan.textContent.includes("2. 方波 · 3 s"));
+    }
+    ui.get("language").listeners.get("click")();
+  }
+  // Timed Output accepts advanced waveforms, not just CW. Compare the
+  // accepted request's mode-specific settings with the reviewed summary.
+  openWorkspace(ui,"workflows","timed-output");
+  const desc=n=>[n,...(n.children??[]).flatMap(desc)];
+  for(const [category,mode,key,value,en,zh,expected] of [
+    ["modulation","am","depth_percent","73","Depth","深度","73"],
+    ["modulation","fm","deviation_hz","123","Frequency deviation","頻率偏移","123 Hz"],
+    ["modulation","pm","deviation_deg","37","Phase deviation","相位偏移","37 °"],
+    ["modulation","fsk","hop_frequency_hz","3456","Hop frequency","跳頻頻率","3.456 kHz"],
+    ["modulation","bpsk","phase_shift_deg","90","Phase shift","相位移","90 °"],
+    ["modulation","pwm","deviation_s","0.00002","Width deviation","寬度偏移","20 µs"],
+    ["modulation","sum","amplitude_percent","13","Sum amplitude","相加振幅","13"],
+    ["burst","counted","count","7","Count (cycles)","計數（週期）","7"],
+    ["burst","gated","start_phase_deg","30","Burst start phase","突發起始相位","30 °"]
+  ]){
+    const select=ui.get("workflow-action-category");select.value=category;select.listeners.get("change")();
+    ui.get("workflow-add-"+mode).listeners.get("click")();
+    const card=desc(ui.get("workspace-info")).find(n=>/^workflow-step-\d+$/.test(n.id??""));
+    const field=ui.get(card.id+"-"+key);field.value=value;field.listeners.get("input")();
+    assert.equal(ui.get("workflow-run").disabled,true,mode);
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    const plan=ui.get("workflow-review-result");
+    const rows=()=>Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
+    assert.ok(rows()["Advanced settings"].includes(en),mode);
+    assert.ok(rows()["Advanced settings"].includes(expected),mode);
+    ui.get("language").listeners.get("click")();
+    assert.ok(rows()["進階設定"].includes(zh),mode);
+    assert.ok(rows()["進階設定"].includes(expected),mode);
+    ui.get("language").listeners.get("click")();
+  }
+  openWorkspace(ui,"output","output");
+  assert.equal(ui.get("workflow-review-result").hidden,true);
+  assert.equal(ui.get("workflow-review-result").textContent,"");
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
 
 test("Live workflow Run shares explicit resource admission and explains authorization", async () => {
   const selected = {mode:"live",resource:"fixture-original",detected_model:"keysight-33521b",authorized:true};
@@ -4025,7 +4296,7 @@ test("nested workflow native import preserves review until confirmed replacement
   await ui.get("workflow-review").listeners.get("click")();await settled();
   assert.equal(ui.get("workflow-run").disabled,false);
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-  const text=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+  const text=()=>walk(ui.get("workflow-review-result")).map(n=>n.textContent).join(" ");
   assert.ok(text().includes("Arbitrary waveform references and available memory are not verified"));
   const requests=ui.requests.length;
   ui.get("language").listeners.get("click")();
@@ -4083,7 +4354,7 @@ test("workflow review rejection retains structured reason and translates on lang
     await file.listeners.get("change")();await settled();
     await ui.get("workflow-review").listeners.get("click")();await settled();
     const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-    const texts=()=>walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+    const texts=()=>walk(ui.get("workflow-review-result")).map(n=>n.textContent).join(" ");
     assert.ok(texts().includes(english));
     if(limit)assert.ok(texts().includes(limit));
     if(["modulation_frequency_range","fsk_hop_frequency_range","fm_deviation_range","ramp_triangle_frequency_range"].includes(reason))
@@ -4205,7 +4476,7 @@ test("workflow imports retain hidden verification through unrelated edits and sh
   assert.equal(request.arguments.document.steps[0].arguments.frequency_hz,2000);
   assert.equal(request.arguments.document.steps[0].arguments.verify_readback,true);
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-  const texts=walk(ui.get("workspace-info")).map(n=>n.textContent).join(" ");
+  const texts=walk(ui.get("workflow-review-result")).map(n=>n.textContent).join(" ");
   assert.ok(texts.includes("Drain error queue"));
   assert.ok(texts.includes("Load built-in waveform if needed"));
   assert.ok(texts.includes("EXP_RISE"));
@@ -4504,7 +4775,7 @@ test("workflow cross-channel modulation is identified in all waveform reviews",a
     const file=ui.get("workflow-load");file.files=[{size:400,text:async()=>JSON.stringify(doc)}];await file.listeners.get("change")();await settled();
     await ui.get("workflow-review").listeners.get("click")();await settled();
     const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-    assert.ok(walk(ui.get("workspace-info")).some(n=>n.textContent?.includes("Configure other-channel modulation: CH2")));
+    assert.ok(walk(ui.get("workflow-review-result")).some(n=>n.textContent?.includes("Configure other-channel modulation: CH2")));
   }
 });
 

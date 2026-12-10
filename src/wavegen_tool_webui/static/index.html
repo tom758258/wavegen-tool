@@ -162,9 +162,11 @@
           <div id="workspace-info"></div>
           <form id="sine-form">
             <p id="editor-warning" class="muted"></p>
-            <label id="editor-carrier-field" hidden><span data-text="carrier">Carrier</span>
-              <select id="editor-carrier" aria-describedby="editor-carrier-help"></select>
-            <small id="editor-carrier-help" class="field-help"></small></label>
+            <div id="editor-carrier-field" class="fields" hidden>
+              <label><span data-text="carrier">Carrier</span>
+                <select id="editor-carrier" aria-describedby="editor-carrier-help"></select>
+                <small id="editor-carrier-help" class="field-help"></small></label>
+            </div>
             <div id="editor-fields" class="fields"></div>
             <p id="editor-other-note" class="muted" data-text="otherSourceWarning" hidden></p>
             <p id="editor-delay-note" class="muted" data-text="delayNote" hidden></p>
@@ -177,6 +179,12 @@
               <button id="preview-source-readback" class="secondary" type="button" aria-pressed="false">Readback</button>
             </div>
             <p id="preview-source-single" class="muted" hidden></p>
+            <div id="preview-operation-fields" class="fields" hidden>
+              <label><span id="preview-operation-label">Preview content</span>
+                <select id="stage4-previewOperation" aria-describedby="preview-operation-help"></select>
+                <small id="preview-operation-help" class="field-help"></small></label>
+            </div>
+            <p id="preview-operation-single" class="muted" hidden></p>
             <div class="preview-toolbar">
               <label id="preview-view-field"><span data-text="previewView">View</span><select id="preview-view" aria-describedby="preview-view-help"></select>
                 <small id="preview-view-help" class="field-help"></small></label>
@@ -209,14 +217,15 @@
             <button id="preview-set" class="secondary" type="button" data-text="setRange">Set range</button>
           </details>
           <div id="workspace-output" hidden></div>
-          <div id="diagnostic-fields" hidden>
+          <div id="diagnostic-fields" class="fields" hidden>
             <label><span data-text="maxReads">Maximum reads</span>
               <input id="max-reads" type="number" min="1" max="100" step="1" value="20" aria-describedby="max-reads-help">
             <small id="max-reads-help" class="field-help"></small></label>
-            <p data-text="drainWarning">Reading drains the instrument error queue.</p>
+            <p class="editor-full" data-text="drainWarning">Reading drains the instrument error queue.</p>
           </div>
           <div id="latest-result-panel" class="workspace-result">
-            <h3 data-text="latestResult">Latest Successful Result</h3>
+            <h3 id="latest-result-title" data-text="latestResult">Latest Successful Result</h3>
+            <div id="workflow-review-result" class="workspace-result-content" aria-live="polite" hidden></div>
             <div id="latest-result" class="workspace-result-content" tabindex="0" aria-live="polite">—</div>
           </div>
           </div>
