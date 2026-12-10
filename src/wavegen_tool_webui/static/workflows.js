@@ -240,7 +240,7 @@ const WorkflowEditor = (() => {
       return {id:owner.nextId++, action:entry.action, arguments:clone(entry.arguments ?? {}),
         duration_s:duration ?? 1,expanded:false,valid:true,file:null};
     }
-    function stepTitle(record) {
+    function stepTitle(record, includeDuration = true) {
       const desc = lookup(record);
       const item = desc?.entry;
       const a = record.arguments;
@@ -251,7 +251,7 @@ const WorkflowEditor = (() => {
             : h.actionLabel(record.action);
       const channel = a.channel ?? a.arguments?.channel ?? (channelActions.has(record.action) || item ? 1 : null);
       return title + (action === software && channel != null ? " · " + (channel === "all" ? tr("All","全部") : "CH"+channel) : "")
-        + (action !== software ? " · " + record.duration_s + " s" : record.action === "wait" ? " · " + a.seconds + " s" : "");
+        + (action !== software ? (includeDuration ? " · " + record.duration_s + " s" : "") : record.action === "wait" ? " · " + a.seconds + " s" : "");
     }
     function editorFields(parent, record, prefix) {
       record.form ??= makeForm(record);
@@ -786,7 +786,7 @@ const WorkflowEditor = (() => {
           add("Planned output","預計輸出","OFF");
         } else {
           if(action===timed) {
-            add("Waveform","波形",stepTitle(draft.steps[0]));
+            add("Waveform","波形",stepTitle(draft.steps[0],false));
             add("Output duration","輸出時間",eng(draft.steps[0].duration_s,"s"));
           } else if(action==="run-output-cycle") {
             add("ON / OFF duration","ON／OFF 時間",eng(draft.on_s,"s")+" / "+eng(draft.off_s,"s"));
@@ -803,7 +803,9 @@ const WorkflowEditor = (() => {
             add("Steps / Loops","步驟／循環",result.step_count+" / "+result.loop_count);
             add("Execution units","執行單位",result.execution_units);
           }
-          add("Scheduled wait","排程等待",eng(result.total_wait_seconds,"s"));
+          // Timed Output already shows the same duration; retain any distinct Core wait.
+          if(action!==timed || result.total_wait_seconds!==draft.steps[0].duration_s)
+            add("Scheduled wait","排程等待",eng(result.total_wait_seconds,"s"));
           add("Output ON","開啟輸出",result.enables_output?tr("Yes","是"):tr("No","否"));
           if(result.contains_trigger)add("Bus trigger","匯流排觸發",tr("Yes","是"));
         }

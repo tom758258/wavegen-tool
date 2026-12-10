@@ -3626,6 +3626,38 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
       assert.equal(Boolean(trackingUi.inspect().stage4Preview()),!refLimited&&!peerLimited,
         `Update CH${ref}: ref=${refLimited}, peer=${peerLimited}`);
     }
+    signals[ref+":output"]=output();
+    signals[peer+":output"]=output();
+    trackingUi.inspect().refresh();
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,false);
+    change(trackingUi,"stage4-previewOperation","enable");
+    change(trackingUi,"stage4-tracking","off");
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,true);
+    assert.equal(trackingUi.get("preview-operation-single").textContent,"Tracked waveform");
+    assert.ok(trackingUi.inspect().stage4Preview());
+    trackingUi.get("preview-source-readback").listeners.get("click")();
+    assert.equal(trackingUi.get("preview-operation-single").hidden,true);
+    assert.ok(trackingUi.inspect().stage4Preview());
+    trackingUi.get("preview-source-draft").listeners.get("click")();
+    assert.equal(trackingUi.get("preview-operation-single").textContent,"Tracked waveform");
+    trackingTopology.state="stale";
+    trackingUi.inspect().refresh();
+    assert.equal(trackingUi.get("preview-operation-single").textContent,"Tracked waveform");
+    assert.equal(trackingUi.inspect().stage4Preview(),null);
+    trackingTopology.state="available";
+    trackingUi.inspect().refresh();
+    change(trackingUi,"stage4-tracking","on");
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,false);
+    assert.equal(trackingUi.get("stage4-previewOperation").value,"update");
+    trackingTopology.data.channel_status["1"].tracking="off";
+    trackingTopology.data.channel_status["2"].tracking="off";
+    trackingUi.inspect().refresh();
+    change(trackingUi,"stage4-tracking","off");
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,true);
+    assert.equal(trackingUi.inspect().stage4Preview(),null);
+    assert.ok(trackingUi.get("preview-note").textContent.includes("Disabling tracking"));
+    trackingUi.get("language").listeners.get("click")();
+    assert.ok(trackingUi.get("preview-note").textContent.includes("停用追蹤"));
     assert.equal(trackingUi.requests.filter(r=>r.method==="POST").length,1);
   }
 
@@ -3718,9 +3750,20 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
     if(command==="quick-output-preset"){
       assert.ok(!plan.textContent.includes("Execution units"));
       assert.ok(!plan.textContent.includes("Scheduled wait"));
-    }
+    } else if(command==="timed-output") {
+      const rows=Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
+      assert.equal(rows.Waveform,"Sine");
+      assert.equal(rows["Output duration"],"1 s");
+      assert.ok(!Object.hasOwn(rows,"Scheduled wait"));
+    } else assert.ok(plan.textContent.includes("Scheduled wait"),command);
     ui.get("language").listeners.get("click")();
     assert.ok(plan.textContent.includes("檢查通過"),command);
+    if(command==="timed-output") {
+      const rows=Object.fromEntries(plan.children[1].children.map(row=>row.children.map(cell=>cell.textContent)));
+      assert.equal(rows["波形"],"正弦波");
+      assert.equal(rows["輸出時間"],"1 s");
+      assert.ok(!Object.hasOwn(rows,"排程等待"));
+    }
     ui.get("language").listeners.get("click")();
   }
   openWorkspace(ui,"output","output");

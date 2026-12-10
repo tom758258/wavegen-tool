@@ -3694,7 +3694,7 @@ function s4PreviewOperations(entry,d) {
     const enable=["enable",s4("Tracking configuration","追蹤設定")];
     const update=["update",s4("Tracked waveform","追蹤波形")];
     const tracking=confirmed?.channel_status?.[s4Channel()]?.tracking;
-    if(["on","inv","invert","inverted"].includes(tracking))return [enable,update];
+    if(["on","inv","invert","inverted"].includes(tracking))return d.tracking==="off"?[update]:[enable,update];
     // Do not reset an explicit choice during an unconfirmed observation.
     return [tracking!=="off"&&d.previewOperation==="update"?update:enable];
   }
@@ -3795,7 +3795,10 @@ function drawStage4Preview(entry) {
   $("preview-note").textContent=model&&automatic&&(previewGeometry||secondaryPreviewGeometry||!$("preview-canvas").getContext)
     ? (model.traces?"CH1 / CH2 · ":"CH"+traceChannel+" · ")+t(model.quality)+" · "+t("previewDisclaimer")+" "+extra
     : (entry.key==="voltage-coupling" && state.source==="draft"
-        ? s4VoltagePreviewReason(d) : t("previewUnavailable"))+" "+extra;
+        ? s4VoltagePreviewReason(d)
+        : entry.key==="tracking" && state.source==="draft" && d.previewOperation==="enable" && d.tracking==="off"
+          ? s4("Disabling tracking does not copy waveform settings. Use Readback to view current waveforms.","停用追蹤不會複製波形設定。請使用讀回值查看目前波形。")
+          : t("previewUnavailable"))+" "+extra;
   if(model?.conservativeBounds)$("preview-note").textContent+=" "+t("conservativeBounds");
   renderPreviewRangeFields(model,state);
   for(const id of ["preview-fit","preview-in","preview-out","preview-left","preview-right","preview-set"])$(id).disabled=!automatic;
