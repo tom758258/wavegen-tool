@@ -4897,6 +4897,51 @@ test("workflow imports display Core-accepted choices and defaults without changi
       assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
     }
   }
+  // Output Setup accepts arbitrary numeric resistance, unlike waveform loads.
+  // Import validates in Core; display projection must not rewrite a portable
+  // value until a real edit, nor block an unrelated output setting change.
+  for(const [load,ohms] of [
+    ["\u0085 50 \u0085",50],["\u001c75\u001f",75],["５０",50],["1_000",1000],
+    [50,50],[" 5e1 ",50],["\u0661\u0662.\u0665",12.5],["𝟡𝟘",90],["1e\u0662",100],
+  ]){
+    const doc={version:1,loop_count:1,steps:[{action:"configure-output",arguments:{channel:1,load,autorange_enabled:false}}]};
+    const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,workflowReview:review});
+    await settled();openWorkspace(ui,"workflows","software-sequence");
+    const loadFile=async document=>{
+      const file=ui.get("workflow-load");file.files=[{size:500,text:async()=>JSON.stringify(document)}];
+      await file.listeners.get("change")();await settled();
+    };
+    const reviewDraft=async()=>{
+      assert.equal(ui.get("workflow-review").disabled,false,String(load));
+      await ui.get("workflow-review").listeners.get("click")();await settled();
+      return JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.document;
+    };
+    const saveDraft=async()=>{
+      await ui.get("workflow-save").listeners.get("click")();await settled();
+      return JSON.parse(ui.downloads.at(-1));
+    };
+    await loadFile(doc);
+    const initial=await reviewDraft();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    const card=walk(ui.get("workspace-info")).find(n=>n.className==="stage4-step workflow-step");
+    card.open=true;card.listeners.get("toggle")();
+    const field=key=>ui.get(card.id+"-"+key);
+    assert.equal(field("load_mode").value,"resistance");
+    assert.equal(field("load_ohm").value,String(ohms),String(load));
+    assert.equal(ui.get("workflow-run").disabled,false);
+    assert.deepEqual(await reviewDraft(),initial);
+    assert.deepEqual(await saveDraft(),doc);
+    const autorange=field("autorange_enabled");
+    autorange.value="true";autorange.listeners.get("change")();
+    assert.equal(ui.get("workflow-run").disabled,true);
+    const edited=await reviewDraft();
+    assert.deepEqual(edited.steps[0].arguments,{channel:1,load:ohms,autorange_enabled:true});
+    assert.deepEqual(await saveDraft(),edited);
+    await loadFile(edited);
+    assert.deepEqual(await reviewDraft(),edited);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+  }
+
 });
 
 test("workflow CSV replacement revokes previous review and token before failed receipt", async () => {

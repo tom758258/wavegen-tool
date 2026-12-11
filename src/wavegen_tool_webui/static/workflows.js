@@ -179,7 +179,7 @@ const WorkflowEditor = (() => {
         for (const key of SettingsEditor.outputFields) values["update_" + key] = raw[key] !== undefined;
         if (raw.load != null) {
           values.load_mode = values.load === "high-z" ? "high-z" : "resistance";
-          if (values.load_mode === "resistance") values.load_ohm = Number(raw.load);
+          if (values.load_mode === "resistance") values.load_ohm = workflowResistance(raw.load);
         }
       }
       values.verify_waveform_readback = false;
@@ -942,6 +942,21 @@ const WorkflowEditor = (() => {
       // not arbitrary strings. Preserve portable requests until edited.
       return typeof value==="string"?value.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu,"")
         .toLowerCase().replace(/ſ/g,"s").replace(/ß/g,"ss"):null;
+    }
+    function workflowResistance(value){
+      // Import already validated the document in Core. Project Python decimal
+      // spellings into the numeric field without rewriting the imported JSON.
+      const token=workflowChoiceToken(String(value));
+      const decimal=token.replace(/\p{Decimal_Number}/gu,digit=>{
+        const code=digit.codePointAt(0);
+        if(code>=48 && code<=57)return digit;
+        // Unicode decimal digits occur in ordered groups of ten, including
+        // adjacent groups. Find the beginning of the run to obtain the value.
+        let first=code;
+        while(/\p{Decimal_Number}/u.test(String.fromCodePoint(first-1)))first--;
+        return String((code-first)%10);
+      }).replace(/(\d)_(?=\d)/g,"$1");
+      return SettingsEditor.scaleDecimal(decimal,1);
     }
     function plannedTriggerLabel(source){
       source=workflowChoiceToken(source);
