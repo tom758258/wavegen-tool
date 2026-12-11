@@ -1,13 +1,18 @@
 """Focused hardware-free acceptance gate and versioned archive contracts."""
 
+import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 import zipfile
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from packaging_acceptance import verify_node_report, verify_pytest_report, windows_zip  # noqa: E402
+from packaging_acceptance import (  # noqa: E402
+    required_test_env, verify_node_report, verify_pytest_report, windows_zip,
+)
+import windows_artifact_smoke as smoke  # noqa: E402
 from windows_artifact_smoke import fake_idn_resource  # noqa: E402
 from wavegen_tool_core.visa import identify_instrument  # noqa: E402
 
@@ -70,3 +75,50 @@ def test_loopback_vxi11_identify():
         result = identify_instrument(resource, "@py")
         assert result.backend == "@py"
         assert result.identity.canonical_model_id == "keysight-33521b"
+
+
+def test_required_collection_cannot_be_filtered(tmp_path, monkeypatch):
+    keys = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "NODE_OPTIONS")
+    for key in keys:
+        monkeypatch.setenv(key, "external-setting")
+    env = required_test_env()
+    assert all(key not in env for key in keys)
+    cases = tmp_path / "test_required.py"
+    cases.write_text("def test_selected(): pass\ndef test_other(): pass\n", encoding="utf-8")
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+               "-p", "scripts._required_pytest", "--basetemp", str(tmp_path / "nested"),
+               str(cases)]
+    for extra, expected in (([], 0), (["-k", "selected"], 4)):
+        result = subprocess.run(command + extra, cwd=Path(__file__).resolve().parents[2],
+                                env=env, capture_output=True, text=True, timeout=30)
+        assert result.returncode == expected, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("failure", ["startup", "health", "close_timeout", None])
+def test_native_cleanup(failure, monkeypatch):
+    process = Mock()
+    process.poll.side_effect = [None, None if failure in {"startup", "close_timeout"} else 0]
+    process.wait.side_effect = (
+        [subprocess.TimeoutExpired("app", 35), 1] if failure == "close_timeout"
+        else [1 if failure == "startup" else 0]
+    )
+    request_close = Mock(return_value=failure != "startup")
+    connect = Mock(side_effect=ConnectionRefusedError)
+    monkeypatch.setattr(smoke.socket, "create_connection", connect)
+
+    def exercise():
+        with smoke.native_test_cleanup(process, 8030, request_close):
+            if failure in {"startup", "health"}:
+                raise TimeoutError(failure)
+
+    if failure:
+        with pytest.raises((TimeoutError, RuntimeError, subprocess.TimeoutExpired)):
+            exercise()
+    else:
+        exercise()
+    request_close.assert_called_once_with()
+    assert process.terminate.called == (failure in {"startup", "close_timeout"})
+    assert process.wait.call_args_list[-1].kwargs["timeout"] == (
+        10 if process.terminate.called else 35
+    )
+    connect.assert_called_once_with(("127.0.0.1", 8030), timeout=1)

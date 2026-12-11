@@ -373,6 +373,34 @@ def installed_smoke(venv, version, cwd):
     private_host_smoke([bindir / ("python" + suffix), "-I", "-m", "wavegen_tool_webui.host"], version, cwd)
 
 
+@contextmanager
+def native_test_cleanup(process, port, request_close):
+    """Reap only the disposable, hardware-free app started by this smoke test."""
+    def port_closed():
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return False
+        except ConnectionRefusedError:
+            return True
+
+    try:
+        yield
+    finally:
+        try:
+            if process.poll() is None:
+                require(request_close(), "Could not request native window closure")
+            require(process.wait(timeout=35) == 0, "Native test app did not quit normally")
+        finally:
+            try:
+                if process.poll() is None:
+                    # No hardware or user jobs are admitted by this test app.
+                    # Owner loss lets the existing Host perform its own cleanup.
+                    process.terminate()
+                    process.wait(timeout=10)
+            finally:
+                wait_for(port_closed, "Native test app left its Host listening", 20)
+
+
 def native_window_smoke(executable, version, cwd, *, desktop=False):
     user = ct.WinDLL("user32", use_last_error=True)
     enum_callback = ct.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -405,18 +433,19 @@ def native_window_smoke(executable, version, cwd, *, desktop=False):
             raise RuntimeError(f"{executable.name} exited before displaying its window")
         return handles[0] if handles else None
 
-    window = wait_for(window_handle, f"No native window appeared for {executable.name}", 45)
-    try:
+    window = None
+
+    def request_close():
+        return window is not None and user.PostMessageW(window, 0x0010, 0, 0)
+
+    with native_test_cleanup(process, port, request_close):
+        window = wait_for(window_handle, f"No native window appeared for {executable.name}", 45)
         identity = wait_for(lambda: health(port), f"No owned Host for {executable.name}")
         require(identity["application"] == APPLICATION and identity["version"] == version,
                 f"Native window opened the wrong Host: {executable.name}")
         if desktop:
             require(user.SetWindowPos(window, None, 0, 0, 860, 620, 0x0016),
                     "Native desktop window could not be resized")
-    finally:
-        require(user.PostMessageW(window, 0x0010, 0, 0), "Could not request native window closure")
-    require(process.wait(timeout=35) == 0, f"{executable.name} did not quit normally")
-    require(health(port) is None, f"{executable.name} left its Host listening")
 
 
 def frozen_smoke(bundle, version, cwd, *, desktop=False):

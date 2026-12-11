@@ -83,3 +83,26 @@ test("uncertain prepare acknowledgement is checked, not replayed", async () => {
   await c.closeHost("quit");
   assert.deepEqual(c.calls, ["prepare_shutdown", "check_control", "shutdown", "quit"]);
 });
+
+test("stopped acknowledgement with nonzero exit requires explicit abnormal closure", async () => {
+  for (const response of [0, 1]) {
+    const c = controller({ verified: true, replies: [], response });
+    Object.assign(c.fakeHost, {
+      finished: true, exitCode: 1,
+      pending: { command: "shutdown", id: 4, stopped: true },
+    });
+    await c.closeHost("quit");
+    assert.match(c.messages[0], /exited without confirming shutdown/);
+    assert.deepEqual(c.calls, response === 1 ? [["exit", 1]] : []);
+  }
+});
+
+test("stopped acknowledgement with zero exit can complete a pending shutdown", async () => {
+  const c = controller({ verified: true, replies: [{ event: "stopped" }] });
+  Object.assign(c.fakeHost, {
+    finished: true, exitCode: 0,
+    pending: { command: "shutdown", id: 4, stopped: true },
+  });
+  await c.closeHost("quit");
+  assert.deepEqual(c.calls, ["check_control", "quit"]);
+});

@@ -296,6 +296,13 @@ def extract_smoke(archive, app_version, work, *, desktop=True):
     frozen_smoke(extracted, app_version, work, desktop=desktop)
 
 
+def required_test_env():
+    env = os.environ.copy()
+    for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "NODE_OPTIONS"):
+        env.pop(key, None)
+    return env
+
+
 def verify_pytest_report(report_path):
     # Pytest can exit zero with skipped cases. Required release checks must all run.
     report = ET.parse(report_path).getroot()
@@ -347,10 +354,12 @@ def acceptance():
         def tests():
             junit = WORK / "release-pytest.xml"
             junit.unlink(missing_ok=True)
+            env = required_test_env()
             run(PYTHON, "-m", "pytest", "-q", "-rs", "--strict-markers", "-p", "no:cacheprovider",
-                "--basetemp", WORK / "release-pytest", "--junitxml", junit)
+                "-p", "scripts._required_pytest",
+                "--basetemp", WORK / "release-pytest", "--junitxml", junit, env=env)
             verify_pytest_report(junit)
-            node_output = run("npm", "test", cwd=ROOT / "desktop", capture=True)
+            node_output = run("npm", "test", cwd=ROOT / "desktop", capture=True, env=env)
             print(node_output, flush=True)
             verify_node_report(node_output)
         folder = release_folder(app_version)

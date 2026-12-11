@@ -190,7 +190,7 @@ async function closeHost(intent, startupFailure = false) {
     if (intent === "quit") finish();
     return;
   }
-  if (host.finished && !host.pending.stopped) {
+  if (host.finished && (!host.pending.stopped || host.exitCode !== 0)) {
     if (intent !== "quit") return;
     working = true;
     try {
@@ -275,9 +275,9 @@ async function startup() {
   const options = launchOptions();
   host = new OwnedHost(hostCommand(options), { ...options, version });
   hostAvailable = true;
-  host.once("exited", () => {
+  host.once("exited", code => {
     hostAvailable = false;
-    if (verified && !host.pending?.stopped && !closing) abnormalExit = true;
+    if (verified && (!host.pending?.stopped || code !== 0) && !closing) abnormalExit = true;
     if (verified && !working && !closing) {
       ensureTray();
       void inform("The local Wavegen Host stopped unexpectedly.",
