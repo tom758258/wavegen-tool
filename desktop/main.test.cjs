@@ -16,9 +16,12 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
     finished: false, pending: null, origin: "http://127.0.0.1:8030", identity: { host_id: "child" },
     async control(command) {
       calls.push(command);
+      assert.equal(command === "check_control", Boolean(fakeHost.pending));
       const reply = replies.shift();
       if (reply instanceof Error) throw reply;
       assert.ok(reply, "unexpected control command");
+      // OwnedHost clears a reconciled request before returning its outcome.
+      fakeHost.pending = null;
       return reply;
     },
     async verify() { calls.push("verify"); },
@@ -266,7 +269,7 @@ test("Return to controls reopens a missing window only after confirmed resume", 
   await resume();
   assert.equal(replacement.visible, true);
   assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume", "check_control", "verify"]);
-  c.fakeHost.pending = null;
+  assert.equal(c.fakeHost.pending, null);
   await resume();
   assert.equal(replacement.visible, true);
   assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume", "check_control", "verify", "resume"]);
@@ -366,4 +369,59 @@ test("Quit recovery never reopens before a confirmed resume", async () => {
       assert.equal(view.visible, false);
     }
   }
+});
+
+test("every Reopen entry preserves pending control until explicit reconciliation", async () => {
+  for (const entry of ["direct", "menu", "activate", "recovery"]) {
+    for (const [command, replies, expected, visible] of [
+      ["prepare_shutdown", [{ event: "shutdown_ready", warnings: [] }, { event: "resumed" }],
+        ["check_control", "resume", "verify"], true],
+      ["resume", [{ event: "resumed" }], ["check_control", "verify"], true],
+      ["shutdown", [{ event: "stopped" }], ["check_control", "quit"], false],
+    ]) {
+      const view = renderer();
+      const c = controller({ verified: true, window: view.window, replies });
+      const pending = c.fakeHost.pending = { command, id: 1 };
+      if (entry === "direct") await c.reopen();
+      else if (entry === "menu") c.menuItems().find(item => item.label === "Reopen Wavegen Tool").click();
+      else if (entry === "activate") c.appEvents.get("activate")();
+      else await c.recoverWindow("The Wavegen window could not be reopened.");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(view.visible, false, `${entry}/${command}`);
+      assert.deepEqual(c.calls, []);
+      assert.equal(c.fakeHost.pending, pending);
+      assert.match(c.dialogs.at(-1).detail, /Return to controls.*Quit \/ Retry shutdown/);
+
+      if (command === "shutdown") await c.closeHost("quit");
+      else await c.menuItems().find(item => item.label === "Return to controls").click();
+      assert.deepEqual(c.calls, expected);
+      assert.equal(c.fakeHost.pending, null);
+      assert.equal(view.visible, visible);
+    }
+  }
+});
+
+test("Reopen focuses an existing window only without a pending request", async () => {
+  const view = renderer();
+  let focused = 0;
+  view.window.focus = () => { focused++; };
+  const c = controller({ verified: true, window: view.window, replies: [
+    new Error("timeout"), { event: "resumed" },
+  ] });
+  await c.reopen();
+  await c.reopen();
+  assert.equal(focused, 1);
+  const pending = c.fakeHost.pending = { command: "resume", id: 1 };
+  await c.reopen();
+  assert.equal(focused, 1);
+  assert.equal(c.fakeHost.pending, pending);
+  await c.menuItems().find(item => item.label === "Return to controls").click();
+  await c.reopen(); // Still unconfirmed after a failed check.
+  assert.equal(focused, 1);
+  assert.equal(c.fakeHost.pending, pending);
+  await c.menuItems().find(item => item.label === "Return to controls").click();
+  await c.reopen();
+  assert.equal(focused, 2);
+  assert.equal(view.visible, true);
+  assert.deepEqual(c.calls, ["verify", "verify", "check_control", "check_control", "verify"]);
 });

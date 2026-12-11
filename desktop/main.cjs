@@ -228,6 +228,19 @@ async function reopen() {
     await recoverWindow("The Wavegen window could not be reopened.");
     return;
   }
+  // Reopening is not reconciliation of a private shutdown or resume request.
+  // Keep the original request pending until an explicit recovery action.
+  if (host.pending) {
+    working = true;
+    try {
+      ensureTray();
+      await inform("The local Host has an unconfirmed control request.",
+        "Use Return to controls or Quit / Retry shutdown to check the original request before reopening.").catch(() => {});
+    } finally {
+      working = false;
+    }
+    return;
+  }
   working = true;
   const attempt = opening = { controller: new AbortController(), quit: false };
   const { signal } = attempt.controller;
