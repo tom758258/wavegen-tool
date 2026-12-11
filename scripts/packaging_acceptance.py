@@ -314,7 +314,6 @@ def acceptance():
             run(PYTHON, "-m", "pytest", "-q", "-rs", "--strict-markers", "-p", "no:cacheprovider",
                 "--basetemp", WORK / "release-pytest", "--junitxml", WORK / "release-pytest.xml")
             run("npm", "test", cwd=ROOT / "desktop")
-        check("tests", tests)
         check("build", build_release)
         hashes = check("hashes", lambda: verify_release(RELEASE, app_version))
         with tempfile.TemporaryDirectory(prefix="Acceptance 驗收 ", dir=WORK) as path:
@@ -322,6 +321,8 @@ def acceptance():
             check("isolated_python_install", lambda: install_distributions(RELEASE, work))
             archive = next(RELEASE.glob("*.zip"))
             check("extracted_windows_apps", lambda: extract_smoke(archive, app_version, work))
+
+        check("tests", tests)
 
         def compare():
             require(clean_head() == revision, "Checkout changed during acceptance")

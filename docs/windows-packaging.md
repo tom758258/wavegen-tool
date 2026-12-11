@@ -51,10 +51,10 @@ to the full path of another interpreter that has this checkout and the
 | `./scripts/release-acceptance.ps1` | Release files and `.tmp_tests/packaging-acceptance.json` |
 
 Use an empty `dist/release/` for each release build. Full acceptance starts
-from a clean committed checkout, runs the hardware-free tests, builds once,
-installs the wheel and source distribution in separate environments, and tests
-the extracted Windows executables from a path with spaces and non-ASCII
-characters. Keep the notice and license files with the Windows program.
+from a clean committed checkout and builds once. It installs the wheel and
+source distribution in separate environments, tests the extracted Windows
+executables from a path with spaces and non-ASCII characters, and runs
+the hardware-free suite. Keep the notice and license files with the Windows program.
 Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
 
 ## Native Windows review

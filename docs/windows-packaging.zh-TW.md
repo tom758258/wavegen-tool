@@ -45,8 +45,8 @@ npm --prefix desktop start
 | `./scripts/release-acceptance.ps1` | 發行檔案及 `.tmp_tests/packaging-acceptance.json` |
 
 每次建置發行檔案都使用空的 `dist/release/`。完整驗收從乾淨且已提交的工作
-副本開始，執行無硬體測試，一次建置完成後，在各自隔離的環境中安裝 wheel
-與原始碼套件，再從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
+副本開始，一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，從含空格與
+非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔，並執行無硬體測試。
 隨 Windows 程式保留聲明與授權檔案，並以 `checksums.txt` 的 SHA-256 核對交付檔案。
 
 ## 在 Windows 實機檢查

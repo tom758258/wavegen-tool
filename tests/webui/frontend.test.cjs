@@ -8,9 +8,9 @@ const staticSource = name => fs.readFileSync(
 );
 const editorSource = staticSource("editor.js").replace("export {SettingsEditor};", "");
 const previewSource = staticSource("preview.js").replace("export {WavegenPreview};", "");
-const workflowSource = staticSource("workflows.js").replace(/^import .*;\n/gm, "").replace("export {WorkflowEditor};", "");
+const workflowSource = staticSource("workflows.js").replace(/^import .*;\r?\n/gm, "").replace("export {WorkflowEditor};", "");
 const appSource = editorSource + "\n" + previewSource + "\n" + workflowSource + "\n"
-  + staticSource("app.js").replace(/^import .*;\n/gm, "");
+  + staticSource("app.js").replace(/^import .*;\r?\n/gm, "");
 const editorApi = new Function(editorSource + "\nreturn SettingsEditor;")();
 const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
 
