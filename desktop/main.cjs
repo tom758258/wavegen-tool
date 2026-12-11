@@ -58,7 +58,7 @@ function finish() {
 function menuItems() {
   return [
     { label: "Reopen Wavegen Tool", click: () => void reopen() },
-    { label: "Return to controls", click: () => void closeHost("resume") },
+    { label: "Return to controls", click: returnToControls },
     { type: "separator" },
     { label: "Quit / Retry shutdown", click: () => void closeHost("quit") },
   ];
@@ -192,8 +192,27 @@ async function openWindow(signal) {
   }
 }
 
+async function returnToControls() {
+  if (verified && (!hostAvailable || host.finished)) {
+    await reopen();
+    return;
+  }
+  if (await closeHost("resume") === "resumed" && (!mainWindow || mainWindow.isDestroyed())) {
+    await reopen();
+  }
+}
+
 async function recoverWindow(message) {
   if (closing) return;
+  if (!hostAvailable || host.finished) {
+    const result = await dialog.showMessageBox({
+      type: "warning", title, message: "The local Wavegen Host stopped unexpectedly.",
+      detail: "Check any instrument that was in use, then close and restart Wavegen Tool.",
+      buttons: ["Close Wavegen Tool", "Keep application"], defaultId: 1, cancelId: 1,
+    });
+    if (result.response === 0) await closeHost("quit");
+    return;
+  }
   const result = await dialog.showMessageBox({
     type: "warning", title, message,
     detail: "The local Host is still owned by Wavegen Tool.",
@@ -204,7 +223,11 @@ async function recoverWindow(message) {
 }
 
 async function reopen() {
-  if (closing || working || !verified || !hostAvailable) return;
+  if (closing || working || !verified) return;
+  if (!hostAvailable || host.finished) {
+    await recoverWindow("The Wavegen window could not be reopened.");
+    return;
+  }
   working = true;
   const attempt = opening = { controller: new AbortController(), quit: false };
   const { signal } = attempt.controller;

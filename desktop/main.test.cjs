@@ -6,9 +6,10 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 // Exercise the actual controller without launching Electron or an instrument.
-function controller({ verified, replies, response = 0, window }) {
+function controller({ verified, replies, response = 0, window, onDialog }) {
   const calls = [];
   const messages = [];
+  const dialogs = [];
   const recovery = [];
   const fakeHost = {
     finished: false, pending: null, origin: "http://127.0.0.1:8030", identity: { host_id: "child" },
@@ -31,7 +32,12 @@ function controller({ verified, replies, response = 0, window }) {
   BrowserWindow.getAllWindows = () => [];
   const electron = {
     app, BrowserWindow,
-    dialog: { async showMessageBox(options) { messages.push(options.message); return { response }; } },
+    dialog: { async showMessageBox(...args) {
+      const options = args.at(-1);
+      messages.push(options.message);
+      dialogs.push(options);
+      return { response: onDialog ? onDialog(options) : response };
+    } },
     Tray: class { setToolTip() {} setContextMenu() {} on() {} destroy() {} },
     Menu: { buildFromTemplate: items => items },
   };
@@ -44,15 +50,18 @@ function controller({ verified, replies, response = 0, window }) {
   };
   const source = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   const api = vm.runInNewContext(source + `\nhost = fakeHost; verified = verifiedInitial;
-    hostAvailable = true; ({ closeHost, reopen, openWindow })`, context);
-  return { ...api, calls, messages, recovery, fakeHost };
+    hostAvailable = true; ({
+      closeHost, reopen, openWindow, recoverWindow, menuItems,
+      hostExited() { hostAvailable = false; fakeHost.finished = true; abnormalExit = true; },
+    })`, context);
+  return { ...api, calls, messages, dialogs, recovery, fakeHost };
 }
 
 test("unverified startup cannot resume admission; safe quit remains available", async () => {
   const c = controller({ verified: false, replies: [
     { event: "shutdown_ready", warnings: [] }, { event: "stopped" },
   ] });
-  await c.closeHost("resume");
+  await c.menuItems().find(item => item.label === "Return to controls").click();
   await c.reopen();
   assert.deepEqual(c.calls, []);
   assert.match(c.messages[0], /not been verified/);
@@ -223,4 +232,50 @@ test("cancelled Quit during loading returns to a new renderer after safe resume"
   assert.equal(stalled.destroyed, true);
   assert.equal(replacement.visible, true);
   assert.equal(c.recovery.length, 0);
+});
+
+test("Return to controls reopens a missing window only after confirmed resume", async () => {
+  let started;
+  const entered = new Promise(resolve => { started = resolve; });
+  const stalled = renderer({ load: () => { started(); return new Promise(() => {}); } });
+  const replacement = renderer();
+  const windows = [stalled.window, replacement.window];
+  const c = controller({ verified: true, replies: [
+    { event: "shutdown_incomplete", code: "still_stopping", command: "prepare_shutdown" },
+    new Error("timeout"), { event: "resumed" }, { event: "resumed" },
+  ], window: () => windows.shift() });
+  const opening = c.reopen();
+  await entered;
+  await c.closeHost("quit");
+  await opening;
+  assert.equal(stalled.destroyed, true);
+  const resume = c.menuItems().find(item => item.label === "Return to controls").click;
+  await resume();
+  assert.equal(replacement.visible, false);
+  assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume"]);
+  c.fakeHost.pending = { command: "resume", id: 2 };
+  await resume();
+  assert.equal(replacement.visible, true);
+  assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume", "check_control", "verify"]);
+  c.fakeHost.pending = null;
+  await resume();
+  assert.equal(replacement.visible, true);
+  assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume", "check_control", "verify", "resume"]);
+});
+
+test("exited Host recovery offers closure instead of reopening controls", async () => {
+  for (const duringDialog of [false, true]) {
+    const c = controller({ verified: true, replies: [], onDialog(options) {
+      if (options.buttons.includes("Reopen window")) c.hostExited();
+      return 0;
+    } });
+    if (!duringDialog) c.hostExited();
+    await c.recoverWindow("The Wavegen window could not be reopened.");
+    assert.equal(c.dialogs.length, duringDialog ? 2 : 1);
+    const last = c.dialogs.at(-1);
+    assert.ok(last.buttons.includes("Close Wavegen Tool"));
+    assert.ok(!last.buttons.includes("Reopen window"));
+    assert.match(last.detail, /instrument.*restart/);
+    assert.deepEqual(c.calls, [["exit", 1]]);
+  }
 });
