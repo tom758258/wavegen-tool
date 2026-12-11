@@ -13,8 +13,7 @@ const iconFolder = app.isPackaged ? path.join(__dirname, "assets")
 const icon = path.join(iconFolder, process.platform === "win32" ? "wavegen-icon.ico" : "wavegen-icon.png");
 let host;
 let mainWindow;
-let helpWindow;
-let helpLoadId = 0;
+let helpNavigation;
 let tray;
 let browserSession;
 let working = false;
@@ -24,6 +23,7 @@ let verified = false;
 let prepared = false;
 let hostAvailable = false;
 let abnormalExit = false;
+let startupQuit = false;
 
 function launchOptions() {
   const args = process.argv.slice(app.isPackaged ? 1 : 2);
@@ -112,24 +112,45 @@ function newWindow(options) {
 }
 
 async function openHelp(url) {
-  if (helpWindow && !helpWindow.isDestroyed()) {
-    helpWindow.focus();
+  if (closing || !hostAvailable) return;
+  if (helpNavigation && !helpNavigation.window.isDestroyed()) {
+    helpNavigation.window.focus();
   } else {
-    const window = helpWindow = newWindow({ width: 920, height: 760, title: "Wavegen Tool Help" });
+    const window = newWindow({ width: 920, height: 760, title: "Wavegen Tool Help" });
+    const navigation = helpNavigation = { window, pending: undefined, loading: false };
     harden(window, true);
     window.removeMenu();
     window.on("closed", () => {
-      if (helpWindow === window) helpWindow = undefined;
+      if (helpNavigation === navigation) helpNavigation = undefined;
     });
   }
-  const window = helpWindow;
-  const loadId = ++helpLoadId;
+  const navigation = helpNavigation;
+  const { window } = navigation;
+  navigation.pending = url;
+  if (navigation.loading) return;
+
+  // Electron cancellation events can reject more than one overlapping
+  // loadURL promise. Serialize navigation and keep only the latest request.
+  navigation.loading = true;
   try {
-    await window.loadURL(url);
-    // A newer Help navigation can abort this one. Only the latest owns the window.
-    if (loadId === helpLoadId && !window.isDestroyed()) window.show();
-  } catch {
-    if (loadId === helpLoadId && !window.isDestroyed()) window.destroy();
+    while (!closing && hostAvailable && !window.isDestroyed() && navigation.pending !== undefined) {
+      const next = navigation.pending;
+      navigation.pending = undefined;
+      try {
+        await window.loadURL(next);
+      } catch {
+        if (closing || window.isDestroyed()) return;
+        if (navigation.pending !== undefined) continue;
+        window.destroy();
+        return;
+      }
+      if (closing || !hostAvailable || window.isDestroyed()) return;
+      // A successful load also satisfies an identical queued request.
+      if (navigation.pending === next) navigation.pending = undefined;
+      if (navigation.pending === undefined) window.show();
+    }
+  } finally {
+    navigation.loading = false;
   }
 }
 
@@ -278,6 +299,9 @@ async function reopen() {
 
 async function closeHost(intent, startupFailure = false) {
   if (closing) return;
+  // An explicit Quit during initial Host verification owns the shutdown
+  // outcome. Verification must not later publish a window or a startup error.
+  if (intent === "quit" && !verified && !startupFailure) startupQuit = true;
   if (working) {
     if (intent === "quit" && opening) {
       opening.quit = true;
@@ -292,7 +316,10 @@ async function closeHost(intent, startupFailure = false) {
     return;
   }
   if (!host || (host.finished && !host.pending)) {
-    if (intent === "quit") finish();
+    if (intent === "quit") {
+      if (host && host.exitCode !== 0) abnormalExit = true;
+      finish();
+    }
     return;
   }
   if (host.finished && (!host.pending.stopped || host.exitCode !== 0)) {
@@ -384,6 +411,7 @@ app.on("window-all-closed", () => {});
 app.on("activate", () => void reopen());
 
 async function startup() {
+  if (closing || startupQuit) return;
   const options = launchOptions();
   host = new OwnedHost(hostCommand(options), { ...options, version });
   hostAvailable = true;
@@ -397,6 +425,7 @@ async function startup() {
     }
   });
   await host.startup();
+  if (closing || startupQuit) return;
   verified = true;
   browserSession = session.fromPartition("wavegen-desktop");
   browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -418,16 +447,20 @@ async function startup() {
   await reopen();
 }
 
-app.whenReady().then(startup).catch(async error => {
+async function startupFailed(error) {
+  if (closing || startupQuit) return;
   abnormalExit = true;
   const reason = {
     port_unavailable: "The local port is unavailable. Start Wavegen Tool with --port followed by an available port.",
     invalid_port: "For a fixed port, use --port followed by a number between 1 and 65535.",
   }[error.message] ?? "The local WebUI Host did not start or could not be verified.";
   await inform("Wavegen Tool could not start.", reason).catch(() => {});
+  if (closing) return;
   if (!host || host.finished) finish();
   else {
     ensureTray();
     await closeHost("quit", true);
   }
-});
+}
+
+app.whenReady().then(startup).catch(startupFailed);

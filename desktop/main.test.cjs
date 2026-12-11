@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 // Exercise the actual controller without launching Electron or an instrument.
-function controller({ verified, replies, response = 0, window, onDialog }) {
+function controller({ verified, replies, response = 0, window, onDialog, startHost }) {
   const calls = [];
   const messages = [];
   const dialogs = [];
@@ -17,7 +17,8 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
     async control(command) {
       calls.push(command);
       assert.equal(command === "check_control", Boolean(fakeHost.pending));
-      const reply = replies.shift();
+      const next = replies.shift();
+      const reply = typeof next === "function" ? await next() : next;
       if (reply instanceof Error) throw reply;
       assert.ok(reply, "unexpected control command");
       // OwnedHost clears a reconciled request before returning its outcome.
@@ -25,6 +26,8 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
       return reply;
     },
     async verify() { calls.push("verify"); },
+    async startup() { calls.push("startup"); await startHost(); },
+    once() {},
   };
   const app = {
     isPackaged: false, setAppUserModelId() {},
@@ -47,7 +50,9 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
     Menu: { buildFromTemplate: items => items },
   };
   const context = {
-    require: name => name === "electron" ? electron : require(name),
+    require: name => name === "electron" ? electron
+      : name === "./owned-host.cjs" && startHost
+        ? { ...require(name), OwnedHost: function () { return fakeHost; } } : require(name),
     __dirname, process, URL, AbortController, clearTimeout,
     setTimeout: (callback, delay) => setTimeout(callback, delay === 12000 ? 100 : 1),
     setImmediate: callback => recovery.push(callback),
@@ -57,6 +62,7 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
   const api = vm.runInNewContext(source + `\nhost = fakeHost; verified = verifiedInitial;
     hostAvailable = true; ({
       closeHost, reopen, openWindow, recoverWindow, menuItems, openHelp,
+      start: () => startup().catch(startupFailed),
       hostExited() { hostAvailable = false; fakeHost.finished = true; abnormalExit = true; },
     })`, context);
   return { ...api, calls, messages, dialogs, recovery, fakeHost, appEvents };
@@ -159,8 +165,19 @@ function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
 
 function helpRenderer() {
   const loads = [];
+  let active = false;
   const view = renderer({
-    load: url => new Promise((resolve, reject) => loads.push({ url, resolve, reject })),
+    load: url => {
+      // Electron can deliver the same cancellation to overlapping promises.
+      // Require a single outstanding navigation on each actual window.
+      assert.equal(active, false, "overlapping Help navigation");
+      active = true;
+      return new Promise((resolve, reject) => loads.push({
+        url,
+        resolve() { active = false; resolve(); },
+        reject(error) { active = false; reject(error); },
+      }));
+    },
   });
   return Object.assign(view, { loads });
 }
@@ -168,9 +185,10 @@ function helpRenderer() {
 const englishHelp = "http://127.0.0.1:8030/static/help/webui.html?theme=light";
 const chineseHelp = "http://127.0.0.1:8030/static/help/webui.zh-TW.html?theme=dark";
 
-test("only the latest overlapping Help load may show or close the window", async () => {
-  for (const [outcome, latestFirst] of [
-    ["reject", false], ["reject", true], ["resolve", false],
+test("Help serializes navigation and coalesces waiting language/theme requests", async () => {
+  for (const [outcome, latest] of [
+    ["resolve", englishHelp], ["reject", englishHelp],
+    ["resolve", chineseHelp], ["reject", chineseHelp],
   ]) {
     const view = helpRenderer();
     let windows = 0;
@@ -178,22 +196,26 @@ test("only the latest overlapping Help load may show or close the window", async
       verified: true, replies: [], window: () => { windows++; return view.window; },
     });
     const first = c.openHelp(englishHelp);
-    const latest = c.openHelp(chineseHelp);
+    // Same-URL repeats and multiple language/theme changes while loading.
+    await c.openHelp(englishHelp);
+    await c.openHelp(chineseHelp);
+    await c.openHelp(englishHelp);
+    await c.openHelp(latest);
     assert.equal(windows, 1);
-    assert.deepEqual(view.loads.map(load => load.url), [englishHelp, chineseHelp]);
-    if (latestFirst) {
-      view.loads[1].resolve();
-      await latest;
-    }
+    assert.deepEqual(view.loads.map(load => load.url), [englishHelp]);
     view.loads[0][outcome](new Error("ERR_ABORTED"));
-    await first;
-    assert.equal(view.destroyed, false);
-    assert.equal(view.visible, latestFirst);
-    if (!latestFirst) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (outcome === "resolve" && latest === englishHelp) {
+      assert.equal(view.loads.length, 1);
+    } else {
+      assert.equal(view.destroyed, false);
+      assert.equal(view.visible, false);
+      assert.deepEqual(view.loads.map(load => load.url), [englishHelp, latest]);
       view.loads[1].resolve();
-      await latest;
     }
+    await first;
     assert.equal(view.visible, true);
+    assert.equal(view.destroyed, false);
     assert.deepEqual(c.calls, []);
   }
 });
@@ -214,22 +236,146 @@ test("Help reuses its window, closes on a current failure, and can be reopened",
   assert.deepEqual(original.loads.map(load => load.url), [englishHelp, chineseHelp]);
   assert.equal(windows.length, 1);
 
-  const stale = c.openHelp(englishHelp);
-  opening = c.openHelp(chineseHelp);
+  opening = c.openHelp(englishHelp);
+  await c.openHelp(chineseHelp);
+  original.loads[2].reject(new Error("ERR_ABORTED"));
+  await new Promise(resolve => setImmediate(resolve));
   original.loads[3].reject(new Error("ERR_FAILED"));
   await opening;
   assert.equal(original.destroyed, true);
-  assert.equal(original.visible, false);
 
   opening = c.openHelp(englishHelp);
-  original.loads[2].resolve();
-  await stale;
-  assert.equal(replacement.visible, false);
-  assert.equal(replacement.destroyed, false);
   replacement.loads[0].resolve();
   await opening;
   assert.equal(replacement.visible, true);
   assert.deepEqual(c.calls, []);
+});
+
+test("closing a Help window discards its queued requests without touching a replacement", async () => {
+  const original = helpRenderer();
+  const replacement = helpRenderer();
+  const windows = [original.window, replacement.window];
+  const c = controller({ verified: true, replies: [], window: () => windows.shift() });
+  const stale = c.openHelp(englishHelp);
+  await c.openHelp(chineseHelp);
+  original.window.destroy();
+  const opening = c.openHelp(chineseHelp);
+  original.loads[0].reject(new Error("ERR_ABORTED"));
+  await stale;
+  assert.equal(original.loads.length, 1);
+  assert.equal(replacement.destroyed, false);
+  assert.equal(replacement.visible, false);
+  replacement.loads[0].resolve();
+  await opening;
+  assert.equal(replacement.visible, true);
+  assert.deepEqual(c.calls, []);
+});
+
+test("Quit during initial Host verification owns the shutdown result", async () => {
+  for (const [outcome, beforeShutdown] of [
+    ["reject", true], ["reject", false], ["resolve", true],
+  ]) {
+    let resolveStartup, rejectStartup, finishShutdown, startedShutdown;
+    const enteredShutdown = new Promise(resolve => { startedShutdown = resolve; });
+    const verification = new Promise((resolve, reject) => {
+      resolveStartup = resolve;
+      rejectStartup = reject;
+    });
+    const view = renderer();
+    const c = controller({
+      verified: false, window: view.window, startHost: () => verification, replies: [
+        { event: "shutdown_ready", warnings: [] },
+        () => {
+          startedShutdown();
+          return new Promise(resolve => { finishShutdown = resolve; });
+        },
+      ],
+    });
+    const starting = c.start();
+    let prevented = false;
+    c.appEvents.get("before-quit")({ preventDefault() { prevented = true; } });
+    await enteredShutdown;
+    assert.equal(prevented, true);
+    function settleVerification() {
+      if (outcome === "reject") rejectStartup(new Error("Host verification interrupted"));
+      else resolveStartup();
+    }
+    if (beforeShutdown) {
+      settleVerification();
+      await starting;
+      assert.equal(view.visible, false);
+      assert.deepEqual(c.messages, []);
+    }
+    c.fakeHost.finished = true;
+    c.fakeHost.exitCode = 0;
+    finishShutdown({ event: "stopped" });
+    await new Promise(resolve => setImmediate(resolve));
+    if (!beforeShutdown) {
+      settleVerification();
+      await starting;
+    }
+    assert.deepEqual(c.calls, ["startup", "prepare_shutdown", "shutdown", "quit"]);
+    assert.deepEqual(c.messages, []);
+    assert.equal(view.visible, false);
+  }
+});
+
+test("early Quit failure retains the unverified Host for explicit retry", async () => {
+  let complete;
+  const c = controller({ verified: false, startHost: () => new Promise(resolve => { complete = resolve; }),
+    replies: [
+      { event: "shutdown_incomplete", code: "still_stopping" },
+      { event: "shutdown_ready", warnings: [] }, { event: "stopped" },
+    ],
+  });
+  const starting = c.start();
+  await c.closeHost("quit");
+  complete();
+  await starting;
+  await c.menuItems().find(item => item.label === "Return to controls").click();
+  await c.reopen();
+  assert.deepEqual(c.calls, ["startup", "prepare_shutdown"]);
+  assert.match(c.messages[0], /could not confirm safe shutdown/);
+  assert.match(c.messages[1], /not been verified/);
+  await c.closeHost("quit");
+  assert.deepEqual(c.calls, ["startup", "prepare_shutdown", "prepare_shutdown", "shutdown", "quit"]);
+});
+
+test("genuine initial verification failure is still reported and exits abnormally", async () => {
+  const c = controller({
+    verified: false, startHost: async () => { throw new Error("Host identity mismatch"); },
+    replies: [{ event: "shutdown_ready", warnings: [] }, { event: "stopped" }],
+  });
+  await c.start();
+  assert.deepEqual(c.calls, ["startup", "prepare_shutdown", "shutdown", ["exit", 1]]);
+  assert.match(c.messages[0], /could not start/);
+});
+
+test("early Quit with unconfirmed nonzero Host exit still requires abnormal closure", async () => {
+  let rejectStartup;
+  const c = controller({
+    verified: false, response: 1,
+    startHost: () => new Promise((_, reject) => { rejectStartup = reject; }),
+    replies: [
+      { event: "shutdown_ready", warnings: [] },
+      () => {
+        c.fakeHost.finished = true;
+        c.fakeHost.exitCode = 1;
+        c.fakeHost.pending = { command: "shutdown", id: 2, stopped: true };
+        throw new Error("Host exit could not be confirmed");
+      },
+    ],
+  });
+  const starting = c.start();
+  await c.closeHost("quit");
+  rejectStartup(new Error("Host exited"));
+  await starting;
+  assert.deepEqual(c.calls, ["startup", "prepare_shutdown", "shutdown"]);
+  assert.match(c.messages[0], /could not confirm safe shutdown/);
+  assert.equal(c.messages.length, 1);
+  await c.closeHost("quit");
+  assert.match(c.messages[1], /exited without confirming shutdown/);
+  assert.deepEqual(c.calls, ["startup", "prepare_shutdown", "shutdown", ["exit", 1]]);
 });
 
 test("main window waits for initialized same-Host renderer, not the static shell", async () => {
