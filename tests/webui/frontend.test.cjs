@@ -61,6 +61,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   function element() {
     const node = {
       value: "", children: [], listeners: new Map(), dataset: {}, attributes: {},
+      style: {setProperty() {}},
       get textContent() { return (this._text ?? "") + this.children.map(child => child.textContent ?? "").join(""); },
       set textContent(value) { this._text = String(value); this.children = []; },
       contains(target) {
@@ -3864,14 +3865,34 @@ test("workflow review gates execution and ordered steps remain local until expli
   ui.get("workflow-step-1-remove").listeners.get("click")();
   assert.equal(ui.get("workflow-run").disabled,true);
   assert.ok(ui.get("workflow-review-result").textContent.includes("Review required"));
+  await ui.get("workflow-step-2-remove").listeners.get("click")();
+  assert.equal(ui.document.activeElement,ui.get("workflow-action-category"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
 
-test("all workflow reviews share Latest Result with command-relevant plan details", async () => {
+test("all workflows show command-relevant review details and applicable schedules", async () => {
   const review={status:"planned",step_count:1,loop_count:1,execution_units:1,channels:[1],total_wait_seconds:1,
     writes:true,enables_output:false,contains_trigger:false,steps:[]};
+  const wait=seconds=>({action:"wait",seconds});
+  const output=enabled=>({action:"output",channel:1,enabled});
+  const schedules={
+    "output-cycle":{loop_count:100,steps:[output(true),wait(2),output(false),wait(1)],total_wait_seconds:300},
+    "amplitude-ramp":{steps:[
+      {action:"configure-sine",amplitude_vpp:.1},output(true),wait(.1),
+      {action:"update-sine-amplitude",amplitude_vpp:.2},wait(.1),output(false),
+    ],total_wait_seconds:.2},
+    "frequency-step":{steps:[
+      {action:"run-sine-list-sweep-once",frequencies_hz:[1000,2000,2500],dwell_s:.1,seconds:.3},
+    ],total_wait_seconds:.3},
+    "waveform-sequence":{steps:[
+      {action:"configure-sine"},output(true),wait(1),output(false),
+      {action:"configure-square"},output(true),wait(3),output(false),
+    ],total_wait_seconds:4},
+    "software-sequence":{steps:[wait(1)]},
+  };
   const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:review});
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   await settled();
   for(const [command,label] of [
     ["quick-output-preset","Planned output"],["timed-output","Output duration"],
@@ -3880,7 +3901,10 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
     ["software-sequence","Execution units"]
   ]){
     openWorkspace(ui,"workflows",command);
-    Object.assign(review,{step_count:1,execution_units:1,total_wait_seconds:1});
+    Object.assign(review,{step_count:1,execution_units:1,total_wait_seconds:1,loop_count:1,steps:[]},schedules[command]);
+    const preview=()=>walk(ui.get("workspace-info")).find(n=>n.id==="workflow-preview");
+    assert.equal(Boolean(preview()),Boolean(schedules[command]),command);
+    if(preview())assert.ok(preview().textContent.includes("Review the current settings"));
     if(command==="timed-output"){
       const freq=ui.get("workflow-step-1-frequency_hz");freq.value="2345";freq.listeners.get("input")();
     }
@@ -3906,6 +3930,19 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
     assert.equal(ui.get("workflow-run").disabled,true,command);
     await ui.get("workflow-review").listeners.get("click")();await settled();
     const plan=ui.get("workflow-review-result");
+    const segments=preview()?walk(preview()).filter(n=>n.className==="workflow-plot-segment"):[];
+    if(command==="output-cycle"){
+      assert.equal(segments.length,6);
+      assert.equal(segments.at(-1).title,"OFF · 1 s · 8 s → 9 s");
+      assert.ok(preview().textContent.includes("100"));
+    }else if(command==="amplitude-ramp" || command==="frequency-step"){
+      assert.equal(segments[0].title,command==="amplitude-ramp"?"100 mVpp · 100 ms · 0 s → 100 ms":"1 kHz · 100 ms · 0 s → 100 ms");
+      assert.equal(segments.at(-1).title,command==="amplitude-ramp"?"200 mVpp · 100 ms · 100 ms → 200 ms":"2.5 kHz · 100 ms · 200 ms → 300 ms");
+    }else if(command==="waveform-sequence"){
+      assert.deepEqual(segments.map(n=>n.title),["1. Sine · 1 s · 0 s → 1 s","2. Square · 3 s · 1 s → 4 s"]);
+    }else if(command==="software-sequence"){
+      assert.ok(preview().textContent.includes("0 s → 1 s"));
+    }
     assert.equal(plan.hidden,false,command);
     assert.ok(plan.textContent.includes(label),command);
     assert.ok(plan.textContent.includes("Review passed"),command);
@@ -3984,6 +4021,140 @@ test("all workflow reviews share Latest Result with command-relevant plan detail
   openWorkspace(ui,"output","output");
   assert.equal(ui.get("workflow-review-result").hidden,true);
   assert.equal(ui.get("workflow-review-result").textContent,"");
+  assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+});
+
+test("workflow schedules preserve reviewed burst and trigger conditions without promising playback", async () => {
+  const burst={count:3,trigger_source:"bus",period_s:null,start_phase_deg:0};
+  const configure={action:"configure-sine",channel:1,frequency_hz:1000,amplitude_vpp:.1};
+  const output=enabled=>({action:"output",channel:1,enabled});
+  const wait=seconds=>({action:"wait",seconds});
+  const review={status:"planned",step_count:8,loop_count:1,execution_units:8,channels:[1],
+    total_wait_seconds:4,writes:true,enables_output:true,contains_trigger:false,steps:[
+      configure,output(true),wait(1),output(false),{...configure,burst},output(true),wait(3),output(false),
+    ]};
+  const ui=browser({selection:{planning_model:"keysight-33512b"},workflowReview:review,confirmGroupOn:()=>true});
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  async function load(doc){
+    const file=ui.get("workflow-load");
+    file.files=[{size:500,text:async()=>JSON.stringify(doc)}];
+    await file.listeners.get("change")();await settled();
+    await ui.get("workflow-review").listeners.get("click")();await settled();
+    assert.equal(ui.get("workflow-run").disabled,false);
+  }
+  await settled();
+  openWorkspace(ui,"workflows","waveform-sequence");
+  const cw={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1}};
+  const counted={...cw,arguments:{...cw.arguments,burst:{mode:"counted",count:3,trigger_source:"bus"}}};
+  await load([{waveform:cw,duration_s:1},{waveform:counted,duration_s:3}]);
+  const preview=()=>ui.get("workflow-preview");
+  const segments=()=>walk(preview()).filter(n=>n.className==="workflow-plot-segment");
+  assert.deepEqual(segments().map(n=>n.title),["1. Sine · 1 s · 0 s → 1 s",
+    "2. Sine · Counted burst · BUS trigger required · 3 s · 1 s → 4 s"]);
+  assert.ok(preview().textContent.includes("No BUS trigger is scheduled"));
+  assert.ok(preview().textContent.includes("not guaranteed waveform playback durations"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(preview().textContent.includes("計數突發 · 須由 BUS 觸發"));
+  ui.get("language").listeners.get("click")();
+  openWorkspace(ui,"workflows","software-sequence");
+  const software=[{...counted,arguments:{...counted.arguments,channel:1}},
+    {action:"output",arguments:{channel:1,enabled:true}},{action:"wait",arguments:{seconds:1}},
+    {action:"trigger",arguments:{}},{action:"wait",arguments:{seconds:3}},
+    {action:"output",arguments:{channel:1,enabled:false}}];
+  Object.assign(review,{step_count:6,execution_units:6,contains_trigger:true,steps:[
+    {...configure,burst},output(true),wait(1),{action:"trigger"},wait(3),output(false),
+  ]});
+  await load({version:1,steps:software});
+  const rows=()=>walk(preview()).filter(n=>n.className==="workflow-timeline-row");
+  assert.deepEqual(rows().map(n=>n.children[1].textContent),[
+    "CH1 · ON · Sine · Counted burst · BUS trigger required",
+    "CH1 · ON · Sine · Counted burst · BUS trigger required",
+  ]);
+  assert.ok(preview().textContent.includes("Bus Trigger · Trigger timing unknown"));
+  assert.ok(preview().textContent.includes("does not establish playback start or completion"));
+  ui.get("language").listeners.get("click")();
+  assert.ok(rows().every(n=>n.children[1].textContent.includes("計數突發 · 須由 BUS 觸發")));
+  ui.get("language").listeners.get("click")();
+  const operations=()=>walk(preview()).filter(n=>n.className?.includes("workflow-preview-step"));
+  // A Core joint plan supplies the carrier/channel, not the nested settings.
+  const tracking={action:"configure-tracking",arguments:{mode:"on",reference_channel:1}};
+  const tracked={action:"configure-tracked-waveform",arguments:{waveform:"sine",arguments:software[0].arguments}};
+  const group=enabled=>({action:"output",arguments:{channel:"all",enabled}});
+  const trackedSteps=[tracking,tracked,group(true),software[2],software[3],software[4],group(false)];
+  const trackedPlan={action:"configure-tracked-waveform",channel:1,waveform:"sine",channels:[1,2],output_state:"off"};
+  const trackingPlan={action:"configure-tracking",tracking:"on",reference_channel:1,channels:[1,2],output_state:"off"};
+  const groupPlan=enabled=>({action:"output",channel:"all",channels:[1,2],requested_output_state:enabled?"on":"off"});
+  Object.assign(review,{step_count:7,execution_units:7,channels:[1,2],total_wait_seconds:4,steps:[
+    trackingPlan,trackedPlan,groupPlan(true),wait(1),{action:"trigger"},wait(3),groupPlan(false),
+  ].map((step,i)=>({...step,step:i+1}))});
+  await load({version:1,steps:trackedSteps});
+  assert.deepEqual(rows().map(row=>row.children.slice(1).map(n=>n.textContent)),[
+    ["CH1 · ON · Sine · Counted burst · BUS trigger required","CH2 · ON · Sine · Counted burst · BUS trigger required"],
+    ["CH1 · ON · Sine · Counted burst · BUS trigger required","CH2 · ON · Sine · Counted burst · BUS trigger required"],
+  ]);
+  assert.ok(operations().some(n=>n.textContent.includes("Sine · Counted burst · BUS trigger required")));
+  ui.get("language").listeners.get("click")();
+  assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes("計數突發 · 須由 BUS 觸發"))));
+  ui.get("language").listeners.get("click")();
+  // Portable imports retain Core-accepted spellings; only the preview is normalized.
+  for(const [settings,en,zh] of [
+    [{burst:{mode:"counted",count:3,trigger_source:" BUS "}},"BUS trigger required","須由 BUS 觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:" EXTERNAL "}},"External trigger required","須由外部觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:" TIMER ",trigger_timer_s:1}},"Timer trigger","計時器觸發"],
+    [{am:{am_type:" DSSC ",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+    [{burst:{mode:"counted",count:3,trigger_source:"BU\u017f"}},"BUS trigger required","須由 BUS 觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:"\u0085BUS\u0085"}},"BUS trigger required","須由 BUS 觸發"],
+    [{burst:{mode:"counted",count:3,trigger_source:"\u001c IMMEDIATE \u001f"}},"Immediate trigger","立即觸發"],
+    [{am:{am_type:"D\u017f\u017fC",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+    [{am:{am_type:"D\u00dfC",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+    [{am:{am_type:"D\u1e9eC",depth_percent:50}},"AM-DSSC","AM-DSSC"],
+  ]){
+    const imported={...tracked,arguments:{waveform:"sine",arguments:{channel:1,frequency_hz:1000,amplitude_vpp:.1,...settings}}};
+    await load({version:1,steps:[tracking,imported,...trackedSteps.slice(2)]});
+    assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes(en))),en);
+    assert.ok(operations().some(n=>n.textContent.includes(en)),en);
+    ui.get("language").listeners.get("click")();
+    assert.ok(rows().every(row=>row.children.slice(1).every(n=>n.textContent.includes(zh))),zh);
+    assert.ok(operations().some(n=>n.textContent.includes(zh)),zh);
+    // Display normalization must not change the portable document or Review.
+    const submitted=JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body);
+    assert.deepEqual(submitted.arguments.document.steps[1].arguments,imported.arguments);
+    await ui.get("workflow-save").listeners.get("click")();await settled();
+    assert.deepEqual(JSON.parse(ui.downloads.at(-1)).steps[1].arguments,imported.arguments);
+    ui.get("language").listeners.get("click")();
+  }
+  // Sweep action names already identify the mode; add only its trigger condition.
+  const sweeps=[
+    {action:"configure-sine-sweep",arguments:{channel:1,start_frequency_hz:1000,stop_frequency_hz:2000,spacing:"linear",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"external"}},
+    {action:"configure-sine-list-sweep",arguments:{channel:1,frequencies_hz:[1000,2000],amplitude_vpp:.1,trigger_source:"bus"}},
+  ];
+  Object.assign(review,{step_count:2,execution_units:2,channels:[1],total_wait_seconds:0,steps:sweeps.map((s,i)=>({
+    action:s.action,step:i+1,...s.arguments
+  }))});
+  await load({version:1,steps:sweeps});
+  assert.ok(operations().some(n=>/Sine · Frequency Sweep · CH1 · External trigger required/i.test(n.textContent)));
+  assert.ok(operations().some(n=>/Sine · List Sweep · CH1 · BUS trigger required/i.test(n.textContent)));
+  ui.get("language").listeners.get("click")();
+  assert.ok(operations().some(n=>n.textContent.includes("正弦波 · 頻率掃頻 · CH1 · 須由外部觸發")));
+  assert.ok(operations().some(n=>n.textContent.includes("正弦波 · 清單掃頻 · CH1 · 須由 BUS 觸發")));
+  ui.get("language").listeners.get("click")();
+  // Zero scheduled waits still expose known configuration/trigger information.
+  const noWait=[software[0],software[1],software[3],software[5]];
+  Object.assign(review,{step_count:4,execution_units:4,channels:[1],total_wait_seconds:0,steps:[
+    {...configure,burst},output(true),{action:"trigger"},output(false),
+  ].map((step,i)=>({...step,step:i+1}))});
+  await load({version:1,steps:noWait});
+  assert.equal(rows().length,0);
+  assert.ok(operations().some(n=>n.textContent.includes("Counted burst · BUS trigger required")));
+  assert.ok(preview().textContent.includes("No scheduled waits."));
+  ui.get("language").listeners.get("click")();
+  assert.ok(operations().some(n=>n.textContent.includes("計數突發 · 須由 BUS 觸發")));
+  ui.get("language").listeners.get("click")();
+  const remove=walk(ui.get("workspace-info")).find(n=>n.id?.match(/^workflow-step-\d+-remove$/));
+  assert.ok(remove);
+  await remove.listeners.get("click")();
+  assert.ok(!preview().textContent.includes("BUS trigger required"));
+  assert.equal(ui.get("workflow-run").disabled,true);
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
@@ -4094,11 +4265,13 @@ test("workflow nested editors retain shared Pulse duty, sample-rate units and lo
   const width = ui.get("workflow-step-2-pulse_width_s");
   width.value = "0.0002"; width.listeners.get("input")();
   assert.equal(ui.get("workflow-step-2-duty").textContent, "Derived duty cycle (%): 20");
+  ui.get("command-output-cycle").listeners.get("click")();
   const preview = ui.get("workflow-preview");
   assert.equal(preview.open, true);
   preview.open = false; preview.listeners.get("toggle")();
   ui.get("language").listeners.get("click")();
   assert.equal(ui.get("workflow-preview").open, false);
+  ui.get("command-timed-output").listeners.get("click")();
   assert.ok(ui.get("workflow-step-2-duty").textContent.includes("20"));
   ui.get("command-software-sequence").listeners.get("click")();
   const cat = ui.get("workflow-action-category");
@@ -4439,12 +4612,6 @@ test("workflow timeline shows selected and group output states from the Core pla
   await file.listeners.get("change")();await settled();
   await ui.get("workflow-review").listeners.get("click")();await settled();
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
-  const structure=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-preview-step").map(n=>n.textContent);
-  assert.ok(structure[0].includes("ON · All channels"));
-  assert.ok(structure[2].includes("OFF · CH1"));
-  assert.ok(structure[4].includes("OFF · All channels"));
-  const view=ui.get("workflow-preview-view");
-  view.value="timeline";view.listeners.get("change")();
   const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
   assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
     ["CH1 · ON · —","CH2 · ON · —"],
@@ -4523,13 +4690,13 @@ test("workflow imports retain hidden verification through unrelated edits and sh
 test("workflow imports display Core-accepted choices and defaults without changing the reviewed document", async () => {
   const review={status:"planned",execution_units:6,step_count:6,loop_count:1,channels:[1,2],
     total_wait_seconds:0,writes:true,enables_output:false,steps:[]};
-  const sine={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,load:" HIGH-Z ",
-    am:{am_type:" DSSC ",modulation_frequency_hz:10,depth_percent:50}}};
+  const sine={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,load:"\u0085HIGH-Z\u0085",
+    am:{am_type:"D\u1e9eC",modulation_frequency_hz:10,depth_percent:50}}};
   const software={version:1,steps:[
     sine,
-    {action:"configure-output",arguments:{channel:1,load:"HIGH-Z",polarity:" NORMAL ",autorange_enabled:false}},
+    {action:"configure-output",arguments:{channel:1,load:"HIGH-Z",polarity:"\u0085NORMAL\u0085",autorange_enabled:false}},
     {action:"configure-sine-sweep",arguments:{channel:1,start_frequency_hz:1000,stop_frequency_hz:2000,
-      spacing:" LINEAR ",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"BUS"}},
+      spacing:"\u0085LINEAR\u0085",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"BU\u017f"}},
     {action:"configure-arbitrary",arguments:{channel:1,name:"EXP_RISE",sample_rate_hz:1e6,amplitude_vpp:.1,load:50}},
     {action:"configure-arbitrary-sequence",arguments:{channel:1,document:{version:1,name:"TEST_SEQ",
       sample_rate_hz:1e6,amplitude_vpp:.1,trigger_source:"external",steps:[{waveform:"WAVE_A",play_control:"once"}]}}},
@@ -4674,6 +4841,107 @@ test("workflow imports display Core-accepted choices and defaults without changi
     assert.deepEqual(saved,entry==="timed-output"?edited.waveform:entry==="waveform-sequence"?edited.waveforms:edited.document);
     assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
   }
+  // Core accepts these spellings; opening and saving must preserve the original
+  // document, while editing another field must retain the canonical semantics.
+  for(const [settings,expected] of [
+    [{burst:{mode:"counted",count:3,trigger_source:"BU\u017f"}},{trigger_source:"bus"}],
+    [{burst:{mode:"counted",count:3,trigger_source:"\u0085BUS\u0085"}},{trigger_source:"bus"}],
+    [{burst:{mode:"counted",count:3,trigger_source:"external",trigger_slope:"po\u017fitive"}},
+      {trigger_source:"external",trigger_slope:"positive"}],
+    [{burst:{mode:"gated",polarity:"\u0085INVERTED\u0085"}},{polarity:"inverted"}],
+    [{am:{am_type:"D\u1e9eC",modulation_frequency_hz:10,depth_percent:50}},{am_type:"dssc"}],
+  ]){
+    const waveform={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,...settings}};
+    for(const [entry,doc] of [
+      ["timed-output",waveform],
+      ["waveform-sequence",[{waveform,duration_s:1}]],
+      ["software-sequence",{version:1,loop_count:1,steps:[{...waveform,arguments:{...waveform.arguments,channel:1}}]}],
+    ]){
+      const ui=browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
+        dualModelMetadata:{advanced_modes_by_waveform:{sine:["am","burst"]}},
+        confirmGroupOn:()=>true,workflowReview:review});
+      await settled();openWorkspace(ui,"workflows",entry);
+      const file=ui.get("workflow-load");
+      file.files=[{size:500,text:async()=>JSON.stringify(doc)}];
+      await file.listeners.get("change")();await settled();
+      const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+      const card=walk(ui.get("workspace-info")).find(n=>n.className==="stage4-step workflow-step");
+      const field=key=>ui.get(card.id+"-"+key);
+      const reviewDraft=async()=>{
+        assert.equal(ui.get("workflow-review").disabled,false,entry);
+        await ui.get("workflow-review").listeners.get("click")();await settled();
+        return JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments;
+      };
+      const initial=await reviewDraft();
+      card.open=true;card.listeners.get("toggle")();
+      for(const [key,value] of Object.entries(expected))assert.equal(field(key).value,value,entry+" "+key);
+      assert.deepEqual(await reviewDraft(),initial);
+      if(entry==="timed-output"){
+        for(const zh of [false,true]){
+          if(zh)ui.get("language").listeners.get("click")();
+          for(const [key,value] of Object.entries(expected))
+            assert.ok(ui.get("workflow-review-result").textContent.includes(editorApi.label(key,zh)+": "+editorApi.option(value,zh)),key);
+        }
+        ui.get("language").listeners.get("click")();
+      }
+      await ui.get("workflow-save").listeners.get("click")();await settled();
+      assert.deepEqual(JSON.parse(ui.downloads.at(-1)),doc);
+      field("frequency_hz").value="2000";field("frequency_hz").listeners.get("input")();
+      assert.equal(ui.get("workflow-run").disabled,true);
+      const edited=await reviewDraft();
+      const args=entry==="timed-output"?edited.waveform.arguments:
+        entry==="waveform-sequence"?edited.waveforms[0].waveform.arguments:edited.document.steps[0].arguments;
+      assert.equal(args.frequency_hz,2000);
+      for(const [key,value] of Object.entries(expected))assert.equal((args.burst??args.am)[key],value);
+      assert.equal(ui.get("workflow-run").disabled,false);
+      assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+    }
+  }
+  // Output Setup accepts arbitrary numeric resistance, unlike waveform loads.
+  // Import validates in Core; display projection must not rewrite a portable
+  // value until a real edit, nor block an unrelated output setting change.
+  for(const [load,ohms] of [
+    ["\u0085 50 \u0085",50],["\u001c75\u001f",75],["５０",50],["1_000",1000],
+    [50,50],[" 5e1 ",50],["\u0661\u0662.\u0665",12.5],["𝟡𝟘",90],["1e\u0662",100],
+  ]){
+    const doc={version:1,loop_count:1,steps:[{action:"configure-output",arguments:{channel:1,load,autorange_enabled:false}}]};
+    const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true,workflowReview:review});
+    await settled();openWorkspace(ui,"workflows","software-sequence");
+    const loadFile=async document=>{
+      const file=ui.get("workflow-load");file.files=[{size:500,text:async()=>JSON.stringify(document)}];
+      await file.listeners.get("change")();await settled();
+    };
+    const reviewDraft=async()=>{
+      assert.equal(ui.get("workflow-review").disabled,false,String(load));
+      await ui.get("workflow-review").listeners.get("click")();await settled();
+      return JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments.document;
+    };
+    const saveDraft=async()=>{
+      await ui.get("workflow-save").listeners.get("click")();await settled();
+      return JSON.parse(ui.downloads.at(-1));
+    };
+    await loadFile(doc);
+    const initial=await reviewDraft();
+    const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+    const card=walk(ui.get("workspace-info")).find(n=>n.className==="stage4-step workflow-step");
+    card.open=true;card.listeners.get("toggle")();
+    const field=key=>ui.get(card.id+"-"+key);
+    assert.equal(field("load_mode").value,"resistance");
+    assert.equal(field("load_ohm").value,String(ohms),String(load));
+    assert.equal(ui.get("workflow-run").disabled,false);
+    assert.deepEqual(await reviewDraft(),initial);
+    assert.deepEqual(await saveDraft(),doc);
+    const autorange=field("autorange_enabled");
+    autorange.value="true";autorange.listeners.get("change")();
+    assert.equal(ui.get("workflow-run").disabled,true);
+    const edited=await reviewDraft();
+    assert.deepEqual(edited.steps[0].arguments,{channel:1,load:ohms,autorange_enabled:true});
+    assert.deepEqual(await saveDraft(),edited);
+    await loadFile(edited);
+    assert.deepEqual(await reviewDraft(),edited);
+    assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+  }
+
 });
 
 test("workflow CSV replacement revokes previous review and token before failed receipt", async () => {
@@ -5037,7 +5305,6 @@ test("workflow timeline retains independent output and carrier evidence across o
   file.files=[{size:1000,text:async()=>JSON.stringify({version:1,steps})}];
   await file.listeners.get("change")();await settled();
   await ui.get("workflow-review").listeners.get("click")();await settled();
-  const view=ui.get("workflow-preview-view");view.value="timeline";view.listeners.get("change")();
   const walk=n=>[n,...(n.children??[]).flatMap(walk)];
   const rows=walk(ui.get("workflow-preview")).filter(n=>n.className==="workflow-timeline-row");
   assert.deepEqual(rows.map(row=>row.children.slice(1).map(n=>n.textContent)),[
@@ -5055,7 +5322,7 @@ test("workflow timeline retains independent output and carrier evidence across o
     ["CH1 · OFF · Sine","CH2 · OFF · Square"],
     ["CH1 · OFF · Sine","CH2 · OFF · Sine"],
   ]);
-  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="Bus Trigger · Communication / timing unknown"));
+  assert.ok(walk(ui.get("workflow-preview")).some(n=>n.textContent==="Bus Trigger · Trigger timing unknown"));
   assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
 });
 
@@ -6343,18 +6610,24 @@ test("instrument-wide and settings details resolve independently through failure
 test("fixed numeric help presents model ranges and conditional limits without submitting",async()=>{
   const ui=browser({selection:{planning_model:"keysight-33512b"},confirmGroupOn:()=>true});
   await settled();
-  for(const key of ["timed-output","software-sequence"]){
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  for(const key of ["timed-output","waveform-sequence","software-sequence"]){
     openWorkspace(ui,"workflows",key);
-    const count=ui.requests.length;
-    const filter=ui.get("workflow-action-filter");
-    const help=()=>ui.get(ui.get("workflow-action-filter").attributes["aria-describedby"]);
-    assert.ok(filter.attributes["aria-describedby"],key);
-    assert.ok(help().textContent.includes("selected category"),key);
-    ui.get("language").listeners.get("click")();
-    assert.ok(help().textContent.includes("所選分類"),key);
-    ui.get("language").listeners.get("click")();
-    assert.equal(ui.requests.length,count);
+    const fields=walk(ui.get("workspace-info"));
+    assert.ok(fields.some(n=>n.id==="workflow-action-category"),key);
+    assert.ok(fields.some(n=>n.id==="workflow-add-sine"),key);
+    assert.ok(!fields.some(n=>n.id==="workflow-action-filter"),key);
   }
+  const loop=ui.get("workflow-loop"), count=()=>ui.get("workflow-loop-count");
+  assert.ok(count().disabled);
+  assert.ok(ui.get(count().attributes["aria-describedby"]).textContent.includes("1–10000"));
+  loop.checked=true;loop.listeners.get("change")();
+  assert.equal(count().disabled,false);
+  count().value="5";count().listeners.get("input")();
+  const toggle=ui.get("workflow-loop");
+  toggle.checked=false;toggle.listeners.get("change")();
+  assert.equal(count().disabled,true);
+  assert.equal(count().value,"5");
   openWorkspace(ui,"workflows","amplitude-ramp");
   assert.ok(ui.get("help-workflow-frequency_hz").textContent.includes("0.000001 – 20000000 Hz"),"ramp frequency");
   assert.ok(ui.get("help-workflow-start_vpp").textContent.includes("0.001 – 10 Vpp"),"ramp voltage");
