@@ -999,6 +999,7 @@ def _run_powershell_cases(artifact_root, bodies):
     if POWERSHELL is None:
         pytest.skip("Windows PowerShell is unavailable")
     artifact_root.mkdir(parents=True, exist_ok=True)
+    # Windows PowerShell 5.1 needs a BOM for generated non-ASCII script text.
     paths = []
     for index, body in enumerate(bodies):
         directory = artifact_root if len(bodies) == 1 else artifact_root / f"case-{index}"
@@ -1015,7 +1016,7 @@ def _run_powershell_cases(artifact_root, bodies):
             "  if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {\n"
             "    . ([scriptblock]::Create($node.Extent.Text))\n"
             "  }\n}\n" + body,
-            encoding="utf-8",
+            encoding="utf-8-sig",
         )
         paths.append(harness)
     if len(paths) == 1:
@@ -1029,7 +1030,7 @@ def _run_powershell_cases(artifact_root, bodies):
             + "  $result = @(& $file | Where-Object { $_ -is [string] -and $_.StartsWith('RESULT:') })\n"
             + "  if ($result.Count -ne 1) { throw \"Missing or duplicate case result: $file\" }\n"
             + "  Write-Output $result[0]\n}\n",
-            encoding="utf-8",
+            encoding="utf-8-sig",
         )
     result = subprocess.run(
         [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
@@ -1044,6 +1045,26 @@ def _run_powershell_cases(artifact_root, bodies):
 
 def _run_powershell_test(artifact_root, body):
     return _run_powershell_cases(artifact_root, [body])[0]
+
+
+def test_generated_powershell_scripts_support_unicode_paths(artifact_root):
+    directory = artifact_root / "Source \u9a57\u6536's"
+    directory.mkdir()
+    marker = directory / "marker.txt"
+    marker.touch()
+    quoted = str(marker).replace("'", "''")
+
+    def body(case):
+        return (
+            f"$found = Test-Path -LiteralPath '{quoted}' -PathType Leaf\n"
+            f"Write-Output ('RESULT:' + (@{{case = {case}; found = $found}} | ConvertTo-Json -Compress))\n"
+        )
+
+    assert _run_powershell_test(directory / "single", body(1)) == {"case": 1, "found": True}
+    assert _run_powershell_cases(directory / "batch", [body(1), body(2)]) == [
+        {"case": 1, "found": True},
+        {"case": 2, "found": True},
+    ]
 
 
 def test_full_publish_provenance_failure_retains_shareable_evidence(artifact_root, fake_git):
@@ -1063,7 +1084,7 @@ def test_full_publish_provenance_failure_retains_shareable_evidence(artifact_roo
         f"& '{script_path}' -Target keysight-33521b -Suite full -Modes list-sweep -Connection usb "
         f"-Backend system -Resource '{USB_RESOURCE}' -PlanOnly -DebugArtifacts -Python $Python -OutputRoot $OutputRoot\n"
         "exit $LASTEXITCODE\n",
-        encoding="utf-8",
+        encoding="utf-8-sig",
     )
     result = _run_script(harness, artifact_root)
     assert result.returncode == 1, result.stdout + result.stderr
