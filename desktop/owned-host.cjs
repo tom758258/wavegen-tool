@@ -62,8 +62,9 @@ async function verifyHealth({ port, host_id, version }, signal = AbortSignal.tim
 function allowedURL(value, origin) {
   try {
     const url = new URL(value);
+    const authorities = origin === "http://127.0.0.1" ? [origin, origin + ":80"] : [origin];
     return url.protocol === "http:" && url.origin === origin && !url.username && !url.password &&
-      (value === origin || value.startsWith(origin + "/"));
+      authorities.some(authority => value === authority || value.startsWith(authority + "/"));
   } catch {
     return false;
   }
@@ -187,7 +188,7 @@ class OwnedHost extends EventEmitter {
   }
 
   get origin() {
-    return this.identity && `http://127.0.0.1:${this.identity.port}`;
+    return this.identity && new URL(`http://127.0.0.1:${this.identity.port}`).origin;
   }
 
   async verify(signal) {

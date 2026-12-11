@@ -52,6 +52,20 @@ test("navigation is limited to the exact, credential-free loopback authority", (
   }
 });
 
+test("default HTTP port uses the canonical origin without accepting other authorities", () => {
+  const host = Object.create(OwnedHost.prototype);
+  host.identity = { port: 80, version, host_id: "child" };
+  assert.equal(host.origin, "http://127.0.0.1");
+  for (const url of ["http://127.0.0.1/", "http://127.0.0.1:80/",
+    "http://127.0.0.1/static/help/webui.html"]) {
+    assert.equal(allowedURL(url, host.origin), true, url);
+  }
+  for (const url of ["http://127.1/", "http://localhost/", "http://127.0.0.1:81/",
+    "http://127.0.0.1:080/", "http://a@127.0.0.1/", "http://127.0.0.1@elsewhere.test/"]) {
+    assert.equal(allowedURL(url, host.origin), false, url);
+  }
+});
+
 test("uncertain acknowledgments are checked by ID without repeating mutations", async t => {
   const child = String.raw`
     const assert = require("node:assert/strict");

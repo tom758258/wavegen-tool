@@ -145,6 +145,16 @@ async function openWindow() {
   });
   try {
     await window.loadURL(host.origin);
+    if (window.isDestroyed()) return;
+    const loaded = window.webContents.getURL();
+    // An HTTP error or blank page is not the main WebUI. Keep the window
+    // hidden until its actual renderer contains the existing controls.
+    if (!allowedURL(loaded, host.origin) || new URL(loaded).pathname !== "/" ||
+        !await window.webContents.executeJavaScript(
+          "Boolean(document.getElementById('device-form') && document.getElementById('version'))"
+        )) {
+      throw new Error("The Wavegen WebUI did not load.");
+    }
     if (!window.isDestroyed()) window.show();
   } catch (error) {
     ensureTray();

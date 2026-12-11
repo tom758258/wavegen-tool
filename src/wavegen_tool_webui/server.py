@@ -166,8 +166,12 @@ async def stream(job: Job):
 
 
 def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
-    authority = f"{HOST}:{port}"
-    origin = f"http://{authority}"
+    authorities = {f"{HOST}:{port}"}
+    # HTTP clients omit the default port. Both spellings denote the same
+    # exact IPv4 loopback authority; do not accept other host aliases.
+    if port == 80:
+        authorities.add(HOST)
+    allowed_origins = {f"http://{authority}" for authority in authorities}
     session_cookie = f"wavegen_session_{port}"
     session_token = secrets.token_urlsafe(32).encode()
     host_id = secrets.token_hex(16)
@@ -208,11 +212,12 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
 
     @app.middleware("http")
     async def local_session(request: Request, call_next):
-        if request.headers.getlist("host") != [authority]:
+        hosts = request.headers.getlist("host")
+        if len(hosts) != 1 or hosts[0] not in authorities:
             return error("invalid_host", 400)
         origins = request.headers.getlist("origin")
         fetch_site = request.headers.get("sec-fetch-site")
-        if len(origins) > 1 or (origins and origins[0] != origin):
+        if len(origins) > 1 or (origins and origins[0] not in allowed_origins):
             return error("invalid_origin", 403)
         if fetch_site not in {None, "same-origin", "none"}:
             return error("invalid_origin", 403)
@@ -220,7 +225,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
             supplied = request.cookies.get(session_cookie, "").encode()
             if not hmac.compare_digest(supplied, session_token):
                 return error("invalid_session", 403)
-            if request.method == "POST" and origins != [origin]:
+            if request.method == "POST" and not origins:
                 return error("invalid_origin", 403)
             generations = request.headers.getlist("x-wavegen-host")
             if (generations or request.method == "POST") and generations != [host_id]:

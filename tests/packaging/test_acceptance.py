@@ -1,5 +1,6 @@
 """Focused hardware-free acceptance gate and versioned archive contracts."""
 
+from contextlib import nullcontext
 import socket
 import subprocess
 import sys
@@ -131,3 +132,51 @@ def test_loopback_port_closure_requires_no_listener():
         port = listener.getsockname()[1]
         assert not smoke.loopback_port_closed(port)
     smoke.wait_for(lambda: smoke.loopback_port_closed(port), "Test listener still present", 5)
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+@pytest.mark.parametrize("has_main", [True, False])
+def test_native_smoke_distinguishes_main_window_from_same_title_dialog(
+    desktop, has_main, monkeypatch, tmp_path,
+):
+    title, main_class = ("Wavegen Tool", "Chrome_WidgetWin_1") if desktop else (
+        "Wavegen Tool WebUI Launcher", "TkTopLevel"
+    )
+    classes = {1: "#32770"}
+    if has_main:
+        classes[2] = main_class
+    process = Mock(pid=321)
+    process.poll.return_value = None
+    user = Mock()
+    user.EnumWindows.side_effect = lambda visit, _: [visit(hwnd, 0) for hwnd in classes]
+    user.GetWindowThreadProcessId.side_effect = lambda _, pid: setattr(pid._obj, "value", 321)
+    user.IsWindowVisible.return_value = True
+    user.GetWindowTextW.side_effect = lambda _, buffer, size: setattr(buffer, "value", title)
+    user.GetClassNameW.side_effect = lambda hwnd, buffer, size: setattr(buffer, "value", classes[hwnd])
+    monkeypatch.setattr(smoke.ct, "WinDLL", lambda *args, **kwargs: user, raising=False)
+    monkeypatch.setattr(smoke.ct, "WINFUNCTYPE", lambda *_: lambda callback: callback, raising=False)
+    monkeypatch.setattr(smoke.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(smoke, "free_port", lambda: 8030)
+    # Cleanup has its own error-path tests; isolate the actual window selection.
+    monkeypatch.setattr(smoke, "native_test_cleanup", lambda *_: nullcontext())
+    health = Mock(return_value={"application": smoke.APPLICATION, "version": "0.1.0"})
+    monkeypatch.setattr(smoke, "health", health)
+
+    def check_once(check, message, *_):
+        result = check()
+        if not result:
+            raise TimeoutError(message)
+        return result
+
+    monkeypatch.setattr(smoke, "wait_for", check_once)
+    exe = tmp_path / (title + ".exe")
+    if has_main:
+        smoke.native_window_smoke(exe, "0.1.0", tmp_path, desktop=desktop)
+        health.assert_called_once_with(8030)
+        if desktop:
+            user.SetWindowPos.assert_called_once_with(2, None, 0, 0, 860, 620, 0x0016)
+    else:
+        with pytest.raises(TimeoutError, match="No native window"):
+            smoke.native_window_smoke(exe, "0.1.0", tmp_path, desktop=desktop)
+        health.assert_not_called()
+        user.SetWindowPos.assert_not_called()

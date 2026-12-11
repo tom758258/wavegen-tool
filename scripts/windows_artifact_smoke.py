@@ -414,6 +414,7 @@ def native_window_smoke(executable, version, cwd, *, desktop=False):
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ct.POINTER(wintypes.DWORD)]
     user.IsWindowVisible.argtypes = [wintypes.HWND]
     user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ct.c_int]
+    user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ct.c_int]
     user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ct.c_int, ct.c_int,
                                  ct.c_int, ct.c_int, wintypes.UINT]
@@ -430,7 +431,15 @@ def native_window_smoke(executable, version, cwd, *, desktop=False):
             if pid.value == process.pid and user.IsWindowVisible(hwnd):
                 title = ct.create_unicode_buffer(160)
                 user.GetWindowTextW(hwnd, title, len(title))
-                if title.value in {"Wavegen Tool", "Wavegen Tool WebUI Launcher"}:
+                window_class = ct.create_unicode_buffer(160)
+                user.GetClassNameW(hwnd, window_class, len(window_class))
+                # Native error dialogs can have the application title, but
+                # are not its actual Electron/Tk main window. Electron only
+                # shows that main window after loading the WebUI renderer.
+                expected = ("Wavegen Tool", "Chrome_WidgetWin_1") if desktop else (
+                    "Wavegen Tool WebUI Launcher", "TkTopLevel"
+                )
+                if (title.value, window_class.value) == expected:
                     handles.append(hwnd)
             return True
 

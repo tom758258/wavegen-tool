@@ -6,11 +6,11 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 // Exercise the actual controller without launching Electron or an instrument.
-function controller({ verified, replies, response = 0 }) {
+function controller({ verified, replies, response = 0, window }) {
   const calls = [];
   const messages = [];
   const fakeHost = {
-    finished: false, pending: null,
+    finished: false, pending: null, origin: "http://127.0.0.1:8030",
     async control(command) {
       calls.push(command);
       const reply = replies.shift();
@@ -26,19 +26,21 @@ function controller({ verified, replies, response = 0 }) {
     quit() { calls.push("quit"); },
     exit(code) { calls.push(["exit", code]); },
   };
+  function BrowserWindow() { return window; }
+  BrowserWindow.getAllWindows = () => [];
   const electron = {
-    app, BrowserWindow: { getAllWindows: () => [] },
+    app, BrowserWindow,
     dialog: { async showMessageBox(options) { messages.push(options.message); return { response }; } },
     Tray: class { setToolTip() {} setContextMenu() {} on() {} destroy() {} },
     Menu: { buildFromTemplate: items => items },
   };
   const context = {
     require: name => name === "electron" ? electron : require(name),
-    __dirname, process, setImmediate, fakeHost, verifiedInitial: verified,
+    __dirname, process, setImmediate, URL, fakeHost, verifiedInitial: verified,
   };
   const source = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   const api = vm.runInNewContext(source + `\nhost = fakeHost; verified = verifiedInitial;
-    hostAvailable = true; ({ closeHost, reopen })`, context);
+    hostAvailable = true; ({ closeHost, reopen, openWindow })`, context);
   return { ...api, calls, messages, fakeHost };
 }
 
@@ -105,4 +107,33 @@ test("stopped acknowledgement with zero exit can complete a pending shutdown", a
   });
   await c.closeHost("quit");
   assert.deepEqual(c.calls, ["check_control", "quit"]);
+});
+
+
+test("main window is shown only after the actual WebUI renderer loads", async () => {
+  for (const [url, pageLoaded, accepted] of [
+    ["http://127.0.0.1:8030/", true, true],
+    ["http://127.0.0.1:8030/", false, false],
+    ["http://127.0.0.1:8031/", true, false],
+  ]) {
+    let visible = false;
+    let destroyed = false;
+    const window = {
+      webContents: {
+        on() {}, setWindowOpenHandler() {},
+        getURL() { return url; },
+        async executeJavaScript() { return pageLoaded; },
+      },
+      on() {},
+      async loadURL() {},
+      isDestroyed() { return destroyed; },
+      show() { visible = true; },
+      destroy() { destroyed = true; },
+    };
+    const c = controller({ verified: true, replies: [], window });
+    if (accepted) await c.openWindow();
+    else await assert.rejects(c.openWindow(), /WebUI did not load/);
+    assert.equal(visible, accepted);
+    assert.equal(destroyed, !accepted);
+  }
 });
