@@ -26,7 +26,7 @@ Use Wavegen Tool WebUI to configure a supported waveform generator, read channel
 
 - Dry-run uses a selected planning model and generates command plans without device or simulator I/O.
 - Simulate uses a selected planning model and an in-memory device. Its readings describe the simulator.
-- Live requires an exact VISA resource, successful identification, and support for the detected model and requested operation. Live writes require separate authorization for the current selection.
+- Live requires an exact VISA resource, successful identification, and support for the detected model and requested operation. Configuration, Output ON and Bus Trigger require write authorization for the current selection.
 
 The WebUI starts in Live with no selected resource. Use Supported Devices to check model and connection support.
 
@@ -36,7 +36,9 @@ The WebUI starts in Live with no selected resource. Use Supported Devices to che
 
 Applicable frequencies and other limits depend on waveform and settings.
 
-For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Changing the backend requires reauthorization. Clear Resource in Device options clears the selection.
+For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Clear Resource in Device options clears the selection.
+
+- Selecting a nonempty Live resource enables write authorization by default. Changing the backend requires reauthorization; use Authorize Live writes in Device options to check or change authorization.
 
 ## Set a waveform or change output
 
@@ -44,7 +46,7 @@ For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device l
 - Read Settings reads the applicable settings without writing to the instrument. Simulate supports full waveform, output and Sync settings readback; Live uses admitted Basic and Advanced readback.
 - Only fresh, compatible values from the read are filled in, including partial results. Confirm before replacing unapplied edits. Declining the confirmation, a failed read or a cancelled read leaves the settings unchanged.
 - Apply sends the draft settings and leaves the affected outputs OFF. Output Setup changes selected groups independently, including load, polarity, voltage bounds and autorange. Check each group you intend to change. Enabling voltage limits requires both bounds. When changing load and bounds together, set the limit state explicitly.
-- Output ON is a separate action and requires confirmation. Check the channel, load, levels and physical connections before enabling real output. For OFF, use the available channel or group control and check the result. A busy job still holds the instrument. Use the instrument's physical safety controls if immediate action is required.
+- Output ON is a separate action and requires confirmation. Check the channel, load, levels and physical connections before enabling real output. For OFF, use the available channel or group control and check the result. Independent Output OFF does not require write authorization, but still requires identification and obeys the busy and Core safety checks. A busy job still holds the instrument. Use the instrument's physical safety controls if immediate action is required.
 
 State controls show the available action based on confirmed readings. When state is unknown, choose an explicit allowed action. With mixed group output, use Turn All OFF.
 
@@ -54,7 +56,7 @@ State controls show the available action based on confirmed readings. When state
 - Burst offers Counted and Gated modes. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
 - Sweep offers Linear, Logarithmic and List. Use start, stop and sweep time for a range, or enter the frequencies and dwell for a list.
 - Sync contains Sync Output and Phase Sync. Sync configuration and Sync ON are available in Simulate, with configuration planning in Dry-run. Supported Live contexts allow explicit Sync OFF.
-- Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. It is also available beside the trigger source in Native Arbitrary Sequence when Bus is selected. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.
+- Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. In supported modes, the same button appears beside a BUS trigger source in Tracking Counted Burst and Native Arbitrary Sequence. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.
 - System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status and Advanced Mode Readback show observed values when available.
 
 Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, PM, PWM and Sum, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps. The workspace explains unavailable actions.
@@ -123,5 +125,5 @@ To start a new session, open the Launcher and choose Start. If the host has been
 ## Common questions
 
 - Why is an action unavailable? Read the reason in the workspace header and check the selected mode, model, channel and confirmed relationships. Use a supported planning model in Simulate to explore capabilities safely.
-- Why will Live commands not start? Submit the exact resource, confirm the detected model and backend, and authorize writes for the current selection if needed. Check whether another tab has an active job.
+- Why will Live commands not start? Submit the exact resource, confirm the detected model and backend, and use Authorize Live writes in Device options if the operation requires it. Check whether another tab has an active job.
 - How do I know the output is OFF? Refresh Live Data for the intended device or check the instrument. An unknown, stale or failed reading, a planned state, and an attempted OFF do not establish confirmed OFF.

@@ -159,7 +159,7 @@ const WorkflowEditor = (() => {
       const {entry, carrier, raw} = descriptor;
       const values = SettingsEditor.defaults(entry,carrier);
       Object.assign(values,clone(raw));
-      if (raw.load != null) values.load = String(raw.load).trim().toLowerCase();
+      if (raw.load != null) values.load = workflowChoiceToken(String(raw.load));
       if (raw.high_level_v !== undefined) values.voltage_form = "levels";
       if (raw.leading_edge_s !== undefined) values.edge_form = "independent";
       if (entry.category === "modulation") Object.assign(values, raw[entry.key]);
@@ -172,8 +172,8 @@ const WorkflowEditor = (() => {
       // Project Core-accepted spellings into the editor's canonical choices.
       // Opening a card must not rewrite the portable document or invalidate Review.
       for (const key of ["trigger_source", "trigger_slope", "spacing", "polarity", "am_type"])
-        if (typeof values[key] === "string") values[key] = values[key].trim().toLowerCase();
-      if (typeof values.pattern === "string") values.pattern = values.pattern.trim().toUpperCase();
+        if (typeof values[key] === "string") values[key] = workflowChoiceToken(values[key]);
+      if (typeof values.pattern === "string") values.pattern = workflowChoiceToken(values.pattern).toUpperCase();
       if (raw.trigger_delay_s !== undefined || raw.burst?.trigger_delay_s !== undefined) values.delay_enabled = true;
       if (entry.key === "output-setup") {
         for (const key of SettingsEditor.outputFields) values["update_" + key] = raw[key] !== undefined;
@@ -420,7 +420,7 @@ const WorkflowEditor = (() => {
         {type:"number",units:sampleRates,range:maxRate == null ? undefined : [1e-6,maxRate]},refresh);
       num(parent,prefix+"-amplitude_vpp",label("amplitude_vpp"),a,"amplitude_vpp",vpp,false,refresh);
       field(parent,prefix+"-offset_v",label("offset_v"),a,"offset_v",{type:"number",units:volts,defaultValue:0},refresh);
-      field(parent,loadId,label("load"),a,"load",{defaultValue:"50",displayValue:value=>String(value).trim().toLowerCase(),
+      field(parent,loadId,label("load"),a,"load",{defaultValue:"50",displayValue:value=>workflowChoiceToken(String(value)),
         options:["50","high-z"],labels:{"50":"50 Ω","high-z":"High Z"}},refresh);
     }
     function native(parent,record,prefix,refresh) {
@@ -810,9 +810,9 @@ const WorkflowEditor = (() => {
         ["phase_deg","°"],["duty_cycle_percent","%"],["symmetry_percent","%"],["pulse_width_s","s"],
         ["edge_time_s","s"],["leading_edge_s","s"],["trailing_edge_s","s"],["pattern",""]];
       const values=fields.filter(([key])=>a[key]!=null).map(([key,unit])=>
-        label(key)+": "+h.engineeringValue(a[key],unit));
+        label(key)+": "+(key==="pattern"?workflowChoiceToken(a[key]).toUpperCase():h.engineeringValue(a[key],unit)));
       if(a.load!=null){
-        const load=String(a.load).trim().toLowerCase();
+        const load=workflowChoiceToken(String(a.load));
         values.push(label("load")+": "+(load==="high-z"?"High Z":load+" Ω"));
       }
       return values.join(" · ");
@@ -830,7 +830,7 @@ const WorkflowEditor = (() => {
       return fields.filter(([key])=>advanced[key]!=null).map(([key,unit])=>{
         const name=key==="count" && step.action==="configure-prbs"
           ? tr("Count (bits)","計數（位元）"):label(key);
-        return name+": "+(unit===null?option(String(advanced[key]).trim().toLowerCase()):
+        return name+": "+(unit===null?option(workflowChoiceToken(String(advanced[key]))):
           h.engineeringValue(advanced[key],unit));
       }).join(" · ");
     }
@@ -936,15 +936,15 @@ const WorkflowEditor = (() => {
       }
       return segments;
     }
-    function reviewedLabelToken(value){
-      // Only for reviewed trigger-source and AM-type labels. Match Core's
-      // strip/casefold for these ASCII enums (including long s and sharp s).
-      // Preserve the portable request and leave validation to Core.
+    function workflowChoiceToken(value){
+      // Project the workflow's Core-normalized ASCII enum choices into the UI.
+      // Match strip/casefold for these choices (including long s and sharp s),
+      // not arbitrary strings. Preserve portable requests until edited.
       return typeof value==="string"?value.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu,"")
         .toLowerCase().replace(/ſ/g,"s").replace(/ß/g,"ss"):null;
     }
     function plannedTriggerLabel(source){
-      source=reviewedLabelToken(source);
+      source=workflowChoiceToken(source);
       if(source==="bus")return tr("BUS trigger required","須由 BUS 觸發");
       if(source==="external")return tr("External trigger required","須由外部觸發");
       if(source==="timer")return tr("Timer trigger","計時器觸發");
@@ -968,7 +968,7 @@ const WorkflowEditor = (() => {
         }
       }else{
         const modulation=SettingsEditor.modulation.find(key=>step[key]!=null);
-        if(modulation)parts.push(modulation==="am" && reviewedLabelToken(step.am.am_type)==="dssc"?"AM-DSSC":
+        if(modulation)parts.push(modulation==="am" && workflowChoiceToken(step.am.am_type)==="dssc"?"AM-DSSC":
           modulation==="sum"?tr("Sum modulation","訊號相加調變"):modulation.toUpperCase());
       }
       return parts.filter(Boolean).join(" · ");

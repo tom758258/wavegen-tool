@@ -4690,13 +4690,13 @@ test("workflow imports retain hidden verification through unrelated edits and sh
 test("workflow imports display Core-accepted choices and defaults without changing the reviewed document", async () => {
   const review={status:"planned",execution_units:6,step_count:6,loop_count:1,channels:[1,2],
     total_wait_seconds:0,writes:true,enables_output:false,steps:[]};
-  const sine={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,load:" HIGH-Z ",
-    am:{am_type:" DSSC ",modulation_frequency_hz:10,depth_percent:50}}};
+  const sine={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,load:"\u0085HIGH-Z\u0085",
+    am:{am_type:"D\u1e9eC",modulation_frequency_hz:10,depth_percent:50}}};
   const software={version:1,steps:[
     sine,
-    {action:"configure-output",arguments:{channel:1,load:"HIGH-Z",polarity:" NORMAL ",autorange_enabled:false}},
+    {action:"configure-output",arguments:{channel:1,load:"HIGH-Z",polarity:"\u0085NORMAL\u0085",autorange_enabled:false}},
     {action:"configure-sine-sweep",arguments:{channel:1,start_frequency_hz:1000,stop_frequency_hz:2000,
-      spacing:" LINEAR ",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"BUS"}},
+      spacing:"\u0085LINEAR\u0085",sweep_time_s:1,amplitude_vpp:.1,trigger_source:"BU\u017f"}},
     {action:"configure-arbitrary",arguments:{channel:1,name:"EXP_RISE",sample_rate_hz:1e6,amplitude_vpp:.1,load:50}},
     {action:"configure-arbitrary-sequence",arguments:{channel:1,document:{version:1,name:"TEST_SEQ",
       sample_rate_hz:1e6,amplitude_vpp:.1,trigger_source:"external",steps:[{waveform:"WAVE_A",play_control:"once"}]}}},
@@ -4840,6 +4840,62 @@ test("workflow imports display Core-accepted choices and defaults without changi
     const saved=JSON.parse(ui.downloads.at(-1));
     assert.deepEqual(saved,entry==="timed-output"?edited.waveform:entry==="waveform-sequence"?edited.waveforms:edited.document);
     assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+  }
+  // Core accepts these spellings; opening and saving must preserve the original
+  // document, while editing another field must retain the canonical semantics.
+  for(const [settings,expected] of [
+    [{burst:{mode:"counted",count:3,trigger_source:"BU\u017f"}},{trigger_source:"bus"}],
+    [{burst:{mode:"counted",count:3,trigger_source:"\u0085BUS\u0085"}},{trigger_source:"bus"}],
+    [{burst:{mode:"counted",count:3,trigger_source:"external",trigger_slope:"po\u017fitive"}},
+      {trigger_source:"external",trigger_slope:"positive"}],
+    [{burst:{mode:"gated",polarity:"\u0085INVERTED\u0085"}},{polarity:"inverted"}],
+    [{am:{am_type:"D\u1e9eC",modulation_frequency_hz:10,depth_percent:50}},{am_type:"dssc"}],
+  ]){
+    const waveform={action:"configure-sine",arguments:{frequency_hz:1000,amplitude_vpp:.1,...settings}};
+    for(const [entry,doc] of [
+      ["timed-output",waveform],
+      ["waveform-sequence",[{waveform,duration_s:1}]],
+      ["software-sequence",{version:1,loop_count:1,steps:[{...waveform,arguments:{...waveform.arguments,channel:1}}]}],
+    ]){
+      const ui=browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
+        dualModelMetadata:{advanced_modes_by_waveform:{sine:["am","burst"]}},
+        confirmGroupOn:()=>true,workflowReview:review});
+      await settled();openWorkspace(ui,"workflows",entry);
+      const file=ui.get("workflow-load");
+      file.files=[{size:500,text:async()=>JSON.stringify(doc)}];
+      await file.listeners.get("change")();await settled();
+      const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+      const card=walk(ui.get("workspace-info")).find(n=>n.className==="stage4-step workflow-step");
+      const field=key=>ui.get(card.id+"-"+key);
+      const reviewDraft=async()=>{
+        assert.equal(ui.get("workflow-review").disabled,false,entry);
+        await ui.get("workflow-review").listeners.get("click")();await settled();
+        return JSON.parse(ui.requests.filter(r=>r.url==="/api/workflows/review").at(-1).body).arguments;
+      };
+      const initial=await reviewDraft();
+      card.open=true;card.listeners.get("toggle")();
+      for(const [key,value] of Object.entries(expected))assert.equal(field(key).value,value,entry+" "+key);
+      assert.deepEqual(await reviewDraft(),initial);
+      if(entry==="timed-output"){
+        for(const zh of [false,true]){
+          if(zh)ui.get("language").listeners.get("click")();
+          for(const [key,value] of Object.entries(expected))
+            assert.ok(ui.get("workflow-review-result").textContent.includes(editorApi.label(key,zh)+": "+editorApi.option(value,zh)),key);
+        }
+        ui.get("language").listeners.get("click")();
+      }
+      await ui.get("workflow-save").listeners.get("click")();await settled();
+      assert.deepEqual(JSON.parse(ui.downloads.at(-1)),doc);
+      field("frequency_hz").value="2000";field("frequency_hz").listeners.get("input")();
+      assert.equal(ui.get("workflow-run").disabled,true);
+      const edited=await reviewDraft();
+      const args=entry==="timed-output"?edited.waveform.arguments:
+        entry==="waveform-sequence"?edited.waveforms[0].waveform.arguments:edited.document.steps[0].arguments;
+      assert.equal(args.frequency_hz,2000);
+      for(const [key,value] of Object.entries(expected))assert.equal((args.burst??args.am)[key],value);
+      assert.equal(ui.get("workflow-run").disabled,false);
+      assert.equal(ui.requests.filter(r=>r.url==="/api/jobs"&&r.method==="POST").length,0);
+    }
   }
 });
 
