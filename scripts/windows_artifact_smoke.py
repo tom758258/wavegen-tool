@@ -11,6 +11,7 @@ from pathlib import Path
 import queue
 import socket
 import socketserver
+import struct
 import subprocess
 import threading
 import time
@@ -34,7 +35,8 @@ def run(command, *, cwd, expected=0):
                             encoding="utf-8", timeout=45)
     require(
         result.returncode == expected if expected is not None else result.returncode != 0,
-        f"{Path(command[0]).name} {command[1]} exited with status {result.returncode}",
+        f"{Path(command[0]).name} {command[1]} exited with status {result.returncode}: "
+        f"{result.stdout[-1000:]} {result.stderr[-1000:]}",
     )
     return result.stdout
 
@@ -62,36 +64,82 @@ def closed_port_resource(reserved):
 
 @contextmanager
 def fake_idn_resource():
-    """Bound loopback-only SCPI fixture: identify, never configure or enable output."""
+    """Minimal read-only VXI-11 peer on loopback, with an explicit RPC END.
+
+    Raw SOCKET sessions do not have a message-end signal under the default
+    PyVISA-py settings. VXI-11 supplies it without changing product VISA
+    termination settings, scanning a network, or accessing an instrument.
+    """
     idn_queries = queue.Queue()
     unexpected = queue.Queue()
+    links = queue.Queue()
+    closed = queue.Queue()
+
+    def words(*values):
+        return struct.pack(f"!{len(values)}I", *values)
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.connection.settimeout(10)
-            while line := self.rfile.readline(1024):
-                command = line.strip().upper()
-                if command == b"*IDN?":
-                    idn_queries.put(command)
-                    self.wfile.write(b"Keysight Technologies,33521B,FAKE000000,1.00-0.00-0.00\n")
-                elif command.endswith(b"?"):
-                    # Identify also attempts a status refresh in WebUI. Do
-                    # not fabricate status; only identity is under test here.
-                    self.wfile.write(b"UNSUPPORTED\n")
+            response = None
+            linked = False
+            while header := self.rfile.read(4):
+                size, = struct.unpack("!I", header)
+                require(size & 0x80000000 and 24 <= (size & 0x7fffffff) <= 4096,
+                        "Unexpected VXI-11 RPC record")
+                packet = self.rfile.read(size & 0x7fffffff)
+                xid, kind, rpc, program, version, procedure = struct.unpack_from("!6I", packet)
+                require((kind, rpc, program, version) == (0, 2, 0x0607AF, 1),
+                        "Unexpected VXI-11 RPC request")
+                # Skip the RPC credential and verifier, including XDR padding.
+                offset = 24
+                for _ in range(2):
+                    _, length = struct.unpack_from("!2I", packet, offset)
+                    offset += 8 + ((length + 3) & ~3)
+                if procedure == 10 and not linked:  # create_link
+                    linked = True
+                    links.put(1)
+                    payload = words(0, 1, 0, 4096)
+                elif procedure == 11 and linked:  # device_write: SCPI query only
+                    link, _, _, _, length = struct.unpack_from("!5I", packet, offset)
+                    command = packet[offset + 20:offset + 20 + length].strip().upper()
+                    require(link == 1, "Unexpected VXI-11 link")
+                    if command == b"*IDN?":
+                        idn_queries.put(command)
+                        response = b"Keysight Technologies,33521B,FAKE000000,1.00-0.00-0.00\n"
+                    elif command.endswith(b"?") and b";" not in command:
+                        # Host Identify also requests readback. Do not fabricate
+                        # status; only the identity and transport are under test.
+                        response = b"UNSUPPORTED\n"
+                    else:
+                        unexpected.put(command)
+                        return
+                    payload = words(0, length)
+                elif procedure == 12 and linked and response is not None:  # device_read
+                    payload = words(0, 4, len(response)) + response
+                    payload += b"\0" * (-len(response) % 4)
+                    response = None
+                elif procedure == 23 and linked:  # destroy_link
+                    linked = False
+                    closed.put(1)
+                    payload = words(0)
                 else:
-                    unexpected.put(command)
+                    unexpected.put(procedure)
                     return
+                # Accepted ONC RPC reply with AUTH_NULL and SUCCESS.
+                reply = words(xid, 1, 0, 0, 0, 0) + payload
+                self.wfile.write(words(0x80000000 | len(reply)) + reply)
 
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         reader = threading.Thread(target=server.serve_forever, daemon=True)
         reader.start()
         try:
-            yield f"TCPIP0::127.0.0.1::{server.server_address[1]}::SOCKET"
+            yield f"TCPIP0::127.0.0.1,{server.server_address[1]}::inst0::INSTR"
         finally:
             server.shutdown()
             reader.join(timeout=2)
-    require(not idn_queries.empty() and unexpected.empty(),
-            "Fake SCPI peer did not receive Identify or received a write")
+    require(not idn_queries.empty() and unexpected.empty() and links.qsize() == closed.qsize(),
+            "Fake VXI-11 peer did not complete read-only Identify and link cleanup")
 
 
 def cli_smoke(cli, cwd):

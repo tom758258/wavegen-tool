@@ -8,6 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from packaging_acceptance import verify_node_report, verify_pytest_report, windows_zip  # noqa: E402
+from windows_artifact_smoke import fake_idn_resource  # noqa: E402
+from wavegen_tool_core.visa import identify_instrument  # noqa: E402
 
 
 def test_windows_archive_is_versioned(tmp_path):
@@ -60,3 +62,11 @@ def test_required_node_gate(passed, skipped, valid):
 def test_missing_node_report_fails():
     with pytest.raises(RuntimeError):
         verify_node_report("")
+
+
+def test_loopback_vxi11_identify():
+    # Exercise the locked real @py session and fake peer before Windows builds.
+    with fake_idn_resource() as resource:
+        result = identify_instrument(resource, "@py")
+        assert result.backend == "@py"
+        assert result.identity.canonical_model_id == "keysight-33521b"

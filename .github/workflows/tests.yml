@@ -180,7 +180,9 @@ jobs:
           npm --prefix desktop test
       - name: Test packaging acceptance contracts
         if: needs.detect-changes.outputs.desktop == 'true'
-        run: ./.venv/bin/python -m pytest -q -rs --strict-markers -p no:cacheprovider --basetemp .tmp_tests/ci-packaging tests/packaging
+        run: |
+          mkdir -p .tmp_tests
+          ./.venv/bin/python -m pytest -q -rs --strict-markers -p no:cacheprovider --basetemp .tmp_tests/ci-packaging tests/packaging
       - name: Run WebUI Node runtime tests
         run: |
           node --version

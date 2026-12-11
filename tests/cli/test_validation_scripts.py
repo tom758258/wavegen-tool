@@ -786,15 +786,7 @@ def test_smoke_rejects_modes_before_artifacts(artifact_root):
         assert not list(artifact_root.iterdir())
 
 
-def test_full_preflight_static_direct_without_hardware(
-    artifact_root: Path, fake_git,
-) -> None:
-    result = _run_script(
-        PREFLIGHT_SCRIPT, artifact_root, "-Target", "keysight-33521b",
-        "-Suite", "full", "-Modes", "static",
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    report = _read_report(_only_run(artifact_root))
+def _assert_static_preflight_report(report):
     assert report["status"] == "PASS"
     assert report["hardware_touched"] is False
     assert report["visa_io_performed"] is False
@@ -890,6 +882,8 @@ def test_full_plan_filters_modes_and_propagates_to_preflight(
     case_names = {case["name"] for case in readiness["cases"]}
     assert any(name.startswith(f"keysight-{model}/{expected}/") for name in case_names)
     assert not any(name.startswith(f"keysight-{model}/{unexpected}/") for name in case_names)
+    if mode == "static":
+        _assert_static_preflight_report(readiness)
     if mode == "burst,output":
         assert f"keysight-{model}/ch1/sync-control/step2-simulate" in case_names
     if mode == "arbitrary":
@@ -990,29 +984,66 @@ def test_preflight_reference_environment_is_full_only(artifact_root, monkeypatch
         assert _read_report(_only_run(artifact_root))["status"] == "PASS"
 
 
-def _run_powershell_test(artifact_root, body):
+@pytest.fixture(scope="module")
+def batched_harness_root():
+    root = REPO_ROOT / ".tmp_tests" / f"validation_harness_{uuid.uuid4().hex}"
+    root.mkdir(parents=True)
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _run_powershell_cases(artifact_root, bodies):
+    """One PowerShell process per related group, separate script scope per case."""
     if POWERSHELL is None:
         pytest.skip("Windows PowerShell is unavailable")
-    harness = artifact_root / "harness.ps1"
-    harness.write_text(
-        "$ErrorActionPreference = 'Stop'\n"
-        ". ./scripts/_validation_helpers.ps1\n"
-        "$tokens = $null; $errors = $null\n"
-        "$ast = [System.Management.Automation.Language.Parser]::ParseFile("
-        "(Join-Path (Get-Location) 'scripts/live-cli-check.ps1'), [ref]$tokens, [ref]$errors)\n"
-        "if ($errors.Count) { throw 'Parse errors' }\n"
-        "foreach ($node in $ast.EndBlock.Statements) {\n"
-        "  if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {\n"
-        "    . ([scriptblock]::Create($node.Extent.Text))\n"
-        "  }\n}\n" + body,
-        encoding="utf-8",
-    )
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for index, body in enumerate(bodies):
+        directory = artifact_root if len(bodies) == 1 else artifact_root / f"case-{index}"
+        directory.mkdir(exist_ok=True)
+        harness = directory / "harness.ps1"
+        harness.write_text(
+            "$ErrorActionPreference = 'Stop'\n"
+            ". ./scripts/_validation_helpers.ps1\n"
+            "$tokens = $null; $errors = $null\n"
+            "$ast = [System.Management.Automation.Language.Parser]::ParseFile("
+            "(Join-Path (Get-Location) 'scripts/live-cli-check.ps1'), [ref]$tokens, [ref]$errors)\n"
+            "if ($errors.Count) { throw 'Parse errors' }\n"
+            "foreach ($node in $ast.EndBlock.Statements) {\n"
+            "  if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {\n"
+            "    . ([scriptblock]::Create($node.Extent.Text))\n"
+            "  }\n}\n" + body,
+            encoding="utf-8",
+        )
+        paths.append(harness)
+    if len(paths) == 1:
+        driver = paths[0]
+    else:
+        driver = artifact_root / "run-cases.ps1"
+        quoted_paths = ["'" + str(path).replace("'", "''") + "'" for path in paths]
+        driver.write_text(
+            "$ErrorActionPreference = 'Stop'\n"
+            + "foreach ($file in @(" + ", ".join(quoted_paths) + ")) {\n"
+            + "  $result = @(& $file | Where-Object { $_ -is [string] -and $_.StartsWith('RESULT:') })\n"
+            + "  if ($result.Count -ne 1) { throw \"Missing or duplicate case result: $file\" }\n"
+            + "  Write-Output $result[0]\n}\n",
+            encoding="utf-8",
+        )
     result = subprocess.run(
-        [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+        [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
         cwd=REPO_ROOT, capture_output=True, text=True, check=False, timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    return json.loads(result.stdout.split("RESULT:", 1)[1])
+    payloads = [json.loads(line.removeprefix("RESULT:")) for line in result.stdout.splitlines()
+                if line.startswith("RESULT:")]
+    assert len(payloads) == len(bodies), result.stdout + result.stderr
+    return payloads
+
+
+def _run_powershell_test(artifact_root, body):
+    return _run_powershell_cases(artifact_root, [body])[0]
 
 
 def test_full_publish_provenance_failure_retains_shareable_evidence(artifact_root, fake_git):
@@ -1130,26 +1161,17 @@ class ResourceManager:
     return trace
 
 
-@pytest.mark.parametrize("failure,backend", [
+FAILURE_BACKENDS = [
     (failure, "system") for failure in (
         "none", "command", "cleanup", "case-dirty", "dirty", "limit", "na", "reset",
         "reset-empty-report", "reset-main-on-before", "reset-main-on-after", "reset-unreported",
         "before-timeout", "queue-timeout", "off-timeout", "termination-unconfirmed",
     )
-] + [("none", "@py"), ("reset-main-on-after", "@py")])
-def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failure, backend):
-    if POWERSHELL is None:
-        pytest.skip("Windows PowerShell is unavailable")
-    use_reset_subprocess = failure in {"none", "reset-main-on-after"}
-    resource = TCPIP_RESOURCE if backend == "@py" else USB_RESOURCE
-    monkeypatch.setenv("PYVISA_LIBRARY", "@ivi" if backend == "@py" else "@py")
-    if use_reset_subprocess:
-        reset_trace = _use_fake_reset_visa(
-            artifact_root, monkeypatch, output_on_after_reset=failure == "reset-main-on-after",
-            backend=backend, resource=resource,
-        )
+] + [("none", "@py"), ("reset-main-on-after", "@py")]
 
-    result = _run_powershell_test(artifact_root, r'''
+
+def _failure_gate_body(failure, backend, use_reset_subprocess, resource):
+    return (r'''
 $failure = 'FAILURE'
 $useResetSubprocess = USE_RESET_SUBPROCESS
 $Suite = 'full'
@@ -1273,6 +1295,41 @@ Write-Output ('RESULT:' + (@{
         .replace("PROJECT_PYTHON", sys.executable.replace("'", "''"))
         .replace("TEST_BACKEND", backend)
         .replace("TEST_RESOURCE", resource))
+
+
+@pytest.fixture(scope="module")
+def mocked_failure_gate_results(batched_harness_root):
+    cases = [(failure, backend) for failure, backend in FAILURE_BACKENDS
+             if failure not in {"none", "reset-main-on-after"}]
+    bodies = ["$env:PYVISA_LIBRARY = '@py'\n" + _failure_gate_body(
+        failure, backend, False, USB_RESOURCE,
+    ) for failure, backend in cases]
+    return dict(zip(cases, _run_powershell_cases(
+        batched_harness_root / "mocked-failure-gates", bodies,
+    ), strict=True))
+
+
+@pytest.mark.parametrize("failure,backend", FAILURE_BACKENDS)
+def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failure, backend, request):
+    if POWERSHELL is None:
+        pytest.skip("Windows PowerShell is unavailable")
+    use_reset_subprocess = failure in {"none", "reset-main-on-after"}
+    resource = TCPIP_RESOURCE if backend == "@py" else USB_RESOURCE
+    monkeypatch.setenv("PYVISA_LIBRARY", "@ivi" if backend == "@py" else "@py")
+    if use_reset_subprocess:
+        reset_trace = _use_fake_reset_visa(
+            artifact_root, monkeypatch, output_on_after_reset=failure == "reset-main-on-after",
+            backend=backend, resource=resource,
+        )
+
+    if use_reset_subprocess:
+        # These four cases install a different fake VISA environment and
+        # launch a real reset subprocess, so keep their process isolation.
+        result = _run_powershell_test(artifact_root, _failure_gate_body(
+            failure, backend, True, resource,
+        ))
+    else:
+        result = request.getfixturevalue("mocked_failure_gate_results")[failure, backend]
     assert result["pass"] is (failure == "none")
     assert result["state"] == ("on" if failure == "off-timeout" else "off")
     assert result["off_calls"] >= 2
@@ -1339,12 +1396,15 @@ Write-Output ('RESULT:' + (@{
         assert statuses["sync/final-safe-off"] == "PASS"
 
 
-@pytest.mark.parametrize(("answer", "recipe"), [
+EXTERNAL_CASES = [
     *[(answer, "burst-external") for answer in ("Yes", "No", "", "skip", "interrupted", "status-timeout")],
     ("Yes", "sweep-external-negative"),
-])
-def test_full_external_observation_requires_confirmation_and_safe_off(artifact_root, answer, recipe):
-    result = _run_powershell_test(artifact_root, r'''
+]
+
+
+@pytest.fixture(scope="module")
+def external_observation_results(batched_harness_root):
+    template = r'''
 $script:operatorAnswer = 'ANSWER'
 $cases = [System.Collections.ArrayList]::new()
 $channelsTested = [System.Collections.ArrayList]::new()
@@ -1430,7 +1490,17 @@ Write-Output ('RESULT:' + (@{
     mainOffAtSyncCleanup = $script:mainOffAtSyncCleanup
     ch1 = $script:outputs[1]; ch2 = $script:outputs[2]
 } | ConvertTo-Json -Depth 8 -Compress))
-'''.replace("ANSWER", answer).replace("RECIPE", recipe))
+'''
+    bodies = [template.replace("ANSWER", answer).replace("RECIPE", recipe)
+              for answer, recipe in EXTERNAL_CASES]
+    return dict(zip(EXTERNAL_CASES, _run_powershell_cases(
+        batched_harness_root / "external_observation_results", bodies,
+    ), strict=True))
+
+
+@pytest.mark.parametrize(("answer", "recipe"), EXTERNAL_CASES)
+def test_full_external_observation_requires_confirmation_and_safe_off(external_observation_results, answer, recipe):
+    result = external_observation_results[answer, recipe]
     assert result["pass"] is (answer == "Yes"), result["case"]
     assert result["ch1"] == result["ch2"] == "off"
     assert result["mainOffAtSyncCleanup"] is True
@@ -1443,12 +1513,15 @@ Write-Output ('RESULT:' + (@{
     assert case["evidence_level"] == ("live-functional" if answer == "Yes" else None)
 
 
-@pytest.mark.parametrize("failure", [
+SYNC_FAILURES = [
     "none", "initial-off", "after-on", "termination-unconfirmed", "case-off",
     "unexpected-main-on", "final-off",
-])
-def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(artifact_root, failure):
-    result = _run_powershell_test(artifact_root, r'''
+]
+
+
+@pytest.fixture(scope="module")
+def sync_case_results(batched_harness_root):
+    template = r'''
 $failure = 'FAILURE'
 $cases = [System.Collections.ArrayList]::new()
 $channelsTested = [System.Collections.ArrayList]::new()
@@ -1531,7 +1604,16 @@ Write-Output ('RESULT:' + (@{
     otherMainFinal = ($cases | Where-Object name -eq 'ch2/final-safe-off')
     summary = $summary
 } | ConvertTo-Json -Depth 8 -Compress))
-'''.replace("FAILURE", failure))
+'''
+    bodies = [template.replace("FAILURE", failure) for failure in SYNC_FAILURES]
+    return dict(zip(SYNC_FAILURES, _run_powershell_cases(
+        batched_harness_root / "sync_case_results", bodies,
+    ), strict=True))
+
+
+@pytest.mark.parametrize("failure", SYNC_FAILURES)
+def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_results, failure):
+    result = sync_case_results[failure]
     assert result["pass"] is (failure == "none")
     assert result["syncState"] == "off"
     assert "sync/final-safe-off" in result["syncOffAttempts"]
@@ -1600,8 +1682,10 @@ def test_trigger_validation_guard_keeps_pending_model_out_of_product(monkeypatch
     assert json.loads(capsys.readouterr().out)["model"] == "33510B"
 
 
-def test_full_readback_accepts_instrument_function_spellings(artifact_root):
-    result = _run_powershell_test(artifact_root, r'''
+@pytest.fixture(scope="module")
+def full_readback_results(batched_harness_root):
+    return _run_powershell_cases(batched_harness_root / "readback", [
+        r'''
 foreach ($pair in @(@('SIN', 'SINUSOID'), @('SQU', 'SQUARE'), @('PULS', 'PULSE'), @('NOIS', 'NOISE'), @('TRI', 'TRIANGLE'), @('ARB', 'ARB'))) {
     foreach ($spelling in $pair) {
         Assert-FullReadback -Payload ([pscustomobject]@{ function = $spelling }) -Expected @{ function = $pair[0] }
@@ -1610,12 +1694,8 @@ foreach ($pair in @(@('SIN', 'SINUSOID'), @('SQU', 'SQUARE'), @('PULS', 'PULSE')
 $rejected = $false
 try { Assert-FullReadback -Payload ([pscustomobject]@{ function = 'RAMP' }) -Expected @{ function = 'SQU' } } catch { $rejected = $true }
 Write-Output ('RESULT:' + (@{ rejected = $rejected } | ConvertTo-Json -Compress))
-''')
-    assert result['rejected'] is True
-
-
-def test_full_builtin_readback_requires_catalog_entry_and_reuse(artifact_root):
-    result = _run_powershell_test(artifact_root, r'''
+''',
+        r'''
 $path = 'INT:\BUILTIN\SINC.ARB'
 $expected = @{ names = @($path); builtin_loaded = $false }
 Assert-FullReadback -Payload ([pscustomobject]@{ names = @('WAVE', $path.ToLowerInvariant()); builtin_loaded = $false }) -Expected $expected
@@ -1627,8 +1707,16 @@ foreach ($payload in @(
     try { Assert-FullReadback -Payload $payload -Expected $expected } catch { $rejected++ }
 }
 Write-Output ('RESULT:' + (@{ rejected = $rejected } | ConvertTo-Json -Compress))
-''')
-    assert result["rejected"] == 2
+''',
+    ])
+
+
+def test_full_readback_accepts_instrument_function_spellings(full_readback_results):
+    assert full_readback_results[0]["rejected"] is True
+
+
+def test_full_builtin_readback_requires_catalog_entry_and_reuse(full_readback_results):
+    assert full_readback_results[1]["rejected"] == 2
 
 
 @pytest.mark.parametrize("model,accepted", [("keysight-33512b", True), ("keysight-33521b", False)])
@@ -1689,9 +1777,12 @@ Write-Output ('RESULT:' + (@{
     assert result["cleanup_status"] == "PASS"
 
 
-@pytest.mark.parametrize("observation", ["confirmed", "declined", "missing"])
-def test_full_software_sequence_requires_observation_for_nested_output(artifact_root, observation):
-    result = _run_powershell_test(artifact_root, r'''
+SEQUENCE_OBSERVATIONS = ["confirmed", "declined", "missing"]
+
+
+@pytest.fixture(scope="module")
+def sequence_observation_results(batched_harness_root):
+    template = r'''
 Set-StrictMode -Version Latest
 $script:observation = 'OBSERVATION'
 $script:sequenceCalls = 0
@@ -1737,7 +1828,16 @@ $case = $cases | Where-Object name -eq $recipeName
 Write-Output ('RESULT:' + (@{
     case = $case; sequenceCalls = $script:sequenceCalls; cleanupCalled = $script:cleanupCalled
 } | ConvertTo-Json -Depth 8 -Compress))
-'''.replace("OBSERVATION", observation))
+'''
+    bodies = [template.replace("OBSERVATION", observation) for observation in SEQUENCE_OBSERVATIONS]
+    return dict(zip(SEQUENCE_OBSERVATIONS, _run_powershell_cases(
+        batched_harness_root / "sequence_observation_results", bodies,
+    ), strict=True))
+
+
+@pytest.mark.parametrize("observation", SEQUENCE_OBSERVATIONS)
+def test_full_software_sequence_requires_observation_for_nested_output(sequence_observation_results, observation):
+    result = sequence_observation_results[observation]
     assert result["cleanupCalled"] is True
     assert result["sequenceCalls"] == (1 if observation == "confirmed" else 0)
     assert result["case"]["status"] == ("PASS" if observation == "confirmed" else "FAIL")

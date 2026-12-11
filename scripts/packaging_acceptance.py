@@ -279,15 +279,19 @@ def extract_smoke(archive, app_version, work, *, desktop=True):
     executables = [f"{entry}.exe" for entry in (CLI, LAUNCHER, HOST)]
     if desktop:
         executables.append("Wavegen Tool.exe")
-    for exe in executables:
-        file = extracted / exe
-        env = {**os.environ, "WAVEGEN_CHECK_EXE": str(file)}
-        metadata = run(
-            "powershell.exe", "-NoProfile", "-Command",
-            "(Get-Item -LiteralPath $env:WAVEGEN_CHECK_EXE).VersionInfo.ProductVersion",
-            env=env, capture=True,
-        )
-        require(metadata in {app_version, app_version + ".0"},
+    env = {**os.environ, "WAVEGEN_CHECK_EXES": json.dumps(
+        [str(extracted / exe) for exe in executables]
+    )}
+    metadata = run(
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        "$ErrorActionPreference = 'Stop'; "
+        "foreach ($file in (ConvertFrom-Json $env:WAVEGEN_CHECK_EXES)) { "
+        "(Get-Item -LiteralPath $file).VersionInfo.ProductVersion }",
+        env=env, capture=True,
+    ).splitlines()
+    require(len(metadata) == len(executables), "Missing Windows product version")
+    for exe, product_version in zip(executables, metadata, strict=True):
+        require(product_version in {app_version, app_version + ".0"},
                 f"Unexpected Windows product version for {exe}")
     frozen_smoke(extracted, app_version, work, desktop=desktop)
 
