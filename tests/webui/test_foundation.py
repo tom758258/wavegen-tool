@@ -25,16 +25,17 @@ FAKE_RESOURCE = "TCPIP::fixture::INSTR"
 
 
 @asynccontextmanager
-async def browser(factory=None):
-    app = create_app(live_factory=factory)
+async def browser(factory=None, *, port=8030):
+    app = create_app(port=port, live_factory=factory)
+    origin = "http://127.0.0.1" if port == 80 else f"http://127.0.0.1:{port}"
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN
+            transport=httpx.ASGITransport(app=app), base_url=origin
         ) as client:
             page = await client.get("/")
             assert page.status_code == 200
             assert "HttpOnly" in page.headers["set-cookie"]
-            client.headers["Origin"] = ORIGIN
+            client.headers["Origin"] = origin
             health = (await client.get("/api/health")).json()
             client.headers["X-Wavegen-Host"] = health["host_id"]
             client.headers["X-Wavegen-Mutation-Epoch"] = str(health["mutation_epoch"])
@@ -133,6 +134,35 @@ def test_session_and_sse_snapshot_after_fast_completion():
             ):
                 rejected = await client.get("/api/observation", headers=headers)
                 assert rejected.status_code in {400, 403, 409}
+
+    asyncio.run(scenario())
+
+
+def test_default_http_port_preserves_exact_origin_and_session_guards():
+    async def scenario():
+        async with browser(never_open, port=80) as (client, app):
+            health = (await client.get("/api/health")).json()
+            assert health["host_id"] == app.state.host_id
+            # Standard HTTP clients omit :80; the explicit spelling is equivalent.
+            assert (await client.get("/api/health", headers={
+                "Host": "127.0.0.1:80", "Origin": "http://127.0.0.1:80",
+            })).status_code == 200
+            await select(client, mode="dry-run")
+            job = await run(client, "configure-sine")
+            assert job["status"] == "finished" and job["result"]["executed"] is False
+            for headers in (
+                {"Host": "localhost"},
+                {"Host": "127.1"},
+                {"Host": "127.0.0.1:81"},
+                {"Origin": "http://127.0.0.1:81"},
+                {"Origin": "http://localhost"},
+                {"Cookie": "unexpected=1"},
+                {"Sec-Fetch-Site": "cross-site"},
+                [("Host", "127.0.0.1"), ("Host", "127.0.0.1:80")],
+                [("Origin", "http://127.0.0.1"), ("Origin", "http://127.0.0.1:80")],
+            ):
+                assert (await client.get("/api/health", headers=headers)).status_code in {400, 403}
+            assert (await client.post("/api/jobs", headers={"Origin": ""}, json={})).status_code == 403
 
     asyncio.run(scenario())
 

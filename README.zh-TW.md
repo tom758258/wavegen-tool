@@ -111,6 +111,11 @@ uv run wavegen-tool list-resources --backend system
 
 dry-run 與模擬不使用硬體，不等於實機驗證。Direct CLI Live 需要操作人員提供 `--resource` 或由操作人員設定 `WAVEGEN_TOOL_RESOURCE`；Worker Live 及實機驗證腳本需要明確的 Resource 引數。訊號設定後保持 OFF，直到另行執行 `output --state on`。
 
+## Windows Desktop
+
+請參閱 [Windows 桌面版與打包指南](docs/windows-packaging.zh-TW.md)，了解如何執行
+可攜式 Windows 桌面程式，以及如何建置或驗證 Windows 發行產物。
+
 ## 建置
 
 建置既有的 Python wheel 與原始碼發行套件（不是獨立 Windows 執行檔或 Desktop 應用程式）：

@@ -1,0 +1,182 @@
+"""Focused hardware-free acceptance gate and versioned archive contracts."""
+
+from contextlib import nullcontext
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+import zipfile
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from packaging_acceptance import (  # noqa: E402
+    required_test_env, verify_node_report, verify_pytest_report, windows_zip,
+)
+import windows_artifact_smoke as smoke  # noqa: E402
+from windows_artifact_smoke import fake_idn_resource  # noqa: E402
+from wavegen_tool_core.visa import identify_instrument  # noqa: E402
+
+
+def test_windows_archive_is_versioned(tmp_path):
+    folder = tmp_path / "bundle"
+    folder.mkdir()
+    (folder / "Wavegen Tool.exe").write_bytes(b"fixture")
+    (folder / "_internal").mkdir()
+    (folder / "_internal" / "data").write_bytes(b"fixture")
+    archive = tmp_path / "bundle.zip"
+    windows_zip(folder, archive, "0.1.0")
+    with zipfile.ZipFile(archive) as packaged:
+        assert set(packaged.namelist()) == {
+            "wavegen-tool-0.1.0/Wavegen Tool.exe",
+            "wavegen-tool-0.1.0/_internal/data",
+        }
+
+
+@pytest.mark.parametrize(("counts", "case", "valid"), [
+    ('tests="1" failures="0" errors="0" skipped="0"', "<testcase/>", True),
+    ('tests="1" failures="0" errors="0" skipped="1"', "<testcase><skipped/></testcase>", False),
+    ('tests="1" failures="1" errors="0" skipped="0"', "<testcase><failure/></testcase>", False),
+    ('tests="2" failures="0" errors="0" skipped="0"', "<testcase/>", False),
+    ('tests="0" failures="0" errors="0" skipped="0"', "", False),
+])
+def test_required_pytest_gate(tmp_path, counts, case, valid):
+    report = tmp_path / "report.xml"
+    report.write_text(f"<testsuites><testsuite {counts}>{case}</testsuite></testsuites>")
+    if valid:
+        verify_pytest_report(report)
+    else:
+        with pytest.raises(RuntimeError):
+            verify_pytest_report(report)
+
+
+def test_missing_pytest_report_fails(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        verify_pytest_report(tmp_path / "missing.xml")
+
+
+@pytest.mark.parametrize(("passed", "skipped", "valid"), [(2, 0, True), (1, 1, False)])
+def test_required_node_gate(passed, skipped, valid):
+    report = f"# tests 2\n# pass {passed}\n# fail 0\n# cancelled 0\n# skipped {skipped}\n# todo 0"
+    if valid:
+        verify_node_report(report)
+    else:
+        with pytest.raises(RuntimeError):
+            verify_node_report(report)
+
+
+def test_missing_node_report_fails():
+    with pytest.raises(RuntimeError):
+        verify_node_report("")
+
+
+def test_loopback_vxi11_identify():
+    # Exercise the locked real @py session and fake peer before Windows builds.
+    with fake_idn_resource() as resource:
+        result = identify_instrument(resource, "@py")
+        assert result.backend == "@py"
+        assert result.identity.canonical_model_id == "keysight-33521b"
+
+
+def test_required_collection_cannot_be_filtered(tmp_path, monkeypatch):
+    keys = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "NODE_OPTIONS")
+    for key in keys:
+        monkeypatch.setenv(key, "external-setting")
+    env = required_test_env()
+    assert all(key not in env for key in keys)
+    cases = tmp_path / "test_required.py"
+    cases.write_text("def test_selected(): pass\ndef test_other(): pass\n", encoding="utf-8")
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+               "-p", "scripts._required_pytest", "--basetemp", str(tmp_path / "nested"),
+               str(cases)]
+    for extra, expected in (([], 0), (["-k", "selected"], 4)):
+        result = subprocess.run(command + extra, cwd=Path(__file__).resolve().parents[2],
+                                env=env, capture_output=True, text=True, timeout=30)
+        assert result.returncode == expected, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("failure", ["startup", "health", "close_timeout", None])
+def test_native_cleanup(failure, monkeypatch):
+    process = Mock()
+    process.poll.side_effect = [None, None if failure in {"startup", "close_timeout"} else 0]
+    process.wait.side_effect = (
+        [subprocess.TimeoutExpired("app", 35), 1] if failure == "close_timeout"
+        else [1 if failure == "startup" else 0]
+    )
+    request_close = Mock(return_value=failure != "startup")
+    connections = Mock(return_value=[])
+    monkeypatch.setattr(smoke.psutil, "net_connections", connections)
+
+    def exercise():
+        with smoke.native_test_cleanup(process, 8030, request_close):
+            if failure in {"startup", "health"}:
+                raise TimeoutError(failure)
+
+    if failure:
+        with pytest.raises((TimeoutError, RuntimeError, subprocess.TimeoutExpired)):
+            exercise()
+    else:
+        exercise()
+    request_close.assert_called_once_with()
+    assert process.terminate.called == (failure in {"startup", "close_timeout"})
+    assert process.wait.call_args_list[-1].kwargs["timeout"] == (
+        10 if process.terminate.called else 35
+    )
+    connections.assert_called_once_with(kind="tcp4")
+
+
+def test_loopback_port_closure_requires_no_listener():
+    # Check a real disposable loopback listener, not an ambiguous connect timeout.
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        assert not smoke.loopback_port_closed(port)
+    smoke.wait_for(lambda: smoke.loopback_port_closed(port), "Test listener still present", 5)
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+@pytest.mark.parametrize("has_main", [True, False])
+def test_native_smoke_distinguishes_main_window_from_same_title_dialog(
+    desktop, has_main, monkeypatch, tmp_path,
+):
+    title, main_class = ("Wavegen Tool", "Chrome_WidgetWin_1") if desktop else (
+        "Wavegen Tool WebUI Launcher", "TkTopLevel"
+    )
+    classes = {1: "#32770"}
+    if has_main:
+        classes[2] = main_class
+    process = Mock(pid=321)
+    process.poll.return_value = None
+    user = Mock()
+    user.EnumWindows.side_effect = lambda visit, _: [visit(hwnd, 0) for hwnd in classes]
+    user.GetWindowThreadProcessId.side_effect = lambda _, pid: setattr(pid._obj, "value", 321)
+    user.IsWindowVisible.return_value = True
+    user.GetWindowTextW.side_effect = lambda _, buffer, size: setattr(buffer, "value", title)
+    user.GetClassNameW.side_effect = lambda hwnd, buffer, size: setattr(buffer, "value", classes[hwnd])
+    monkeypatch.setattr(smoke.ct, "WinDLL", lambda *args, **kwargs: user, raising=False)
+    monkeypatch.setattr(smoke.ct, "WINFUNCTYPE", lambda *_: lambda callback: callback, raising=False)
+    monkeypatch.setattr(smoke.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(smoke, "free_port", lambda: 8030)
+    # Cleanup has its own error-path tests; isolate the actual window selection.
+    monkeypatch.setattr(smoke, "native_test_cleanup", lambda *_: nullcontext())
+    health = Mock(return_value={"application": smoke.APPLICATION, "version": "0.1.0"})
+    monkeypatch.setattr(smoke, "health", health)
+
+    def check_once(check, message, *_):
+        result = check()
+        if not result:
+            raise TimeoutError(message)
+        return result
+
+    monkeypatch.setattr(smoke, "wait_for", check_once)
+    exe = tmp_path / (title + ".exe")
+    if has_main:
+        smoke.native_window_smoke(exe, "0.1.0", tmp_path, desktop=desktop)
+        health.assert_called_once_with(8030)
+        if desktop:
+            user.SetWindowPos.assert_called_once_with(2, None, 0, 0, 860, 620, 0x0016)
+    else:
+        with pytest.raises(TimeoutError, match="No native window"):
+            smoke.native_window_smoke(exe, "0.1.0", tmp_path, desktop=desktop)
+        health.assert_not_called()
+        user.SetWindowPos.assert_not_called()

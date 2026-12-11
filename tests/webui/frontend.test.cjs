@@ -8,9 +8,9 @@ const staticSource = name => fs.readFileSync(
 );
 const editorSource = staticSource("editor.js").replace("export {SettingsEditor};", "");
 const previewSource = staticSource("preview.js").replace("export {WavegenPreview};", "");
-const workflowSource = staticSource("workflows.js").replace(/^import .*;\n/gm, "").replace("export {WorkflowEditor};", "");
+const workflowSource = staticSource("workflows.js").replace(/^import .*;\r?\n/gm, "").replace("export {WorkflowEditor};", "");
 const appSource = editorSource + "\n" + previewSource + "\n" + workflowSource + "\n"
-  + staticSource("app.js").replace(/^import .*;\n/gm, "");
+  + staticSource("app.js").replace(/^import .*;\r?\n/gm, "");
 const editorApi = new Function(editorSource + "\nreturn SettingsEditor;")();
 const previewApi = new Function(previewSource + "\nreturn WavegenPreview;")();
 
@@ -1026,6 +1026,7 @@ test("committed context cleanup warning keeps the new selection and reports the 
 test("host replacement with same revision discards previous observation and locks old page", async () => {
   const ui = browser({ job: running });
   await settled();
+  assert.equal(ui.document.documentElement.dataset.wavegenReadyHost, "fixture-host");
   const old = ui.sources[0];
   ui.context.host_id = "replacement-host";
   ui.context.active_job = null;
@@ -1033,6 +1034,7 @@ test("host replacement with same revision discards previous observation and lock
   ui.peer.get("focus")();
   await settled();
   assert.equal(old.closed, true);
+  assert.equal(ui.document.documentElement.dataset.wavegenReadyHost, undefined);
   assert.equal(ui.get("apply").disabled, true);
   assert.equal(ui.get("authorized").checked, false);
   assert.equal(ui.get("history").children.length, 0);
@@ -5516,6 +5518,7 @@ test("initial Launcher reads recover without replay or accepting an abandoned sn
       await settled();
       assert.equal(ui.get("read-status").disabled,true);
       assert.equal(ui.get("apply").disabled,true);
+      assert.equal(ui.document.documentElement.dataset.wavegenReadyHost, undefined);
       const before = ui.requests.length;
       await ui.pollAdmission(); // The existing initial read still owns the poll.
       ui.peer.get("focus")();
@@ -5543,6 +5546,7 @@ test("initial Launcher reads recover without replay or accepting an abandoned sn
       assert.equal(ui.get("tool-state").dataset.state,"ready");
       assert.equal(ui.get("read-status").disabled,false);
       assert.equal(ui.get("apply").disabled,false);
+      assert.equal(ui.document.documentElement.dataset.wavegenReadyHost, "fixture-host");
       assert.equal(ui.get("error").textContent,"");
       assert.ok(ui.requests.every(r=>r.method==="GET"));
     }
@@ -5564,6 +5568,7 @@ test("initial Launcher retry cannot replace an already pinned Host", async () =>
     assert.equal(ui.get("apply").disabled,true);
     assert.equal(ui.get("authorized").checked,false);
     assert.ok(ui.get("error").textContent.includes("Reload"));
+    assert.equal(ui.document.documentElement.dataset.wavegenReadyHost, undefined);
     assert.equal(ui.sources.length,0);
     const before = ui.requests.length;
     release();

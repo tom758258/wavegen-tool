@@ -1,0 +1,153 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Windows build or acceptance to run
+        type: choice
+        options:
+          - bundle
+          - desktop
+          - release
+          - release-acceptance
+        default: desktop
+      create_draft:
+        description: Create a draft release after complete acceptance
+        type: boolean
+        default: false
+      native_review_commit:
+        description: Commit SHA reviewed on native Windows (draft only)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check Windows artifacts
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate requested operation
+        shell: bash
+        env:
+          CREATE_DRAFT: ${{ inputs.create_draft }}
+          MODE: ${{ inputs.mode }}
+          NATIVE_REVIEW: ${{ inputs.native_review_commit }}
+        run: |
+          if [[ "$CREATE_DRAFT" == "true" &&
+                ( "$GITHUB_REF" != "refs/heads/main" || "$MODE" != "release-acceptance" ||
+                  "$NATIVE_REVIEW" != "$GITHUB_SHA" ) ]]; then
+            echo "::error::Drafts require main, full acceptance, and a native review for the same commit."
+            exit 1
+          fi
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install the locked project environment
+        run: |
+          python -m pip install uv
+          uv sync --python 3.13 --all-extras --locked --link-mode=copy
+      - name: Build and verify the selected artifacts
+        shell: powershell
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          switch ($env:MODE) {
+            bundle {
+              ./scripts/build_windows_bundle.ps1
+              ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-bundle
+            }
+            desktop {
+              ./scripts/build_desktop.ps1
+              ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-desktop
+            }
+            release {
+              ./scripts/build_release.ps1
+              ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-release
+            }
+            release-acceptance {
+              ./scripts/release-acceptance.ps1
+            }
+            default { throw 'Unknown Windows build mode.' }
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging smoke failed.' }
+      - name: Upload portable bundle
+        if: inputs.mode == 'bundle' || inputs.mode == 'desktop'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ inputs.mode }}
+          path: dist/download/*.zip
+          if-no-files-found: error
+      - name: Upload release files
+        if: inputs.mode == 'release' || inputs.mode == 'release-acceptance'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-release-files
+          path: release/
+          if-no-files-found: error
+      - name: Upload acceptance report
+        if: always() && inputs.mode == 'release-acceptance'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-acceptance-report
+          path: |
+            .tmp_tests/packaging-acceptance.json
+            .tmp_tests/release-pytest.xml
+          include-hidden-files: true
+          if-no-files-found: error
+
+  draft:
+    name: Create the explicitly requested draft
+    needs: build
+    if: inputs.create_draft && inputs.mode == 'release-acceptance' && github.ref == 'refs/heads/main' && inputs.native_review_commit == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install the locked project environment
+        run: |
+          python -m pip install uv
+          uv sync --python 3.13 --all-extras --locked --link-mode=copy
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-release-files
+          path: .tmp_tests/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-acceptance-report
+          path: .tmp_tests
+      - name: Recheck the report and create the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(.venv/bin/python -c 'from importlib.metadata import version; print(version("wavegen-tool"))')
+          release_folder=".tmp_tests/release/$version"
+          .venv/bin/python scripts/packaging_acceptance.py verify-acceptance --folder "$release_folder"
+          remote_main=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$remote_main" != "$GITHUB_SHA" ]]; then
+            echo "::error::Main advanced after acceptance."
+            exit 1
+          fi
+          tag="v$version"
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" || status=$?
+          if [[ "$status" != "2" ]]; then
+            echo "::error::Cannot establish that the release tag is unused."
+            exit 1
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Wavegen Tool $version" \
+            --draft --notes "Windows x64 desktop, Python wheel and source distribution." "$release_folder"/*

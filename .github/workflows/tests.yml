@@ -25,6 +25,7 @@ jobs:
       worker: ${{ steps.filter.outputs.worker }}
       validation: ${{ steps.filter.outputs.validation }}
       packaging: ${{ steps.filter.outputs.packaging }}
+      desktop: ${{ steps.filter.outputs.desktop }}
       webui: ${{ steps.filter.outputs.webui }}
     steps:
       - uses: actions/checkout@v6
@@ -87,7 +88,32 @@ jobs:
               - 'pyproject.toml'
               - 'uv.lock'
               - '.github/workflows/tests.yml'
+            desktop:
+              - 'desktop/**'
+              - 'scripts/windows_entries/**'
+              - 'scripts/licenses/**'
+              - 'scripts/*windows*.ps1'
+              - 'scripts/*desktop*.ps1'
+              - 'scripts/*release*.ps1'
+              - 'scripts/*windows*.spec'
+              - 'scripts/windows_artifact_smoke.py'
+              - 'scripts/build-constraints.txt'
+              - 'scripts/packaging_acceptance.py'
+              - 'THIRD_PARTY_NOTICES.txt'
+              - 'LICENSE'
+              - 'scripts/_required_pytest.py'
+              - 'src/**'
+              - 'tests/packaging/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.github/workflows/build-windows.yml'
+              - '.github/workflows/tests.yml'
             packaging:
+              - 'LICENSE'
+              - 'scripts/_required_pytest.py'
+              - 'scripts/build-constraints.txt'
+              - 'scripts/packaging_acceptance.py'
+              - 'scripts/windows_artifact_smoke.py'
               - 'src/**'
               - 'tests/architecture/**'
               - 'pyproject.toml'
@@ -96,6 +122,7 @@ jobs:
 
   quality:
     name: Code quality
+    needs: detect-changes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -150,6 +177,16 @@ jobs:
           for file in "${files[@]}"; do
             node --check "$file"
           done
+      - name: Check desktop JavaScript and owned Host protocol
+        if: needs.detect-changes.outputs.desktop == 'true'
+        run: |
+          node --check desktop/main.cjs
+          npm --prefix desktop test
+      - name: Test packaging acceptance contracts
+        if: needs.detect-changes.outputs.desktop == 'true'
+        run: |
+          mkdir -p .tmp_tests
+          ./.venv/bin/python -m pytest -q -rs --strict-markers -p no:cacheprovider --basetemp .tmp_tests/ci-packaging tests/packaging
       - name: Run WebUI Node runtime tests
         run: |
           node --version
@@ -234,7 +271,7 @@ jobs:
           ./.venv/bin/python -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-linux-architecture
           tests/architecture/test_import_boundaries.py
-      - name: Build distributions and smoke installed CLI
+      - name: Build distributions and smoke source CLI
         if: needs.detect-changes.outputs.packaging == 'true'
         run: |
           ./.venv/bin/python -m build
@@ -319,7 +356,7 @@ jobs:
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-architecture
           tests/architecture/test_import_boundaries.py
-      - name: Build distributions and smoke installed CLI
+      - name: Build distributions and smoke source CLI
         if: needs.detect-changes.outputs.packaging == 'true'
         run: |
           .\.venv\Scripts\python.exe -m build
@@ -354,3 +391,36 @@ jobs:
           --basetemp .tmp_tests/ci-windows-validation
           tests/cli/test_validation_scripts.py
           tests/cli/test_validation_script_helpers.py
+
+  windows-desktop:
+    name: Windows desktop package and native smoke
+    needs: detect-changes
+    if: needs.detect-changes.outputs.desktop == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv
+          uv sync --python 3.13 --all-extras --locked --link-mode=copy
+      - name: Build and smoke versioned release artifacts without publishing
+        shell: powershell
+        run: |
+          ./scripts/build_release.ps1
+          ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-release
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging smoke failed.' }
+      - name: Upload checked Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-desktop-release
+          path: release/
+          if-no-files-found: error

@@ -1,0 +1,32 @@
+{
+  "name": "wavegen-tool-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "productName": "Wavegen Tool",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test *.test.cjs",
+    "dist:win": "electron-builder --dir --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "43.9.0",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "buildNumber": "0",
+    "appId": "io.github.tom758258.wavegen-tool",
+    "directories": {
+      "output": "../dist/desktop"
+    },
+    "files": [
+      "main.cjs",
+      "owned-host.cjs",
+      "assets/wavegen-icon.*"
+    ],
+    "win": {
+      "icon": "assets/wavegen-icon.ico",
+      "signAndEditExecutable": true
+    }
+  }
+}
