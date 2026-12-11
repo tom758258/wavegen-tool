@@ -1,0 +1,314 @@
+"use strict";
+
+const { app, BrowserWindow, dialog, Menu, session, Tray } = require("electron");
+const fs = require("node:fs");
+const path = require("node:path");
+const { OwnedHost, allowedURL } = require("./owned-host.cjs");
+const { version } = require("./package.json");
+
+const title = "Wavegen Tool";
+const iconFolder = app.isPackaged ? path.join(__dirname, "assets")
+  : path.resolve(__dirname, "../src/wavegen_tool_webui/static");
+const icon = path.join(iconFolder, process.platform === "win32" ? "wavegen-icon.ico" : "wavegen-icon.png");
+let host;
+let mainWindow;
+let helpWindow;
+let tray;
+let browserSession;
+let working = false;
+let closing = false;
+let verified = false;
+let prepared = false;
+let hostAvailable = false;
+let abnormalExit = false;
+
+function launchOptions() {
+  const args = process.argv.slice(app.isPackaged ? 1 : 2);
+  if (!args.length) return { port: 8030, autoPort: true };
+  if (args[0] !== "--port" || args.length !== 2 || !/^\d+$/.test(args[1])) {
+    throw new Error("invalid_port");
+  }
+  const port = Number(args[1]);
+  if (port < 1 || port > 65535) throw new Error("invalid_port");
+  return { port, autoPort: false };
+}
+
+function hostCommand({ port, autoPort }) {
+  const args = ["--port", String(port)];
+  if (autoPort) args.push("--auto-port");
+  if (app.isPackaged) {
+    return [path.join(path.dirname(process.execPath), "wavegen-tool-webui-host.exe"), ...args];
+  }
+  const repo = path.dirname(__dirname);
+  const python = process.env.WAVEGEN_DESKTOP_PYTHON || path.join(repo, ".venv",
+    process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+  return [python, "-m", "wavegen_tool_webui.host", ...args];
+}
+
+function finish() {
+  closing = true;
+  for (const window of BrowserWindow.getAllWindows()) window.destroy();
+  tray?.destroy();
+  if (abnormalExit) app.exit(1);
+  else app.quit();
+}
+
+function menuItems() {
+  return [
+    { label: "Reopen Wavegen Tool", click: () => void reopen() },
+    { label: "Return to controls", click: () => void closeHost("resume") },
+    { type: "separator" },
+    { label: "Quit / Retry shutdown", click: () => void closeHost("quit") },
+  ];
+}
+
+function ensureTray() {
+  if (process.platform !== "win32" || tray || !fs.existsSync(icon)) return;
+  tray = new Tray(icon);
+  tray.setToolTip(title);
+  tray.setContextMenu(Menu.buildFromTemplate(menuItems()));
+  tray.on("double-click", () => void reopen());
+}
+
+function inform(message, detail) {
+  const options = { type: "warning", title, message, detail };
+  return mainWindow && !mainWindow.isDestroyed()
+    ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
+}
+
+function harden(window, isHelp) {
+  const contents = window.webContents;
+  const allow = url => hostAvailable && allowedURL(url, host.origin) &&
+    (isHelp ? /^(\/static\/help\/webui(?:\.zh-TW)?\.html)$/.test(new URL(url).pathname)
+      : new URL(url).pathname === "/");
+  function guard(event, url) {
+    if (!allow(event.url ?? url)) event.preventDefault();
+  }
+  contents.on("will-frame-navigate", guard);
+  contents.on("will-navigate", guard);
+  contents.on("will-redirect", guard);
+  contents.on("will-attach-webview", event => event.preventDefault());
+  contents.setWindowOpenHandler(({ url }) => {
+    if (!isHelp && hostAvailable && allowedURL(url, host.origin) &&
+        /^\/static\/help\/webui(?:\.zh-TW)?\.html$/.test(new URL(url).pathname)) {
+      void openHelp(url);
+    }
+    return { action: "deny" };
+  });
+  window.on("page-title-updated", event => event.preventDefault());
+}
+
+function newWindow(options) {
+  return new BrowserWindow({
+    title, icon, show: false, ...options,
+    webPreferences: {
+      session: browserSession, nodeIntegration: false, contextIsolation: true,
+      sandbox: true, webSecurity: true, devTools: !app.isPackaged,
+    },
+  });
+}
+
+async function openHelp(url) {
+  if (helpWindow && !helpWindow.isDestroyed()) {
+    helpWindow.focus();
+  } else {
+    const window = helpWindow = newWindow({ width: 920, height: 760, title: "Wavegen Tool Help" });
+    harden(window, true);
+    window.removeMenu();
+    window.on("closed", () => { helpWindow = undefined; });
+  }
+  const window = helpWindow;
+  try {
+    await window.loadURL(url);
+    if (!window.isDestroyed()) window.show();
+  } catch {
+    if (!window.isDestroyed()) window.destroy();
+  }
+}
+
+async function openWindow() {
+  const window = mainWindow = newWindow({ width: 1200, height: 840, minWidth: 640, minHeight: 480 });
+  harden(window, false);
+  window.on("close", event => {
+    if (closing) return;
+    event.preventDefault();
+    void closeHost("quit");
+  });
+  window.webContents.on("render-process-gone", () => {
+    if (closing || window.isDestroyed()) return;
+    ensureTray();
+    window.destroy();
+    void recoverWindow("The Wavegen window closed unexpectedly.").catch(() => {});
+  });
+  window.on("closed", () => {
+    if (mainWindow === window) mainWindow = undefined;
+  });
+  try {
+    await window.loadURL(host.origin);
+    if (!window.isDestroyed()) window.show();
+  } catch (error) {
+    ensureTray();
+    if (!window.isDestroyed()) window.destroy();
+    throw error;
+  }
+}
+
+async function recoverWindow(message) {
+  const result = await dialog.showMessageBox({
+    type: "warning", title, message,
+    detail: "The local Host is still owned by Wavegen Tool.",
+    buttons: ["Reopen window", "Quit safely"], defaultId: 0, cancelId: 1,
+  });
+  if (result.response === 0) await reopen();
+  else await closeHost("quit");
+}
+
+async function reopen() {
+  if (closing || working || !verified || !hostAvailable) return;
+  working = true;
+  try {
+    await host.verify();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+    else await openWindow();
+  } catch {
+    ensureTray();
+    setImmediate(() => void recoverWindow("The Wavegen window could not be reopened.").catch(() => {}));
+  } finally {
+    working = false;
+  }
+}
+
+async function closeHost(intent, startupFailure = false) {
+  if (closing || working) return;
+  if (!host || (host.finished && !host.pending)) {
+    if (intent === "quit") finish();
+    return;
+  }
+  if (host.finished && !host.pending.stopped) {
+    if (intent !== "quit") return;
+    working = true;
+    try {
+      const result = await dialog.showMessageBox({
+        type: "warning", title, message: "The local Host exited without confirming shutdown.",
+        detail: "Check any instrument that was in use before closing Wavegen Tool.",
+        buttons: ["Keep window", "Close Wavegen Tool"], defaultId: 0, cancelId: 0,
+      });
+      if (result.response === 1) {
+        abnormalExit = true;
+        finish();
+      }
+    } finally {
+      working = false;
+    }
+    return;
+  }
+  working = true;
+  try {
+    const command = host.pending ? "check_control" : intent === "resume" ? "resume" :
+      prepared ? "shutdown" : "prepare_shutdown";
+    let reply = await host.control(command);
+    if (reply.event === "shutdown_ready") {
+      const valid = ["live_output_unconfirmed", "simulated_output_unconfirmed"];
+      if (!Array.isArray(reply.warnings) || reply.warnings.some(value => !valid.includes(value))) {
+        throw new Error("The Host returned an unrecognized shutdown warning.");
+      }
+      // Only commit after receiving and acting on the warnings for this prepare.
+      let proceed = intent === "quit";
+      if (proceed && reply.warnings.length) {
+        if (startupFailure) throw new Error("Output requires operator confirmation.");
+        const options = {
+          type: "warning", title, message: reply.warnings.includes("live_output_unconfirmed")
+            ? "Instrument output is on or could not be confirmed off."
+            : "Simulated output is on or could not be confirmed off.",
+          detail: "Check the output before closing. Closing Wavegen Tool does not turn it off.",
+          buttons: ["Return to controls", "Quit anyway"], defaultId: 0, cancelId: 0,
+        };
+        const result = mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options);
+        proceed = result.response === 1;
+      }
+      prepared = proceed;
+      reply = await host.control(proceed ? "shutdown" : "resume");
+    }
+    if (reply.event === "stopped") {
+      finish();
+    } else if (reply.event === "resumed") {
+      prepared = false;
+    } else {
+      if (reply.command === "prepare_shutdown" || reply.event === "shutdown_incomplete") prepared = false;
+      if (reply.event === "control_not_received") {
+        throw new Error("The Host confirmed the request was not processed. Choose the action again.");
+      }
+      const reasons = {
+        core_cleanup_unconfirmed: "Instrument session cleanup could not be confirmed.",
+        still_stopping: "The Host is still waiting for active work to finish.",
+        file_cleanup_error: "The Host could not clean up a temporary file.",
+      };
+      throw new Error(reasons[reply.code] ?? "The Host did not finish safely. Wait for active work and retry.");
+    }
+  } catch (error) {
+    ensureTray();
+    await inform("Wavegen Tool could not confirm safe shutdown.", error.message).catch(() => {});
+  } finally {
+    working = false;
+  }
+}
+
+app.setAppUserModelId("io.github.tom758258.wavegen-tool");
+app.on("before-quit", event => {
+  if (!closing) {
+    event.preventDefault();
+    void closeHost("quit");
+  }
+});
+app.on("window-all-closed", () => {});
+app.on("activate", () => void reopen());
+
+async function startup() {
+  const options = launchOptions();
+  host = new OwnedHost(hostCommand(options), { ...options, version });
+  hostAvailable = true;
+  host.once("exited", () => {
+    hostAvailable = false;
+    if (verified && !host.pending?.stopped && !closing) abnormalExit = true;
+    if (verified && !working && !closing) {
+      ensureTray();
+      void inform("The local Wavegen Host stopped unexpectedly.",
+        "Check any instrument that was in use, then close and reopen Wavegen Tool.");
+    }
+  });
+  await host.startup();
+  verified = true;
+  browserSession = session.fromPartition("wavegen-desktop");
+  browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  browserSession.setPermissionCheckHandler(() => false);
+  browserSession.on("will-download", (event, item, contents) => {
+    // The existing workflow and sequence export buttons produce local JSON blobs.
+    const url = item.getURL();
+    if (contents !== mainWindow?.webContents || !url.startsWith(`blob:${host.origin}/`) ||
+        item.getMimeType() !== "application/json") event.preventDefault();
+  });
+  browserSession.webRequest.onBeforeRequest((details, callback) => {
+    const localBlob = details.url.startsWith(`blob:${host.origin}/`);
+    callback({ cancel: !hostAvailable || (!localBlob && !allowedURL(details.url, host.origin)) });
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: title, submenu: menuItems() },
+    { role: "editMenu" },
+  ]));
+  await reopen();
+}
+
+app.whenReady().then(startup).catch(async error => {
+  abnormalExit = true;
+  const reason = {
+    port_unavailable: "The local port is unavailable. Start Wavegen Tool with --port followed by an available port.",
+    invalid_port: "For a fixed port, use --port followed by a number between 1 and 65535.",
+  }[error.message] ?? "The local WebUI Host did not start or could not be verified.";
+  await inform("Wavegen Tool could not start.", reason).catch(() => {});
+  if (!host || host.finished) finish();
+  else {
+    ensureTray();
+    await closeHost("quit", true);
+  }
+});

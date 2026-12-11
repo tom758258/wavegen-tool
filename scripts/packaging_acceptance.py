@@ -1,0 +1,388 @@
+"""Build and verify Windows artifacts using the repository's locked environment."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+from importlib.metadata import version
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from windows_artifact_smoke import CLI, HOST, LAUNCHER, frozen_smoke, installed_smoke, require
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = ROOT / ".tmp_tests"
+DIST = ROOT / "dist"
+BUNDLE = DIST / "wavegen-tool"
+DESKTOP = DIST / "desktop/win-unpacked"
+RELEASE = DIST / "release"
+REPORT = WORK / "packaging-acceptance.json"
+PYTHON = sys.executable
+SOURCE_ICON = ROOT / "src/wavegen_tool_webui/static/wavegen-icon.ico"
+
+
+def run(*command, cwd=ROOT, capture=False, env=None, timeout=1800):
+    print("+", Path(command[0]).name, " ".join(str(item) for item in command[1:3]), flush=True)
+    invoked = command
+    if os.name == "nt" and command[0] == "npm":
+        invoked = [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", "npm.cmd", *command[1:]]
+    result = subprocess.run(invoked, cwd=cwd, check=True, text=True, encoding="utf-8",
+                            stdout=subprocess.PIPE if capture else None, timeout=timeout, env=env)
+    return result.stdout.strip() if capture else None
+
+
+def clean_head():
+    revision = run("git", "rev-parse", "HEAD", capture=True)
+    require(not run("git", "status", "--porcelain", "--untracked-files=all", capture=True),
+            "Acceptance requires a clean committed checkout")
+    return revision
+
+
+def hash_file(file):
+    with file.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def version_info():
+    app_version = version("wavegen-tool")
+    package = json.loads((ROOT / "desktop/package.json").read_text(encoding="utf-8"))
+    lock = json.loads((ROOT / "desktop/package-lock.json").read_text(encoding="utf-8"))
+    require(app_version == package["version"] == lock["version"] == lock["packages"][""]["version"],
+            "Python and Desktop package versions differ")
+    return app_version
+
+
+def need_windows():
+    require(sys.platform == "win32" and sys.version_info[:2] == (3, 13)
+            and struct.calcsize("P") == 8 and os.environ.get("PROCESSOR_ARCHITECTURE") == "AMD64",
+            "Use Windows x64 with 64-bit Python 3.13")
+    WORK.mkdir(exist_ok=True)
+
+
+def bundle_files():
+    return {f"{entry}.exe" for entry in (CLI, LAUNCHER, HOST)} | {
+        "LICENSE", "THIRD_PARTY_NOTICES.txt", "_internal",
+    }
+
+
+
+def verify_icons(icon_file):
+    png = icon_file.with_suffix(".png").read_bytes()
+    require(png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR",
+            "The desktop PNG icon must be valid PNG")
+    width, height, depth, color = struct.unpack_from(">IIBB", png, 16)
+    require(width == height and width >= 256 and (depth, color) == (8, 6),
+            "The desktop PNG icon must be square RGBA at 256 pixels or larger")
+    ico = icon_file.read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", ico)
+    require((reserved, kind) == (0, 1) and count >= 2, "The ICO must contain several frames")
+    sizes = set()
+    for index in range(count):
+        width, height, _, _, _, depth, length, offset = struct.unpack_from(
+            "<BBBBHHII", ico, 6 + 16 * index,
+        )
+        size = width or 256
+        require((height or 256) == size and depth == 32 and offset + length <= len(ico),
+                "The ICO must contain valid 32-bit square images")
+        frame = ico[offset:offset + length]
+        if frame.startswith(b"\x89PNG"):
+            require(struct.unpack_from(">IIBB", frame, 16) == (size, size, 8, 6),
+                    "The embedded PNG must match its ICO entry and retain alpha")
+        else:
+            header, w, h, planes, bits = struct.unpack_from("<IiiHH", frame)
+            pixels = frame[header:header + size * size * 4]
+            alpha = pixels[3::4]
+            require((w, h, planes, bits) == (size, size * 2, 1, 32)
+                    and 0 in alpha and 255 in alpha, "The DIB icon must retain transparent and opaque pixels")
+        sizes.add(size)
+    require({16, 32, 256} <= sizes, "The ICO must include 16, 32 and 256 pixel frames")
+
+
+def verify_bundle(folder, app_version, *, desktop=False):
+    present = {entry.name for entry in folder.iterdir()}
+    require(bundle_files() <= present, "Windows bundle is missing expected executables or notices")
+    internal = folder / "_internal"
+    require(list(folder.rglob("_internal")) == [internal], "Expected one shared _internal folder")
+    require(not {".git", ".venv", ".tmp_tests", "private", "node_modules", "artifacts"} &
+            {entry.name for entry in folder.rglob("*")}, "Bundle contains development or private data")
+    require(all(entry.is_file() for entry in (
+        internal / "_tcl_data/init.tcl", internal / "_tk_data/tk.tcl",
+        internal / "_tcl_data/license.terms", internal / "_tk_data/license.terms",
+        internal / "third_party/PyInstaller/COPYING.txt",
+        internal / f"wavegen_tool-{app_version}.dist-info/METADATA",
+        internal / "zeroconf-0.154.1.dist-info/licenses/COPYING",
+        internal / "wavegen_tool_webui/static/wavegen-icon.ico",
+        internal / "wavegen_tool_webui/static/help/webui.html",
+        internal / "wavegen_tool_webui/static/help/webui.zh-TW.html",
+    )), "Bundle is missing runtime data, application metadata, offline Help or licenses")
+    for pattern in ("python313.dll", "tcl*.dll", "tk*.dll", "psutil/*.pyd", "zeroconf/**/*.pyd"):
+        require(any(internal.glob(pattern)), f"Bundle is missing {pattern}")
+    verify_icons(internal / "wavegen_tool_webui/static/wavegen-icon.ico")
+    require(any((internal / "third_party/Python").glob("LICENSE*")), "Missing Python runtime license")
+    # LGPL Python sources must remain replaceable beside the compiled modules.
+    require((internal / "zeroconf/__init__.py").is_file(), "zeroconf must be externally replaceable")
+    required = bundle_files()
+    if desktop:
+        required |= {"Wavegen Tool.exe", "LICENSE.electron.txt", "LICENSES.chromium.html", "resources"}
+        require((folder / "resources/app.asar").is_file(), "Missing Electron application archive")
+    else:
+        require(present == required, "Unexpected entries in shared Python bundle")
+    require(required <= present, "Windows desktop files or license notices are missing")
+
+
+def build_bundle():
+    need_windows()
+    app_version = version_info()
+    verify_icons(SOURCE_ICON)
+    require(version("zeroconf") == "0.154.1", "Review the zeroconf notices for the installed version")
+    import tkinter
+    root = tkinter.Tk()
+    root.withdraw()
+    tcl_version = str(root.tk.call("info", "patchlevel"))
+    root.destroy()
+    run(PYTHON, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", DIST,
+        "--workpath", WORK / "pyinstaller", ROOT / "scripts/wavegen-tool-windows.spec")
+    shutil.copy2(ROOT / "LICENSE", BUNDLE)
+    shutil.copy2(ROOT / "THIRD_PARTY_NOTICES.txt", BUNDLE)
+    tcl_license = BUNDLE / "_internal/_tcl_data/license.terms"
+    if not tcl_license.is_file():
+        require(re.fullmatch(r"8\.6\.(12|13|14|15|16|17)", tcl_version),
+                f"Supply the verified upstream Tcl license for Tcl {tcl_version}")
+        shutil.copy2(ROOT / "scripts/licenses/tcl-8.6.license.terms", tcl_license)
+    verify_bundle(BUNDLE, app_version)
+
+
+def build_desktop():
+    build_bundle()
+    icon_folder = ROOT / "desktop/assets"
+    icon_folder.mkdir(exist_ok=True)
+    for suffix in (".ico", ".png"):
+        shutil.copy2(SOURCE_ICON.with_suffix(suffix), icon_folder)
+    run("npm", "ci", "--no-audit", "--no-fund", cwd=ROOT / "desktop")
+    env = {**os.environ, "CSC_IDENTITY_AUTO_DISCOVERY": "false"}
+    run("npm", "run", "dist:win", cwd=ROOT / "desktop", env=env)
+    for child in BUNDLE.iterdir():
+        destination = DESKTOP / child.name
+        if child.is_dir():
+            shutil.copytree(child, destination)
+        else:
+            shutil.copy2(child, destination)
+    verify_bundle(DESKTOP, version_info(), desktop=True)
+
+
+def build_distributions(destination):
+    run("uv", "lock", "--check")
+    run("uv", "build", "--no-sources", "--build-constraints", ROOT / "scripts/build-constraints.txt",
+        "--out-dir", destination)
+
+
+def windows_zip(folder, archive):
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as package:
+        for file in sorted(folder.rglob("*")):
+            if file.is_file():
+                package.write(file, Path("wavegen-tool") / file.relative_to(folder))
+
+
+def files_for_release(folder, app_version):
+    names = set()
+    patterns = (
+        f"wavegen-tool-{app_version}-windows-x64.zip",
+        f"wavegen_tool-{app_version}-*.whl",
+        f"wavegen_tool-{app_version}.tar.gz",
+    )
+    for pattern in patterns:
+        found = sorted(folder.glob(pattern))
+        require(len(found) == 1, f"Release staging must contain one {pattern}")
+        names.add(found[0].name)
+    return sorted(names)
+
+
+def build_release():
+    RELEASE.mkdir(parents=True, exist_ok=True)
+    require(not any(RELEASE.iterdir()), "Move the existing dist/release contents before rebuilding")
+    build_desktop()
+    build_distributions(RELEASE)
+    app_version = version_info()
+    windows_zip(DESKTOP, RELEASE / f"wavegen-tool-{app_version}-windows-x64.zip")
+    files = files_for_release(RELEASE, app_version)
+    (RELEASE / "checksums.txt").write_text(
+        "".join(f"{hash_file(RELEASE / name)}  {name}\n" for name in files),
+        encoding="ascii", newline="\n",
+    )
+
+
+def install_distributions(folder, work):
+    dependency_lock = work / "requirements.txt"
+    run("uv", "export", "--locked", "--no-dev", "--no-default-groups", "--extra", "webui",
+        "--no-emit-project", "--format", "requirements-txt", "--output-file", dependency_lock,
+        capture=True)
+    for index, artifact in enumerate(sorted([*folder.glob("*.whl"), *folder.glob("*.tar.gz")])):
+        venv = work / f"installed {index + 1}"
+        run("uv", "venv", "--python", PYTHON, venv)
+        env_python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        run("uv", "pip", "sync", "--require-hashes", "--python", env_python, dependency_lock, cwd=work)
+        run("uv", "pip", "install", "--no-deps", "--build-constraints",
+            ROOT / "scripts/build-constraints.txt", "--python", env_python, artifact, cwd=work)
+        installed_smoke(venv, version_info(), work)
+
+
+def verify_release(folder, app_version):
+    names = files_for_release(folder, app_version)
+    hashes = {name: hash_file(folder / name) for name in names}
+    require({entry.name for entry in folder.iterdir()} == set(names) | {"checksums.txt"},
+            "Release bundle has unexpected files")
+    require((folder / "checksums.txt").read_text(encoding="ascii") == "".join(
+        f"{hashes[name]}  {name}\n" for name in names
+    ), "Release checksums did not match")
+    hashes["checksums.txt"] = hash_file(folder / "checksums.txt")
+    return hashes
+
+
+def smoke_folder(folder, *, desktop=False):
+    need_windows()
+    app_version = version_info()
+    verify_bundle(folder, app_version, desktop=desktop)
+    download = DIST / "download"
+    download.mkdir(exist_ok=True)
+    mode = "desktop" if desktop else "bundle"
+    archive = download / f"wavegen-tool-{mode}-windows-x64.zip"
+    windows_zip(folder, archive)
+    with tempfile.TemporaryDirectory(prefix="Windows 測試 ", dir=WORK) as path:
+        extract_smoke(archive, app_version, Path(path), desktop=desktop)
+
+
+def extract_smoke(archive, app_version, work, *, desktop=True):
+    with zipfile.ZipFile(archive) as packaged:
+        for entry in packaged.infolist():
+            name = Path(entry.filename)
+            require(not name.is_absolute() and name.parts[0] == "wavegen-tool"
+                    and ".." not in name.parts, "Unexpected archive path")
+        packaged.extractall(work)
+    extracted = work / "wavegen-tool"
+    verify_bundle(extracted, app_version, desktop=desktop)
+    executables = [f"{entry}.exe" for entry in (CLI, LAUNCHER, HOST)]
+    if desktop:
+        executables.append("Wavegen Tool.exe")
+    for exe in executables:
+        file = extracted / exe
+        env = {**os.environ, "WAVEGEN_CHECK_EXE": str(file)}
+        metadata = run(
+            "powershell.exe", "-NoProfile", "-Command",
+            "(Get-Item -LiteralPath $env:WAVEGEN_CHECK_EXE).VersionInfo.ProductVersion",
+            env=env, capture=True,
+        )
+        require(metadata in {app_version, app_version + ".0"},
+                f"Unexpected Windows product version for {exe}")
+    frozen_smoke(extracted, app_version, work, desktop=desktop)
+
+
+def acceptance():
+    need_windows()
+    report = {
+        "status": "failed", "hardware_touched": False,
+        "checks": {name: "not_run" for name in (
+            "clean_commit", "locked_tools", "tests", "build", "hashes",
+            "isolated_python_install", "extracted_windows_apps", "same_revision_and_hashes",
+        )},
+        "manual_native_review": "not_run",
+        "real_instrument_validation": "not_run",
+        "artifacts": {},
+    }
+
+    def check(name, operation):
+        report["checks"][name] = "failed"
+        result = operation()
+        report["checks"][name] = "passed"
+        return result
+
+    try:
+        revision = check("clean_commit", clean_head)
+        app_version = version_info()
+        report.update({"commit": revision, "version": app_version})
+        check("locked_tools", lambda: run("uv", "sync", "--python", "3.13", "--all-extras",
+                                          "--locked", "--link-mode", "copy"))
+
+        def tests():
+            run(PYTHON, "-m", "pytest", "-q", "-rs", "--strict-markers", "-p", "no:cacheprovider",
+                "--basetemp", WORK / "release-pytest", "--junitxml", WORK / "release-pytest.xml")
+            run("npm", "test", cwd=ROOT / "desktop")
+        check("tests", tests)
+        check("build", build_release)
+        hashes = check("hashes", lambda: verify_release(RELEASE, app_version))
+        with tempfile.TemporaryDirectory(prefix="Acceptance 驗收 ", dir=WORK) as path:
+            work = Path(path)
+            check("isolated_python_install", lambda: install_distributions(RELEASE, work))
+            archive = next(RELEASE.glob("*.zip"))
+            check("extracted_windows_apps", lambda: extract_smoke(archive, app_version, work))
+
+        def compare():
+            require(clean_head() == revision, "Checkout changed during acceptance")
+            require(verify_release(RELEASE, app_version) == hashes, "Artifacts changed during acceptance")
+        check("same_revision_and_hashes", compare)
+        report["artifacts"] = hashes
+        report["status"] = "passed"
+    finally:
+        REPORT.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_accepted(folder, report_path):
+    app_version = version_info()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    required = {"clean_commit", "locked_tools", "tests", "build", "hashes",
+                "isolated_python_install", "extracted_windows_apps", "same_revision_and_hashes"}
+    require(report["status"] == "passed" and report["hardware_touched"] is False
+            and set(report["checks"]) == required
+            and all(result == "passed" for result in report["checks"].values()),
+            "The complete hardware-free acceptance report is required")
+    require(report["commit"] == clean_head() and report["version"] == app_version,
+            "Acceptance revision or version mismatch")
+    require(report["artifacts"] == verify_release(folder, app_version), "Acceptance hashes do not match")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("build-bundle", "build-desktop", "build-release",
+                                          "acceptance", "smoke-bundle", "smoke-desktop", "smoke-release",
+                                          "smoke-python", "verify-acceptance"))
+    parser.add_argument("--folder", type=Path)
+    parser.add_argument("--report", type=Path, default=REPORT)
+    args = parser.parse_args()
+    match args.action:
+        case "build-bundle":
+            build_bundle()
+        case "build-desktop":
+            build_desktop()
+        case "build-release":
+            build_release()
+        case "acceptance":
+            acceptance()
+        case "smoke-bundle":
+            smoke_folder(BUNDLE)
+        case "smoke-desktop":
+            smoke_folder(DESKTOP, desktop=True)
+        case "smoke-release":
+            need_windows()
+            verify_release(RELEASE, version_info())
+            with tempfile.TemporaryDirectory(prefix="Release 驗證 ", dir=WORK) as path:
+                extract_smoke(next(RELEASE.glob("*.zip")), version_info(), Path(path))
+        case "smoke-python":
+            WORK.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="Python 安裝 ", dir=WORK) as path:
+                work = Path(path)
+                distributions = work / "packages"
+                build_distributions(distributions)
+                install_distributions(distributions, work)
+        case "verify-acceptance":
+            verify_accepted(args.folder or RELEASE, args.report)
+
+
+if __name__ == "__main__":
+    main()

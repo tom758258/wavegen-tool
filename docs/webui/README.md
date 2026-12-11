@@ -1,5 +1,7 @@
 # Wavegen WebUI
 
+For the Windows desktop app and portable ZIP, see the [Windows desktop and packaging guide](../windows-packaging.md).
+
 [繁體中文](README.zh-TW.md)
 
 See the [User Guide](USER_GUIDE.md) for operation and safety.

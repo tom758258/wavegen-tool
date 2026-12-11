@@ -1,5 +1,7 @@
 # Wavegen WebUI
 
+Windows 桌面程式與可攜 ZIP 的說明請見 [Windows 桌面版與打包](../windows-packaging.zh-TW.md)。
+
 [English](README.md)
 
 操作及安全說明請見[使用指南](USER_GUIDE.zh-TW.md)。

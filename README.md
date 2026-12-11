@@ -148,6 +148,12 @@ Direct CLI Live needs an operator-supplied `--resource` or the operator-set
 explicit resource arguments. Signal configuration stays OFF until a separate
 `output --state on` command.
 
+## Windows Desktop
+
+See the [Windows desktop and packaging guide](docs/windows-packaging.md)
+for operating the portable desktop, running it from source, and building
+or validating Windows artifacts.
+
 ## Build
 
 Build the existing Python wheel and source distribution (not a standalone
