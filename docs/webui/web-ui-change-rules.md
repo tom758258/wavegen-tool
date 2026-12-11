@@ -5,7 +5,7 @@ admission. Core owns instrument identity, supported models, capabilities, VISA,
 SCPI, simulation, validation, and output safety. Use Core's public APIs from
 the WebUI and keep the CLI and Worker independent.
 
-The [WebUI contract](http-contract.md) defines session,
+The [WebUI contract](../contracts/wavegen-webui-api-contract.md) defines session,
 context, and job behavior. Keep HTTP and SSE subscribers free of instrument
 I/O. Reconcile context, active job, recent history and current Scan identity
 from one authoritative observation, not separate snapshots. Discovery requires an explicit action. Live jobs use the operator's exact

@@ -1,4 +1,13 @@
-# Wavegen Tool WebUI User Guide
+# Wavegen Tool WebUI / Desktop User Guide
+
+
+[繁體中文](USER_GUIDE.zh-TW.md) · [Supported Models](../core/supported-models.md)
+
+## Choose Your Interface
+
+- Desktop: extract the entire Windows ZIP and open Wavegen Tool.exe.
+- Browser WebUI: open wavegen-tool-webui-launcher.exe or the installed `wavegen-tool-webui-launcher`.
+- CLI: run `wavegen-tool user-guide --lang en` for the command-line guide.
 
 ## What you can do
 

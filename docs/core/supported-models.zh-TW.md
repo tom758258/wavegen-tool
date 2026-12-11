@@ -12,7 +12,7 @@
 
 頻率值為 Core Registry 對 sine、square、pulse 與 noise 操作的共用上限。每種波形、調變、Burst 及 Sweep 也會套用各自請求的限制。命令詳細資訊請參閱 [CLI 指南](../cli/README.zh-TW.md)。
 
-33510B 的精確已註冊 Profile 有僅供貢獻者使用的驗證途徑，只能透過明確的貢獻者工作流程使用，不會改變預設 Product 政策，也不會讓該型號成為 Product Live。驗證證據處理與支援決策請參閱 [Contributing](../CONTRIBUTING.md)。
+33510B 的精確已註冊 Profile 有僅供貢獻者使用的驗證途徑，只能透過明確的貢獻者工作流程使用，不會改變預設 Product 政策，也不會讓該型號成為 Product Live。驗證證據處理與支援決策請參閱 [Contributing](../testing-guidelines.md#contributor-workflow)。
 
 ## 精確實機身分
 

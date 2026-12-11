@@ -82,7 +82,7 @@ function inform(message, detail) {
 function harden(window, isHelp) {
   const contents = window.webContents;
   const allow = url => hostAvailable && allowedURL(url, host.origin) &&
-    (isHelp ? /^(\/static\/help\/webui(?:\.zh-TW)?\.html)$/.test(new URL(url).pathname)
+    (isHelp ? /^(\/static\/help\/(?:webui|supported-models)(?:\.zh-TW)?\.html)$/.test(new URL(url).pathname)
       : new URL(url).pathname === "/");
   function guard(event, url) {
     if (!allow(event.url ?? url)) event.preventDefault();
@@ -93,7 +93,7 @@ function harden(window, isHelp) {
   contents.on("will-attach-webview", event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
     if (!isHelp && hostAvailable && allowedURL(url, host.origin) &&
-        /^\/static\/help\/webui(?:\.zh-TW)?\.html$/.test(new URL(url).pathname)) {
+        /^\/static\/help\/(?:webui|supported-models)(?:\.zh-TW)?\.html$/.test(new URL(url).pathname)) {
       void openHelp(url);
     }
     return { action: "deny" };

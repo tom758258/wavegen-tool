@@ -21,7 +21,7 @@ The 33510B has a contributor-only validation route for its exact registered
 profile. It is available only through the explicit contributor workflow and
 does not alter the default Product policy or make the model Product Live.
 Evidence handling and support decisions are documented in
-[Contributing](../CONTRIBUTING.md).
+[Contributing](../testing-guidelines.md#contributor-workflow).
 
 ## Exact Live Identity
 

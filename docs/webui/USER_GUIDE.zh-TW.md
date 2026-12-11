@@ -1,4 +1,13 @@
-# Wavegen Tool WebUI 使用指南
+# Wavegen Tool WebUI / Desktop 使用指南
+
+
+[English](USER_GUIDE.md) · [支援型號](../core/supported-models.zh-TW.md)
+
+## 選擇介面
+
+- Desktop：完整解壓縮 Windows ZIP 後開啟 Wavegen Tool.exe。
+- Browser WebUI：開啟 wavegen-tool-webui-launcher.exe 或已安裝的 `wavegen-tool-webui-launcher`。
+- CLI：使用 `wavegen-tool user-guide --lang zh-TW` 開啟命令列指南。
 
 ## 工具用途
 

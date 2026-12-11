@@ -145,6 +145,9 @@ def fake_idn_resource():
 
 def cli_smoke(cli, cwd):
     run([cli, "--help"], cwd=cwd)
+    help_text = run([cli, "user-guide", "--help"], cwd=cwd)
+    require("--lang" in help_text and "zh-TW" in help_text, "CLI Help command is missing")
+    run([cli, "user-guide", "--lang", "invalid"], cwd=cwd, expected=2)
     for mode in ("dry-run", "simulate"):
         output = run([cli, "configure-sine", f"--{mode}", "--model", MODEL,
                       "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json"], cwd=cwd)
@@ -252,7 +255,8 @@ def host_http_smoke(port, identity):
             "X-Wavegen-Host": identity["host_id"],
             "X-Wavegen-Mutation-Epoch": str(health_data["mutation_epoch"]),
         })
-        for page in ("webui.html", "webui.zh-TW.html", "help.css", "help.js"):
+        for page in ("webui.html", "webui.zh-TW.html", "supported-models.html",
+                     "supported-models.zh-TW.html", "help.css", "help.js"):
             client.get(f"/static/help/{page}").raise_for_status()
         for icon in ("wavegen-icon.ico", "wavegen-icon.png"):
             client.get(f"/static/{icon}").raise_for_status()
@@ -368,6 +372,21 @@ def installed_smoke(venv, version, cwd):
     bindir = venv / ("Scripts" if os.name == "nt" else "bin")
     suffix = ".exe" if os.name == "nt" else ""
     cli_smoke(bindir / (CLI + suffix), cwd)
+    # Check installed resources and dispatch without launching a real browser.
+    probe = (
+        "from pathlib import Path; from wavegen_tool_cli import cli; "
+        "from urllib.parse import unquote, urlsplit; "
+        "urls = []; cli.webbrowser.open = lambda url: urls.append(url) or True; "
+        "assert cli.main(['user-guide']) == 0; "
+        "assert cli.main(['user-guide', '--lang', 'zh-TW']) == 0; "
+        "assert [unquote(urlsplit(u).path).rsplit('/', 1)[-1] for u in urls] "
+        "== ['cli.html', 'cli.zh-TW.html']; "
+        "base = Path(cli.__file__).resolve().parent / 'help'; "
+        "assert all((base / n).is_file() for n in "
+        "('cli.html', 'cli.zh-TW.html', 'supported-models.html', "
+        "'supported-models.zh-TW.html', 'help.css', 'help.js'))"
+    )
+    run([bindir / ("python" + suffix), "-I", "-c", probe], cwd=cwd)
     run([bindir / ("wavegen-tool-webui" + suffix), "--help"], cwd=cwd)
     output = run([bindir / (LAUNCHER + suffix), "--version"], cwd=cwd)
     require(output.strip() == f"{LAUNCHER} {version}", "Installed launcher version mismatch")

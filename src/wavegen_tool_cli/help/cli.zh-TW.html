@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-TW" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wavegen Tool CLI 使用指南</title>
+  <link rel="stylesheet" href="help.css">
+  <script defer src="help.js"></script>
+</head>
+<body>
+  <aside class="help-sidebar">
+    <div class="help-sidebar-title" id="toc-title">章節導覽</div>
+    <nav id="toc" aria-labelledby="toc-title">
+      <a href="supported-models.zh-TW.html">支援型號</a>
+      <a href="#選擇介面">選擇介面</a>
+      <a href="#啟動-cli-與開啟指南">啟動 CLI 與開啟指南</a>
+      <a href="#選擇執行模式">選擇執行模式</a>
+      <a href="#第一次模擬操作">第一次模擬操作</a>
+      <a href="#連接儀器">連接儀器</a>
+      <a href="#輸出與安全">輸出與安全</a>
+      <a href="#系統資訊與讀回">系統資訊與讀回</a>
+      <a href="#基本波形設定">基本波形設定</a>
+      <a href="#調變sum-與-burst">調變、Sum 與 Burst</a>
+      <a href="#掃頻與頻率清單掃頻">掃頻與頻率清單掃頻</a>
+      <a href="#輸出觸發與-sync">輸出、觸發與 Sync</a>
+      <a href="#雙通道操作">雙通道操作</a>
+      <a href="#任意波形與序列">任意波形與序列</a>
+      <a href="#基本工作流程">基本工作流程</a>
+      <a href="#worker-自動化">Worker 自動化</a>
+      <a href="#常見問題與停止">常見問題與停止</a>
+    </nav>
+  </aside>
+  <main class="help-content" id="help-content">
+<h1 id="wavegen-tool-cli-使用指南">Wavegen Tool CLI 使用指南</h1>
+<p><a href="cli.html">English</a> · <a href="supported-models.zh-TW.html">支援型號</a></p>
+<h2 id="選擇介面">選擇介面</h2>
+<p>CLI 適合命令列與自動化。Desktop 或 Browser WebUI 適合圖形操作。完整解壓縮 Windows ZIP 後使用 <code>wavegen-tool.exe</code>；Python 安裝版使用 <code>wavegen-tool</code>；從 checkout 可加上 <code>uv run</code>。</p>
+<h2 id="啟動-cli-與開啟指南">啟動 CLI 與開啟指南</h2>
+<p>在 PowerShell 或終端機執行。指南以預設瀏覽器離線開啟，不需啟動 WebUI 或連接儀器。</p>
+<pre><code>wavegen-tool --help
+wavegen-tool user-guide --lang en
+wavegen-tool user-guide --lang zh-TW
+wavegen-tool configure-sine --help
+</code></pre>
+<h2 id="選擇執行模式">選擇執行模式</h2>
+<table><thead><tr><th>模式</th><th>用途</th></tr></thead><tbody><tr><td><code>--dry-run</code></td><td>檢查 SCPI 計畫，不連線</td></tr>
+<tr><td><code>--simulate</code></td><td>記憶體模擬器，不連線</td></tr>
+<tr><td>Live</td><td>明確選取 Resource，依型號及功能支援範圍操作</td></tr></tbody></table>
+<p>Dry-run 與 Simulate 使用已註冊的 <code>--model</code>。Live 以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。</p>
+<h2 id="第一次模擬操作">第一次模擬操作</h2>
+<p>設定 1 kHz、0.1 Vpp sine；輸出保持 OFF。模擬的一次性 CLI 呼叫不保留跨程序狀態，持續狀態請使用 Worker。</p>
+<pre><code>wavegen-tool configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
+wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
+</code></pre>
+<h2 id="連接儀器">連接儀器</h2>
+<table><thead><tr><th>Backend</th><th>USB</th><th>TCPIP / LAN</th></tr></thead><tbody><tr><td><code>system</code></td><td>是</td><td>是</td></tr>
+<tr><td><code>@py</code></td><td>否</td><td>是</td></tr>
+<tr><td><code>@bt</code></td><td>否</td><td>否</td></tr></tbody></table>
+<p>先明確列出資源，再由操作人員設定 <code>WAVEGEN_TOOL_RESOURCE</code> 為所選儀器的精確 VISA Resource；選擇對應 Backend，不自動切換。<code>--live-only</code> 會開啟資源並查詢 IDN；一般列出不開啟儀器。33510B 不支援 Product Live。</p>
+<pre><code>wavegen-tool list-resources --backend system
+wavegen-tool list-resources --backend '@py'
+wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --json
+wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend '@py' --json
+</code></pre>
+<p>上述兩個 identify 範例擇一執行；<code>@py</code> 僅適用 TCPIP。</p>
+<h2 id="輸出與安全">輸出與安全</h2>
+<ul><li>先檢查負載、振幅、Offset、接地及通道。</li>
+<li>組態設定保持受影響輸出 OFF；只有明確 <code>output --state on</code> 才開啟主輸出。</li>
+<li>結束時明確關閉輸出並讀取狀態；未知狀態不能當成 OFF。</li>
+<li>Ctrl+C 或 Worker Stop 不等於緊急關閉輸出。</li></ul>
+<h2 id="系統資訊與讀回">系統資訊與讀回</h2>
+<p><code>capabilities</code> 顯示規劃能力，<code>status</code> 及 <code>readback-advanced</code> 讀取目前狀態；獨立 waveform/output/sync 讀回在一般產品介面僅供模擬。<code>read-errors</code> 會消耗錯誤佇列。</p>
+<pre><code>wavegen-tool capabilities --model keysight-33512b --json
+wavegen-tool status --simulate --model keysight-33512b --channel 2 --json
+wavegen-tool readback-waveform --simulate --model keysight-33512b --channel 2 --json
+wavegen-tool readback-output --simulate --model keysight-33521b --channel 1 --json
+wavegen-tool readback-sync --simulate --model keysight-33512b --json
+</code></pre>
+<h2 id="基本波形設定">基本波形設定</h2>
+<p>支援 sine、square、ramp、triangle、pulse、DC、noise、PRBS。使用對應的 <code>configure-* --help</code> 查詢參數。通道預設 1，振幅使用 Vpp；負載與實際終端必須一致。</p>
+<pre><code>wavegen-tool configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
+wavegen-tool configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
+</code></pre>
+<h2 id="調變sum-與-burst">調變、Sum 與 Burst</h2>
+<p>依載波與型號支援 AM、FM、PM、FSK、BPSK、PWM、Sum，以及 Counted/Gated Burst。使用完整參數組；Product Live 有額外限制，先查閱支援型號。</p>
+<pre><code>wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
+wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
+</code></pre>
+<h2 id="掃頻與頻率清單掃頻">掃頻與頻率清單掃頻</h2>
+<p>線性與對數掃頻使用起止頻率與時間。List Sweep 最多 128 個頻率；Immediate 使用共用 dwell，Bus 模式省略 dwell 並另行觸發。</p>
+<pre><code>wavegen-tool configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
+wavegen-tool configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
+</code></pre>
+<h2 id="輸出觸發與-sync">輸出、觸發與 Sync</h2>
+<p><code>configure-output</code> 設定負載、極性、限制與 autorange；<code>trigger</code> 為整台儀器的 Bus Trigger。Product Live 僅允許明確 Sync OFF，不可將模擬 Sync 設定當成實機支援。</p>
+<pre><code>wavegen-tool configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
+wavegen-tool configure-sync --dry-run --model keysight-33512b --source-channel 2 --mode carrier --polarity inverted
+wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --channel 1 --state off
+</code></pre>
+<h2 id="雙通道操作">雙通道操作</h2>
+<p>雙通道型號支援適用的 coupling、tracking、combine、群組輸出及其他通道調變的離線操作；單通道 33521B 不提供第二通道。設定聯合拓撲時先確認所有相關輸出 OFF。</p>
+<pre><code>wavegen-tool configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
+wavegen-tool output --model keysight-33512b --simulate --channel all --state off --json
+</code></pre>
+<h2 id="任意波形與序列">任意波形與序列</h2>
+<p>33512B 與 33521B 支援適用的 Arbitrary 離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。Native Sequence 與 Software Sequence 不同：後者由主機依 JSON 步驟執行。</p>
+<pre><code>wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
+wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
+</code></pre>
+<h2 id="基本工作流程">基本工作流程</h2>
+<p>先用 Dry-run 檢查計畫；需執行時改成 <code>--simulate</code>。受影響通道須於開始時 OFF，完成後確認清理結果。</p>
+<table><thead><tr><th>指令</th><th>範例參數</th></tr></thead><tbody><tr><td><code>run-timed-output</code></td><td><code>--file waveform.json --duration-s 2 --dry-run</code></td></tr>
+<tr><td><code>run-waveform-sequence</code></td><td><code>--file waveforms.json --dry-run</code></td></tr>
+<tr><td><code>run-output-cycle</code></td><td><code>--on-s 1 --off-s 1 --cycles 2 --dry-run</code></td></tr>
+<tr><td><code>run-amplitude-ramp</code></td><td><code>--start-vpp 0.1 --stop-vpp 0.25 --step-vpp 0.1 --dwell-s 1 --dry-run</code></td></tr>
+<tr><td><code>run-frequency-step</code></td><td><code>--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run</code></td></tr>
+<tr><td><code>apply-quick-output-preset</code></td><td><code>--preset square --dry-run</code></td></tr></tbody></table>
+<p>Timed Output JSON 範例；Waveform Sequence 使用最多 62 個含 <code>waveform</code> 與正數 <code>duration_s</code> 的項目。振幅 Ramp 最多 124 點、排程 dwell 最多 600 秒；Frequency Step 最多 128 點。Preset 不開啟輸出。</p>
+<pre><code>{&quot;action&quot;:&quot;configure-sine&quot;,&quot;arguments&quot;:{&quot;frequency_hz&quot;:1000,&quot;amplitude_vpp&quot;:0.1}}
+</code></pre>
+<h2 id="worker-自動化">Worker 自動化</h2>
+<p>以第一個終端機啟動模擬 Worker，再使用另一個終端機傳送指令。Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。</p>
+<pre><code>wavegen-tool worker --mode simulate --control-port 8765
+# In another terminal:
+wavegen-tool wait-ready --port 8765 --json
+wavegen-tool send-command --port 8765 --command status --context-json '{&quot;mode&quot;:&quot;simulate&quot;,&quot;planning_model_id&quot;:&quot;keysight-33521b&quot;}' --json
+wavegen-tool worker-status --port 8765 --json
+wavegen-tool worker-stop --port 8765 --json
+</code></pre>
+<h2 id="常見問題與停止">常見問題與停止</h2>
+<table><thead><tr><th>問題</th><th>處理</th></tr></thead><tbody><tr><td>無 VISA Runtime</td><td>使用離線模式或安裝適用的系統 VISA</td></tr>
+<tr><td>Resource 不符</td><td>檢查明確選取的 Resource、Backend 與型號</td></tr>
+<tr><td>指令被拒絕</td><td>檢查 <code>--help</code> 與支援型號</td></tr>
+<tr><td>不確定輸出</td><td>在安全條件下明確 OFF、讀回或人工確認</td></tr>
+<tr><td>Help 無法開啟</td><td>確認完整解壓縮或重新安裝工具</td></tr></tbody></table>
+<p>詳細指令參數請見 <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.zh-TW.md">CLI README</a>。</p>
+  </main>
+</body>
+</html>

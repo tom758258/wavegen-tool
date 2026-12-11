@@ -46,6 +46,7 @@ include = [
 ]
 
 [tool.setuptools.package-data]
+wavegen_tool_cli = ["help/*.html", "help/*.css", "help/*.js"]
 wavegen_tool_webui = ["static/*.html", "static/*.css", "static/*.js", "static/*.ico", "static/*.png", "static/help/*.html", "static/help/*.css", "static/help/*.js"]
 
 [tool.pytest.ini_options]

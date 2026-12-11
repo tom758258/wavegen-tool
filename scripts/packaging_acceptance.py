@@ -122,9 +122,14 @@ def verify_bundle(folder, app_version, *, desktop=False):
         internal / "zeroconf-0.154.1.dist-info/licenses/COPYING",
         internal / "ifaddr-0.2.0.dist-info/METADATA",
         internal / "wavegen_tool_webui/static/wavegen-icon.ico",
-        internal / "wavegen_tool_webui/static/help/webui.html",
-        internal / "wavegen_tool_webui/static/help/webui.zh-TW.html",
     )), "Bundle is missing runtime data, application metadata, offline Help or licenses")
+    for surface, runtime in (
+        ("cli", "wavegen_tool_cli/help"),
+        ("webui", "wavegen_tool_webui/static/help"),
+    ):
+        for name in (f"{surface}.html", f"{surface}.zh-TW.html",
+                     "supported-models.html", "supported-models.zh-TW.html", "help.css", "help.js"):
+            require((internal / runtime / name).is_file(), f"Bundle is missing Help: {runtime}/{name}")
     for pattern in ("python313.dll", "tcl*.dll", "tk*.dll", "psutil/*.pyd", "zeroconf/**/*.pyd"):
         require(any(internal.glob(pattern)), f"Bundle is missing {pattern}")
     verify_icons(internal / "wavegen_tool_webui/static/wavegen-icon.ico")

@@ -62,6 +62,9 @@ docs/
   core/                Core and model support documentation
   cli/                 CLI and Worker usage
   contracts/           CLI JSON/JSONL and Worker/orchestrator contracts
+  architecture/        Monorepo layout
+  webui/               WebUI and Desktop guides
+  help/                Offline Help sources
 scripts/               Hardware-free and opt-in live validation scripts
 tests/                 Hardware-free Core, CLI, Worker, and script tests
 ```
@@ -104,6 +107,13 @@ and TCPIP/LAN, `@py` admits TCPIP/LAN only, and `@bt` has no Product Live scope.
 See [CLI installation and safety](docs/cli/README.md#installation-and-invocation).
 
 ## Quick Start
+
+Open the offline User Guide:
+
+```powershell
+wavegen-tool user-guide --lang en
+wavegen-tool user-guide --lang zh-TW
+```
 
 Inspect a registered profile without touching hardware:
 
@@ -148,11 +158,32 @@ Direct CLI Live needs an operator-supplied `--resource` or the operator-set
 explicit resource arguments. Signal configuration stays OFF until a separate
 `output --state on` command.
 
-## Windows Desktop
+### Windows Desktop
 
-See the [Windows desktop and packaging guide](docs/windows-packaging.md)
-for operating the portable desktop, running it from source, and building
-or validating Windows artifacts.
+Extract the whole Windows x64 ZIP to one folder and open **Wavegen Tool.exe**.
+Windows needs neither Python nor Node.js to run the extracted application.
+The package also includes the command-line `wavegen-tool.exe` and
+`wavegen-tool-webui-launcher.exe` for opening the WebUI in your browser.
+Keep `wavegen-tool-webui-host.exe` and the shared `_internal` folder next to
+these executables. Each desktop or launcher session owns its local WebUI Host.
+
+The desktop tries port 8030 first and may use an available port through 8129.
+To select a fixed port, run the desktop from PowerShell with
+`& './Wavegen Tool.exe' --port 8031`. The browser launcher also offers port
+selection in its window. In the desktop, the Wavegen Tool menu lets you reopen
+the window, return to controls after an interrupted quit, or retry shutdown.
+If the display process closes unexpectedly on Windows, those actions are
+available from the Wavegen tray icon. Review any output warning before leaving
+an instrument unattended. If startup identity verification fails, retry safe shutdown
+and restart; returning to controls is not permitted for an unverified Host.
+
+Dry-run and Sim work without an instrument. For live work, explicitly select
+the hardware resource and follow the [WebUI user guide](docs/webui/USER_GUIDE.md).
+System VISA requires a separately installed vendor runtime when that backend
+is used. The bundled `@py` backend supports admitted TCPIP/LAN connections.
+Product Live USB requires system VISA. Help is available offline in English
+and Traditional Chinese.
+
 
 ## Build
 
@@ -165,6 +196,37 @@ uv run python -m build
 
 Artifacts are written to `dist/`. This uses the root `pyproject.toml` and its
 `setuptools` build backend; no separate component packages are defined.
+
+### Versioned Windows release
+
+On Windows x64, install 64-bit Python 3.13 with Tcl/Tk, Node.js 22.12 or later
+in the 22 series, and uv. From the repository root:
+
+```powershell
+uv sync --python 3.13 --all-extras --locked --link-mode=copy
+npm --prefix desktop ci
+npm --prefix desktop start
+```
+
+Source desktop resolves Python from `.venv`. Set `WAVEGEN_DESKTOP_PYTHON`
+to the full path of another interpreter that has this checkout and the
+`webui` extra installed. For a specific source port, use
+`npm --prefix desktop start -- --port 8031`.
+
+| Command from the repository root | Output |
+| --- | --- |
+| `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/` with the three Python executables and one shared `_internal` |
+| `./scripts/build_desktop.ps1` | `dist/desktop/win-unpacked/` with Electron and the shared Windows bundle |
+| `./scripts/build_release.ps1` | `release/<version>/` with the Windows x64 ZIP, wheel, source distribution, and `checksums.txt` |
+| `./scripts/release-acceptance.ps1` | Release files and `.tmp_tests/packaging-acceptance.json` |
+
+Use a fresh `release/<version>/` for each release build. The ZIP extracts to
+`wavegen-tool-<version>/`. Full acceptance starts
+from a clean committed checkout and builds once. It installs the wheel and
+source distribution in separate environments, tests the extracted Windows
+executables from a path with spaces and non-ASCII characters, and runs
+the hardware-free suite. Keep the notice and license files with the Windows program.
+Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
 
 ## Test
 
@@ -189,15 +251,34 @@ independent case, only after verifying all outputs OFF, then checks completion
 and the safe-off state. Normal CLI, Worker, dry-run, simulator, and preflight
 paths do not perform this reset. Real hardware validation requires an explicit
 operator resource and the procedures in
-[Contributing](docs/CONTRIBUTING.md).
+[Contributing](docs/testing-guidelines.md#contributor-workflow).
+
+### Native Windows review
+
+On the same revision, open the extracted Electron and browser launchers. Check
+the window and taskbar icons at normal and higher display scaling, resize the
+window, switch themes and languages, and open both offline Help pages. Run a
+Dry-run and a Sim operation. Toggle simulated output on to exercise the quit
+warning, return to controls, then turn simulated output off and quit. Confirm
+the owned Host port closes. Try an occupied fixed port and verify that the app
+reports the startup failure. Perform these checks with simulation or dry-run
+selected and without a connected instrument.
+
+The **Build Windows** GitHub Actions workflow runs on demand. Select
+`build_mode` (`bundle`, `desktop`, `release`, or `release-acceptance`); the
+default is `release`. The `create_draft` option defaults to off. Creating a
+draft requires an explicit request on `main`, `release-acceptance` mode,
+and a passing acceptance report for the same commit and artifact hashes.
+Complete the native Windows review before publishing, which remains a
+separate action.
 
 ## Documentation
 
 - [Core overview](docs/core/README.md)
-- [Core integration guide](docs/core/integration.md)
+- [Monorepo layout](docs/architecture/monorepo-layout.md)
 - [Supported models](docs/core/supported-models.md)
 - [CLI guide and examples](docs/cli/README.md)
-- [Contributing and validation workflows](docs/CONTRIBUTING.md)
+- [CLI User Guide](docs/cli/USER_GUIDE.md)
 - [Testing guidelines](docs/testing-guidelines.md)
 - [Wavegen CLI JSON / JSONL contract](docs/contracts/wavegen-cli-jsonl-contract.md)
 - [Wavegen Worker contract](docs/contracts/wavegen-worker-contract.md)
@@ -206,16 +287,34 @@ operator resource and the procedures in
 - [Common Worker protocol](docs/contracts/common-worker-protocol.md)
 - [Common orchestrator workflows](docs/contracts/common-orchestrator-workflows.md)
 
+- [WebUI / Desktop README](docs/webui/README.md)
+- [WebUI / Desktop User Guide](docs/webui/USER_GUIDE.md)
+- [WebUI API contract](docs/contracts/wavegen-webui-api-contract.md)
+- [Common streaming extension](docs/contracts/common-streaming-extension.md)
+- [Help maintenance](docs/help/README.md)
+- [Changelog](CHANGELOG.md)
+
 ## Contributing
 
-Start with [CONTRIBUTING.md](docs/CONTRIBUTING.md). Ordinary changes use
+Start with [Testing Guidelines](docs/testing-guidelines.md#contributor-workflow). Ordinary changes use
 focused, hardware-free checks. Changes involving real instruments require
 separate opt-in validation and private evidence handling.
 
 ## License and Disclaimer
 
-Wavegen Tool is available under the [MIT License](LICENSE). It is an
-instrument-control tool, not a substitute for verifying instrument settings,
-connected loads, external triggering, or bench safety. Operators must review
-their setup before explicitly enabling output. Hardware-free results must
-not be represented as physical-instrument validation.
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
+Third-party notices for bundled distributions are in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
+Application icon: The Wavegen Tool application icon was generated with OpenAI image generation in ChatGPT, then reviewed and selected by the project maintainer.
+
+This project is independent and unofficial. It is not affiliated with,
+endorsed by, or sponsored by supported instrument manufacturers or vendors.
+
+All manufacturer names, product names, model names, and trademarks referenced
+by Wavegen Tool remain the property of their respective owners.
+
+Users are responsible for complying with applicable software, driver,
+instrument, and documentation license terms from those vendors.
+
+Hardware operation requires appropriate instrument and connected loads/DUT safety precautions and explicit authorization. Offline results do not prove physical hardware support.
