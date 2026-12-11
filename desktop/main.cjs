@@ -180,6 +180,12 @@ async function reopen() {
 
 async function closeHost(intent, startupFailure = false) {
   if (closing || working) return;
+  // A child that failed startup identity verification may only be stopped.
+  if (intent === "resume" && !verified) {
+    await inform("The local Host has not been verified.",
+      "Retry shutdown, then restart Wavegen Tool. Controls cannot be resumed.").catch(() => {});
+    return;
+  }
   if (!host || (host.finished && !host.pending)) {
     if (intent === "quit") finish();
     return;
@@ -221,12 +227,13 @@ async function closeHost(intent, startupFailure = false) {
             ? "Instrument output is on or could not be confirmed off."
             : "Simulated output is on or could not be confirmed off.",
           detail: "Check the output before closing. Closing Wavegen Tool does not turn it off.",
-          buttons: ["Return to controls", "Quit anyway"], defaultId: 0, cancelId: 0,
+          buttons: [verified ? "Return to controls" : "Keep Host", "Quit anyway"], defaultId: 0, cancelId: 0,
         };
         const result = mainWindow && !mainWindow.isDestroyed()
           ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options);
         proceed = result.response === 1;
       }
+      if (!proceed && !verified) return;
       prepared = proceed;
       reply = await host.control(proceed ? "shutdown" : "resume");
     }

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 
 from windows_artifact_smoke import CLI, HOST, LAUNCHER, frozen_smoke, installed_smoke, require
 
@@ -23,7 +24,7 @@ WORK = ROOT / ".tmp_tests"
 DIST = ROOT / "dist"
 BUNDLE = DIST / "wavegen-tool"
 DESKTOP = DIST / "desktop/win-unpacked"
-RELEASE = DIST / "release"
+RELEASE_ROOT = ROOT / "release"
 REPORT = WORK / "packaging-acceptance.json"
 PYTHON = sys.executable
 SOURCE_ICON = ROOT / "src/wavegen_tool_webui/static/wavegen-icon.ico"
@@ -119,6 +120,7 @@ def verify_bundle(folder, app_version, *, desktop=False):
         internal / "third_party/PyInstaller/COPYING.txt",
         internal / f"wavegen_tool-{app_version}.dist-info/METADATA",
         internal / "zeroconf-0.154.1.dist-info/licenses/COPYING",
+        internal / "ifaddr-0.2.0.dist-info/METADATA",
         internal / "wavegen_tool_webui/static/wavegen-icon.ico",
         internal / "wavegen_tool_webui/static/help/webui.html",
         internal / "wavegen_tool_webui/static/help/webui.zh-TW.html",
@@ -184,11 +186,15 @@ def build_distributions(destination):
         "--build-constraints", ROOT / "scripts/build-constraints.txt", "--out-dir", destination)
 
 
-def windows_zip(folder, archive):
+def release_folder(app_version):
+    return RELEASE_ROOT / app_version
+
+
+def windows_zip(folder, archive, app_version):
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as package:
         for file in sorted(folder.rglob("*")):
             if file.is_file():
-                package.write(file, Path("wavegen-tool") / file.relative_to(folder))
+                package.write(file, Path(f"wavegen-tool-{app_version}") / file.relative_to(folder))
 
 
 def files_for_release(folder, app_version):
@@ -206,15 +212,16 @@ def files_for_release(folder, app_version):
 
 
 def build_release():
-    RELEASE.mkdir(parents=True, exist_ok=True)
-    require(not any(RELEASE.iterdir()), "Move the existing dist/release contents before rebuilding")
-    build_desktop()
-    build_distributions(RELEASE)
     app_version = version_info()
-    windows_zip(DESKTOP, RELEASE / f"wavegen-tool-{app_version}-windows-x64.zip")
-    files = files_for_release(RELEASE, app_version)
-    (RELEASE / "checksums.txt").write_text(
-        "".join(f"{hash_file(RELEASE / name)}  {name}\n" for name in files),
+    folder = release_folder(app_version)
+    require(not folder.exists(), "Move the existing versioned release directory before rebuilding")
+    folder.mkdir(parents=True)
+    build_desktop()
+    build_distributions(folder)
+    windows_zip(DESKTOP, folder / f"wavegen-tool-{app_version}-windows-x64.zip", app_version)
+    files = files_for_release(folder, app_version)
+    (folder / "checksums.txt").write_text(
+        "".join(f"{hash_file(folder / name)}  {name}\n" for name in files),
         encoding="ascii", newline="\n",
     )
 
@@ -254,19 +261,20 @@ def smoke_folder(folder, *, desktop=False):
     download.mkdir(exist_ok=True)
     mode = "desktop" if desktop else "bundle"
     archive = download / f"wavegen-tool-{mode}-windows-x64.zip"
-    windows_zip(folder, archive)
+    windows_zip(folder, archive, app_version)
     with tempfile.TemporaryDirectory(prefix="Windows 測試 ", dir=WORK) as path:
         extract_smoke(archive, app_version, Path(path), desktop=desktop)
 
 
 def extract_smoke(archive, app_version, work, *, desktop=True):
+    root_name = f"wavegen-tool-{app_version}"
     with zipfile.ZipFile(archive) as packaged:
         for entry in packaged.infolist():
             name = Path(entry.filename)
-            require(not name.is_absolute() and name.parts[0] == "wavegen-tool"
+            require(not name.is_absolute() and bool(name.parts) and name.parts[0] == root_name
                     and ".." not in name.parts, "Unexpected archive path")
         packaged.extractall(work)
-    extracted = work / "wavegen-tool"
+    extracted = work / root_name
     verify_bundle(extracted, app_version, desktop=desktop)
     executables = [f"{entry}.exe" for entry in (CLI, LAUNCHER, HOST)]
     if desktop:
@@ -282,6 +290,28 @@ def extract_smoke(archive, app_version, work, *, desktop=True):
         require(metadata in {app_version, app_version + ".0"},
                 f"Unexpected Windows product version for {exe}")
     frozen_smoke(extracted, app_version, work, desktop=desktop)
+
+
+def verify_pytest_report(report_path):
+    # Pytest can exit zero with skipped cases. Required release checks must all run.
+    report = ET.parse(report_path).getroot()
+    suites = [report] if report.tag == "testsuite" else list(report.findall("testsuite"))
+    require(bool(suites), "Missing pytest suite")
+    for suite in suites:
+        cases = suite.findall("testcase")
+        require(bool(cases) and int(suite.attrib["tests"]) == len(cases)
+                and all(int(suite.attrib[key]) == 0 for key in ("failures", "errors", "skipped"))
+                and not any(case.find(kind) is not None for case in cases
+                            for kind in ("failure", "error", "skipped")),
+                "Required pytest cases failed, were skipped or were missing")
+
+
+def verify_node_report(output):
+    counts = dict(re.findall(r"^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$", output, re.M))
+    require(set(counts) == {"tests", "pass", "fail", "cancelled", "skipped", "todo"}
+            and int(counts["tests"]) > 0 and counts["tests"] == counts["pass"]
+            and all(counts[key] == "0" for key in ("fail", "cancelled", "skipped", "todo")),
+            "Required Node tests failed, were skipped or were missing")
 
 
 def acceptance():
@@ -311,22 +341,28 @@ def acceptance():
                                           "--locked", "--link-mode", "copy"))
 
         def tests():
+            junit = WORK / "release-pytest.xml"
+            junit.unlink(missing_ok=True)
             run(PYTHON, "-m", "pytest", "-q", "-rs", "--strict-markers", "-p", "no:cacheprovider",
-                "--basetemp", WORK / "release-pytest", "--junitxml", WORK / "release-pytest.xml")
-            run("npm", "test", cwd=ROOT / "desktop")
+                "--basetemp", WORK / "release-pytest", "--junitxml", junit)
+            verify_pytest_report(junit)
+            node_output = run("npm", "test", cwd=ROOT / "desktop", capture=True)
+            print(node_output, flush=True)
+            verify_node_report(node_output)
+        folder = release_folder(app_version)
         check("build", build_release)
-        hashes = check("hashes", lambda: verify_release(RELEASE, app_version))
+        hashes = check("hashes", lambda: verify_release(folder, app_version))
         with tempfile.TemporaryDirectory(prefix="Acceptance 驗收 ", dir=WORK) as path:
             work = Path(path)
-            check("isolated_python_install", lambda: install_distributions(RELEASE, work))
-            archive = next(RELEASE.glob("*.zip"))
+            check("isolated_python_install", lambda: install_distributions(folder, work))
+            archive = next(folder.glob("*.zip"))
             check("extracted_windows_apps", lambda: extract_smoke(archive, app_version, work))
 
         check("tests", tests)
 
         def compare():
             require(clean_head() == revision, "Checkout changed during acceptance")
-            require(verify_release(RELEASE, app_version) == hashes, "Artifacts changed during acceptance")
+            require(verify_release(folder, app_version) == hashes, "Artifacts changed during acceptance")
         check("same_revision_and_hashes", compare)
         report["artifacts"] = hashes
         report["status"] = "passed"
@@ -371,9 +407,13 @@ def main():
             smoke_folder(DESKTOP, desktop=True)
         case "smoke-release":
             need_windows()
-            verify_release(RELEASE, version_info())
+            app_version = version_info()
+            folder = release_folder(app_version)
+            verify_release(folder, app_version)
             with tempfile.TemporaryDirectory(prefix="Release 驗證 ", dir=WORK) as path:
-                extract_smoke(next(RELEASE.glob("*.zip")), version_info(), Path(path))
+                work = Path(path)
+                install_distributions(folder, work)
+                extract_smoke(next(folder.glob("*.zip")), app_version, work)
         case "smoke-python":
             WORK.mkdir(exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="Python 安裝 ", dir=WORK) as path:
@@ -382,7 +422,7 @@ def main():
                 build_distributions(distributions)
                 install_distributions(distributions, work)
         case "verify-acceptance":
-            verify_accepted(args.folder or RELEASE, args.report)
+            verify_accepted(args.folder or release_folder(version_info()), args.report)
 
 
 if __name__ == "__main__":

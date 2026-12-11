@@ -18,7 +18,8 @@ selection in its window. In the desktop, the Wavegen Tool menu lets you reopen
 the window, return to controls after an interrupted quit, or retry shutdown.
 If the display process closes unexpectedly on Windows, those actions are
 available from the Wavegen tray icon. Review any output warning before leaving
-an instrument unattended.
+an instrument unattended. If startup identity verification fails, retry safe shutdown
+and restart; returning to controls is not permitted for an unverified Host.
 
 Dry-run and Sim work without an instrument. For live work, explicitly select
 the hardware resource and follow the [WebUI user guide](webui/USER_GUIDE.md).
@@ -47,10 +48,11 @@ to the full path of another interpreter that has this checkout and the
 | --- | --- |
 | `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/` with the three Python executables and one shared `_internal` |
 | `./scripts/build_desktop.ps1` | `dist/desktop/win-unpacked/` with Electron and the shared Windows bundle |
-| `./scripts/build_release.ps1` | `dist/release/` with the Windows x64 ZIP, wheel, source distribution, and `checksums.txt` |
+| `./scripts/build_release.ps1` | `release/<version>/` with the Windows x64 ZIP, wheel, source distribution, and `checksums.txt` |
 | `./scripts/release-acceptance.ps1` | Release files and `.tmp_tests/packaging-acceptance.json` |
 
-Use an empty `dist/release/` for each release build. Full acceptance starts
+Use a fresh `release/<version>/` for each release build. The ZIP extracts to
+`wavegen-tool-<version>/`. Full acceptance starts
 from a clean committed checkout and builds once. It installs the wheel and
 source distribution in separate environments, tests the extracted Windows
 executables from a path with spaces and non-ASCII characters, and runs

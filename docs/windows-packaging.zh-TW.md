@@ -15,7 +15,7 @@
 PowerShell 執行 `& './Wavegen Tool.exe' --port 8031`。瀏覽器啟動器也可在視窗內
 選擇連接埠。桌面版的 Wavegen Tool 選單可以重新開啟視窗、在離開時中斷後返回
 操作，或重試關閉。在 Windows 上，若顯示程序意外關閉，可用 Wavegen 系統匣
-圖示執行這些動作。離開儀器前請先確認所有輸出警告。
+圖示執行這些動作。離開儀器前請先確認所有輸出警告。若啟動時未能驗證 Host 身分，請重試安全關閉後重新啟動；未驗證的 Host 不允許返回操作。
 
 Dry-run 和 Sim 可在無儀器時使用。若要操作實體儀器，請明確選取資源並遵循
 [WebUI 使用指南](webui/USER_GUIDE.zh-TW.md)。使用系統 VISA 時，需另行安裝供應商
@@ -41,10 +41,11 @@ npm --prefix desktop start
 | --- | --- |
 | `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/`，包含三個 Python 執行檔及共用的 `_internal` |
 | `./scripts/build_desktop.ps1` | `dist/desktop/win-unpacked/`，包含 Electron 與共用的 Windows 套件 |
-| `./scripts/build_release.ps1` | `dist/release/`，包含 Windows x64 ZIP、wheel、原始碼套件及 `checksums.txt` |
+| `./scripts/build_release.ps1` | `release/<version>/`，包含 Windows x64 ZIP、wheel、原始碼套件及 `checksums.txt` |
 | `./scripts/release-acceptance.ps1` | 發行檔案及 `.tmp_tests/packaging-acceptance.json` |
 
-每次建置發行檔案都使用空的 `dist/release/`。完整驗收從乾淨且已提交的工作
+每次建置發行檔案都使用新的 `release/<version>/` 目錄，ZIP 解壓縮後的根目錄為
+`wavegen-tool-<version>/`。完整驗收從乾淨且已提交的工作
 副本開始，一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，從含空格與
 非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔，並執行無硬體測試。
 隨 Windows 程式保留聲明與授權檔案，並以 `checksums.txt` 的 SHA-256 核對交付檔案。

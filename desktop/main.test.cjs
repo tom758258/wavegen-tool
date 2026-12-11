@@ -1,0 +1,85 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+// Exercise the actual controller without launching Electron or an instrument.
+function controller({ verified, replies, response = 0 }) {
+  const calls = [];
+  const messages = [];
+  const fakeHost = {
+    finished: false, pending: null,
+    async control(command) {
+      calls.push(command);
+      const reply = replies.shift();
+      if (reply instanceof Error) throw reply;
+      assert.ok(reply, "unexpected control command");
+      return reply;
+    },
+    async verify() { calls.push("verify"); },
+  };
+  const app = {
+    isPackaged: false, setAppUserModelId() {}, on() {},
+    whenReady() { return new Promise(() => {}); },
+    quit() { calls.push("quit"); },
+    exit(code) { calls.push(["exit", code]); },
+  };
+  const electron = {
+    app, BrowserWindow: { getAllWindows: () => [] },
+    dialog: { async showMessageBox(options) { messages.push(options.message); return { response }; } },
+    Tray: class { setToolTip() {} setContextMenu() {} on() {} destroy() {} },
+    Menu: { buildFromTemplate: items => items },
+  };
+  const context = {
+    require: name => name === "electron" ? electron : require(name),
+    __dirname, process, setImmediate, fakeHost, verifiedInitial: verified,
+  };
+  const source = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
+  const api = vm.runInNewContext(source + `\nhost = fakeHost; verified = verifiedInitial;
+    hostAvailable = true; ({ closeHost, reopen })`, context);
+  return { ...api, calls, messages, fakeHost };
+}
+
+test("unverified startup cannot resume admission; safe quit remains available", async () => {
+  const c = controller({ verified: false, replies: [
+    { event: "shutdown_ready", warnings: [] }, { event: "stopped" },
+  ] });
+  await c.closeHost("resume");
+  await c.reopen();
+  assert.deepEqual(c.calls, []);
+  assert.match(c.messages[0], /not been verified/);
+  await c.closeHost("quit", true);
+  assert.deepEqual(c.calls, ["prepare_shutdown", "shutdown", "quit"]);
+});
+
+test("unverified Host remains fenced when operator declines quit warning", async () => {
+  const c = controller({ verified: false, replies: [
+    { event: "shutdown_ready", warnings: ["live_output_unconfirmed"] },
+    { event: "shutdown_ready", warnings: [] }, { event: "stopped" },
+  ] });
+  await c.closeHost("quit");
+  assert.deepEqual(c.calls, ["prepare_shutdown"]);
+  await c.closeHost("quit");
+  assert.deepEqual(c.calls, ["prepare_shutdown", "prepare_shutdown", "shutdown", "quit"]);
+});
+
+test("verified output warning can return to controls without committing shutdown", async () => {
+  const c = controller({ verified: true, replies: [
+    { event: "shutdown_ready", warnings: ["simulated_output_unconfirmed"] },
+    { event: "resumed" },
+  ] });
+  await c.closeHost("quit");
+  assert.deepEqual(c.calls, ["prepare_shutdown", "resume"]);
+});
+
+test("uncertain prepare acknowledgement is checked, not replayed", async () => {
+  const c = controller({ verified: true, replies: [
+    new Error("timeout"), { event: "shutdown_ready", warnings: [] }, { event: "stopped" },
+  ] });
+  await c.closeHost("quit");
+  c.fakeHost.pending = { command: "prepare_shutdown", id: 1 };
+  await c.closeHost("quit");
+  assert.deepEqual(c.calls, ["prepare_shutdown", "check_control", "shutdown", "quit"]);
+});

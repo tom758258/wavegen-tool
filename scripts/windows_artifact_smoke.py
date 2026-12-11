@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import queue
 import socket
+import socketserver
 import subprocess
 import threading
 import time
@@ -58,6 +60,40 @@ def closed_port_resource(reserved):
     return f"TCPIP0::127.0.0.1::{reserved.getsockname()[1]}::SOCKET"
 
 
+@contextmanager
+def fake_idn_resource():
+    """Bound loopback-only SCPI fixture: identify, never configure or enable output."""
+    idn_queries = queue.Queue()
+    unexpected = queue.Queue()
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(10)
+            while line := self.rfile.readline(1024):
+                command = line.strip().upper()
+                if command == b"*IDN?":
+                    idn_queries.put(command)
+                    self.wfile.write(b"Keysight Technologies,33521B,FAKE000000,1.00-0.00-0.00\n")
+                elif command.endswith(b"?"):
+                    # Identify also attempts a status refresh in WebUI. Do
+                    # not fabricate status; only identity is under test here.
+                    self.wfile.write(b"UNSUPPORTED\n")
+                else:
+                    unexpected.put(command)
+                    return
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        reader = threading.Thread(target=server.serve_forever, daemon=True)
+        reader.start()
+        try:
+            yield f"TCPIP0::127.0.0.1::{server.server_address[1]}::SOCKET"
+        finally:
+            server.shutdown()
+            reader.join(timeout=2)
+    require(not idn_queries.empty() and unexpected.empty(),
+            "Fake SCPI peer did not receive Identify or received a write")
+
+
 def cli_smoke(cli, cwd):
     run([cli, "--help"], cwd=cwd)
     for mode in ("dry-run", "simulate"):
@@ -65,6 +101,11 @@ def cli_smoke(cli, cwd):
                       "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json"], cwd=cwd)
         result = json.loads(output)
         require(result["success"] and result["mode"] == mode, f"CLI {mode} failed")
+    with fake_idn_resource() as resource:
+        result = json.loads(run([cli, "identify", "--resource", resource, "--backend", "@py",
+                                 "--json"], cwd=cwd))
+        require(result["success"] and result["backend"] == "@py"
+                and result["canonical_model_id"] == MODEL, "CLI @py TCPIP Identify failed")
     with socket.socket() as reserved:
         resource = closed_port_resource(reserved)
         output = run([cli, "identify", "--resource", resource, "--backend", "@py", "--json"],
@@ -90,13 +131,42 @@ def worker_smoke(cli, cwd):
         ready = json.loads(first.get(timeout=30))
         require(ready["event"] == "ready" and ready["schema_version"] == 3,
                 "Worker did not emit machine-readable readiness")
-        output = run([cli, "worker-stop", "--port", str(ready["control_port"]), "--json"], cwd=cwd)
+        port = str(ready["control_port"])
+        job_id = "packaging-smoke"
+        admitted = json.loads(run([
+            cli, "send-command", "--port", port, "--command", "configure-sine",
+            "--context-json", json.dumps({"mode": "simulate", "planning_model_id": MODEL}),
+            "--arguments-json", json.dumps({"frequency_hz": 1000, "amplitude_vpp": 0.1}),
+            "--job-id", job_id, "--json",
+        ], cwd=cwd))["worker_response"]
+        require(admitted["status"] == "accepted" and admitted["job_id"] == job_id
+                and admitted["run_id"] == ready["run_id"], "Worker did not admit the simulated job")
+        worker_job_id = admitted["worker_job_id"]
+
+        def terminal():
+            response = json.loads(run([cli, "worker-status", "--port", port, "--json"],
+                                      cwd=cwd))["worker_response"]
+            last_job = response.get("last_job")
+            if last_job and last_job["worker_job_id"] == worker_job_id:
+                return last_job
+            return None
+
+        completed = wait_for(terminal, "Worker job did not complete")
+        require(completed["state"] == "succeeded" and completed["ok"] is True
+                and completed["job_id"] == job_id and completed["command"] == "configure-sine"
+                and isinstance(completed["result"], dict) and completed["error"] is None,
+                "Worker simulated job failed or lost correlation")
+        output = run([cli, "worker-stop", "--port", port, "--json"], cwd=cwd)
         require(json.loads(output)["ok"], "Worker refused a normal shutdown")
         stdout, _ = process.communicate(timeout=20)
         events = [json.loads(line) for line in stdout.splitlines()]
         require(process.returncode == 0 and events and events[-1]["event"] == "summary"
                 and events[-1]["ok"] and all(event["run_id"] == ready["run_id"] for event in events),
                 "Worker did not emit its terminal JSONL summary")
+        finished = [event for event in events if event["event"] == "job_finished"]
+        require(len(finished) == 1 and all(finished[0][key] == completed[key] for key in (
+            "job_id", "worker_job_id", "command", "state", "ok", "result", "error",
+        )), "Worker terminal event did not match its completed job")
     finally:
         if process.poll() is None:
             # The failed check owns this disposable simulation process.
@@ -165,6 +235,11 @@ def host_http_smoke(port, identity):
             revision = select(mode, planning_model=MODEL)
             result = job(revision, "configure-sine", frequency_hz=1000, amplitude_vpp=0.1)
             require(result["status"] == "finished", f"Host {mode} failed")
+        with fake_idn_resource() as resource:
+            revision = select("live", resource=resource, backend="@py")
+            result = job(revision, "identify")
+            require(result["status"] == "finished" and result["result"]["model_id"] == MODEL,
+                    "Host @py TCPIP Identify failed")
         with socket.socket() as reserved:
             revision = select("live", resource=closed_port_resource(reserved), backend="@py")
             result = job(revision, "identify")

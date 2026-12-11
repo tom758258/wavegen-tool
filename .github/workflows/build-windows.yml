@@ -90,7 +90,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: windows-release-files
-          path: dist/release/*
+          path: release/
           if-no-files-found: error
       - name: Upload acceptance report
         if: always() && inputs.mode == 'release-acceptance'
@@ -134,13 +134,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          .venv/bin/python scripts/packaging_acceptance.py verify-acceptance --folder .tmp_tests/release
+          version=$(.venv/bin/python -c 'from importlib.metadata import version; print(version("wavegen-tool"))')
+          release_folder=".tmp_tests/release/$version"
+          .venv/bin/python scripts/packaging_acceptance.py verify-acceptance --folder "$release_folder"
           remote_main=$(git ls-remote origin refs/heads/main | cut -f1)
           if [[ "$remote_main" != "$GITHUB_SHA" ]]; then
             echo "::error::Main advanced after acceptance."
             exit 1
           fi
-          version=$(.venv/bin/python -c 'from importlib.metadata import version; print(version("wavegen-tool"))')
           tag="v$version"
           status=0
           git ls-remote --exit-code --tags origin "refs/tags/$tag" || status=$?
@@ -149,4 +150,4 @@ jobs:
             exit 1
           fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "Wavegen Tool $version" \
-            --draft --notes "Windows x64 desktop, Python wheel and source distribution." .tmp_tests/release/*
+            --draft --notes "Windows x64 desktop, Python wheel and source distribution." "$release_folder"/*
