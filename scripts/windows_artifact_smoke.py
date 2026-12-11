@@ -17,6 +17,7 @@ import threading
 import time
 
 import httpx
+import psutil
 
 APPLICATION = "wavegen-tool-webui"
 MODEL = "keysight-33521b"
@@ -373,16 +374,20 @@ def installed_smoke(venv, version, cwd):
     private_host_smoke([bindir / ("python" + suffix), "-I", "-m", "wavegen_tool_webui.host"], version, cwd)
 
 
+def loopback_port_closed(port):
+    # Windows may time out connecting to a closed port instead of refusing.
+    # Inspect the local TCP listening table rather than infer closure from a connect.
+    return not any(
+        connection.status == psutil.CONN_LISTEN
+        and connection.laddr.port == port
+        and connection.laddr.ip in {"127.0.0.1", "0.0.0.0"}
+        for connection in psutil.net_connections(kind="tcp4")
+    )
+
+
 @contextmanager
 def native_test_cleanup(process, port, request_close):
     """Reap only the disposable, hardware-free app started by this smoke test."""
-    def port_closed():
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1):
-                return False
-        except ConnectionRefusedError:
-            return True
-
     try:
         yield
     finally:
@@ -398,7 +403,8 @@ def native_test_cleanup(process, port, request_close):
                     process.terminate()
                     process.wait(timeout=10)
             finally:
-                wait_for(port_closed, "Native test app left its Host listening", 20)
+                wait_for(lambda: loopback_port_closed(port),
+                         "Native test app left its Host listening", 20)
 
 
 def native_window_smoke(executable, version, cwd, *, desktop=False):

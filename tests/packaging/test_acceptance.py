@@ -1,5 +1,6 @@
 """Focused hardware-free acceptance gate and versioned archive contracts."""
 
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -103,8 +104,8 @@ def test_native_cleanup(failure, monkeypatch):
         else [1 if failure == "startup" else 0]
     )
     request_close = Mock(return_value=failure != "startup")
-    connect = Mock(side_effect=ConnectionRefusedError)
-    monkeypatch.setattr(smoke.socket, "create_connection", connect)
+    connections = Mock(return_value=[])
+    monkeypatch.setattr(smoke.psutil, "net_connections", connections)
 
     def exercise():
         with smoke.native_test_cleanup(process, 8030, request_close):
@@ -121,4 +122,12 @@ def test_native_cleanup(failure, monkeypatch):
     assert process.wait.call_args_list[-1].kwargs["timeout"] == (
         10 if process.terminate.called else 35
     )
-    connect.assert_called_once_with(("127.0.0.1", 8030), timeout=1)
+    connections.assert_called_once_with(kind="tcp4")
+
+
+def test_loopback_port_closure_requires_no_listener():
+    # Check a real disposable loopback listener, not an ambiguous connect timeout.
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        assert not smoke.loopback_port_closed(port)
+    smoke.wait_for(lambda: smoke.loopback_port_closed(port), "Test listener still present", 5)
