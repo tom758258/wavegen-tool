@@ -56,12 +56,10 @@
 <h2 id="product-live-feature-scope">Product Live Feature Scope</h2>
 <p>For admitted 33512B and 33521B resources, Product Live uses the same Core request validation and safety rules documented for:</p>
 <ul><li>static sine, square, ramp, triangle, pulse, DC, noise, and PRBS;</li>
-<li>supported AM, FM, PM, PWM, and Sum carrier combinations with a sine</li></ul>
-<p>  modulation shape, plus supported FSK and BPSK carrier combinations;</p>
-<ul><li>Counted Burst and Gated Burst on supported carriers with start phase 0°;</li>
-<li>sine, square, ramp, and triangle ordinary Sweeps with Immediate, Bus, or</li></ul>
-<p>  Timer, and List Sweeps with Immediate or Bus;</p>
-<ul><li>selected-channel status, output configuration, and output control;</li>
+<li>supported AM, FM, PM, PWM, and Sum carrier combinations with a sine modulation shape, plus supported FSK and BPSK carrier combinations;</li>
+<li>Counted Burst and Gated Burst on supported carriers with start phase 0°;</li>
+<li>sine, square, ramp, and triangle ordinary Sweeps with Immediate, Bus, or Timer, and List Sweeps with Immediate or Bus;</li>
+<li>selected-channel status, output configuration, and output control;</li>
 <li>explicit front-panel Sync OFF control;</li>
 <li>bounded error-queue reads, identity, and instrument-wide bus trigger.</li></ul>
 <p>Product Live rejects nonzero Burst start phase and non-sine AM, FM, PM, PWM, and Sum modulation shapes before configuration writes. These options are available in dry-run, simulation, and Direct CLI contributor validation.</p>
