@@ -142,9 +142,11 @@ async function openWindow(signal) {
     window.destroy();
     if (opening) {
       opening.controller.abort(new Error("The Wavegen renderer stopped during startup."));
-    } else {
+    } else if (!working) {
       void recoverWindow("The Wavegen window closed unexpectedly.").catch(() => {});
     }
+    // An in-flight shutdown owns recovery: it will either report failure,
+    // exit safely, or restore the window after a confirmed resume.
   });
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = undefined;
@@ -197,9 +199,7 @@ async function returnToControls() {
     await reopen();
     return;
   }
-  if (await closeHost("resume") === "resumed" && (!mainWindow || mainWindow.isDestroyed())) {
-    await reopen();
-  }
+  await closeHost("resume");
 }
 
 async function recoverWindow(message) {
@@ -219,7 +219,7 @@ async function recoverWindow(message) {
     buttons: ["Reopen window", "Quit safely"], defaultId: 0, cancelId: 1,
   });
   if (result.response === 0) await reopen();
-  else if (await closeHost("quit") === "resumed") await reopen();
+  else await closeHost("quit");
 }
 
 async function reopen() {
@@ -252,7 +252,7 @@ async function reopen() {
   if (attempt.quit) {
     // A Quit during loading cancels only the renderer attempt. The Host
     // still follows its normal drain, warnings, and private shutdown.
-    if (await closeHost("quit") === "resumed") await reopen();
+    await closeHost("quit");
   } else if (failed) {
     setImmediate(() => void recoverWindow("The Wavegen window could not be reopened.").catch(() => {}));
   }
@@ -296,6 +296,7 @@ async function closeHost(intent, startupFailure = false) {
     return;
   }
   working = true;
+  let resumed = false;
   try {
     const command = host.pending ? "check_control" : intent === "resume" ? "resume" :
       prepared ? "shutdown" : "prepare_shutdown";
@@ -328,7 +329,7 @@ async function closeHost(intent, startupFailure = false) {
       finish();
     } else if (reply.event === "resumed") {
       prepared = false;
-      return "resumed";
+      resumed = true;
     } else {
       if (reply.command === "prepare_shutdown" || reply.event === "shutdown_incomplete") prepared = false;
       if (reply.event === "control_not_received") {
@@ -346,6 +347,11 @@ async function closeHost(intent, startupFailure = false) {
     await inform("Wavegen Tool could not confirm safe shutdown.", error.message).catch(() => {});
   } finally {
     working = false;
+  }
+  // All Quit/Resume entry points share this postcondition. Releasing the
+  // control lock first lets reopen verify the same Host and renderer.
+  if (resumed && verified && !closing && (!mainWindow || mainWindow.isDestroyed())) {
+    await reopen();
   }
 }
 

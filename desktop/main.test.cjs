@@ -11,6 +11,7 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
   const messages = [];
   const dialogs = [];
   const recovery = [];
+  const appEvents = new Map();
   const fakeHost = {
     finished: false, pending: null, origin: "http://127.0.0.1:8030", identity: { host_id: "child" },
     async control(command) {
@@ -23,7 +24,8 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
     async verify() { calls.push("verify"); },
   };
   const app = {
-    isPackaged: false, setAppUserModelId() {}, on() {},
+    isPackaged: false, setAppUserModelId() {},
+    on(name, callback) { appEvents.set(name, callback); },
     whenReady() { return new Promise(() => {}); },
     quit() { calls.push("quit"); },
     exit(code) { calls.push(["exit", code]); },
@@ -36,7 +38,7 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
       const options = args.at(-1);
       messages.push(options.message);
       dialogs.push(options);
-      return { response: onDialog ? onDialog(options) : response };
+      return { response: onDialog ? await onDialog(options) : response };
     } },
     Tray: class { setToolTip() {} setContextMenu() {} on() {} destroy() {} },
     Menu: { buildFromTemplate: items => items },
@@ -54,7 +56,7 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
       closeHost, reopen, openWindow, recoverWindow, menuItems,
       hostExited() { hostAvailable = false; fakeHost.finished = true; abnormalExit = true; },
     })`, context);
-  return { ...api, calls, messages, dialogs, recovery, fakeHost };
+  return { ...api, calls, messages, dialogs, recovery, fakeHost, appEvents };
 }
 
 test("unverified startup cannot resume admission; safe quit remains available", async () => {
@@ -81,12 +83,15 @@ test("unverified Host remains fenced when operator declines quit warning", async
 });
 
 test("verified output warning can return to controls without committing shutdown", async () => {
-  const c = controller({ verified: true, replies: [
+  const view = renderer();
+  const c = controller({ verified: true, window: view.window, replies: [
     { event: "shutdown_ready", warnings: ["simulated_output_unconfirmed"] },
     { event: "resumed" },
   ] });
+  await c.reopen();
   await c.closeHost("quit");
-  assert.deepEqual(c.calls, ["prepare_shutdown", "resume"]);
+  assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume"]);
+  assert.equal(view.visible, true);
 });
 
 test("uncertain prepare acknowledgement is checked, not replayed", async () => {
@@ -134,11 +139,15 @@ function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
       getURL() { return url; },
       executeJavaScript: probe ?? (async () => ({ hostId: "child", version: "0.1.0" })),
     },
-    on() {},
+    on(name, callback) { listeners.set(name, callback); },
     loadURL: load ?? (async () => {}),
     isDestroyed() { return destroyed; },
     show() { visible = true; },
-    destroy() { destroyed = true; visible = false; },
+    destroy() {
+      destroyed = true;
+      visible = false;
+      listeners.get("closed")?.();
+    },
   };
   return { window, listeners, get visible() { return visible; }, get destroyed() { return destroyed; } };
 }
@@ -277,5 +286,84 @@ test("exited Host recovery offers closure instead of reopening controls", async 
     assert.ok(!last.buttons.includes("Reopen window"));
     assert.match(last.detail, /instrument.*restart/);
     assert.deepEqual(c.calls, [["exit", 1]]);
+  }
+});
+
+test("every Quit entry restores a missing window after confirmed resume without replay", async () => {
+  for (const entry of ["menu", "app"]) {
+    for (const pending of [null, "prepare_shutdown", "resume"]) {
+      const view = renderer();
+      const warning = { event: "shutdown_ready", warnings: ["simulated_output_unconfirmed"] };
+      const c = controller({ verified: true, window: view.window, replies: [
+        ...(pending === "resume" ? [] : [warning]), { event: "resumed" },
+      ] });
+      if (pending) c.fakeHost.pending = { command: pending, id: 1 };
+      let prevented = false;
+      if (entry === "menu") {
+        c.menuItems().find(item => item.label === "Quit / Retry shutdown").click();
+      } else {
+        c.appEvents.get("before-quit")({ preventDefault() { prevented = true; } });
+        assert.equal(prevented, true);
+      }
+      // Electron ignores callback return values. Drain the immediate fake
+      // control/renderer replies before observing the public window outcome.
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(view.visible, true, `${entry}/${pending}`);
+      assert.deepEqual(c.calls, [
+        pending ? "check_control" : "prepare_shutdown",
+        ...(pending === "resume" ? [] : ["resume"]), "verify",
+      ]);
+      assert.equal(c.recovery.length, 0);
+    }
+  }
+});
+
+test("window lost during a Quit warning is restored by the confirmed resume", async () => {
+  const original = renderer();
+  const replacement = renderer();
+  const windows = [original.window, replacement.window];
+  const c = controller({ verified: true, window: () => windows.shift(), replies: [
+    { event: "shutdown_ready", warnings: ["live_output_unconfirmed"] }, { event: "resumed" },
+  ], onDialog(options) {
+    if (options.buttons?.includes("Return to controls")) {
+      original.listeners.get("render-process-gone")();
+    }
+    return 0;
+  } });
+  await c.reopen();
+  let prevented = false;
+  original.listeners.get("close")({ preventDefault() { prevented = true; } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prevented, true);
+  assert.equal(original.destroyed, true);
+  assert.equal(replacement.visible, true);
+  assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume", "verify"]);
+  assert.equal(c.dialogs.length, 1); // The in-flight Quit owns recovery.
+});
+
+test("Quit recovery never reopens before a confirmed resume", async () => {
+  for (const entry of ["menu", "app"]) {
+    for (const [pending, replies, expected, response] of [
+      [null, [{ event: "shutdown_ready", warnings: [] }, { event: "stopped" }],
+        ["prepare_shutdown", "shutdown", "quit"], 0],
+      [null, [{ event: "shutdown_ready", warnings: ["live_output_unconfirmed"] }, { event: "stopped" }],
+        ["prepare_shutdown", "shutdown", "quit"], 1],
+      [null, [{ event: "shutdown_incomplete", code: "still_stopping" }], ["prepare_shutdown"], 0],
+      [null, [{ event: "shutdown_incomplete", code: "core_cleanup_unconfirmed" }], ["prepare_shutdown"], 0],
+      [null, [{ event: "shutdown_incomplete", code: "file_cleanup_error" }], ["prepare_shutdown"], 0],
+      [null, [{ event: "shutdown_ready", warnings: ["unknown_warning"] }], ["prepare_shutdown"], 0],
+      ["shutdown", [{ event: "stopped" }], ["check_control", "quit"], 0],
+      ["resume", [new Error("timeout")], ["check_control"], 0],
+      ["resume", [{ event: "control_not_received" }], ["check_control"], 0],
+    ]) {
+      const view = renderer();
+      const c = controller({ verified: true, window: view.window, replies, response });
+      if (pending) c.fakeHost.pending = { command: pending, id: 1 };
+      if (entry === "menu") c.menuItems().find(item => item.label === "Quit / Retry shutdown").click();
+      else c.appEvents.get("before-quit")({ preventDefault() {} });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(c.calls, expected);
+      assert.equal(view.visible, false);
+    }
   }
 });
