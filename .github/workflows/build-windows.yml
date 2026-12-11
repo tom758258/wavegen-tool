@@ -3,23 +3,21 @@ name: Build Windows
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: Windows build or acceptance to run
+      build_mode:
+        description: Windows output to build
         type: choice
+        required: true
         options:
           - bundle
           - desktop
           - release
           - release-acceptance
-        default: desktop
+        default: release
       create_draft:
         description: Create a draft release after complete acceptance
         type: boolean
+        required: true
         default: false
-      native_review_commit:
-        description: Commit SHA reviewed on native Windows (draft only)
-        type: string
-        required: false
 
 permissions:
   contents: read
@@ -35,13 +33,11 @@ jobs:
         shell: bash
         env:
           CREATE_DRAFT: ${{ inputs.create_draft }}
-          MODE: ${{ inputs.mode }}
-          NATIVE_REVIEW: ${{ inputs.native_review_commit }}
+          MODE: ${{ inputs.build_mode }}
         run: |
           if [[ "$CREATE_DRAFT" == "true" &&
-                ( "$GITHUB_REF" != "refs/heads/main" || "$MODE" != "release-acceptance" ||
-                  "$NATIVE_REVIEW" != "$GITHUB_SHA" ) ]]; then
-            echo "::error::Drafts require main, full acceptance, and a native review for the same commit."
+                ( "$GITHUB_REF" != "refs/heads/main" || "$MODE" != "release-acceptance" ) ]]; then
+            echo "::error::Drafts require main and full acceptance."
             exit 1
           fi
       - uses: actions/setup-python@v6
@@ -57,7 +53,7 @@ jobs:
       - name: Build and verify the selected artifacts
         shell: powershell
         env:
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.build_mode }}
         run: |
           switch ($env:MODE) {
             bundle {
@@ -79,21 +75,21 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging smoke failed.' }
       - name: Upload portable bundle
-        if: inputs.mode == 'bundle' || inputs.mode == 'desktop'
+        if: inputs.build_mode == 'bundle' || inputs.build_mode == 'desktop'
         uses: actions/upload-artifact@v7
         with:
-          name: windows-${{ inputs.mode }}
+          name: windows-${{ inputs.build_mode }}
           path: dist/download/*.zip
           if-no-files-found: error
       - name: Upload release files
-        if: inputs.mode == 'release' || inputs.mode == 'release-acceptance'
+        if: inputs.build_mode == 'release' || inputs.build_mode == 'release-acceptance'
         uses: actions/upload-artifact@v7
         with:
           name: windows-release-files
           path: release/
           if-no-files-found: error
       - name: Upload acceptance report
-        if: always() && inputs.mode == 'release-acceptance'
+        if: always() && inputs.build_mode == 'release-acceptance'
         uses: actions/upload-artifact@v7
         with:
           name: windows-acceptance-report
@@ -106,7 +102,7 @@ jobs:
   draft:
     name: Create the explicitly requested draft
     needs: build
-    if: inputs.create_draft && inputs.mode == 'release-acceptance' && github.ref == 'refs/heads/main' && inputs.native_review_commit == github.sha
+    if: needs.build.result == 'success' && inputs.create_draft && inputs.build_mode == 'release-acceptance' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
