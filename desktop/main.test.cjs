@@ -9,8 +9,9 @@ const { test } = require("node:test");
 function controller({ verified, replies, response = 0, window }) {
   const calls = [];
   const messages = [];
+  const recovery = [];
   const fakeHost = {
-    finished: false, pending: null, origin: "http://127.0.0.1:8030",
+    finished: false, pending: null, origin: "http://127.0.0.1:8030", identity: { host_id: "child" },
     async control(command) {
       calls.push(command);
       const reply = replies.shift();
@@ -26,7 +27,7 @@ function controller({ verified, replies, response = 0, window }) {
     quit() { calls.push("quit"); },
     exit(code) { calls.push(["exit", code]); },
   };
-  function BrowserWindow() { return window; }
+  function BrowserWindow() { return typeof window === "function" ? window() : window; }
   BrowserWindow.getAllWindows = () => [];
   const electron = {
     app, BrowserWindow,
@@ -36,12 +37,15 @@ function controller({ verified, replies, response = 0, window }) {
   };
   const context = {
     require: name => name === "electron" ? electron : require(name),
-    __dirname, process, setImmediate, URL, fakeHost, verifiedInitial: verified,
+    __dirname, process, URL, AbortController, clearTimeout,
+    setTimeout: (callback, delay) => setTimeout(callback, delay === 12000 ? 100 : 1),
+    setImmediate: callback => recovery.push(callback),
+    fakeHost, verifiedInitial: verified,
   };
   const source = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   const api = vm.runInNewContext(source + `\nhost = fakeHost; verified = verifiedInitial;
     hostAvailable = true; ({ closeHost, reopen, openWindow })`, context);
-  return { ...api, calls, messages, fakeHost };
+  return { ...api, calls, messages, recovery, fakeHost };
 }
 
 test("unverified startup cannot resume admission; safe quit remains available", async () => {
@@ -110,30 +114,113 @@ test("stopped acknowledgement with zero exit can complete a pending shutdown", a
 });
 
 
-test("main window is shown only after the actual WebUI renderer loads", async () => {
-  for (const [url, pageLoaded, accepted] of [
-    ["http://127.0.0.1:8030/", true, true],
-    ["http://127.0.0.1:8030/", false, false],
-    ["http://127.0.0.1:8031/", true, false],
+function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
+  let visible = false;
+  let destroyed = false;
+  const listeners = new Map();
+  const window = {
+    webContents: {
+      on(name, callback) { listeners.set(name, callback); },
+      setWindowOpenHandler() {},
+      getURL() { return url; },
+      executeJavaScript: probe ?? (async () => ({ hostId: "child", version: "0.1.0" })),
+    },
+    on() {},
+    loadURL: load ?? (async () => {}),
+    isDestroyed() { return destroyed; },
+    show() { visible = true; },
+    destroy() { destroyed = true; visible = false; },
+  };
+  return { window, listeners, get visible() { return visible; }, get destroyed() { return destroyed; } };
+}
+
+test("main window waits for initialized same-Host renderer, not the static shell", async () => {
+  let probes = 0;
+  const view = renderer({ probe: async () => ++probes === 1
+    ? { version: "—" } : { hostId: "child", version: "0.1.0" } });
+  const c = controller({ verified: true, replies: [], window: view.window });
+  await c.reopen();
+  assert.equal(probes, 2);
+  assert.equal(view.visible, true);
+  assert.equal(view.destroyed, false);
+  assert.equal(c.recovery.length, 0);
+});
+
+test("invalid or stalled renderer times out or fails without showing a main window", async () => {
+  const never = () => new Promise(() => {});
+  for (const options of [
+    { probe: async () => ({ version: "—" }) }, // Static HTML, script missing.
+    { probe: async () => ({ hostId: "other", version: "0.1.0" }) },
+    { probe: async () => ({ hostId: "child", version: "other" }) },
+    { url: "http://127.0.0.1:8031/" },
+    { url: "http://127.0.0.1:8030/static/help/webui.html" },
+    { load: never },
+    { probe: never },
+    { probe: async () => { throw new Error("renderer unavailable"); } },
   ]) {
-    let visible = false;
-    let destroyed = false;
-    const window = {
-      webContents: {
-        on() {}, setWindowOpenHandler() {},
-        getURL() { return url; },
-        async executeJavaScript() { return pageLoaded; },
-      },
-      on() {},
-      async loadURL() {},
-      isDestroyed() { return destroyed; },
-      show() { visible = true; },
-      destroy() { destroyed = true; },
-    };
-    const c = controller({ verified: true, replies: [], window });
-    if (accepted) await c.openWindow();
-    else await assert.rejects(c.openWindow(), /WebUI did not load/);
-    assert.equal(visible, accepted);
-    assert.equal(destroyed, !accepted);
+    const view = renderer(options);
+    const c = controller({ verified: true, replies: [], window: view.window });
+    await c.reopen();
+    assert.equal(view.visible, false);
+    assert.equal(view.destroyed, true);
+    assert.equal(c.recovery.length, 1);
+    assert.deepEqual(c.calls, ["verify"]); // Keep the Host; recovery is explicit.
   }
+});
+
+test("Quit cancels stalled startup and uses the ordinary private shutdown once", async () => {
+  for (const phase of ["load", "probe"]) {
+    let release, started;
+    const entered = new Promise(resolve => { started = resolve; });
+    const pending = () => { started(); return new Promise(resolve => { release = resolve; }); };
+    const view = renderer({ [phase]: pending });
+    const c = controller({ verified: true, replies: [
+      { event: "shutdown_ready", warnings: [] }, { event: "stopped" },
+    ], window: view.window });
+    const reopening = c.reopen();
+    await entered;
+    await c.closeHost("quit");
+    await c.closeHost("quit");
+    await reopening;
+    assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "shutdown", "quit"]);
+    assert.equal(view.destroyed, true);
+    assert.equal(c.recovery.length, 0);
+    release({ hostId: "child", version: "0.1.0" });
+    await Promise.resolve();
+    assert.equal(view.visible, false);
+  }
+});
+
+test("renderer crash during opening queues only one recovery", async () => {
+  let started;
+  const entered = new Promise(resolve => { started = resolve; });
+  const view = renderer({ load: () => { started(); return new Promise(() => {}); } });
+  const c = controller({ verified: true, replies: [], window: view.window });
+  const reopening = c.reopen();
+  await entered;
+  view.listeners.get("render-process-gone")();
+  await reopening;
+  assert.equal(view.destroyed, true);
+  assert.equal(c.recovery.length, 1);
+  assert.deepEqual(c.calls, ["verify"]);
+});
+
+test("cancelled Quit during loading returns to a new renderer after safe resume", async () => {
+  let started;
+  const entered = new Promise(resolve => { started = resolve; });
+  const stalled = renderer({ load: () => { started(); return new Promise(() => {}); } });
+  const replacement = renderer();
+  const windows = [stalled.window, replacement.window];
+  const c = controller({ verified: true, response: 0, replies: [
+    { event: "shutdown_ready", warnings: ["simulated_output_unconfirmed"] },
+    { event: "resumed" },
+  ], window: () => windows.shift() });
+  const reopening = c.reopen();
+  await entered;
+  await c.closeHost("quit");
+  await reopening;
+  assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "resume", "verify"]);
+  assert.equal(stalled.destroyed, true);
+  assert.equal(replacement.visible, true);
+  assert.equal(c.recovery.length, 0);
 });

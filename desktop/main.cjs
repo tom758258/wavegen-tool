@@ -7,6 +7,7 @@ const { OwnedHost, allowedURL } = require("./owned-host.cjs");
 const { version } = require("./package.json");
 
 const title = "Wavegen Tool";
+const WINDOW_STARTUP_MS = 12000;
 const iconFolder = app.isPackaged ? path.join(__dirname, "assets")
   : path.resolve(__dirname, "../src/wavegen_tool_webui/static");
 const icon = path.join(iconFolder, process.platform === "win32" ? "wavegen-icon.ico" : "wavegen-icon.png");
@@ -16,6 +17,7 @@ let helpWindow;
 let tray;
 let browserSession;
 let working = false;
+let opening;
 let closing = false;
 let verified = false;
 let prepared = false;
@@ -126,7 +128,7 @@ async function openHelp(url) {
   }
 }
 
-async function openWindow() {
+async function openWindow(signal) {
   const window = mainWindow = newWindow({ width: 1200, height: 840, minWidth: 640, minHeight: 480 });
   harden(window, false);
   window.on("close", event => {
@@ -138,58 +140,110 @@ async function openWindow() {
     if (closing || window.isDestroyed()) return;
     ensureTray();
     window.destroy();
-    void recoverWindow("The Wavegen window closed unexpectedly.").catch(() => {});
+    if (opening) {
+      opening.controller.abort(new Error("The Wavegen renderer stopped during startup."));
+    } else {
+      void recoverWindow("The Wavegen window closed unexpectedly.").catch(() => {});
+    }
   });
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = undefined;
   });
-  try {
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  async function load() {
+    signal.throwIfAborted();
     await window.loadURL(host.origin);
-    if (window.isDestroyed()) return;
-    const loaded = window.webContents.getURL();
-    // An HTTP error or blank page is not the main WebUI. Keep the window
-    // hidden until its actual renderer contains the existing controls.
-    if (!allowedURL(loaded, host.origin) || new URL(loaded).pathname !== "/" ||
-        !await window.webContents.executeJavaScript(
-          "Boolean(document.getElementById('device-form') && document.getElementById('version'))"
-        )) {
-      throw new Error("The Wavegen WebUI did not load.");
+    while (!window.isDestroyed()) {
+      signal.throwIfAborted();
+      const loaded = window.webContents.getURL();
+      if (!allowedURL(loaded, host.origin) || new URL(loaded).pathname !== "/") {
+        throw new Error("The Wavegen WebUI did not load.");
+      }
+      // Static HTML is not readiness. The existing browser script publishes
+      // this marker only after its initial same-Host observation succeeds.
+      const ready = await window.webContents.executeJavaScript(
+        "({hostId: document.documentElement.dataset.wavegenReadyHost, " +
+        "version: document.getElementById('version')?.textContent})"
+      );
+      signal.throwIfAborted();
+      if (ready?.hostId === host.identity.host_id && ready.version === version) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
     }
-    if (!window.isDestroyed()) window.show();
+    throw new Error("The Wavegen window closed during startup.");
+  }
+  try {
+    await Promise.race([load(), cancelled]);
+    signal.throwIfAborted();
+    if (window.isDestroyed() || !hostAvailable) {
+      throw new Error("The Wavegen Host or window is unavailable.");
+    }
+    window.show();
   } catch (error) {
     ensureTray();
     if (!window.isDestroyed()) window.destroy();
     throw error;
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
 }
 
 async function recoverWindow(message) {
+  if (closing) return;
   const result = await dialog.showMessageBox({
     type: "warning", title, message,
     detail: "The local Host is still owned by Wavegen Tool.",
     buttons: ["Reopen window", "Quit safely"], defaultId: 0, cancelId: 1,
   });
   if (result.response === 0) await reopen();
-  else await closeHost("quit");
+  else if (await closeHost("quit") === "resumed") await reopen();
 }
 
 async function reopen() {
   if (closing || working || !verified || !hostAvailable) return;
   working = true;
+  const attempt = opening = { controller: new AbortController(), quit: false };
+  const { signal } = attempt.controller;
+  const timer = setTimeout(() => {
+    attempt.controller.abort(new Error("The Wavegen window startup timed out."));
+  }, WINDOW_STARTUP_MS);
+  let failed = false;
   try {
     await host.verify();
+    signal.throwIfAborted();
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
-    else await openWindow();
+    else await openWindow(signal);
+    signal.throwIfAborted();
   } catch {
+    failed = true;
     ensureTray();
-    setImmediate(() => void recoverWindow("The Wavegen window could not be reopened.").catch(() => {}));
   } finally {
+    clearTimeout(timer);
+    opening = undefined;
     working = false;
+  }
+  if (attempt.quit) {
+    // A Quit during loading cancels only the renderer attempt. The Host
+    // still follows its normal drain, warnings, and private shutdown.
+    if (await closeHost("quit") === "resumed") await reopen();
+  } else if (failed) {
+    setImmediate(() => void recoverWindow("The Wavegen window could not be reopened.").catch(() => {}));
   }
 }
 
 async function closeHost(intent, startupFailure = false) {
-  if (closing || working) return;
+  if (closing) return;
+  if (working) {
+    if (intent === "quit" && opening) {
+      opening.quit = true;
+      opening.controller.abort(new Error("Window startup cancelled by Quit."));
+    }
+    return;
+  }
   // A child that failed startup identity verification may only be stopped.
   if (intent === "resume" && !verified) {
     await inform("The local Host has not been verified.",
@@ -251,6 +305,7 @@ async function closeHost(intent, startupFailure = false) {
       finish();
     } else if (reply.event === "resumed") {
       prepared = false;
+      return "resumed";
     } else {
       if (reply.command === "prepare_shutdown" || reply.event === "shutdown_incomplete") prepared = false;
       if (reply.event === "control_not_received") {

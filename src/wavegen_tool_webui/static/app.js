@@ -909,6 +909,7 @@ function invalidateHost() {
   latestPending = null;
   $("latest-result").textContent = "—";
   hostInvalid = true;
+  delete document.documentElement.dataset.wavegenReadyHost;
   mutationUncertain = false;
   uncertainEpoch = null;
   contextUncertain = true;
@@ -5195,9 +5196,10 @@ async function pollAdmission() {
       errorReasonKey = "";
       renderStatus();
       await refreshContext();
-      if (hostInvalid) return;
+      if (hostInvalid || !context || contextUncertain) return;
       initialized = true;
       updateButtons();
+      document.documentElement.dataset.wavegenReadyHost = hostId;
       if (syncRequested) requestSync();
       return;
     }
