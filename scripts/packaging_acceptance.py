@@ -180,8 +180,8 @@ def build_desktop():
 
 def build_distributions(destination):
     run("uv", "lock", "--check")
-    run("uv", "build", "--no-sources", "--build-constraints", ROOT / "scripts/build-constraints.txt",
-        "--out-dir", destination)
+    run("uv", "build", "--no-sources", "--no-create-gitignore",
+        "--build-constraints", ROOT / "scripts/build-constraints.txt", "--out-dir", destination)
 
 
 def windows_zip(folder, archive):
