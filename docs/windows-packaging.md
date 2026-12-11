@@ -70,8 +70,10 @@ the owned Host port closes. Try an occupied fixed port and verify that the app
 reports the startup failure. Perform these checks with simulation or dry-run
 selected and without a connected instrument.
 
-The **Build Windows** GitHub Actions workflow runs on demand. It can build the
-bundle or desktop, stage release files, or run full acceptance. The draft
-option defaults to off. Creating a draft requires an explicit request on
-`main`, full acceptance for the same commit and artifact hashes, and native
-review of that commit. Publishing remains a separate action.
+The **Build Windows** GitHub Actions workflow runs on demand. Select
+`build_mode` (`bundle`, `desktop`, `release`, or `release-acceptance`); the
+default is `release`. The `create_draft` option defaults to off. Creating a
+draft requires an explicit request on `main`, `release-acceptance` mode,
+and a passing acceptance report for the same commit and artifact hashes.
+Complete the native Windows review before publishing, which remains a
+separate action.

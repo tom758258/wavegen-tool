@@ -59,7 +59,8 @@ npm --prefix desktop start
 以已被佔用的固定連接埠啟動，確認程式顯示失敗。請在 Sim 或 Dry-run 模式下
 執行這些檢查，並保持實體儀器未連線。
 
-GitHub Actions 的 **Build Windows** 可手動執行，支援建置共用套件或桌面版、
-整理發行檔案，以及執行完整驗收。預設關閉建立草稿的選項。建立草稿須在
-`main` 上明確選擇，且同一提交與相同檔案雜湊的完整驗收均通過，並已在
-Windows 實機檢查該提交。正式發布需另外執行。
+GitHub Actions 的 **Build Windows** 可手動執行。選擇 `build_mode`（`bundle`、
+`desktop`、`release` 或 `release-acceptance`），預設為 `release`。
+`create_draft` 預設關閉。建立草稿須在 `main` 上明確選擇、使用
+`release-acceptance` 模式，且同一提交與相同檔案雜湊的完整驗收報告均通過。
+正式發布前請完成 Windows 實機檢查；正式發布需另外執行。
