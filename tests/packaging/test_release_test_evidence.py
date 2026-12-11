@@ -1,0 +1,225 @@
+"""Release test evidence decisions with fake API and local commands; no hardware."""
+
+from http.client import IncompleteRead
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+HELPER = runpy.run_path(str(ROOT / "scripts/release_test_evidence.py"))
+CI = HELPER["github_evidence"]
+LOCAL = HELPER["local_evidence"]
+COMMIT = "a" * 40
+REPO = "owner/wavegen-tool"
+
+
+def test_cloud_evidence_uses_exact_successful_push_and_required_jobs(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    run = dict(id=42, run_number=7, run_attempt=2, head_sha=COMMIT, event="push",
+               head_branch="main", path=".github/workflows/tests.yml",
+               repository={"full_name": REPO}, head_repository={"full_name": REPO},
+               status="completed", conclusion="success")
+    jobs = [dict(name=name, status="completed", head_sha=COMMIT, conclusion="success",
+                 steps=[dict(name=HELPER["FULL_TEST_STEP"], status="completed", conclusion="success")]
+                 if name == HELPER["FULL_TEST_JOB"] else [])
+            for name in sorted(HELPER["REQUIRED_JOBS"])]
+    requests = []
+
+    def get(path):
+        requests.append(path)
+        if "/workflows/" in path:
+            return {"total_count": 1, "workflow_runs": [run]}
+        return {"total_count": len(jobs), "jobs": jobs}
+
+    result = CI(REPO, COMMIT, get)
+    assert result["source"] == "github" and result["commit_sha"] == COMMIT
+    assert result["run_id"] == 42 and result["run_attempt"] == 2
+    HELPER["validate_evidence"](result, COMMIT, "Auto")
+    full_step = next(j for j in jobs if j["name"] == HELPER["FULL_TEST_JOB"])["steps"][0]
+    full_step["conclusion"] = "skipped"
+    assert CI(REPO, COMMIT, get) is None
+    full_step["conclusion"] = "success"
+    assert f"head_sha={COMMIT}" in requests[0] and "event=push" in requests[0]
+    assert "filter=latest" in requests[1]
+    required = next(j for j in jobs if j["name"] in HELPER["REQUIRED_JOBS"])
+    required["conclusion"] = "skipped"
+    assert CI(REPO, COMMIT, get) is None
+    required["conclusion"] = "failure"
+    with pytest.raises(RuntimeError):
+        CI(REPO, COMMIT, get)
+    required["conclusion"] = "success"
+    run["conclusion"] = "cancelled"
+    assert CI(REPO, COMMIT, get) is None
+    required["conclusion"] = "failure"
+    other = next(j for j in jobs if j is not required)
+    other["conclusion"] = "cancelled"
+    jobs.remove(other)
+    jobs.insert(0, other)
+    with pytest.raises(RuntimeError):
+        CI(REPO, COMMIT, get)
+    run["conclusion"] = "success"
+    with pytest.raises(RuntimeError):
+        CI(REPO, COMMIT, get)
+    required["conclusion"] = "success"
+    assert CI(REPO, COMMIT, get) is None
+    other["conclusion"] = "success"
+    jobs.pop()
+    assert CI(REPO, COMMIT, get) is None
+    run["conclusion"] = "failure"
+    with pytest.raises(RuntimeError):
+        CI(REPO, COMMIT, get)
+    run["status"] = "in_progress"
+    assert CI(REPO, COMMIT, get) is None
+    run["head_sha"] = "b" * 40
+    assert CI(REPO, COMMIT, get) is None
+    run["head_sha"] = COMMIT
+    run["event"] = "pull_request"
+    assert CI(REPO, COMMIT, get) is None
+
+
+def test_cloud_api_failure_or_local_environment_falls_back(monkeypatch):
+    cloud = HELPER["cloud_evidence"]
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("GITHUB_SHA", COMMIT)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append(args)
+        raise OSError("unavailable")
+
+    monkeypatch.setitem(cloud.__globals__, "urlopen", unavailable)
+    assert cloud(COMMIT, "token") is None and not calls
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert cloud(COMMIT, "token") is None and len(calls) == 1
+
+    class Truncated(io.BytesIO):
+        def read(self, *args):
+            raise IncompleteRead(b"partial")
+
+    for response in (Truncated(), io.BytesIO(b"invalid json")):
+        monkeypatch.setitem(cloud.__globals__, "urlopen", lambda *a, **kw: response)
+        assert cloud(COMMIT, "token") is None
+
+
+def test_local_evidence_reuse_invalidation_and_failure(monkeypatch, tmp_path):
+    run_dir = tmp_path / "run-1"
+    run_dir.mkdir()
+    cache = tmp_path / "test-evidence.json"
+    calls = []
+    env = ["a" * 64]
+    monkeypatch.setitem(LOCAL.__globals__, "clean_source", lambda commit: None)
+    monkeypatch.setitem(LOCAL.__globals__, "environment", lambda: env[0])
+    assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is False
+    assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is True
+    assert len(calls) == 1
+    assert LOCAL(COMMIT, "Full", run_dir, calls.append)["reused"] is False
+    assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
+    env[0] = "b" * 64
+    assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
+    cache.write_text("invalid", encoding="utf-8")
+    assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
+    invalid = json.loads(cache.read_text(encoding="utf-8"))
+    invalid["hardware_touched"] = 0
+    cache.write_text(json.dumps(invalid), encoding="utf-8")
+    assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
+    assert len(calls) == 6
+
+    def fail(_):
+        raise subprocess.CalledProcessError(1, "pytest")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        LOCAL("b" * 40, "Full", run_dir, fail)
+    assert not cache.exists()
+
+
+def test_tool_paths_and_optimization_invalidate_local_evidence(monkeypatch, tmp_path):
+    run_dir = tmp_path / "run-1"
+    run_dir.mkdir()
+    tools = {name: str(tmp_path / name) for name in ("node", "pwsh", "powershell.exe")}
+    calls = []
+    monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
+    monkeypatch.setattr(HELPER["shutil"], "which", tools.get)
+    monkeypatch.setitem(LOCAL.__globals__, "checked_output", lambda *args: "1.2.3")
+    monkeypatch.setitem(LOCAL.__globals__, "clean_source", lambda commit: None)
+    assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is False
+    assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is True
+    for name in tools:
+        tools[name] = str(tmp_path / "other" / name)
+        assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is False
+    assert len(calls) == 4
+    monkeypatch.setenv("PYTHONOPTIMIZE", "1")
+    with pytest.raises(RuntimeError, match="optimization"):
+        LOCAL(COMMIT, "Full", run_dir, calls.append)
+    assert not (tmp_path / "test-evidence.json").exists()
+
+
+def test_changed_source_during_tests_cannot_create_evidence(monkeypatch, tmp_path):
+    run_dir = tmp_path / "run-1"
+    run_dir.mkdir()
+    clean = True
+
+    def check(commit):
+        if not clean:
+            raise RuntimeError("dirty")
+
+    def run(_):
+        nonlocal clean
+        clean = False
+
+    monkeypatch.setitem(LOCAL.__globals__, "clean_source", check)
+    monkeypatch.setitem(LOCAL.__globals__, "environment", lambda: "a" * 64)
+    with pytest.raises(RuntimeError, match="dirty"):
+        LOCAL(COMMIT, "Auto", run_dir, run)
+    assert not (tmp_path / "test-evidence.json").exists()
+
+
+@pytest.mark.parametrize("mode, remote", [("Auto", True), ("Auto", False), ("Full", True)])
+def test_select_evidence_source(monkeypatch, tmp_path, mode, remote):
+    select = HELPER["select_evidence"]
+    run_dir = tmp_path / "run-1"
+    run_dir.mkdir()
+    monkeypatch.setenv("WAVEGEN_RELEASE_CI_TOKEN", "fixture-token")
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    calls = []
+    monkeypatch.setitem(select.__globals__, "clean_source", lambda commit: None)
+
+    def cloud(commit, token):
+        calls.append("cloud")
+        assert token == "fixture-token"
+        if remote:
+            return HELPER["evidence"](commit, "github", HELPER["CI_PROFILE"],
+                                      reused=True, repository=REPO, run_id=42, run_attempt=1)
+        return None
+
+    def local(commit, requested_mode, directory, run_tests):
+        calls.append("local")
+        assert requested_mode == mode and directory == run_dir
+        assert "WAVEGEN_RELEASE_CI_TOKEN" not in os.environ
+        return HELPER["evidence"](commit, "local", HELPER["LOCAL_PROFILE"],
+                                  reused=False, environment="a" * 64)
+
+    monkeypatch.setitem(select.__globals__, "cloud_evidence", cloud)
+    monkeypatch.setitem(select.__globals__, "local_evidence", local)
+    result = select(COMMIT, mode, run_dir, None)
+    assert calls == (["local"] if mode == "Full" else ["cloud"] if remote else ["cloud", "local"])
+    assert result["source"] == ("github" if calls[-1] == "cloud" else "local")
+
+
+def test_invalid_evidence_is_not_accepted():
+    validate = HELPER["validate_evidence"]
+    candidate = HELPER["evidence"](COMMIT, "local", HELPER["LOCAL_PROFILE"],
+                                   reused=True, environment="a" * 64)
+    validate(candidate, COMMIT, "Auto")
+    for changes in ({"commit_sha": "b" * 40}, {"hardware_touched": 0},
+                    {"status": "failed"}, {"profile": "other"}, {"reused": "true"}):
+        with pytest.raises(RuntimeError):
+            validate(dict(candidate, **changes), COMMIT, "Auto")
+    with pytest.raises(RuntimeError):
+        validate(candidate, COMMIT, "Full")

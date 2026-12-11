@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, dialog, Menu, session, Tray } = require("electron");
+const { app, BrowserWindow, dialog, Menu, screen, session, shell, Tray } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { OwnedHost, allowedURL } = require("./owned-host.cjs");
@@ -13,7 +13,6 @@ const iconFolder = app.isPackaged ? path.join(__dirname, "assets")
 const icon = path.join(iconFolder, process.platform === "win32" ? "wavegen-icon.ico" : "wavegen-icon.png");
 let host;
 let mainWindow;
-let helpNavigation;
 let tray;
 let browserSession;
 let working = false;
@@ -79,11 +78,10 @@ function inform(message, detail) {
     ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
 }
 
-function harden(window, isHelp) {
+function harden(window) {
   const contents = window.webContents;
   const allow = url => hostAvailable && allowedURL(url, host.origin) &&
-    (isHelp ? /^(\/static\/help\/(?:webui|supported-models)(?:\.zh-TW)?\.html)$/.test(new URL(url).pathname)
-      : new URL(url).pathname === "/");
+    new URL(url).pathname === "/";
   function guard(event, url) {
     if (!allow(event.url ?? url)) event.preventDefault();
   }
@@ -92,10 +90,7 @@ function harden(window, isHelp) {
   contents.on("will-redirect", guard);
   contents.on("will-attach-webview", event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
-    if (!isHelp && hostAvailable && allowedURL(url, host.origin) &&
-        /^\/static\/help\/(?:webui|supported-models)(?:\.zh-TW)?\.html$/.test(new URL(url).pathname)) {
-      void openHelp(url);
-    }
+    void openHelp(url);
     return { action: "deny" };
   });
   window.on("page-title-updated", event => event.preventDefault());
@@ -112,51 +107,28 @@ function newWindow(options) {
 }
 
 async function openHelp(url) {
-  if (closing || !hostAvailable) return;
-  if (helpNavigation && !helpNavigation.window.isDestroyed()) {
-    helpNavigation.window.focus();
-  } else {
-    const window = newWindow({ width: 920, height: 760, title: "Wavegen Tool Help" });
-    const navigation = helpNavigation = { window, pending: undefined, loading: false };
-    harden(window, true);
-    window.removeMenu();
-    window.on("closed", () => {
-      if (helpNavigation === navigation) helpNavigation = undefined;
-    });
-  }
-  const navigation = helpNavigation;
-  const { window } = navigation;
-  navigation.pending = url;
-  if (navigation.loading) return;
-
-  // Electron cancellation events can reject more than one overlapping
-  // loadURL promise. Serialize navigation and keep only the latest request.
-  navigation.loading = true;
+  if (closing || !hostAvailable || !allowedURL(url, host.origin)) return;
+  const target = new URL(url);
+  if (!/^\/static\/help\/(?:webui|supported-models)(?:\.zh-TW)?\.html$/.test(target.pathname)) return;
+  const preference = target.searchParams.get("theme");
+  target.search = "";
+  target.searchParams.set("theme", ["system", "light", "dark"].includes(preference) ? preference : "system");
   try {
-    while (!closing && hostAvailable && !window.isDestroyed() && navigation.pending !== undefined) {
-      const next = navigation.pending;
-      navigation.pending = undefined;
-      try {
-        await window.loadURL(next);
-      } catch {
-        if (closing || window.isDestroyed()) return;
-        if (navigation.pending !== undefined) continue;
-        window.destroy();
-        return;
-      }
-      if (closing || !hostAvailable || window.isDestroyed()) return;
-      // A successful load also satisfies an identical queued request.
-      if (navigation.pending === next) navigation.pending = undefined;
-      if (navigation.pending === undefined) window.show();
+    await shell.openExternal(target.href);
+  } catch {
+    if (!closing && hostAvailable) {
+      await inform("Could not open Help.", "Try opening Help again in your default browser.").catch(() => {});
     }
-  } finally {
-    navigation.loading = false;
   }
 }
 
 async function openWindow(signal) {
-  const window = mainWindow = newWindow({ width: 1200, height: 840, minWidth: 640, minHeight: 480 });
-  harden(window, false);
+  const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
+  const window = mainWindow = newWindow({
+    width: Math.min(1920, workWidth),
+    height: Math.min(1080, workHeight),
+  });
+  harden(window);
   window.on("close", event => {
     if (closing) return;
     event.preventDefault();

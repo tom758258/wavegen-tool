@@ -41,7 +41,7 @@ Open Desktop or Browser WebUI as described above.
 
 Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.
 
-Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and language links retain the theme. Desktop's embedded Help does not open external websites; consult optional online references separately in a normal browser.
+Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and language links retain the theme. Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages. Optional online references need an internet connection.
 
 ## Connect a device and select a mode
 

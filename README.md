@@ -221,14 +221,21 @@ to the full path of another interpreter that has this checkout and the
 | `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/` with the three Python executables and one shared `_internal` |
 | `./scripts/build_desktop.ps1` | `dist/desktop/win-unpacked/` with Electron and the shared Windows bundle |
 | `./scripts/build_release.ps1` | `release/<version>/` with the Windows x64 ZIP, wheel, source distribution, and `checksums.txt` |
-| `./scripts/release-acceptance.ps1` | Release files and `.tmp_tests/packaging-acceptance.json` |
+| `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/` with `release/<version>/`, `report.json` and `summary.md` |
 
-Use a fresh `release/<version>/` for each release build. The ZIP extracts to
-`wavegen-tool-<version>/`. Full acceptance starts
-from a clean committed checkout and builds once. It installs the wheel and
-source distribution in separate environments, tests the extracted Windows
-executables from a path with spaces and non-ASCII characters, and runs
-the hardware-free suite. Keep the notice and license files with the Windows program.
+Use a fresh `release/<version>/` for each release build. The release ZIP extracts to
+`wavegen-tool-<version>/`. Acceptance starts from a clean committed checkout.
+The default `-TestMode Auto` reuses successful full test evidence for the exact
+commit from a matching local environment or an eligible main-push Tests CI run;
+if none qualifies, it runs all required hardware-free pytest and Node tests.
+Missing, pending, cancelled or unavailable CI evidence falls back to local tests
+unless a completed CI run or job explicitly failed. Local tests require Node,
+Windows PowerShell and PowerShell 7, with Python optimization disabled.
+Use `-TestMode Full` to run the
+required tests again without reusing evidence. After tests pass, acceptance
+builds once in its own run directory, installs the wheel and source distribution
+in separate environments, and tests the extracted Windows executables from a
+path with spaces and non-ASCII characters. Keep the notice and license files with the Windows program.
 Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
 
 ## Test
@@ -269,7 +276,13 @@ selected and without a connected instrument.
 
 The **Build Windows** GitHub Actions workflow runs on demand. Select
 `build_mode` (`bundle`, `desktop`, `release`, or `release-acceptance`); the
-default is `release`. The `create_draft` option defaults to off. Creating a
+default is `release`. Downloads are named
+`wavegen-tool-windows-<build_mode>-<short-sha>` and retained for 30 days.
+The `bundle` and `desktop` artifacts contain a ZIP with a `wavegen-tool/` root;
+`release` and `release-acceptance` contain the Windows ZIP, wheel, source
+archive and `checksums.txt` directly, without a version directory. Acceptance
+reports are uploaded separately with an `-evidence` suffix.
+The `create_draft` option defaults to off. Creating a
 draft requires an explicit request on `main`, `release-acceptance` mode,
 and a passing acceptance report for the same commit and artifact hashes.
 Complete the native Windows review before publishing, which remains a
