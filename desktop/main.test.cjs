@@ -56,7 +56,7 @@ function controller({ verified, replies, response = 0, window, onDialog }) {
   const source = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   const api = vm.runInNewContext(source + `\nhost = fakeHost; verified = verifiedInitial;
     hostAvailable = true; ({
-      closeHost, reopen, openWindow, recoverWindow, menuItems,
+      closeHost, reopen, openWindow, recoverWindow, menuItems, openHelp,
       hostExited() { hostAvailable = false; fakeHost.finished = true; abnormalExit = true; },
     })`, context);
   return { ...api, calls, messages, dialogs, recovery, fakeHost, appEvents };
@@ -146,6 +146,8 @@ function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
     loadURL: load ?? (async () => {}),
     isDestroyed() { return destroyed; },
     show() { visible = true; },
+    focus() {},
+    removeMenu() {},
     destroy() {
       destroyed = true;
       visible = false;
@@ -154,6 +156,81 @@ function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
   };
   return { window, listeners, get visible() { return visible; }, get destroyed() { return destroyed; } };
 }
+
+function helpRenderer() {
+  const loads = [];
+  const view = renderer({
+    load: url => new Promise((resolve, reject) => loads.push({ url, resolve, reject })),
+  });
+  return Object.assign(view, { loads });
+}
+
+const englishHelp = "http://127.0.0.1:8030/static/help/webui.html?theme=light";
+const chineseHelp = "http://127.0.0.1:8030/static/help/webui.zh-TW.html?theme=dark";
+
+test("only the latest overlapping Help load may show or close the window", async () => {
+  for (const [outcome, latestFirst] of [
+    ["reject", false], ["reject", true], ["resolve", false],
+  ]) {
+    const view = helpRenderer();
+    let windows = 0;
+    const c = controller({
+      verified: true, replies: [], window: () => { windows++; return view.window; },
+    });
+    const first = c.openHelp(englishHelp);
+    const latest = c.openHelp(chineseHelp);
+    assert.equal(windows, 1);
+    assert.deepEqual(view.loads.map(load => load.url), [englishHelp, chineseHelp]);
+    if (latestFirst) {
+      view.loads[1].resolve();
+      await latest;
+    }
+    view.loads[0][outcome](new Error("ERR_ABORTED"));
+    await first;
+    assert.equal(view.destroyed, false);
+    assert.equal(view.visible, latestFirst);
+    if (!latestFirst) {
+      view.loads[1].resolve();
+      await latest;
+    }
+    assert.equal(view.visible, true);
+    assert.deepEqual(c.calls, []);
+  }
+});
+
+test("Help reuses its window, closes on a current failure, and can be reopened", async () => {
+  const original = helpRenderer();
+  const replacement = helpRenderer();
+  const windows = [original.window, replacement.window];
+  const c = controller({ verified: true, replies: [], window: () => windows.shift() });
+  let opening = c.openHelp(englishHelp);
+  original.loads[0].resolve();
+  await opening;
+  assert.equal(original.visible, true);
+  opening = c.openHelp(chineseHelp);
+  original.loads[1].resolve();
+  await opening;
+  assert.equal(original.visible, true);
+  assert.deepEqual(original.loads.map(load => load.url), [englishHelp, chineseHelp]);
+  assert.equal(windows.length, 1);
+
+  const stale = c.openHelp(englishHelp);
+  opening = c.openHelp(chineseHelp);
+  original.loads[3].reject(new Error("ERR_FAILED"));
+  await opening;
+  assert.equal(original.destroyed, true);
+  assert.equal(original.visible, false);
+
+  opening = c.openHelp(englishHelp);
+  original.loads[2].resolve();
+  await stale;
+  assert.equal(replacement.visible, false);
+  assert.equal(replacement.destroyed, false);
+  replacement.loads[0].resolve();
+  await opening;
+  assert.equal(replacement.visible, true);
+  assert.deepEqual(c.calls, []);
+});
 
 test("main window waits for initialized same-Host renderer, not the static shell", async () => {
   let probes = 0;

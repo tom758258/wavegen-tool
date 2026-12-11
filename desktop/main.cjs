@@ -14,6 +14,7 @@ const icon = path.join(iconFolder, process.platform === "win32" ? "wavegen-icon.
 let host;
 let mainWindow;
 let helpWindow;
+let helpLoadId = 0;
 let tray;
 let browserSession;
 let working = false;
@@ -117,14 +118,18 @@ async function openHelp(url) {
     const window = helpWindow = newWindow({ width: 920, height: 760, title: "Wavegen Tool Help" });
     harden(window, true);
     window.removeMenu();
-    window.on("closed", () => { helpWindow = undefined; });
+    window.on("closed", () => {
+      if (helpWindow === window) helpWindow = undefined;
+    });
   }
   const window = helpWindow;
+  const loadId = ++helpLoadId;
   try {
     await window.loadURL(url);
-    if (!window.isDestroyed()) window.show();
+    // A newer Help navigation can abort this one. Only the latest owns the window.
+    if (loadId === helpLoadId && !window.isDestroyed()) window.show();
   } catch {
-    if (!window.isDestroyed()) window.destroy();
+    if (loadId === helpLoadId && !window.isDestroyed()) window.destroy();
   }
 }
 
