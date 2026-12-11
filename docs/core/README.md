@@ -51,8 +51,7 @@ input parsing, presentation, serialization, and adapter-specific lifecycle
 behavior. Core owns instrument-facing behavior and returns structured results
 or structured errors.
 
-The WebUI import package is currently reserved; it does not define a public
-WebUI feature surface.
+`wavegen_tool_webui` is the implemented optional HTTP/WebUI adapter used by the browser and Desktop. Its HTTP behavior is defined by the [WebUI contract](../contracts/wavegen-webui-api-contract.md); Python integrations should use the public Core API rather than WebUI internals.
 
 ## Identity and Model Registry
 
@@ -185,14 +184,6 @@ implementation helpers or construct SCPI directly.
 Core tests are hardware-free by default. Use dry-run, simulator, or fake VISA
 sessions for planning, validation, routing, safety, and error-path coverage.
 See the repository [Testing Guidelines](../testing-guidelines.md).
-
-## Related Documentation
-
-- [Core integration](#core-integration)
-- [Supported models](supported-models.md)
-- [CLI guide](../cli/README.md)
-- [Testing guidelines](../testing-guidelines.md)
-- [Worker contract](../contracts/wavegen-worker-contract.md)
 
 ## Independent settings readback
 
@@ -412,9 +403,9 @@ For system VISA USB sessions, cleanup also attempts return-to-local before
 closing the resource and resource manager. Cleanup failures remain structured
 Core errors and must not be hidden by an adapter.
 
-### Related Documentation
+## Related Documentation
 
-- [Core overview](#purpose-and-ownership)
+- [Core integration](#core-integration)
 - [Supported models](supported-models.md)
 - [CLI guide](../cli/README.md)
 - [Testing guidelines](../testing-guidelines.md)

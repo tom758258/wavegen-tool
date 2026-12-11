@@ -58,9 +58,43 @@ Choose one of the two identify examples; `@py` is TCPIP only.
 ## Output and Safety
 
 - Check load, amplitude, offset, grounding and channel first.
-- Configuration leaves affected outputs OFF; only explicit `output --state on` enables main output.
+- Ordinary configuration leaves affected outputs OFF. Main output can be enabled only through explicit `output --state on` or explicit execution of a workflow or Software Sequence that enables output.
 - Explicitly turn off and read status when finished; unknown is not confirmed OFF.
 - Ctrl+C or Worker Stop is not an emergency output-off action.
+
+### Explicitly authorized Live sine example
+
+Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test. Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.
+
+```powershell
+$env:WAVEGEN_TOOL_RESOURCE = "<your exact VISA resource>"
+$backend = "system" # USB or TCPIP; use "@py" only for TCPIP
+wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+Confirm identification, channel and current output state. Establish safe OFF before configuring the waveform and reading back status.
+
+```powershell
+wavegen-tool configure-sine --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+Confirm successful configuration, output OFF and applicable readback such as frequency and amplitude. Only if the physical load and signal are safe and output is required, deliberately execute:
+
+```powershell
+wavegen-tool output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state on --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+When finished or after a controllable failure, explicitly turn output OFF and verify:
+
+```powershell
+wavegen-tool output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state off --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+Do not continue to Output ON after a failed step. If communication fails or OFF cannot be confirmed, use the instrument's physical safety controls and verify directly. An interrupted process does not guarantee OFF.
 
 ## System Information and Readback
 
@@ -129,6 +163,45 @@ wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 100
 wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 ```
 
+Save the following UTF-8 document as `sequence.json`, then run the Dry-run command above. The plan should show configuration, ON, a one-second wait and OFF in order. Replace `--dry-run` with `--simulate` to execute in one simulator process; inspect cleanup at completion.
+
+```json
+{
+  "version": 1,
+  "loop_count": 1,
+  "steps": [
+    {
+      "action": "configure-sine",
+      "arguments": {
+        "channel": 1,
+        "frequency_hz": 1000,
+        "amplitude_vpp": 0.1
+      }
+    },
+    {
+      "action": "output",
+      "arguments": {
+        "channel": 1,
+        "enabled": true
+      }
+    },
+    {
+      "action": "wait",
+      "arguments": {
+        "seconds": 1
+      }
+    },
+    {
+      "action": "output",
+      "arguments": {
+        "channel": 1,
+        "enabled": false
+      }
+    }
+  ]
+}
+```
+
 ## Basic Workflows
 
 Inspect the plan with Dry-run; use `--simulate` for offline execution. Affected outputs must start OFF; inspect cleanup at completion.
@@ -142,10 +215,42 @@ Inspect the plan with Dry-run; use `--simulate` for offline execution. Affected 
 | `run-frequency-step` | `--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run` |
 | `apply-quick-output-preset` | `--preset square --dry-run` |
 
-Timed Output JSON example; Waveform Sequence uses up to 62 entries containing `waveform` and positive `duration_s`. Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell; Frequency Step up to 128 points. Presets do not enable output.
+Save the following Timed Output JSON as `waveform.json`. Waveform Sequence uses up to 62 entries containing `waveform` and positive `duration_s`. Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell; Frequency Step up to 128 points. Presets do not enable output.
 
 ```json
 {"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}
+```
+
+Save the following JSON as `waveforms.json` to plan two timed waveforms. The expected scheduled dwell is three seconds, excluding communication; execution must confirm OFF at completion.
+
+```json
+[
+  {
+    "waveform": {
+      "action": "configure-sine",
+      "arguments": {
+        "frequency_hz": 1000,
+        "amplitude_vpp": 0.1
+      }
+    },
+    "duration_s": 1
+  },
+  {
+    "waveform": {
+      "action": "configure-square",
+      "arguments": {
+        "frequency_hz": 1000,
+        "amplitude_vpp": 0.1
+      }
+    },
+    "duration_s": 2
+  }
+]
+```
+
+```powershell
+wavegen-tool run-timed-output --file waveform.json --duration-s 2 --dry-run --json
+wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
 ```
 
 ## Worker Automation

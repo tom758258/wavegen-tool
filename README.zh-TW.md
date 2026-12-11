@@ -13,7 +13,7 @@ Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控�
 - 靜態 sine（正弦波）、square（方波）、ramp（斜波）、triangle（三角波）、pulse（脈衝）、DC、noise（雜訊）及 PRBS 波形
 - 受支援的 AM、FM、PM、FSK、BPSK、PWM 及 Sum 組態
 - Counted Burst、Gated Burst、線性／對數掃頻及 List Sweep
-- [Basic Workflows](docs/cli/README.zh-TW.md#basic-workflows)，提供定時輸出、振幅漸變、輸出循環、波形 Sequence、頻率步進及預設組態
+- [Basic Workflows](docs/cli/README.zh-TW.md#basic-workflows基本工作流程)，提供定時輸出、振幅漸變、輸出循環、波形 Sequence、頻率步進及預設組態
 - dry-run 與模擬中的具名任意波形 CSV 上傳、播放、原生 Sequence 及所選通道的揮發性記憶體管理
 - 所選通道的狀態、輸出設定、輸出控制與有界限的錯誤佇列讀取
 - 透過已允許的 VISA Backend 明確使用 USB 或 TCPIP/LAN Product Live
@@ -74,16 +74,19 @@ uv sync --all-extras --locked --link-mode=copy
 uv run wavegen-tool --help
 ```
 
-鎖定的環境包含 PyVISA-py 及其網路探索依賴，不需另行安裝。預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍：`system` 接受 USB 與 TCPIP/LAN，`@py` 僅接受 TCPIP/LAN，`@bt` 沒有 Product Live 範圍。參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#installation-and-invocation)。
+鎖定的環境包含 PyVISA-py 及其網路探索依賴，不需另行安裝。預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍：`system` 接受 USB 與 TCPIP/LAN，`@py` 僅接受 TCPIP/LAN，`@bt` 沒有 Product Live 範圍。參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#安裝與呼叫)。
 
 ## 快速開始
 
 離線使用指南：
 
 ```powershell
-wavegen-tool user-guide --lang en
-wavegen-tool user-guide --lang zh-TW
+uv run wavegen-tool user-guide --lang en
+uv run wavegen-tool user-guide --lang zh-TW
 ```
+
+已安裝的 Python CLI 可直接使用 `wavegen-tool user-guide --lang zh-TW`；
+Windows 可攜版則於解壓縮目錄執行 `.\wavegen-tool.exe user-guide --lang zh-TW`。
 
 不接觸硬體，檢查已註冊 Profile：
 
@@ -117,7 +120,7 @@ uv run wavegen-tool configure-sine `
 uv run wavegen-tool list-resources --backend system
 ```
 
-選用的 `--live-only` 探索模式**確實會**開啟符合條件的 Resource 並查詢 `*IDN?`。列出 Resource 或取得 IDN 回應皆不會自動授予 Product Live 控制權限。參閱 [Resource 列出](docs/cli/README.zh-TW.md#visa-resource-listing)。
+選用的 `--live-only` 探索模式**確實會**開啟符合條件的 Resource 並查詢 `*IDN?`。列出 Resource 或取得 IDN 回應皆不會自動授予 Product Live 控制權限。參閱 [Resource 列出](docs/cli/README.zh-TW.md#visa-resource-列出)。
 
 dry-run 與模擬不使用硬體，不等於實機驗證。Direct CLI Live 需要操作人員提供 `--resource` 或由操作人員設定 `WAVEGEN_TOOL_RESOURCE`；Worker Live 及實機驗證腳本需要明確的 Resource 引數。訊號設定後保持 OFF，直到另行執行 `output --state on`。
 

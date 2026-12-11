@@ -96,7 +96,7 @@ uv run wavegen-tool configure-sine `
 | 輸出與觸發 | `configure-output`、`output`、`configure-sync`、`sync-output`、`trigger` |
 | 雙通道 | 耦合、Tracking、Combine、Phase Sync、群組輸出 |
 | Arbitrary 與序列 | 上傳、播放、原生序列、Software Sequence |
-| 工作流程 | [Basic Workflows](#basic-workflows) |
+| 工作流程 | [Basic Workflows](#basic-workflows基本工作流程) |
 | Worker | `worker`、`send-command`、`wait-ready`、`worker-status`、`worker-stop` |
 
 ## 安全與執行模式
@@ -361,7 +361,7 @@ uv run wavegen-tool configure-noise --dry-run --model keysight-33521b --bandwidt
 uv run wavegen-tool configure-prbs --dry-run --model keysight-33521b --bit-rate-bps 1000000 --amplitude-vpp 0.1 --pattern PN7
 ```
 
-Sine 參閱 [安全快速開始](#safe-quick-start)；Pulse 如上所示。
+Sine 參閱 [安全快速開始](#安全快速開始)；Pulse 如上所示。
 
 使用 `--leading-edge-s` 與 `--trailing-edge-s` 一起設定獨立脈衝邊緣，不能與 `--edge-time-s` 混用。實機 pulse 設定會查詢並驗證儀器適用的動態邊緣限制；dry-run 只能驗證無硬體限制。
 
@@ -1070,6 +1070,16 @@ uv run wavegen-tool worker-stop --port 8765 --json
 
 這只使用模擬器，不使用實機。`send-command` 回傳 HTTP 202 表示接收而非完成；後續 readiness/status 呼叫提供生命週期資訊。Worker stop 請求不會關閉實體輸出：停止 **Live** Worker 前，須傳送帶有 `{"enabled":false}` 的明確 `output` 命令並等待完成。
 
+## 測試
+
+從專案根目錄執行受影響的無硬體測試。Direct CLI、Worker 與驗證腳本的測試各自位於 `tests/cli/`；Help 生成一致性請參閱 [Help 維護](../help/README.md)。
+
+```powershell
+uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
+```
+
+依 [Testing Guidelines](../testing-guidelines.md) 選擇必要的整合與安全檢查，不將模擬結果視為實機證據。
+
 ## CLI 驗證腳本
 
 這些貢獻者腳本獨立於一般 Product Live，且在實體 VISA I/O 前需要操作人員授權。它們共用一份 Full 案例清單。
@@ -1264,9 +1274,7 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 
 - 不同於一般 CLI/Worker 控制，明確啟動的 Real Live Full 在確認主輸出與 Sync 皆 OFF 後，於**每個獨立案例**前執行有界限的 `*RST`。
 - 等待 `*OPC?`、再次關閉 Sync、驗證安全 OFF 狀態並檢查有界限的錯誤佇列。
-- **重設可能短暫啟用 Sync BNC。
-- 確認 Real Full 前須檢查接線並斷開敏感設備。
-- ** 不安全或失敗的重設會阻止後續案例。
+- **重設可能短暫啟用 Sync BNC。** 確認 Real Full 前須檢查接線並斷開敏感設備。不安全或失敗的重設會阻止後續案例。
 - Real Full 可為允許的觀察案例明確啟用主輸出，這些案例需要示波器觀察與安全 OFF 清理。
 - 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。
 - 只有 Real Live Full 執行此重設。
@@ -1293,3 +1301,10 @@ uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
 - Full 驗證在指定設定案例後獨立讀回；Preflight 在這些讀回中保留模擬器狀態。
 - Smoke 維持不變。
 - 請參閱 [JSON 合約](../contracts/wavegen-cli-jsonl-contract.md)。
+
+## 疑難排解
+
+- 指令或參數遭拒：先看 `wavegen-tool <command> --help`、本頁的參數說明與[支援型號](../core/supported-models.zh-TW.md)，不要自行繞過 Core 驗證。
+- VISA 或識別失敗：確認明確選取的 Resource、Backend 及偵測型號，不自動切換 Backend 或掃描其他裝置。
+- Worker 未就緒：使用生命週期 Client 查詢狀態，先確認工作結果再決定是否重試。
+- 無法確認 OFF：依 [使用指南](USER_GUIDE.zh-TW.md) 的安全步驟處理；停止程序不等於關閉輸出。

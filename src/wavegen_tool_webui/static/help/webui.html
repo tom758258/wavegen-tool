@@ -14,17 +14,25 @@
       <a href="supported-models.html">Supported Models</a>
       <a href="#choose-your-interface">Choose Your Interface</a>
       <a href="#what-you-can-do">What you can do</a>
+      <a href="#start-desktop-or-browser-webui">Start Desktop or Browser WebUI</a>
       <a href="#quick-start-in-simulate">Quick start in Simulate</a>
-      <a href="#find-your-way-around">Find your way around</a>
+      <a href="#screen-overview">Screen Overview</a>
+      <a href="#interface-and-help">Interface and Help</a>
       <a href="#connect-a-device-and-select-a-mode">Connect a device and select a mode</a>
+      <a href="#supported-devices">Supported Devices</a>
+      <a href="#live-data">Live Data</a>
       <a href="#set-a-waveform-or-change-output">Set a waveform or change output</a>
-      <a href="#use-the-command-workbench">Use the Command Workbench</a>
-      <a href="#work-with-two-channels-and-synchronize-phase">Work with two channels and synchronize phase</a>
-      <a href="#use-arbitrary-waveforms-and-native-sequences">Use Arbitrary waveforms and native sequences</a>
-      <a href="#choose-a-workflow">Choose a workflow</a>
+      <a href="#command-workbench">Command Workbench</a>
+      <a href="#modulation-burst-sweep-sync-and-system-information" class="level-3">Modulation, Burst, Sweep, Sync and System Information</a>
+      <a href="#dual-channel-operations-and-phase-sync" class="level-3">Dual-channel operations and Phase Sync</a>
+      <a href="#arbitrary-waveforms-and-native-sequences" class="level-3">Arbitrary waveforms and native sequences</a>
+      <a href="#workflows" class="level-3">Workflows</a>
+      <a href="#operating-example-simulated-timed-output" class="level-3">Operating example: simulated Timed Output</a>
       <a href="#preview-review-and-run">Preview, review and run</a>
-      <a href="#read-results-and-stop-a-job">Read results and stop a job</a>
-      <a href="#change-preferences-or-close-the-webui">Change preferences or close the WebUI</a>
+      <a href="#job-history-result-detail-and-stop">Job History, Result Detail and Stop</a>
+      <a href="#shutdown-and-safety">Shutdown and safety</a>
+      <a href="#desktop-recovery" class="level-3">Desktop Recovery</a>
+      <a href="#browser-launcher-recovery" class="level-3">Browser Launcher Recovery</a>
       <a href="#common-questions">Common questions</a>
     </nav>
   </aside>
@@ -37,31 +45,44 @@
 <li>CLI: run <code>wavegen-tool user-guide --lang en</code> for the command-line guide.</li></ul>
 <h2 id="what-you-can-do">What you can do</h2>
 <p>Use Wavegen Tool WebUI to configure a supported waveform generator, read channel settings and run timed operations. Start with Simulate to try the same controls without connecting an instrument. Use Dry-run to inspect a command plan and Live when you are ready to control an identified device.</p>
+<h2 id="start-desktop-or-browser-webui">Start Desktop or Browser WebUI</h2>
+<ul><li>Desktop: extract the entire Windows ZIP and open <code>Wavegen Tool.exe</code>. It starts and verifies its own local Host, then displays the controls directly; no separate Launcher Start is needed.</li>
+<li>Browser: open the Launcher and select Start. The default browser opens when WebUI is ready. If its tab closes, select the Launcher URL to reopen the same WebUI.</li>
+<li>The default port is 8030; automatic selection tries at most 100 consecutive ports. An occupied fixed port is not reused. Desktop accepts <code>&amp; './Wavegen Tool.exe' --port 8031</code>; Browser Launcher provides port selection in its control window.</li></ul>
 <h2 id="quick-start-in-simulate">Quick start in Simulate</h2>
-<ul><li>Open the Launcher and select Start. The default browser opens when the WebUI is ready. Select the URL in the Launcher to reopen the same WebUI if you close its browser tab.</li>
-<li>Open Device / Resource and select the gear for Device options. Set Execution mode to Simulate and choose a Planning model, such as Keysight 33512B.</li>
+<p>Open Desktop or Browser WebUI as described above.</p>
+<ul><li>Open Device / Resource and select the gear for Device options. Set Execution mode to Simulate and choose a Planning model, such as Keysight 33512B.</li>
 <li>Under Basic Controls, choose Waveform Setup for CH1. In the workspace, select Continuous and Sine.</li>
 <li>Enter 1000 Hz, 0.1 Vpp and 0 V offset. Select High Z for load. Apply saves these settings in the simulator with the output OFF.</li>
 <li>Select Read Settings to load back compatible values, or Read Live Data to refresh the channel cards. Compare the observed settings with your draft in Latest Successful Result.</li>
 <li>To see the simulated output state change, choose Turn on and confirm. Refresh the readback, then explicitly choose Turn off and verify the state.</li></ul>
-<h2 id="find-your-way-around">Find your way around</h2>
+<h2 id="screen-overview">Screen Overview</h2>
 <ul><li>Device / Resource shows the execution mode and the selected or identified device. Use its gear to change mode, model and connection settings.</li>
 <li>Live Data shows the latest observed waveform, operating mode, trigger source, output state and channel relationships when available. Refresh it explicitly with Read Live Data.</li>
 <li>Basic Controls provides Waveform Setup, Output Setup and output controls for each applicable channel. Before a device is selected, the display-only channel cards show unknown information.</li>
 <li>Show more commands opens the Command Workbench. Select a category, search the current category with Filter commands, then open a command. The search stays in effect when you change categories. Hide more commands preserves drafts and running jobs.</li>
 <li>The workspace header holds the actions for the selected command. Latest Successful Result displays results and current readback with separate labels. Job History and Result Detail let you inspect earlier jobs.</li>
 <li>The indicators track WebUI availability, command progress and device data. Read the label alongside the color. Green signals ready or available, amber signals activity or attention, red signals an error, and gray signals idle or unread.</li></ul>
+<h2 id="interface-and-help">Interface and Help</h2>
+<p>Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.</p>
+<p>Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and language links retain the theme. Desktop's embedded Help does not open external websites; consult optional online references separately in a normal browser.</p>
 <h2 id="connect-a-device-and-select-a-mode">Connect a device and select a mode</h2>
 <ul><li>Dry-run uses a selected planning model and generates command plans without device or simulator I/O.</li>
 <li>Simulate uses a selected planning model and an in-memory device. Its readings describe the simulator.</li>
 <li>Live requires an exact VISA resource, successful identification, and support for the detected model and requested operation. Configuration, Output ON and Bus Trigger require write authorization for the current selection.</li></ul>
 <p>The WebUI starts in Live with no selected resource. Use Supported Devices to check model and connection support.</p>
+<p>For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Clear Resource in Device options clears the selection.</p>
+<ul><li>Selecting a nonempty Live resource enables write authorization by default. Changing the backend requires reauthorization; use Authorize Live writes in Device options to check or change authorization.</li></ul>
+<h2 id="supported-devices">Supported Devices</h2>
 <ul><li>Keysight 33510B: two channels, up to 20 MHz; Simulate and Dry-run only. No Arbitrary support.</li>
 <li>Keysight 33512B: two channels, up to 20 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 160 MSa/s.</li>
 <li>Keysight 33521B: one channel, up to 30 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 250 MSa/s.</li></ul>
 <p>Applicable frequencies and other limits depend on waveform and settings.</p>
-<p>For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Clear Resource in Device options clears the selection.</p>
-<ul><li>Selecting a nonempty Live resource enables write authorization by default. Changing the backend requires reauthorization; use Authorize Live writes in Device options to check or change authorization.</li></ul>
+<p>See <a href="supported-models.html">Supported Models</a> for the complete model, backend and operation boundaries.</p>
+<h2 id="live-data">Live Data</h2>
+<ul><li>Select Read Live Data to refresh explicitly; there is no background monitoring. Until a model is selected or identified, two channel placeholders show unknown state and disabled controls; confirmed models show applicable channels only.</li>
+<li>Check source, time and validity. Unknown, stale or failed reads are not safe-off; never substitute draft settings for readback. Dual-channel topology is observed only in Simulate.</li>
+<li>After changing or re-identifying a device, old results remain in Job History only; viewing them does not change the draft or device.</li></ul>
 <h2 id="set-a-waveform-or-change-output">Set a waveform or change output</h2>
 <ul><li>In Waveform Setup, choose the channel, operating mode and waveform. Enter frequency, amplitude, offset and load where applicable. Use the units and limits beside each field.</li>
 <li>Read Settings reads the applicable settings without writing to the instrument. Simulate supports full waveform, output and Sync settings readback; Live uses admitted Basic and Advanced readback.</li>
@@ -69,7 +90,9 @@
 <li>Apply sends the draft settings and leaves the affected outputs OFF. Output Setup changes selected groups independently, including load, polarity, voltage bounds and autorange. Check each group you intend to change. Enabling voltage limits requires both bounds. When changing load and bounds together, set the limit state explicitly.</li>
 <li>Output ON is a separate action and requires confirmation. Check the channel, load, levels and physical connections before enabling real output. For OFF, use the available channel or group control and check the result. Independent Output OFF does not require write authorization, but still requires identification and obeys the busy and Core safety checks. A busy job still holds the instrument. Use the instrument's physical safety controls if immediate action is required.</li></ul>
 <p>State controls show the available action based on confirmed readings. When state is unknown, choose an explicit allowed action. With mixed group output, use Turn All OFF.</p>
-<h2 id="use-the-command-workbench">Use the Command Workbench</h2>
+<h2 id="command-workbench">Command Workbench</h2>
+<p>Open operations by category; entries without an executable editor show the reason. The following sections describe the main operating recipes.</p>
+<h3 id="modulation-burst-sweep-sync-and-system-information">Modulation, Burst, Sweep, Sync and System Information</h3>
 <ul><li>Modulation in Waveform Setup offers AM, AM-DSSC, FM, PM, FSK, BPSK, PWM and Sum where supported. Choose a carrier, source and modulation parameters such as depth or deviation.</li>
 <li>Burst offers Counted and Gated modes. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.</li>
 <li>Sweep offers Linear, Logarithmic and List. Use start, stop and sweep time for a range, or enter the frequencies and dwell for a list.</li>
@@ -77,19 +100,19 @@
 <li>Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. In supported modes, the same button appears beside a BUS trigger source in Tracking Counted Burst and Native Arbitrary Sequence. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.</li>
 <li>System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status and Advanced Mode Readback show observed values when available.</li></ul>
 <p>Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, PM, PWM and Sum, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps. The workspace explains unavailable actions.</p>
-<h2 id="work-with-two-channels-and-synchronize-phase">Work with two channels and synchronize phase</h2>
+<h3 id="dual-channel-operations-and-phase-sync">Dual-channel operations and Phase Sync</h3>
 <ul><li>Frequency Coupling and Voltage Coupling link settings across CH1 and CH2. Read Dual Channel Status before changing a coupled value if the relationship is unknown or stale.</li>
 <li>Enabling Voltage Coupling alone does not specify the resulting voltage. Read settings to confirm it. The coupled voltage update preview requires confirmed enabled coupling and compatible current settings for both channels.</li>
 <li>Tracking copies the reference channel's configuration and can invert it. Combine adds a selected source to the receiving channel. Release conflicting relationships explicitly before applying an independent change.</li>
 <li>Group Output controls both channels. Confirm Group ON explicitly. Switching may occur at different times on each channel.</li>
 <li>Phase Sync establishes a common phase reference. With the main outputs OFF, set the desired phases, synchronize, and enable output separately if needed. On a single-channel model, Phase Sync can synchronize the main waveform with an internal Sum signal. Read settings to check programmed phases.</li></ul>
 <p>Joint coupling, tracking, combine and group output are available in supported Simulate and Dry-run contexts.</p>
-<h2 id="use-arbitrary-waveforms-and-native-sequences">Use Arbitrary waveforms and native sequences</h2>
+<h3 id="arbitrary-waveforms-and-native-sequences">Arbitrary waveforms and native sequences</h3>
 <ul><li>In Arbitrary Waveform, select a CSV and inspect it before choosing Upload. Upload places the named segment in memory. To select it for playback, choose the source and name, set sample rate and output parameters, and Apply. Use Output ON only when you are ready.</li>
 <li>Use Arbitrary Memory to read the selected channel's catalog, including names and free points. For Clear All, expand Clear memory and confirm the destructive action.</li>
 <li>In Native Arbitrary Sequence, choose a name, Bus or External trigger, and add segments in playback order. Choose the playback control for each step, such as Once or Repeat. Use the step actions to move, duplicate or remove an entry. You can load or save version-one JSON without running it.</li>
 <li>Preview durations use the selected sample rate and known sample counts and repeats. A missing sample count or a trigger wait can leave the total unknown. Built-in waveforms may have a schematic preview. Dry-run does not verify memory capacity or referenced names.</li></ul>
-<h2 id="choose-a-workflow">Choose a workflow</h2>
+<h3 id="workflows">Workflows</h3>
 <p>Open the Workflows category in the Command Workbench and select the operation you need.</p>
 <ul><li>Quick Output Preset applies fixed Sine, Square or Triangle settings and leaves output OFF.</li>
 <li>Timed Output configures one waveform, enables it for the chosen duration, then turns it OFF. Use Category and a waveform button to replace the current choice.</li>
@@ -99,26 +122,38 @@
 <li>Waveform Sequence runs up to 62 timed waveform entries in order. For example, add Sine for 1 s, Square for 2 s and Triangle for 1 s. Expand a card to change its duration or waveform parameters.</li>
 <li>Software Sequence combines up to 250 ordered operations and waits. Use Category to choose an operation, then configure its channel and parameters on the card. Enable loop to edit Loop count. Turning it off keeps the entered value for later use and runs the sequence once. The limits are 10,000 loops and 1,000,000 total step executions. Creating Arbitrary segments or native sequences requires one loop.</li></ul>
 <p>Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loading replaces the draft after confirmation. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.</p>
+<h3 id="operating-example-simulated-timed-output">Operating example: simulated Timed Output</h3>
+<ul><li>Confirm Simulate and a planning model, with CH1 confirmed OFF.</li>
+<li>Open Timed Output in Workflows. Choose Sine, 1000 Hz, 0.1 Vpp, 0 V offset, High Z, and two seconds.</li>
+<li>Review first; confirm the plan configures the waveform, enables output, waits and turns OFF. Then Run and confirm output enabling.</li>
+<li>Check Job History and cleanup at completion, confirm CH1 OFF, and refresh Live Data if needed. Simulation is not evidence of physical timing or measurement.</li></ul>
 <h2 id="preview-review-and-run">Preview, review and run</h2>
 <ul><li>In a waveform editor, Preview is theoretical. Use Settings or Readback when both are offered. Changing the source, view or range is local.</li>
 <li>For workflows, select Review to check the current draft offline. In Latest Result, the review plan and the latest successful execution appear separately. Review again after changing a setting.</li>
 <li>For reviewed workflows with a Preview panel, expand it to inspect the schedule. Output Cycle shows ON and OFF, up to the first three cycles. Amplitude Ramp and Frequency Step show values over scheduled time. Waveform Sequence shows each waveform in order with its duration. Software Sequence shows one loop with per-channel planned output states, scheduled waits and operations with unknown duration. Quick Output Preset and Timed Output show their plan in the review result.</li>
 <li>Scheduled time covers known waits and dwell, not guaranteed playback duration. Waveform and Software Sequence previews label known operating modes and trigger conditions. A BUS trigger is required for BUS-triggered waveforms; even a planned trigger does not confirm playback start or completion. Communication, unknown trigger waits and physical output timing are outside this estimate. Offline Review also cannot verify arbitrary memory or waveform references.</li>
 <li>Select Run, or Apply preset for Quick Output Preset, once Review passes. Confirm any workflow that enables output. Controlled outputs must already be OFF. If a channel is confirmed ON, turn it OFF explicitly first. Live writes require authorization, including sequences that only write OFF. Workflow settings are not automatically restored.</li></ul>
-<h2 id="read-results-and-stop-a-job">Read results and stop a job</h2>
+<h2 id="job-history-result-detail-and-stop">Job History, Result Detail and Stop</h2>
 <p>The host runs one foreground job across tabs. Stop requests cancellation at a supported checkpoint; it is not an emergency stop. Quick Output Preset cannot be stopped once it starts. Closing or disconnecting the browser alone does not stop a job.</p>
 <ul><li>Check Job History for completion, cancellation or failure. Progress reflects completed execution units when available.</li>
 <li>Open a job or a readback source in Result Detail to inspect the original JSON. The summary shows the most relevant settings and errors. Long lists may be shortened in the summary.</li>
 <li>If a request times out, do not assume it was rejected. Wait for the current state to be reconciled and check the job result before explicitly retrying.</li>
 <li>After a stop or failure, wait for the final result. For workflows, check which channels were confirmed OFF in the cleanup result. If OFF could not be confirmed, verify the affected outputs directly before proceeding.</li></ul>
-<h2 id="change-preferences-or-close-the-webui">Change preferences or close the WebUI</h2>
-<p>Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.</p>
-<p>If you opened the WebUI from the Launcher, stop any active work and check the outputs before choosing Quit.</p>
+<h2 id="shutdown-and-safety">Shutdown and safety</h2>
+<p>Stop active work and confirm output state first. In Desktop use <code>Quit / Retry shutdown</code> from the Wavegen Tool menu; in Browser use the Launcher Quit. The following safety principles apply to both.</p>
 <ul><li>Quit stops new work, requests cancellation where available, and waits for existing work and cleanup. It does not send an extra Output OFF command and is not an emergency stop.</li>
-<li>If output is ON or cannot be confirmed OFF, including output from earlier Live contexts, the Launcher warns you. Verify the physical instrument before acknowledging the warning.</li>
-<li>If waiting for work to finish or temporary-file cleanup fails, keep the Launcher open. When work has finished, retry or use Return to controls from the context menu (right-click or F10) to check the outputs. An output-only cleanup failure retains the failed job and any output warning.</li>
-<li>If cleanup of an earlier instrument session cannot be confirmed, normal closure remains blocked even after a later successful operation. Retrying cannot close that completed session. Keep the Launcher open, check the instrument, and return to controls if needed.</li></ul>
-<p>To start a new session, open the Launcher and choose Start. If the host has been replaced, reload the page and reselect the device. Authorization and job results are local to the host session.</p>
+<li>If output is ON or cannot be confirmed OFF, including output from earlier Live contexts, the application warns you. Verify the physical instrument before acknowledging the warning.</li>
+<li>If waiting for work to finish or temporary-file cleanup fails, keep the application open. When work has finished, use the interface-specific recovery steps below to retry or return to controls and check outputs. An output-only cleanup failure retains the failed job and any output warning.</li>
+<li>If cleanup of an earlier instrument session cannot be confirmed, normal closure remains blocked even after a later successful operation. Retrying cannot close that completed session. Keep the application open, check the instrument, and return to controls if needed.</li></ul>
+<h3 id="desktop-recovery">Desktop Recovery</h3>
+<ul><li>Use <code>Reopen Wavegen Tool</code> from the Wavegen Tool menu to reopen the same controls. If the Windows display process closes unexpectedly, the notification-area tray icon provides the same actions.</li>
+<li>After interrupted shutdown or pending cleanup, use <code>Return to controls</code> or <code>Quit / Retry shutdown</code> to resolve the original request; Reopen does not reconcile it.</li>
+<li>If Host startup identity is unverified, controls cannot be resumed. Retry safe shutdown, then restart Wavegen Tool.</li>
+<li>For unconfirmed output warnings, verify the physical instrument directly. A later successful job does not prove that an earlier unconfirmed session has closed safely.</li></ul>
+<h3 id="browser-launcher-recovery">Browser Launcher Recovery</h3>
+<ul><li>Closing a browser tab does not close the Launcher or stop work. Select its URL to return to the same Host.</li>
+<li>If shutdown fails, keep the Launcher open and retry as instructed, or use its context menu (right-click / F10) to return to controls.</li></ul>
+<p>To begin a new session, reopen Desktop, or open the Browser Launcher and choose Start. After Host replacement, reload and reselect the device; authorization and results belong to the original session only.</p>
 <h2 id="common-questions">Common questions</h2>
 <ul><li>Why is an action unavailable? Read the reason in the workspace header and check the selected mode, model, channel and confirmed relationships. Use a supported planning model in Simulate to explore capabilities safely.</li>
 <li>Why will Live commands not start? Submit the exact resource, confirm the detected model and backend, and use Authorize Live writes in Device options if the operation requires it. Check whether another tab has an active job.</li>

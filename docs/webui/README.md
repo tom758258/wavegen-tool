@@ -44,6 +44,9 @@ The direct server is not managed by the Launcher.
 
 ## API and Maintenance
 
+- The public HTTP/SSE surface is defined by the [WebUI API contract](../contracts/wavegen-webui-api-contract.md); the UI must not infer Host identity or private lifecycle state.
+- Frontend assets live in `src/wavegen_tool_webui/static/`; the Electron shell lives in `desktop/`. See [Help maintenance](../help/README.md).
+
 Offline Help is generated from the bilingual CLI and WebUI User Guides and Supported Models. After
 editing a guide or the Help template/assets, regenerate the checked-in bundle
 from the repository root:
@@ -55,60 +58,19 @@ python scripts/generate_help.py --write
 The distribution includes the generated assets; generation needs no extra
 dependency. Help uses the current WebUI language and theme.
 
-## Use the workbench
+## Adapter Integration and State Boundaries
 
-- The page starts in Live mode with no resource selected.
-- For hardware-free operation, choose Dry-run or Simulate in Device Options and select a planning model.
-- Live Data shows applicable channels, programmed waveform, operating mode, available trigger sources and readback validity.
-- Without a selected or identified model, two display-only channel placeholders show unknown values and disabled controls; confirmed models show only applicable channels.
-- Basic Controls provides Waveform Setup, Output Setup and explicit output actions.
-- Read Live Data is an explicit refresh; there is no background instrument monitor.
-- Dual-channel topology is observed in Simulate, not Product Live.
+For operating steps, workspaces and feature recipes, use the [User Guide](USER_GUIDE.md). Maintainers must follow the [WebUI Change Rules](web-ui-change-rules.md) and [WebUI HTTP contract](../contracts/wavegen-webui-api-contract.md).
 
-- Expand Command Workbench to browse commands by category, filter the current category, and open a workspace.
-- Available operations include system information and capabilities, selected-channel Basic and Advanced readback, basic waveform configuration (Sine, Square, Ramp, Triangle, Pulse, DC, Noise and PRBS), modulation, counted/gated burst, frequency/list sweep, selected-channel Output Setup and Output ON/OFF, instrument-wide Sync, Bus Trigger, bounded Diagnostics, and dual-channel status in supported modes.
-- Entries without an executable editor display an unavailable reason.
-- Dry-run displays supported command plans; it does not change simulator or physical state.
-- Live requires an explicitly selected resource, exact identification, and Core Product Live admission.
-
-Waveform and output configuration leave the affected outputs OFF. Output ON is explicit and
-requires Live write authorization in Live mode, as does Bus Trigger. Output
-OFF still requires the existing identity, safety and busy guards. An unknown
-or stale readback is not confirmed OFF. Bus Trigger does not wait for playback
-completion. Diagnostics drains error entries only on request and retains
-bounded error codes, not arbitrary raw instrument text.
-
-- The workspace separates editable settings from the bottom Latest Successful Result area, which presents current readback and successful job results with separate source, timestamp and validity labels.
-- Channel selections belong to the command fields.
-- System Information has an explicit read-only snapshot in Simulate and after Live identification; Dry-run displays planning information only.
-- Waveform Setup unifies Continuous, Modulation, Burst and Sweep using the existing model-dependent editors and trigger parameters.
-- A confirmed Arbitrary waveform opens its playback editor from the channel shortcut.
-- Bus Trigger is shown beside an applicable BUS source in Waveform Setup, Tracking and Native Arbitrary Sequence, not as a separate command.
-- It sends an instrument-wide trigger only on explicit action, independent of the selected channel; the edited source is not confirmation of the instrument state.
-- Its latest result is identified separately from channel settings.
-- Software Sequence retains its Trigger step.
-- Sync retains Sync Output and Phase Sync.
-- Inspect original job results through Job History or select a retained current-context readback source in Result Detail.
-- Settings are retained per context, channel, command and carrier.
-- Read Settings explicitly refreshes applicable sources, copies fresh compatible values without writing to the instrument, and requires confirmation before replacing unapplied edits.
-- Failed or cancelled reads and rejected overwrite confirmation preserve the settings.
-- Full waveform, output and Sync settings readback are available in Simulate; Live uses admitted Basic and Advanced readback.
-- Output Setup independently changes load, output polarity, voltage limits and autorange.
-- Five checkboxes select writes; all fields remain visible and unchecked fields are disabled.
-- Voltage bounds are selected as a pair; enabling limits requires both bounds, and changing load with bounds requires explicit limit state.
-- Waveform Setup sets load together with voltage parameters; Output Setup can set load alone, including custom resistance.
-- Numeric input uses fixed units as labelled (Hz, Vpp, V, s, ns for edge times, bps, Sa/s, Ω); field guidance uses the displayed unit and existing model constraints.
-- Results retain engineering-unit formatting.
-- Sync configuration and Sync ON are available in Simulate, with Dry-run planning for configuration; explicit Sync OFF remains available in admitted Live contexts.
-- Configuration does not implicitly enable main outputs or Sync.
-
-- The canvas preview is a local theoretical or schematic representation of draft or current readback settings, not an acquisition or measurement.
-- Unknown or incomplete readback is not replaced with draft values.
-- No preview interaction issues instrument commands.
-- Zoom, pan, range and auto-fit are local display controls.
-- Read-only results are readback, not applied settings.
-- Live latest results are scoped to the current successful identification; re-identifying or leaving that connection keeps old results only in history.
-- History and selected detail are session-local and bounded; choosing an old result does not change the current instrument state or draft.
+- WebUI depends on Core, not CLI; do not duplicate SCPI, VISA, model or safety validation.
+- Initial Live has no resource. Until model selection or identification, two disabled unknown channel placeholders are shown; confirmed models show applicable channels only. Live Data is explicitly refreshed, not background monitoring; dual-channel topology is observed only in Simulate.
+- Settings are retained per context, channel, command and carrier. Read Settings copies only fresh compatible values; declining overwrite, failure or cancellation preserves drafts. Latest Successful Result distinguishes observed readback and job results by source, time and validity. Live results belong to current successful identification; older results remain only in bounded session history.
+- Output Setup uses five write-selection checkboxes; unchecked fields remain disabled. Bounds are paired, enabling requires both, and changing load with bounds requires explicit limit state. Waveform Setup sets load with voltage; Output Setup can change load alone.
+- Preview, zoom, pan, range and auto-fit are local theoretical display, never instrument commands; unknown readback is not replaced by draft values. Fixed field units and engineering-unit result formatting follow existing conventions.
+- Bus Trigger is explicit and instrument-wide, does not wait for playback, and edited trigger source is not confirmed state. Its result is distinct from channel settings. Diagnostics explicitly drains bounded error codes, not arbitrary raw instrument text.
+- Dual-channel and Arbitrary follow Core admission. A confirmed Arbitrary channel shortcut opens playback. Group ON requires confirmation and is not simultaneous switching; Group OFF needs no confirmation. Phase Sync preserves programmed phases, not measured alignment. The catalog reports names and free points, not total memory usage or downloaded samples.
+- Workflow Review is an offline Core plan; Run holds one foreground job slot. No automatic restore or topology release. JSON loading never runs or authorizes a job, and CSV paths grant no filesystem access. Progress is the latest Core checkpoint, not elapsed-time estimation; terminal results distinguish completion, cancellation, failure and per-channel attempted/confirmed OFF.
+- Live writes retain identity, authorization, busy and Core safeguards; OFF retains safety checks. Unknown, stale or unconfirmed OFF is not safe-off.
 
 ## HTTP and SSE
 
@@ -125,63 +87,3 @@ repository root:
 ```sh
 uv run --locked --extra dev --extra webui pytest tests/webui tests/architecture
 ```
-
-## Dual-channel and Arbitrary
-
-
-Dual-channel models support frequency/voltage coupling, tracking (including
-joint waveform configuration), combine, and explicit group output in
-Simulate and Dry-run. Phase Sync preserves programmed phase values; it
-does not measure physical alignment. Group ON requires a separate confirmation
-before submission in both modes; Group OFF needs no confirmation. Group ON
-does not guarantee simultaneous switching. Conflicting relationships must be
-released explicitly. No joint operation is admitted in Product Live.
-
-- Arbitrary-capable models provide CSV, built-in and volatile-memory sources in Simulate and Dry-run.
-- Select and inspect a CSV before uploading it; upload does not select or play the segment.
-- Apply playback separately, then explicitly enable output if appropriate.
-- The selected channel's catalog reports names and free points, not total memory usage or downloaded samples.
-- Clear All requires confirmation.
-- Native Arbitrary Sequence uses version-one JSON, ordered step cards and Bus or External trigger.
-- Loading JSON does not execute the sequence.
-- Dry-run does not establish memory availability or verify references.
-- Preview data is bounded and theoretical; built-in shapes are schematic, and missing samples and unknown trigger waits are not inferred.
-
-## Workflows
-
-- Quick Output Preset applies a fixed Sine, Square or Triangle configuration and leaves output OFF.
-- Timed Output configures one waveform, enables output, waits and disables output.
-- Output Cycle uses the existing waveform and includes the final OFF wait.
-- Amplitude Ramp changes amplitude while output is ON and is available only in Simulate and Dry-run.
-- Frequency Step uses one native list execution, including its final dwell.
-- Waveform Sequence configures and runs up to 62 ordered waveform-duration entries.
-
-- The Timed Output, Waveform Sequence and Software Sequence choosers present actions by category.
-- Software Sequence uses ordered step cards.
-- Its loop count stays visible and is editable when Enable loop is selected.
-- With looping disabled, the saved and reviewed sequence runs once.
-- It supports up to 250 steps, 10,000 loops and 1,000,000 total step executions.
-- Creation of Arbitrary segments or native sequences requires one loop.
-- JSON load/save uses the Core document formats; loading does not run or authorize a job.
-- For CSV upload steps, explicitly select each CSV again; portable JSON paths never grant host filesystem access.
-
-- Review a workflow before Run.
-- The offline Core plan reports affected channels, execution units, scheduled waits and output/trigger intent.
-- Scheduled timing excludes communication and unknown trigger waits.
-- The previews show the ON/OFF cycle, amplitude or frequency steps, timed waveform changes, or the software sequence's planned channel states and waits.
-- Quick Output Preset and Timed Output display their plans in the review result.
-- Offline Review does not verify Arbitrary waveform references or available memory, including within Software Sequence.
-- Live requires an admitted model and operation, exact identification and explicit authorization for writes, including OFF-only software sequences.
-- A workflow containing Output ON requires explicit Run confirmation.
-- Controlled outputs must already be OFF.
-- There is no automatic restore or implicit release of topology.
-
-- Run occupies the same foreground slot for the entire workflow.
-- Stop requests cooperative cancellation; wait for the terminal result and cleanup evidence.
-- It is not an emergency stop.
-- Quick Output Preset cannot be stopped once running.
-- Progress is the latest Core checkpoint, not elapsed-time estimation.
-- Completion, cancellation and failure are distinct.
-- Per-channel cleanup reports attempted and confirmed OFF channels separately.
-- Failure to confirm OFF must not be treated as safe-off.
-- Dry-run only plans and changes no instrument or simulator state.

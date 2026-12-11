@@ -41,7 +41,7 @@ WebUI -> Core
 
 Core 不得匯入 `wavegen_tool_cli` 或 `wavegen_tool_webui`。Adapter 負責輸入解析、呈現、序列化及各自的生命週期行為。Core 負責面向儀器的行為，並回傳結構化結果或錯誤。
 
-WebUI import package 目前為保留用途，尚未定義公開的 WebUI 功能介面。
+`wavegen_tool_webui` 是已實作的選用 HTTP／WebUI Adapter，供 Browser 與 Desktop 使用。公開 HTTP 行為見 [WebUI 合約](../contracts/wavegen-webui-api-contract.md)；Python 整合應依賴 Core 公開介面，而非 WebUI 內部實作。
 
 ## 身分識別與型號登錄
 
@@ -81,14 +81,14 @@ dry-run 或模擬器可明確選擇已註冊的規劃用型號，但該選擇不
 ## 明確的雙通道操作
 
 `run_dual_channel(action, arguments, model=...)` 規劃命令；`run_dual_channel(action, arguments, resource=..., backend=...)` 對已允許的模擬器或精確符合貢獻者驗證範圍的型號執行。
-[CLI 指南](../cli/README.zh-TW.md#dual-channel-operations) 說明命令，[Worker 合約](../contracts/wavegen-worker-contract.md#dual-channel-arguments) 定義結構化引數。獨立寫入不會繞過一般的獨立通道防護。耦合更新要求兩個輸出皆為 OFF。Group OFF 確認兩個輸出皆為 OFF，不改變拓樸。Software Sequence 使用相同操作，並在清理時確認受影響的輸出皆為 OFF，不會擅自停用耦合、追蹤或 Combine。
+[CLI 指南](../cli/README.zh-TW.md#雙通道操作) 說明命令，[Worker 合約](../contracts/wavegen-worker-contract.md#dual-channel-arguments) 定義結構化引數。獨立寫入不會繞過一般的獨立通道防護。耦合更新要求兩個輸出皆為 OFF。Group OFF 確認兩個輸出皆為 OFF，不改變拓樸。Software Sequence 使用相同操作，並在清理時確認受影響的輸出皆為 OFF，不會擅自停用耦合、追蹤或 Combine。
 
 ## Workflow 進度觀測與 CSV 檢查
 
 - 公開的 `run_software_sequence` 與 `run_basic_workflow` API 接受選填的`progress_callback`，於實際 preflight、步驟及 cleanup 檢查點回報不可變的`WorkflowProgress` 快照。
 - 這僅供觀測；既有結果、例外及取消 Event 仍為權威。
 - `inspect_arbitrary_csv` 重用既有上傳 Parser，在不存取 VISA 的情況下回傳不可變的`ArbitraryCsvInspection` 統計及有界索引樣本。
-- Callback 與 Preview 合約請參閱 [Core Integration](README.md#core-integration)。
+- Callback 與 Preview 合約請參閱 [Core Integration](#core-整合介面)。
 
 ## Dry-run、模擬器與實機模式
 
@@ -129,14 +129,6 @@ Core 拒絕缺少 metadata、不支援的傳輸方式或 Backend 組合、格式
 ## 測試
 
 Core 測試預設不使用硬體。使用 dry-run、模擬器或 fake VISA 工作階段涵蓋規劃、驗證、路由、安全及錯誤路徑。參閱專案的 [Testing Guidelines](../testing-guidelines.md)。
-
-## 相關文件
-
-- [Core 整合](README.md#core-integration)
-- [支援型號](supported-models.zh-TW.md)
-- [CLI 指南](../cli/README.zh-TW.md)
-- [Testing Guidelines](../testing-guidelines.md)
-- [Worker 合約](../contracts/wavegen-worker-contract.md)
 
 ## 獨立設定讀回
 
@@ -263,9 +255,10 @@ Wavegen 不加入自動 Backend fallback。一般 `system` 使用 PyVISA 預設�
 - Identify、Status、錯誤讀取及設定不隱含開啟輸出，Core 不使用 `*RST`。
 - System VISA USB Session 清理會在關閉 Resource 與 Resource Manager 前嘗試 Return-to-local；清理失敗維持結構化 Core 錯誤，Adapter 不得隱藏。
 
-### 相關文件
+## 相關文件
 
+- [Core 整合](#core-整合介面)
 - [支援型號](supported-models.zh-TW.md)
-- [CLI README](../cli/README.zh-TW.md)
+- [CLI 指南](../cli/README.zh-TW.md)
 - [Testing Guidelines](../testing-guidelines.md)
-- [Worker Contract](../contracts/wavegen-worker-contract.md)
+- [Worker 合約](../contracts/wavegen-worker-contract.md)

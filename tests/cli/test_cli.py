@@ -5194,6 +5194,10 @@ def test_independent_settings_cli_json(command, capsys):
 def test_user_guide_opens_bundled_language_without_hardware(monkeypatch):
     from wavegen_tool_cli import cli
 
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Opening offline Help must not create a VISA resource manager")
+
+    monkeypatch.setattr(visa, "create_resource_manager", forbidden)
     opened = []
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or True)
     assert cli.main(["user-guide"]) == 0

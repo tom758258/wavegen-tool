@@ -58,9 +58,43 @@ wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend '@py' --
 ## 輸出與安全
 
 - 先檢查負載、振幅、Offset、接地及通道。
-- 組態設定保持受影響輸出 OFF；只有明確 `output --state on` 才開啟主輸出。
+- 一般組態設定使受影響輸出保持 OFF。只有明確 `output --state on` 或明確啟動包含 Output ON 的工作流程／Software Sequence 才可開啟主輸出。
 - 結束時明確關閉輸出並讀取狀態；未知狀態不能當成 OFF。
 - Ctrl+C 或 Worker Stop 不等於緊急關閉輸出。
+
+### 明確授權的實機正弦波操作範例
+
+此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。
+
+```powershell
+$env:WAVEGEN_TOOL_RESOURCE = "<your exact VISA resource>"
+$backend = "system" # USB or TCPIP; use "@py" only for TCPIP
+wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+確認識別成功、通道及目前輸出狀態。先確認安全 OFF，再設定波形並讀回。
+
+```powershell
+wavegen-tool configure-sine --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+確認設定成功且輸出 OFF，讀回頻率、振幅等適用值。只有在確定實體負載及訊號安全、需要輸出時，才另行執行：
+
+```powershell
+wavegen-tool output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state on --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+結束時或發生可控制的失敗時，明確關閉輸出並確認：
+
+```powershell
+wavegen-tool output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state off --json
+wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+```
+
+任一步驟失敗都不要繼續開啟輸出；若通訊中斷或無法確認 OFF，請使用儀器的實體安全控制並直接確認。程序中斷不保證 OFF。
 
 ## 系統資訊與讀回
 
@@ -129,6 +163,45 @@ wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 100
 wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 ```
 
+將以下內容以 UTF-8 儲存為 `sequence.json`，再執行上方 Dry-run 指令。計畫應依序顯示設定、ON、等待 1 秒與 OFF。改成 `--simulate` 可在同一模擬程序中執行，完成後檢查清理結果。
+
+```json
+{
+  "version": 1,
+  "loop_count": 1,
+  "steps": [
+    {
+      "action": "configure-sine",
+      "arguments": {
+        "channel": 1,
+        "frequency_hz": 1000,
+        "amplitude_vpp": 0.1
+      }
+    },
+    {
+      "action": "output",
+      "arguments": {
+        "channel": 1,
+        "enabled": true
+      }
+    },
+    {
+      "action": "wait",
+      "arguments": {
+        "seconds": 1
+      }
+    },
+    {
+      "action": "output",
+      "arguments": {
+        "channel": 1,
+        "enabled": false
+      }
+    }
+  ]
+}
+```
+
 ## 基本工作流程
 
 先用 Dry-run 檢查計畫；需執行時改成 `--simulate`。受影響通道須於開始時 OFF，完成後確認清理結果。
@@ -142,10 +215,42 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 | `run-frequency-step` | `--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run` |
 | `apply-quick-output-preset` | `--preset square --dry-run` |
 
-Timed Output JSON 範例；Waveform Sequence 使用最多 62 個含 `waveform` 與正數 `duration_s` 的項目。振幅 Ramp 最多 124 點、排程 dwell 最多 600 秒；Frequency Step 最多 128 點。Preset 不開啟輸出。
+將以下 Timed Output JSON 儲存為 `waveform.json`。Waveform Sequence 使用最多 62 個含 `waveform` 與正數 `duration_s` 的項目。振幅 Ramp 最多 124 點、排程 dwell 最多 600 秒；Frequency Step 最多 128 點。Preset 不開啟輸出。
 
 ```json
 {"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}
+```
+
+將以下 JSON 儲存為 `waveforms.json`，先規劃兩段波形；預期排程等待合計 3 秒（不含通訊），執行完成應確認 OFF。
+
+```json
+[
+  {
+    "waveform": {
+      "action": "configure-sine",
+      "arguments": {
+        "frequency_hz": 1000,
+        "amplitude_vpp": 0.1
+      }
+    },
+    "duration_s": 1
+  },
+  {
+    "waveform": {
+      "action": "configure-square",
+      "arguments": {
+        "frequency_hz": 1000,
+        "amplitude_vpp": 0.1
+      }
+    },
+    "duration_s": 2
+  }
+]
+```
+
+```powershell
+wavegen-tool run-timed-output --file waveform.json --duration-s 2 --dry-run --json
+wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
 ```
 
 ## Worker 自動化

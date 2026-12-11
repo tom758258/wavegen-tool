@@ -2,6 +2,8 @@
 
 本頁為 Wavegen Tool 面向使用者的權威支援矩陣。型號註冊、無硬體規劃、模擬、貢獻者驗證與 Product Live（正式實機支援）是不同的範圍。
 
+Desktop 內嵌 Help 不會開啟外部網站；本頁的儲存庫連結為選用線上參考，請另以一般瀏覽器查閱。
+
 ## 支援矩陣
 
 | 型號 | Model ID | 通道數 | 頻率能力 | 已註冊 | Dry-run | 模擬器 | Product Live |
@@ -45,7 +47,14 @@ Arbitrary 命令在 dry-run 與模擬支援 33512B 的 Channel 1 和 2（160 MSa
 | `@py` | `pyvisa_py` | 拒絕 | 接受 |
 | `@bt` | `pyvisa_bt` | 拒絕 | 拒絕 |
 
-這些項目描述 Core 的傳輸／Backend 接收範圍。實際操作仍須符合允許的型號、命令、通道及安全狀態；表格不代表每種組合均具有獨立硬體驗證紀錄。`@bt` 是可識別的 Backend 身分，但沒有 Product Live 或實機驗證開放範圍。直接識別／控制拒絕 GPIB、ASRL、PXI、VXI、未知的傳輸方式，以及不支援的 Backend／傳輸組合。Wavegen 不額外提供自動 Backend fallback。一般操作的 `system` 使用 PyVISA 自身的預設解析；IVI 不可用時可能選用 PyVISA-py。明確指定 `@py` 則選用 PyVISA-py。Real Full 會另外固定選用的 wrapper。
+- 這些項目描述 Core 的傳輸／Backend 接收範圍。
+- 實際操作仍須符合允許的型號、命令、通道及安全狀態；表格不代表每種組合均具有獨立硬體驗證紀錄。
+- `@bt` 是可識別的 Backend 身分，但沒有 Product Live 或實機驗證開放範圍。
+- 直接識別／控制拒絕 GPIB、ASRL、PXI、VXI、未知的傳輸方式，以及不支援的 Backend／傳輸組合。
+- Wavegen 不額外提供自動 Backend fallback。
+- 一般操作的 `system` 使用 PyVISA 自身的預設解析；IVI 不可用時可能選用 PyVISA-py。
+- 明確指定 `@py` 則選用 PyVISA-py。
+- Real Full 會另外固定選用的 wrapper。
 
 一般實機控制不會掃描、推斷、猜測或自動選擇 Resource。資源探索僅由明確的 `list-resources` 診斷命令進行，並不授予直接控制支援。
 
@@ -77,7 +86,17 @@ Direct CLI 與 Worker 在 dry-run 及模擬中提供 Arbitrary 操作。Core 在
 
 ## 所選通道安全
 
-對雙通道實機，Core 要求頻率耦合、電壓耦合、Channel 1 追蹤及 Channel 2 追蹤皆回報 OFF，才能執行獨立的狀態變更操作。在 Core 貢獻者驗證模式，雙通道儀器的 Arbitrary 波形與 Sequence 播放組態也要求 Arbitrary 取樣率耦合回報 OFF。Core 不會自動停用耦合或追蹤。獨立設定及 output-on 寫入也拒絕啟用中的 Combine 或另一通道調變路由。所選通道 OFF 保留原有的耦合／追蹤防護，不套用額外跨通道相依防護。追蹤要求沒有啟用中的 Arbitrary 波形，且在支援 Arbitrary 時兩通道皆僅有預設內建 EXP_RISE 項目（或空白目錄）。耦合頻率變更要求 CW 頻率模式，且變更後的調變與脈衝時序有效。混合 DC／非 DC 的電壓耦合因無法驗證相等振幅而遭拒絕；耦合振幅／Offset 更新要求兩個非 DC 波形。兩個 DC 通道可使用電壓耦合設定其 Offset。明確的貢獻者專用聯合操作檢查兩個受影響輸出及拓樸；可在兩個輸出皆 OFF 時重新設定接收端波形，以解除其另一通道調變路由。Joint OFF 即使其中一個輸出失敗仍嘗試關閉兩個輸出，並確認兩個狀態。
+- 對雙通道實機，Core 要求頻率耦合、電壓耦合、Channel 1 追蹤及 Channel 2 追蹤皆回報 OFF，才能執行獨立的狀態變更操作。
+- 在 Core 貢獻者驗證模式，雙通道儀器的 Arbitrary 波形與 Sequence 播放組態也要求 Arbitrary 取樣率耦合回報 OFF。
+- Core 不會自動停用耦合或追蹤。
+- 獨立設定及 output-on 寫入也拒絕啟用中的 Combine 或另一通道調變路由。
+- 所選通道 OFF 保留原有的耦合／追蹤防護，不套用額外跨通道相依防護。
+- 追蹤要求沒有啟用中的 Arbitrary 波形，且在支援 Arbitrary 時兩通道皆僅有預設內建 EXP_RISE 項目（或空白目錄）。
+- 耦合頻率變更要求 CW 頻率模式，且變更後的調變與脈衝時序有效。
+- 混合 DC／非 DC 的電壓耦合因無法驗證相等振幅而遭拒絕；耦合振幅／Offset 更新要求兩個非 DC 波形。
+- 兩個 DC 通道可使用電壓耦合設定其 Offset。
+- 明確的貢獻者專用聯合操作檢查兩個受影響輸出及拓樸；可在兩個輸出皆 OFF 時重新設定接收端波形，以解除其另一通道調變路由。
+- Joint OFF 即使其中一個輸出失敗仍嘗試關閉兩個輸出，並確認兩個狀態。
 
 組態設定使所選輸出保持 OFF。聯合設定完成時確認所有受影響輸出皆 OFF。聯合設定開始寫入後若發生失敗，會盡力關閉受影響通道並讀回確認，不解除拓樸。Preflight 拒絕及唯讀狀態查詢不會寫入輸出設定。開啟輸出仍須明確操作。工具不會在一般操作中使用 `*RST`。
 
@@ -97,4 +116,6 @@ Worker 型號接收不會擴大 Worker 命令介面。僅接受權威 [Worker �
 
 ## 獨立設定檢查
 
-`readback-waveform`、`readback-output`、`readback-sync` 僅支援已註冊模擬 Profile 與明確的貢獻者實機驗證，不擴大任何型號的 Product Live 範圍。`readback-advanced`、status、雙通道狀態及任意波形目錄維持既有範圍。離線 capabilities metadata 描述編輯器操作及參數限制；實際接收仍由 Core 決定。
+- `readback-waveform`、`readback-output`、`readback-sync` 僅支援已註冊模擬 Profile 與明確的貢獻者實機驗證，不擴大任何型號的 Product Live 範圍。
+- `readback-advanced`、status、雙通道狀態及任意波形目錄維持既有範圍。
+- 離線 capabilities metadata 描述編輯器操作及參數限制；實際接收仍由 Core 決定。

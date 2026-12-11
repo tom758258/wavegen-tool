@@ -1277,6 +1277,16 @@ provide lifecycle information. The Worker stop request does not turn a
 physical output off: send an explicit `output` command with
 `{"enabled":false}` and await its completion before stopping a **Live** Worker.
 
+## Test
+
+Run focused hardware-free checks from the repository root. Direct CLI, Worker and validation-script tests live in `tests/cli/`; see [Help maintenance](../help/README.md) for generation consistency.
+
+```powershell
+uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
+```
+
+Choose necessary integration and safety checks using the [Testing Guidelines](../testing-guidelines.md). Simulator results are not hardware evidence.
+
 ## CLI Validation Scripts
 
 These contributor scripts are separate from normal Product Live and require
@@ -1507,8 +1517,7 @@ the same runner can be invoked without `-PlanOnly`:
 ```
 
 - Unlike normal CLI/Worker control, explicitly initiated Real Live Full performs a bounded `*RST` before **each independent case**, after confirming the main outputs and Sync are OFF.
-- It waits for `*OPC?`, turns Sync OFF again, verifies safe-off state and checks the bounded error queue. **Reset may briefly enable the Sync BNC.
-- Check its wiring and disconnect sensitive equipment before confirming Real Full.** An unsafe or failed reset blocks subsequent cases.
+- It waits for `*OPC?`, turns Sync OFF again, verifies safe-off state and checks the bounded error queue. **Reset may briefly enable the Sync BNC.** Check its wiring and disconnect sensitive equipment before confirming Real Full. An unsafe or failed reset blocks subsequent cases.
 - Real Full can explicitly turn main output on for permitted observation cases, which require a scope observation and safe-off cleanup.
 - The dedicated Sync control case checks Sync ON then OFF by instrument readback.
 - Only Real Live Full performs this reset.
@@ -1535,3 +1544,10 @@ uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
 - Full validation uses independent reads after selected configuration cases; Preflight retains simulator state for those reads.
 - Smoke remains unchanged.
 - See the [JSON contract](../contracts/wavegen-cli-jsonl-contract.md).
+
+## Troubleshooting
+
+- Rejected command or argument: check `wavegen-tool <command> --help`, the parameters above and [Supported Models](../core/supported-models.md); do not bypass Core validation.
+- VISA or identity failure: check the explicitly selected resource, backend and detected model. Do not switch backends or scan other devices automatically.
+- Worker not ready: query its lifecycle status and check the job result before deciding whether to retry.
+- OFF cannot be confirmed: follow the safety steps in the [User Guide](USER_GUIDE.md); stopping a process is not Output OFF.

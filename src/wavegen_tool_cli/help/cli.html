@@ -18,6 +18,7 @@
       <a href="#first-simulated-run">First Simulated Run</a>
       <a href="#connect-to-an-instrument">Connect to an Instrument</a>
       <a href="#output-and-safety">Output and Safety</a>
+      <a href="#explicitly-authorized-live-sine-example" class="level-3">Explicitly authorized Live sine example</a>
       <a href="#system-information-and-readback">System Information and Readback</a>
       <a href="#basic-waveform-configuration">Basic Waveform Configuration</a>
       <a href="#modulation-sum-and-burst">Modulation, Sum and Burst</a>
@@ -65,9 +66,29 @@ wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backen
 <p>Choose one of the two identify examples; <code>@py</code> is TCPIP only.</p>
 <h2 id="output-and-safety">Output and Safety</h2>
 <ul><li>Check load, amplitude, offset, grounding and channel first.</li>
-<li>Configuration leaves affected outputs OFF; only explicit <code>output --state on</code> enables main output.</li>
+<li>Ordinary configuration leaves affected outputs OFF. Main output can be enabled only through explicit <code>output --state on</code> or explicit execution of a workflow or Software Sequence that enables output.</li>
 <li>Explicitly turn off and read status when finished; unknown is not confirmed OFF.</li>
 <li>Ctrl+C or Worker Stop is not an emergency output-off action.</li></ul>
+<h3 id="explicitly-authorized-live-sine-example">Explicitly authorized Live sine example</h3>
+<p>Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test. Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.</p>
+<pre><code>$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
+$backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
+wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>Confirm identification, channel and current output state. Establish safe OFF before configuring the waveform and reading back status.</p>
+<pre><code>wavegen-tool configure-sine --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>Confirm successful configuration, output OFF and applicable readback such as frequency and amplitude. Only if the physical load and signal are safe and output is required, deliberately execute:</p>
+<pre><code>wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state on --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>When finished or after a controllable failure, explicitly turn output OFF and verify:</p>
+<pre><code>wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state off --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>Do not continue to Output ON after a failed step. If communication fails or OFF cannot be confirmed, use the instrument's physical safety controls and verify directly. An interrupted process does not guarantee OFF.</p>
 <h2 id="system-information-and-readback">System Information and Readback</h2>
 <p><code>capabilities</code> describes planning capabilities; <code>status</code> and <code>readback-advanced</code> read current state. Independent waveform/output/sync reads are available in simulation in the normal product interface. <code>read-errors</code> consumes error-queue entries.</p>
 <pre><code>wavegen-tool capabilities --model keysight-33512b --json
@@ -107,6 +128,42 @@ wavegen-tool output --model keysight-33512b --simulate --channel all --state off
 <pre><code>wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 </code></pre>
+<p>Save the following UTF-8 document as <code>sequence.json</code>, then run the Dry-run command above. The plan should show configuration, ON, a one-second wait and OFF in order. Replace <code>--dry-run</code> with <code>--simulate</code> to execute in one simulator process; inspect cleanup at completion.</p>
+<pre><code>{
+  &quot;version&quot;: 1,
+  &quot;loop_count&quot;: 1,
+  &quot;steps&quot;: [
+    {
+      &quot;action&quot;: &quot;configure-sine&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    {
+      &quot;action&quot;: &quot;output&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;enabled&quot;: true
+      }
+    },
+    {
+      &quot;action&quot;: &quot;wait&quot;,
+      &quot;arguments&quot;: {
+        &quot;seconds&quot;: 1
+      }
+    },
+    {
+      &quot;action&quot;: &quot;output&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;enabled&quot;: false
+      }
+    }
+  ]
+}
+</code></pre>
 <h2 id="basic-workflows">Basic Workflows</h2>
 <p>Inspect the plan with Dry-run; use <code>--simulate</code> for offline execution. Affected outputs must start OFF; inspect cleanup at completion.</p>
 <table><thead><tr><th>Command</th><th>Example arguments</th></tr></thead><tbody><tr><td><code>run-timed-output</code></td><td><code>--file waveform.json --duration-s 2 --dry-run</code></td></tr>
@@ -115,8 +172,35 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 <tr><td><code>run-amplitude-ramp</code></td><td><code>--start-vpp 0.1 --stop-vpp 0.25 --step-vpp 0.1 --dwell-s 1 --dry-run</code></td></tr>
 <tr><td><code>run-frequency-step</code></td><td><code>--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run</code></td></tr>
 <tr><td><code>apply-quick-output-preset</code></td><td><code>--preset square --dry-run</code></td></tr></tbody></table>
-<p>Timed Output JSON example; Waveform Sequence uses up to 62 entries containing <code>waveform</code> and positive <code>duration_s</code>. Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell; Frequency Step up to 128 points. Presets do not enable output.</p>
+<p>Save the following Timed Output JSON as <code>waveform.json</code>. Waveform Sequence uses up to 62 entries containing <code>waveform</code> and positive <code>duration_s</code>. Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell; Frequency Step up to 128 points. Presets do not enable output.</p>
 <pre><code>{&quot;action&quot;:&quot;configure-sine&quot;,&quot;arguments&quot;:{&quot;frequency_hz&quot;:1000,&quot;amplitude_vpp&quot;:0.1}}
+</code></pre>
+<p>Save the following JSON as <code>waveforms.json</code> to plan two timed waveforms. The expected scheduled dwell is three seconds, excluding communication; execution must confirm OFF at completion.</p>
+<pre><code>[
+  {
+    &quot;waveform&quot;: {
+      &quot;action&quot;: &quot;configure-sine&quot;,
+      &quot;arguments&quot;: {
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    &quot;duration_s&quot;: 1
+  },
+  {
+    &quot;waveform&quot;: {
+      &quot;action&quot;: &quot;configure-square&quot;,
+      &quot;arguments&quot;: {
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    &quot;duration_s&quot;: 2
+  }
+]
+</code></pre>
+<pre><code>wavegen-tool run-timed-output --file waveform.json --duration-s 2 --dry-run --json
+wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
 </code></pre>
 <h2 id="worker-automation">Worker Automation</h2>
 <p>Start the simulated Worker in the first terminal, then use a second terminal for commands. Worker command exposure differs from Direct CLI. Check job results and output safety before shutdown.</p>

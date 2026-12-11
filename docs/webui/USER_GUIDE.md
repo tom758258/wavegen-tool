@@ -1,6 +1,5 @@
 # Wavegen Tool WebUI / Desktop User Guide
 
-
 [繁體中文](USER_GUIDE.zh-TW.md) · [Supported Models](../core/supported-models.md)
 
 ## Choose Your Interface
@@ -13,16 +12,23 @@
 
 Use Wavegen Tool WebUI to configure a supported waveform generator, read channel settings and run timed operations. Start with Simulate to try the same controls without connecting an instrument. Use Dry-run to inspect a command plan and Live when you are ready to control an identified device.
 
+## Start Desktop or Browser WebUI
+
+- Desktop: extract the entire Windows ZIP and open `Wavegen Tool.exe`. It starts and verifies its own local Host, then displays the controls directly; no separate Launcher Start is needed.
+- Browser: open the Launcher and select Start. The default browser opens when WebUI is ready. If its tab closes, select the Launcher URL to reopen the same WebUI.
+- The default port is 8030; automatic selection tries at most 100 consecutive ports. An occupied fixed port is not reused. Desktop accepts `& './Wavegen Tool.exe' --port 8031`; Browser Launcher provides port selection in its control window.
+
 ## Quick start in Simulate
 
-- Open the Launcher and select Start. The default browser opens when the WebUI is ready. Select the URL in the Launcher to reopen the same WebUI if you close its browser tab.
+Open Desktop or Browser WebUI as described above.
+
 - Open Device / Resource and select the gear for Device options. Set Execution mode to Simulate and choose a Planning model, such as Keysight 33512B.
 - Under Basic Controls, choose Waveform Setup for CH1. In the workspace, select Continuous and Sine.
 - Enter 1000 Hz, 0.1 Vpp and 0 V offset. Select High Z for load. Apply saves these settings in the simulator with the output OFF.
 - Select Read Settings to load back compatible values, or Read Live Data to refresh the channel cards. Compare the observed settings with your draft in Latest Successful Result.
 - To see the simulated output state change, choose Turn on and confirm. Refresh the readback, then explicitly choose Turn off and verify the state.
 
-## Find your way around
+## Screen Overview
 
 - Device / Resource shows the execution mode and the selected or identified device. Use its gear to change mode, model and connection settings.
 - Live Data shows the latest observed waveform, operating mode, trigger source, output state and channel relationships when available. Refresh it explicitly with Read Live Data.
@@ -30,6 +36,12 @@ Use Wavegen Tool WebUI to configure a supported waveform generator, read channel
 - Show more commands opens the Command Workbench. Select a category, search the current category with Filter commands, then open a command. The search stays in effect when you change categories. Hide more commands preserves drafts and running jobs.
 - The workspace header holds the actions for the selected command. Latest Successful Result displays results and current readback with separate labels. Job History and Result Detail let you inspect earlier jobs.
 - The indicators track WebUI availability, command progress and device data. Read the label alongside the color. Green signals ready or available, amber signals activity or attention, red signals an error, and gray signals idle or unread.
+
+## Interface and Help
+
+Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.
+
+Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and language links retain the theme. Desktop's embedded Help does not open external websites; consult optional online references separately in a normal browser.
 
 ## Connect a device and select a mode
 
@@ -39,15 +51,25 @@ Use Wavegen Tool WebUI to configure a supported waveform generator, read channel
 
 The WebUI starts in Live with no selected resource. Use Supported Devices to check model and connection support.
 
+For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Clear Resource in Device options clears the selection.
+
+- Selecting a nonempty Live resource enables write authorization by default. Changing the backend requires reauthorization; use Authorize Live writes in Device options to check or change authorization.
+
+## Supported Devices
+
 - Keysight 33510B: two channels, up to 20 MHz; Simulate and Dry-run only. No Arbitrary support.
 - Keysight 33512B: two channels, up to 20 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 160 MSa/s.
 - Keysight 33521B: one channel, up to 30 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 250 MSa/s.
 
 Applicable frequencies and other limits depend on waveform and settings.
 
-For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Clear Resource in Device options clears the selection.
+See [Supported Models](../core/supported-models.md) for the complete model, backend and operation boundaries.
 
-- Selecting a nonempty Live resource enables write authorization by default. Changing the backend requires reauthorization; use Authorize Live writes in Device options to check or change authorization.
+## Live Data
+
+- Select Read Live Data to refresh explicitly; there is no background monitoring. Until a model is selected or identified, two channel placeholders show unknown state and disabled controls; confirmed models show applicable channels only.
+- Check source, time and validity. Unknown, stale or failed reads are not safe-off; never substitute draft settings for readback. Dual-channel topology is observed only in Simulate.
+- After changing or re-identifying a device, old results remain in Job History only; viewing them does not change the draft or device.
 
 ## Set a waveform or change output
 
@@ -59,7 +81,11 @@ For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device l
 
 State controls show the available action based on confirmed readings. When state is unknown, choose an explicit allowed action. With mixed group output, use Turn All OFF.
 
-## Use the Command Workbench
+## Command Workbench
+
+Open operations by category; entries without an executable editor show the reason. The following sections describe the main operating recipes.
+
+### Modulation, Burst, Sweep, Sync and System Information
 
 - Modulation in Waveform Setup offers AM, AM-DSSC, FM, PM, FSK, BPSK, PWM and Sum where supported. Choose a carrier, source and modulation parameters such as depth or deviation.
 - Burst offers Counted and Gated modes. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
@@ -70,7 +96,7 @@ State controls show the available action based on confirmed readings. When state
 
 Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, PM, PWM and Sum, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps. The workspace explains unavailable actions.
 
-## Work with two channels and synchronize phase
+### Dual-channel operations and Phase Sync
 
 - Frequency Coupling and Voltage Coupling link settings across CH1 and CH2. Read Dual Channel Status before changing a coupled value if the relationship is unknown or stale.
 - Enabling Voltage Coupling alone does not specify the resulting voltage. Read settings to confirm it. The coupled voltage update preview requires confirmed enabled coupling and compatible current settings for both channels.
@@ -80,14 +106,14 @@ Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, 
 
 Joint coupling, tracking, combine and group output are available in supported Simulate and Dry-run contexts.
 
-## Use Arbitrary waveforms and native sequences
+### Arbitrary waveforms and native sequences
 
 - In Arbitrary Waveform, select a CSV and inspect it before choosing Upload. Upload places the named segment in memory. To select it for playback, choose the source and name, set sample rate and output parameters, and Apply. Use Output ON only when you are ready.
 - Use Arbitrary Memory to read the selected channel's catalog, including names and free points. For Clear All, expand Clear memory and confirm the destructive action.
 - In Native Arbitrary Sequence, choose a name, Bus or External trigger, and add segments in playback order. Choose the playback control for each step, such as Once or Repeat. Use the step actions to move, duplicate or remove an entry. You can load or save version-one JSON without running it.
 - Preview durations use the selected sample rate and known sample counts and repeats. A missing sample count or a trigger wait can leave the total unknown. Built-in waveforms may have a schematic preview. Dry-run does not verify memory capacity or referenced names.
 
-## Choose a workflow
+### Workflows
 
 Open the Workflows category in the Command Workbench and select the operation you need.
 
@@ -101,6 +127,13 @@ Open the Workflows category in the Command Workbench and select the operation yo
 
 Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loading replaces the draft after confirmation. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.
 
+### Operating example: simulated Timed Output
+
+- Confirm Simulate and a planning model, with CH1 confirmed OFF.
+- Open Timed Output in Workflows. Choose Sine, 1000 Hz, 0.1 Vpp, 0 V offset, High Z, and two seconds.
+- Review first; confirm the plan configures the waveform, enables output, waits and turns OFF. Then Run and confirm output enabling.
+- Check Job History and cleanup at completion, confirm CH1 OFF, and refresh Live Data if needed. Simulation is not evidence of physical timing or measurement.
+
 ## Preview, review and run
 
 - In a waveform editor, Preview is theoretical. Use Settings or Readback when both are offered. Changing the source, view or range is local.
@@ -109,7 +142,7 @@ Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loa
 - Scheduled time covers known waits and dwell, not guaranteed playback duration. Waveform and Software Sequence previews label known operating modes and trigger conditions. A BUS trigger is required for BUS-triggered waveforms; even a planned trigger does not confirm playback start or completion. Communication, unknown trigger waits and physical output timing are outside this estimate. Offline Review also cannot verify arbitrary memory or waveform references.
 - Select Run, or Apply preset for Quick Output Preset, once Review passes. Confirm any workflow that enables output. Controlled outputs must already be OFF. If a channel is confirmed ON, turn it OFF explicitly first. Live writes require authorization, including sequences that only write OFF. Workflow settings are not automatically restored.
 
-## Read results and stop a job
+## Job History, Result Detail and Stop
 
 The host runs one foreground job across tabs. Stop requests cancellation at a supported checkpoint; it is not an emergency stop. Quick Output Preset cannot be stopped once it starts. Closing or disconnecting the browser alone does not stop a job.
 
@@ -118,18 +151,28 @@ The host runs one foreground job across tabs. Stop requests cancellation at a su
 - If a request times out, do not assume it was rejected. Wait for the current state to be reconciled and check the job result before explicitly retrying.
 - After a stop or failure, wait for the final result. For workflows, check which channels were confirmed OFF in the cleanup result. If OFF could not be confirmed, verify the affected outputs directly before proceeding.
 
-## Change preferences or close the WebUI
+## Shutdown and safety
 
-Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.
-
-If you opened the WebUI from the Launcher, stop any active work and check the outputs before choosing Quit.
+Stop active work and confirm output state first. In Desktop use `Quit / Retry shutdown` from the Wavegen Tool menu; in Browser use the Launcher Quit. The following safety principles apply to both.
 
 - Quit stops new work, requests cancellation where available, and waits for existing work and cleanup. It does not send an extra Output OFF command and is not an emergency stop.
-- If output is ON or cannot be confirmed OFF, including output from earlier Live contexts, the Launcher warns you. Verify the physical instrument before acknowledging the warning.
-- If waiting for work to finish or temporary-file cleanup fails, keep the Launcher open. When work has finished, retry or use Return to controls from the context menu (right-click or F10) to check the outputs. An output-only cleanup failure retains the failed job and any output warning.
-- If cleanup of an earlier instrument session cannot be confirmed, normal closure remains blocked even after a later successful operation. Retrying cannot close that completed session. Keep the Launcher open, check the instrument, and return to controls if needed.
+- If output is ON or cannot be confirmed OFF, including output from earlier Live contexts, the application warns you. Verify the physical instrument before acknowledging the warning.
+- If waiting for work to finish or temporary-file cleanup fails, keep the application open. When work has finished, use the interface-specific recovery steps below to retry or return to controls and check outputs. An output-only cleanup failure retains the failed job and any output warning.
+- If cleanup of an earlier instrument session cannot be confirmed, normal closure remains blocked even after a later successful operation. Retrying cannot close that completed session. Keep the application open, check the instrument, and return to controls if needed.
 
-To start a new session, open the Launcher and choose Start. If the host has been replaced, reload the page and reselect the device. Authorization and job results are local to the host session.
+### Desktop Recovery
+
+- Use `Reopen Wavegen Tool` from the Wavegen Tool menu to reopen the same controls. If the Windows display process closes unexpectedly, the notification-area tray icon provides the same actions.
+- After interrupted shutdown or pending cleanup, use `Return to controls` or `Quit / Retry shutdown` to resolve the original request; Reopen does not reconcile it.
+- If Host startup identity is unverified, controls cannot be resumed. Retry safe shutdown, then restart Wavegen Tool.
+- For unconfirmed output warnings, verify the physical instrument directly. A later successful job does not prove that an earlier unconfirmed session has closed safely.
+
+### Browser Launcher Recovery
+
+- Closing a browser tab does not close the Launcher or stop work. Select its URL to return to the same Host.
+- If shutdown fails, keep the Launcher open and retry as instructed, or use its context menu (right-click / F10) to return to controls.
+
+To begin a new session, reopen Desktop, or open the Browser Launcher and choose Start. After Host replacement, reload and reselect the device; authorization and results belong to the original session only.
 
 ## Common questions
 

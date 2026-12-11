@@ -11,7 +11,7 @@ python scripts/generate_help.py --write
 python scripts/generate_help.py --check
 ```
 
-Use `--output-dir .tmp_tests/generated_help` to inspect separate `cli/` and `webui/` bundles without changing tracked assets. Do not edit generated HTML or CSS by hand. The generator supports headings, paragraphs, one-line list items, tables, fenced code, inline code, bold and links. Required operator pages are bundled; links to other repository documents are optional online references. Runtime JavaScript and CSS are local; preserve CSP and theme preference.
+Use `--output-dir .tmp_tests/generated_help` to inspect separate `cli/` and `webui/` bundles without changing tracked assets. Do not edit generated HTML or CSS by hand. The generator supports headings, paragraphs, one-line list items, tables, fenced code, inline code, bold and links. Required operator pages are bundled; links to other repository documents are optional online references. Runtime JavaScript and CSS are local; preserve CSP and theme preference. The Desktop Help window retains its same-origin navigation restriction: external repository references are for separate use in a normal browser, not an exception to the allowlist.
 
 ## Verification
 

@@ -111,9 +111,12 @@ See [CLI installation and safety](docs/cli/README.md#installation-and-invocation
 Open the offline User Guide:
 
 ```powershell
-wavegen-tool user-guide --lang en
-wavegen-tool user-guide --lang zh-TW
+uv run wavegen-tool user-guide --lang en
+uv run wavegen-tool user-guide --lang zh-TW
 ```
+
+For an installed Python CLI, use `wavegen-tool user-guide --lang en`.
+In the extracted Windows bundle, use `.\wavegen-tool.exe user-guide --lang en`.
 
 Inspect a registered profile without touching hardware:
 

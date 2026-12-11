@@ -18,6 +18,7 @@
       <a href="#第一次模擬操作">第一次模擬操作</a>
       <a href="#連接儀器">連接儀器</a>
       <a href="#輸出與安全">輸出與安全</a>
+      <a href="#明確授權的實機正弦波操作範例" class="level-3">明確授權的實機正弦波操作範例</a>
       <a href="#系統資訊與讀回">系統資訊與讀回</a>
       <a href="#基本波形設定">基本波形設定</a>
       <a href="#調變sum-與-burst">調變、Sum 與 Burst</a>
@@ -65,9 +66,29 @@ wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backen
 <p>上述兩個 identify 範例擇一執行；<code>@py</code> 僅適用 TCPIP。</p>
 <h2 id="輸出與安全">輸出與安全</h2>
 <ul><li>先檢查負載、振幅、Offset、接地及通道。</li>
-<li>組態設定保持受影響輸出 OFF；只有明確 <code>output --state on</code> 才開啟主輸出。</li>
+<li>一般組態設定使受影響輸出保持 OFF。只有明確 <code>output --state on</code> 或明確啟動包含 Output ON 的工作流程／Software Sequence 才可開啟主輸出。</li>
 <li>結束時明確關閉輸出並讀取狀態；未知狀態不能當成 OFF。</li>
 <li>Ctrl+C 或 Worker Stop 不等於緊急關閉輸出。</li></ul>
+<h3 id="明確授權的實機正弦波操作範例">明確授權的實機正弦波操作範例</h3>
+<p>此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。</p>
+<pre><code>$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
+$backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
+wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>確認識別成功、通道及目前輸出狀態。先確認安全 OFF，再設定波形並讀回。</p>
+<pre><code>wavegen-tool configure-sine --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>確認設定成功且輸出 OFF，讀回頻率、振幅等適用值。只有在確定實體負載及訊號安全、需要輸出時，才另行執行：</p>
+<pre><code>wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state on --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>結束時或發生可控制的失敗時，明確關閉輸出並確認：</p>
+<pre><code>wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state off --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>任一步驟失敗都不要繼續開啟輸出；若通訊中斷或無法確認 OFF，請使用儀器的實體安全控制並直接確認。程序中斷不保證 OFF。</p>
 <h2 id="系統資訊與讀回">系統資訊與讀回</h2>
 <p><code>capabilities</code> 顯示規劃能力，<code>status</code> 及 <code>readback-advanced</code> 讀取目前狀態；獨立 waveform/output/sync 讀回在一般產品介面僅供模擬。<code>read-errors</code> 會消耗錯誤佇列。</p>
 <pre><code>wavegen-tool capabilities --model keysight-33512b --json
@@ -107,6 +128,42 @@ wavegen-tool output --model keysight-33512b --simulate --channel all --state off
 <pre><code>wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 </code></pre>
+<p>將以下內容以 UTF-8 儲存為 <code>sequence.json</code>，再執行上方 Dry-run 指令。計畫應依序顯示設定、ON、等待 1 秒與 OFF。改成 <code>--simulate</code> 可在同一模擬程序中執行，完成後檢查清理結果。</p>
+<pre><code>{
+  &quot;version&quot;: 1,
+  &quot;loop_count&quot;: 1,
+  &quot;steps&quot;: [
+    {
+      &quot;action&quot;: &quot;configure-sine&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    {
+      &quot;action&quot;: &quot;output&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;enabled&quot;: true
+      }
+    },
+    {
+      &quot;action&quot;: &quot;wait&quot;,
+      &quot;arguments&quot;: {
+        &quot;seconds&quot;: 1
+      }
+    },
+    {
+      &quot;action&quot;: &quot;output&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;enabled&quot;: false
+      }
+    }
+  ]
+}
+</code></pre>
 <h2 id="基本工作流程">基本工作流程</h2>
 <p>先用 Dry-run 檢查計畫；需執行時改成 <code>--simulate</code>。受影響通道須於開始時 OFF，完成後確認清理結果。</p>
 <table><thead><tr><th>指令</th><th>範例參數</th></tr></thead><tbody><tr><td><code>run-timed-output</code></td><td><code>--file waveform.json --duration-s 2 --dry-run</code></td></tr>
@@ -115,8 +172,35 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 <tr><td><code>run-amplitude-ramp</code></td><td><code>--start-vpp 0.1 --stop-vpp 0.25 --step-vpp 0.1 --dwell-s 1 --dry-run</code></td></tr>
 <tr><td><code>run-frequency-step</code></td><td><code>--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run</code></td></tr>
 <tr><td><code>apply-quick-output-preset</code></td><td><code>--preset square --dry-run</code></td></tr></tbody></table>
-<p>Timed Output JSON 範例；Waveform Sequence 使用最多 62 個含 <code>waveform</code> 與正數 <code>duration_s</code> 的項目。振幅 Ramp 最多 124 點、排程 dwell 最多 600 秒；Frequency Step 最多 128 點。Preset 不開啟輸出。</p>
+<p>將以下 Timed Output JSON 儲存為 <code>waveform.json</code>。Waveform Sequence 使用最多 62 個含 <code>waveform</code> 與正數 <code>duration_s</code> 的項目。振幅 Ramp 最多 124 點、排程 dwell 最多 600 秒；Frequency Step 最多 128 點。Preset 不開啟輸出。</p>
 <pre><code>{&quot;action&quot;:&quot;configure-sine&quot;,&quot;arguments&quot;:{&quot;frequency_hz&quot;:1000,&quot;amplitude_vpp&quot;:0.1}}
+</code></pre>
+<p>將以下 JSON 儲存為 <code>waveforms.json</code>，先規劃兩段波形；預期排程等待合計 3 秒（不含通訊），執行完成應確認 OFF。</p>
+<pre><code>[
+  {
+    &quot;waveform&quot;: {
+      &quot;action&quot;: &quot;configure-sine&quot;,
+      &quot;arguments&quot;: {
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    &quot;duration_s&quot;: 1
+  },
+  {
+    &quot;waveform&quot;: {
+      &quot;action&quot;: &quot;configure-square&quot;,
+      &quot;arguments&quot;: {
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    &quot;duration_s&quot;: 2
+  }
+]
+</code></pre>
+<pre><code>wavegen-tool run-timed-output --file waveform.json --duration-s 2 --dry-run --json
+wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
 </code></pre>
 <h2 id="worker-自動化">Worker 自動化</h2>
 <p>以第一個終端機啟動模擬 Worker，再使用另一個終端機傳送指令。Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。</p>
