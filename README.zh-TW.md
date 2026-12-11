@@ -13,7 +13,7 @@ Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控�
 - 靜態 sine（正弦波）、square（方波）、ramp（斜波）、triangle（三角波）、pulse（脈衝）、DC、noise（雜訊）及 PRBS 波形
 - 受支援的 AM、FM、PM、FSK、BPSK、PWM 及 Sum 組態
 - Counted Burst、Gated Burst、線性／對數掃頻及 List Sweep
-- [Basic Workflows](docs/cli/README.zh-TW.md#basic-workflows)，提供定時輸出、振幅漸變、輸出循環、波形 Sequence、頻率步進及預設組態
+- [Basic Workflows](docs/cli/README.zh-TW.md#basic-workflows基本工作流程)，提供定時輸出、振幅漸變、輸出循環、波形 Sequence、頻率步進及預設組態
 - dry-run 與模擬中的具名任意波形 CSV 上傳、播放、原生 Sequence 及所選通道的揮發性記憶體管理
 - 所選通道的狀態、輸出設定、輸出控制與有界限的錯誤佇列讀取
 - 透過已允許的 VISA Backend 明確使用 USB 或 TCPIP/LAN Product Live
@@ -43,6 +43,9 @@ docs/
   core/                Core and model support documentation
   cli/                 CLI and Worker usage
   contracts/           CLI JSON/JSONL and Worker/orchestrator contracts
+  architecture/        專案架構
+  webui/               WebUI 與 Desktop 文件
+  help/                離線 Help 來源
 scripts/               Hardware-free and opt-in live validation scripts
 tests/                 Hardware-free Core, CLI, Worker, and script tests
 ```
@@ -71,9 +74,19 @@ uv sync --all-extras --locked --link-mode=copy
 uv run wavegen-tool --help
 ```
 
-鎖定的環境包含 PyVISA-py 及其網路探索依賴，不需另行安裝。預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍：`system` 接受 USB 與 TCPIP/LAN，`@py` 僅接受 TCPIP/LAN，`@bt` 沒有 Product Live 範圍。參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#installation-and-invocation)。
+鎖定的環境包含 PyVISA-py 及其網路探索依賴，不需另行安裝。預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍：`system` 接受 USB 與 TCPIP/LAN，`@py` 僅接受 TCPIP/LAN，`@bt` 沒有 Product Live 範圍。參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#安裝與呼叫)。
 
 ## 快速開始
+
+離線使用指南：
+
+```powershell
+uv run wavegen-tool user-guide --lang en
+uv run wavegen-tool user-guide --lang zh-TW
+```
+
+已安裝的 Python CLI 可直接使用 `wavegen-tool user-guide --lang zh-TW`；
+Windows 可攜版則於解壓縮目錄執行 `.\wavegen-tool.exe user-guide --lang zh-TW`。
 
 不接觸硬體，檢查已註冊 Profile：
 
@@ -107,14 +120,30 @@ uv run wavegen-tool configure-sine `
 uv run wavegen-tool list-resources --backend system
 ```
 
-選用的 `--live-only` 探索模式**確實會**開啟符合條件的 Resource 並查詢 `*IDN?`。列出 Resource 或取得 IDN 回應皆不會自動授予 Product Live 控制權限。參閱 [Resource 列出](docs/cli/README.zh-TW.md#visa-resource-listing)。
+選用的 `--live-only` 探索模式**確實會**開啟符合條件的 Resource 並查詢 `*IDN?`。列出 Resource 或取得 IDN 回應皆不會自動授予 Product Live 控制權限。參閱 [Resource 列出](docs/cli/README.zh-TW.md#visa-resource-列出)。
 
 dry-run 與模擬不使用硬體，不等於實機驗證。Direct CLI Live 需要操作人員提供 `--resource` 或由操作人員設定 `WAVEGEN_TOOL_RESOURCE`；Worker Live 及實機驗證腳本需要明確的 Resource 引數。訊號設定後保持 OFF，直到另行執行 `output --state on`。
 
-## Windows Desktop
+### Windows Desktop
 
-請參閱 [Windows 桌面版與打包指南](docs/windows-packaging.zh-TW.md)，了解如何執行
-可攜式 Windows 桌面程式，以及如何建置或驗證 Windows 發行產物。
+將 Windows x64 ZIP 完整解壓縮至同一個資料夾，再開啟 **Wavegen Tool.exe**。
+解壓縮後的程式可直接在 Windows 執行，無需另裝 Python 或 Node.js。套件也包含
+命令列工具 `wavegen-tool.exe`，以及可用系統瀏覽器開啟 WebUI 的
+`wavegen-tool-webui-launcher.exe`。請將 `wavegen-tool-webui-host.exe` 和共用的
+`_internal` 資料夾與這些程式留在一起。每個桌面程式或啟動器工作階段各自管理
+自己的本機 WebUI Host。
+
+桌面版優先嘗試連接埠 8030，再依序嘗試至 8129。若要指定固定連接埠，請在
+PowerShell 執行 `& './Wavegen Tool.exe' --port 8031`。瀏覽器啟動器也可在視窗內
+選擇連接埠。桌面版的 Wavegen Tool 選單可以重新開啟視窗、在離開時中斷後返回
+操作，或重試關閉。在 Windows 上，若顯示程序意外關閉，可用 Wavegen 系統匣
+圖示執行這些動作。離開儀器前請先確認所有輸出警告。若啟動時未能驗證 Host 身分，請重試安全關閉後重新啟動；未驗證的 Host 不允許返回操作。
+
+Dry-run 和 Sim 可在無儀器時使用。若要操作實體儀器，請明確選取資源並遵循
+[WebUI 使用指南](docs/webui/USER_GUIDE.zh-TW.md)。使用系統 VISA 時，需另行安裝供應商
+的執行環境。隨附的 `@py` 後端支援已開放的 TCPIP/LAN 連線，實機 USB 操作須使用
+系統 VISA。英文與繁體中文說明可離線閱讀。
+
 
 ## 建置
 
@@ -125,6 +154,34 @@ uv run python -m build
 ```
 
 產物寫入 `dist/`。使用根目錄 `pyproject.toml` 及其 `setuptools` 建置 Backend，不另行定義元件套件。
+
+### 版本化 Windows 發行
+
+在 Windows x64 安裝含 Tcl/Tk 的 64 位元 Python 3.13、Node.js 22.12 或更新的 22.x
+版本，以及 uv。從儲存庫根目錄執行：
+
+```powershell
+uv sync --python 3.13 --all-extras --locked --link-mode=copy
+npm --prefix desktop ci
+npm --prefix desktop start
+```
+
+從原始碼啟動桌面版時預設使用 `.venv` 的 Python。若要使用已安裝此工作副本及
+`webui` 選用依賴的其他直譯器，請將 `WAVEGEN_DESKTOP_PYTHON` 設為該直譯器的
+完整路徑。若要指定連接埠，請執行 `npm --prefix desktop start -- --port 8031`。
+
+| 從儲存庫根目錄執行 | 輸出 |
+| --- | --- |
+| `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/`，包含三個 Python 執行檔及共用的 `_internal` |
+| `./scripts/build_desktop.ps1` | `dist/desktop/win-unpacked/`，包含 Electron 與共用的 Windows 套件 |
+| `./scripts/build_release.ps1` | `release/<version>/`，包含 Windows x64 ZIP、wheel、原始碼套件及 `checksums.txt` |
+| `./scripts/release-acceptance.ps1` | 發行檔案及 `.tmp_tests/packaging-acceptance.json` |
+
+每次建置發行檔案都使用新的 `release/<version>/` 目錄，ZIP 解壓縮後的根目錄為
+`wavegen-tool-<version>/`。完整驗收從乾淨且已提交的工作
+副本開始，一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，從含空格與
+非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔，並執行無硬體測試。
+隨 Windows 程式保留聲明與授權檔案，並以 `checksums.txt` 的 SHA-256 核對交付檔案。
 
 ## 測試
 
@@ -141,15 +198,30 @@ uv run python -m ruff check src tests
 .\scripts\preflight-cli.ps1 -Target all
 ```
 
-另行啟動的 Real Live Full Suite **不是**預設測試。作為特定的驗證例外，它僅在確認所有輸出 OFF 後，於每個獨立案例前執行有界限的 `*RST`，接著檢查完成狀態與安全 OFF 狀態。一般 CLI、Worker、dry-run、模擬器及 Preflight 途徑不執行此重設。實機驗證需要操作人員明確提供 Resource，並遵循 [Contributing](docs/CONTRIBUTING.md) 的程序。
+另行啟動的 Real Live Full Suite **不是**預設測試。作為特定的驗證例外，它僅在確認所有輸出 OFF 後，於每個獨立案例前執行有界限的 `*RST`，接著檢查完成狀態與安全 OFF 狀態。一般 CLI、Worker、dry-run、模擬器及 Preflight 途徑不執行此重設。實機驗證需要操作人員明確提供 Resource，並遵循 [Contributing](docs/testing-guidelines.md#contributor-workflow) 的程序。
+
+### Windows 桌面驗收
+
+使用同一提交的套件，開啟解壓縮的 Electron 桌面版和瀏覽器啟動器。檢查視窗與
+工作列圖示在一般和較高顯示縮放下的效果，調整視窗大小，切換外觀與語言，並
+開啟兩種語言的離線說明。執行一次 Dry-run 和一次 Sim 操作。開啟模擬輸出以
+檢查離開警告，返回操作後再關閉模擬輸出並離開。確認自有 Host 的連接埠已關閉。
+以已被佔用的固定連接埠啟動，確認程式顯示失敗。請在 Sim 或 Dry-run 模式下
+執行這些檢查，並保持實體儀器未連線。
+
+GitHub Actions 的 **Build Windows** 可手動執行。選擇 `build_mode`（`bundle`、
+`desktop`、`release` 或 `release-acceptance`），預設為 `release`。
+`create_draft` 預設關閉。建立草稿須在 `main` 上明確選擇、使用
+`release-acceptance` 模式，且同一提交與相同檔案雜湊的完整驗收報告均通過。
+正式發布前請完成 Windows 實機檢查；正式發布需另外執行。
 
 ## 文件
 
 - [Core 概覽](docs/core/README.zh-TW.md)
-- [Core 整合指南](docs/core/integration.md)
+- [專案架構](docs/architecture/monorepo-layout.md)
 - [支援型號](docs/core/supported-models.zh-TW.md)
 - [CLI 指南與範例](docs/cli/README.zh-TW.md)
-- [貢獻與驗證工作流程](docs/CONTRIBUTING.md)
+- [CLI 使用指南](docs/cli/USER_GUIDE.zh-TW.md)
 - [Testing Guidelines](docs/testing-guidelines.md)
 - [Wavegen CLI JSON / JSONL 合約](docs/contracts/wavegen-cli-jsonl-contract.md)
 - [Wavegen Worker 合約](docs/contracts/wavegen-worker-contract.md)
@@ -158,10 +230,31 @@ uv run python -m ruff check src tests
 - [Common Worker Protocol](docs/contracts/common-worker-protocol.md)
 - [Common Orchestrator 工作流程](docs/contracts/common-orchestrator-workflows.md)
 
-## 貢獻
+- [WebUI / Desktop 技術文件](docs/webui/README.zh-TW.md)
+- [WebUI / Desktop 使用指南](docs/webui/USER_GUIDE.zh-TW.md)
+- [WebUI API 合約](docs/contracts/wavegen-webui-api-contract.md)
+- [Common streaming extension](docs/contracts/common-streaming-extension.md)
+- [Help maintenance](docs/help/README.md)
+- [Changelog](CHANGELOG.md)
 
-請先閱讀 [CONTRIBUTING.md](docs/CONTRIBUTING.md)。一般變更採用重點無硬體檢查。涉及實機的變更需另行明確同意驗證，並依規定處理私人驗證證據。
+## 參與貢獻
 
-## 授權條款與免責聲明
+請先閱讀 [Testing Guidelines](docs/testing-guidelines.md#contributor-workflow)。一般變更採用重點無硬體檢查。涉及實機的變更需另行明確同意驗證，並依規定處理私人驗證證據。
 
-Wavegen Tool 採用 [MIT License](LICENSE)。這是儀器控制工具，不能取代對儀器設定、連接負載、外部觸發或實驗台安全的確認。操作人員必須在明確啟用輸出前檢視其設定。無硬體結果不得被表述為實體儀器驗證。
+## 授權與免責聲明
+
+本專案採用 MIT License。詳見 [LICENSE](LICENSE)。
+隨附的第三方授權聲明請參閱
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
+
+應用程式圖示：Wavegen Tool 應用程式圖示使用 ChatGPT 中的 OpenAI 圖像生成功能產生，
+並由專案維護者審閱及選定。
+
+本專案是獨立且非官方的專案，未與支援之儀器製造商或 vendor 建立從屬、
+背書或贊助關係。
+
+Wavegen Tool 所提及的所有製造商名稱、產品名稱、型號名稱與商標，其權利均歸各自權利人所有。
+
+使用者需自行遵守支援之 vendor 所適用的軟體、driver、儀器與文件授權條款。
+
+硬體操作需要適當的儀器、連接負載／DUT 安全預防措施及明確授權。離線結果不證明實體硬體支援。

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-TW" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>支援型號</title>
+  <link rel="stylesheet" href="help.css">
+  <script defer src="help.js"></script>
+</head>
+<body>
+  <aside class="help-sidebar">
+    <div class="help-sidebar-title" id="toc-title">章節導覽</div>
+    <nav id="toc" aria-labelledby="toc-title">
+      <a href="cli.zh-TW.html">使用指南</a>
+      <a href="#支援矩陣">支援矩陣</a>
+      <a href="#精確實機身分">精確實機身分</a>
+      <a href="#無硬體支援">無硬體支援</a>
+      <a href="#product-live-連線範圍">Product Live 連線範圍</a>
+      <a href="#product-live-功能範圍">Product Live 功能範圍</a>
+      <a href="#雙通道操作">雙通道操作</a>
+      <a href="#所選通道安全">所選通道安全</a>
+      <a href="#software-sequence-範圍">Software Sequence 範圍</a>
+      <a href="#adapter-功能介面">Adapter 功能介面</a>
+      <a href="#獨立設定檢查">獨立設定檢查</a>
+    </nav>
+  </aside>
+  <main class="help-content" id="help-content">
+<p>其他儲存庫文件連結為選用的線上參考；本頁可離線閱讀。</p>
+<h1 id="支援型號">支援型號</h1>
+<p>本頁為 Wavegen Tool 面向使用者的權威支援矩陣。型號註冊、無硬體規劃、模擬、貢獻者驗證與 Product Live（正式實機支援）是不同的範圍。</p>
+<p>Desktop 內嵌 Help 不會開啟外部網站；本頁的儲存庫連結為選用線上參考，請另以一般瀏覽器查閱。</p>
+<h2 id="支援矩陣">支援矩陣</h2>
+<table><thead><tr><th>型號</th><th>Model ID</th><th>通道數</th><th>頻率能力</th><th>已註冊</th><th>Dry-run</th><th>模擬器</th><th>Product Live</th></tr></thead><tbody><tr><td>33510B</td><td><code>keysight-33510b</code></td><td>2</td><td>20 MHz</td><td>是</td><td>是</td><td>是</td><td>否</td></tr>
+<tr><td>33512B</td><td><code>keysight-33512b</code></td><td>2</td><td>20 MHz</td><td>是</td><td>是</td><td>是</td><td>是</td></tr>
+<tr><td>33521B</td><td><code>keysight-33521b</code></td><td>1</td><td>30 MHz</td><td>是</td><td>是</td><td>是</td><td>是</td></tr></tbody></table>
+<p>頻率值為 Core Registry 對 sine、square、pulse 與 noise 操作的共用上限。每種波形、調變、Burst 及 Sweep 也會套用各自請求的限制。命令詳細資訊請參閱 <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.zh-TW.md">CLI 指南</a>。</p>
+<p>33510B 的精確已註冊 Profile 有僅供貢獻者使用的驗證途徑，只能透過明確的貢獻者工作流程使用，不會改變預設 Product 政策，也不會讓該型號成為 Product Live。驗證證據處理與支援決策請參閱 <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/testing-guidelines.md#contributor-workflow">Contributing</a>。</p>
+<h2 id="精確實機身分">精確實機身分</h2>
+<p>Core 識別以下製造商欄位：</p>
+<ul><li><code>Keysight Technologies</code></li>
+<li><code>Agilent Technologies</code></li></ul>
+<p>型號必須精確解析為 33510B、33512B 或 33521B。製造商比對忽略大小寫並將一般空白合併；型號比對忽略大小寫及前後空白。兩者均不使用前綴、子字串、模糊比對、別名、Resource 名稱或猜測比對。一般 Product Live 接收再將偵測到的型號限制為 33512B 或 33521B。</p>
+<p>受支援實機所回報的製造商會保留在身分結果中，型號則正規化為已註冊的標準形式。</p>
+<h2 id="無硬體支援">無硬體支援</h2>
+<p>三種已註冊 Profile 皆可明確選用於支援的 dry-run 與獨立模擬器設定途徑。雙通道 33510B、33512B Profile 維持獨立的模擬通道狀態。單通道 33521B 在 dry-run、模擬器及實機途徑均拒絕 Channel 2。</p>
+<p>dry-run 不執行 VISA I/O。模擬器結果是具確定性的測試行為，並非實體型號、Backend、連線或命令系列已驗證的證據。</p>
+<p>三種已註冊型號的 dry-run 與模擬均支援 AM、FM、PM、PWM 和 Sum 的 sine、square、rising ramp、triangle 及 falling ramp 調變波形，並套用各模式的載波限制。</p>
+<p>Arbitrary 命令在 dry-run 與模擬支援 33512B 的 Channel 1 和 2（160 MSa/s），以及 33521B 的 Channel 1（250 MSa/s）。標準 33510B Profile 拒絕 Arbitrary。</p>
+<h2 id="product-live-連線範圍">Product Live 連線範圍</h2>
+<p>直接 Product Live 識別及控制使用明確指定的 USB 或 TCPIP/LAN VISA Resource，並遵循以下 Backend 接收規則：</p>
+<table><thead><tr><th>Backend 選擇器</th><th>Core 身分</th><th>USB 接收</th><th>TCPIP/LAN 接收</th></tr></thead><tbody><tr><td>省略或 <code>system</code></td><td><code>system_visa</code></td><td>接受</td><td>接受</td></tr>
+<tr><td><code>@py</code></td><td><code>pyvisa_py</code></td><td>拒絕</td><td>接受</td></tr>
+<tr><td><code>@bt</code></td><td><code>pyvisa_bt</code></td><td>拒絕</td><td>拒絕</td></tr></tbody></table>
+<ul><li>這些項目描述 Core 的傳輸／Backend 接收範圍。</li>
+<li>實際操作仍須符合允許的型號、命令、通道及安全狀態；表格不代表每種組合均具有獨立硬體驗證紀錄。</li>
+<li><code>@bt</code> 是可識別的 Backend 身分，但沒有 Product Live 或實機驗證開放範圍。</li>
+<li>直接識別／控制拒絕 GPIB、ASRL、PXI、VXI、未知的傳輸方式，以及不支援的 Backend／傳輸組合。</li>
+<li>Wavegen 不額外提供自動 Backend fallback。</li>
+<li>一般操作的 <code>system</code> 使用 PyVISA 自身的預設解析；IVI 不可用時可能選用 PyVISA-py。</li>
+<li>明確指定 <code>@py</code> 則選用 PyVISA-py。</li>
+<li>Real Full 會另外固定選用的 wrapper。</li></ul>
+<p>一般實機控制不會掃描、推斷、猜測或自動選擇 Resource。資源探索僅由明確的 <code>list-resources</code> 診斷命令進行，並不授予直接控制支援。</p>
+<h2 id="product-live-功能範圍">Product Live 功能範圍</h2>
+<p>對已允許的 33512B 與 33521B Resource，Product Live 使用相同的 Core 請求驗證與安全規則，適用於：</p>
+<ul><li>靜態 sine、square、ramp、triangle、pulse、DC、noise 及 PRBS；</li>
+<li>以 sine 為調變波形的 AM、FM、PM、PWM 及 Sum 支援載波組合，以及 FSK、BPSK 支援載波組合；</li>
+<li>支援載波上起始相位為 0° 的 Counted Burst 與 Gated Burst；</li>
+<li>sine、square、ramp 及 triangle 的一般 Sweep（Immediate、Bus 或 Timer），以及 List Sweep（Immediate 或 Bus）；</li>
+<li>所選通道的狀態、輸出設定及輸出控制；</li>
+<li>明確的前面板 Sync OFF 控制；</li>
+<li>有界限的錯誤佇列讀取、身分識別及整台儀器的 Bus 觸發。</li></ul>
+<p>Product Live 在組態寫入前拒絕非零 Burst 起始相位與非 sine 的 AM、FM、PM、PWM 及 Sum 調變波形。這些選項可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。</p>
+<p>Direct CLI 與 Worker 在 dry-run 及模擬中提供 Arbitrary 操作。Core 在所有型號的 Product Live 模式均拒絕這些操作。對 33510B、33512B 及 33521B，Counted Burst 與一般 Sweep 的明確 Trigger Delay 在既有型號及連線規則下可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。Product Live 與 Worker Live 在組態寫入前拒絕明確的數值（包含零）。省略延遲時保留已儲存的設定。</p>
+<p>一般 Sweep 的 External 觸發可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。Core 在 Product Live 拒絕此功能。前面板 Sync 設定及 Sync ON 可用於模擬與 Direct CLI 貢獻者驗證；Sync 設定也支援 dry-run。</p>
+<p>本概覽不會移除各命令的專屬限制。無效的載波、選項組合、通道、數值、觸發來源或安全狀態仍會採 fail-closed（預設拒絕）。Product Live 表示型號符合目前 Core 政策，並非宣稱每種命令／Backend 組合均已在硬體上獨立驗證。</p>
+<h2 id="雙通道操作">雙通道操作</h2>
+<p>33510B 與 33512B 支援明確的相位同步、透過既有波形命令設定相對相位、整台儀器的 Bus 觸發、聯合主輸出、頻率比例／偏移耦合、電壓耦合、追蹤（包含反相追蹤）、以另一通道為來源的 AM/FM/PM/PWM/Sum、Combine 及雙通道狀態。33521B 支援相位同步，但拒絕僅限雙通道的命令。</p>
+<p>新操作及另一通道調變僅可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。一般 Product Live 與 Worker Live 維持不變。既有的 Bus 觸發與相位參數保留先前的接收範圍。無硬體驗證不是實體時序、極性、調變或耦合效能的證據。</p>
+<h2 id="所選通道安全">所選通道安全</h2>
+<ul><li>對雙通道實機，Core 要求頻率耦合、電壓耦合、Channel 1 追蹤及 Channel 2 追蹤皆回報 OFF，才能執行獨立的狀態變更操作。</li>
+<li>在 Core 貢獻者驗證模式，雙通道儀器的 Arbitrary 波形與 Sequence 播放組態也要求 Arbitrary 取樣率耦合回報 OFF。</li>
+<li>Core 不會自動停用耦合或追蹤。</li>
+<li>獨立設定及 output-on 寫入也拒絕啟用中的 Combine 或另一通道調變路由。</li>
+<li>所選通道 OFF 保留原有的耦合／追蹤防護，不套用額外跨通道相依防護。</li>
+<li>追蹤要求沒有啟用中的 Arbitrary 波形，且在支援 Arbitrary 時兩通道皆僅有預設內建 EXP_RISE 項目（或空白目錄）。</li>
+<li>耦合頻率變更要求 CW 頻率模式，且變更後的調變與脈衝時序有效。</li>
+<li>混合 DC／非 DC 的電壓耦合因無法驗證相等振幅而遭拒絕；耦合振幅／Offset 更新要求兩個非 DC 波形。</li>
+<li>兩個 DC 通道可使用電壓耦合設定其 Offset。</li>
+<li>明確的貢獻者專用聯合操作檢查兩個受影響輸出及拓樸；可在兩個輸出皆 OFF 時重新設定接收端波形，以解除其另一通道調變路由。</li>
+<li>Joint OFF 即使其中一個輸出失敗仍嘗試關閉兩個輸出，並確認兩個狀態。</li></ul>
+<p>組態設定使所選輸出保持 OFF。聯合設定完成時確認所有受影響輸出皆 OFF。聯合設定開始寫入後若發生失敗，會盡力關閉受影響通道並讀回確認，不解除拓樸。Preflight 拒絕及唯讀狀態查詢不會寫入輸出設定。開啟輸出仍須明確操作。工具不會在一般操作中使用 <code>*RST</code>。</p>
+<h2 id="software-sequence-範圍">Software Sequence 範圍</h2>
+<p>Software Sequence 在三種已註冊型號皆支援規劃與模擬。Arbitrary 動作需要支援 Arbitrary 的型號。33512B 與 33521B 的 Product Live 接受符合既有波形、進階模式、觸發與主輸出範圍的 Sequence。包含 Arbitrary 動作的 Sequence 需在支援 Arbitrary 的型號上使用 Direct CLI 貢獻者驗證途徑。Worker Live Sequence 一律採用 Product 政策。</p>
+<p>Basic Workflows 使用相同型號與通道限制。Amplitude Ramp 及其 output-on 振幅更新可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。Product Live 及 Worker Live 在所有已註冊型號均拒絕 Amplitude Ramp。</p>
+<h2 id="adapter-功能介面">Adapter 功能介面</h2>
+<p>Direct CLI 提供由 Core 支援、較廣泛的波形、調變、Burst、Sweep、List Sweep、輸出、觸發與診斷介面，詳見 <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.zh-TW.md">CLI 指南</a>。</p>
+<p>本機 Worker 在 dry-run 與模擬規劃使用 Core 已註冊型號，實機接收則使用 Core Product 政策。因此 33512B 與 33521B 在既有 Worker 命令介面內為 Product Live，而 33510B 仍僅支援無硬體模式。</p>
+<p>Worker 型號接收不會擴大 Worker 命令介面。僅接受權威 <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/contracts/wavegen-worker-contract.md">Worker 合約</a> 所列命令；不得由 Core 或 Direct CLI 命令可用性推斷 Worker 命令。</p>
+<h2 id="獨立設定檢查">獨立設定檢查</h2>
+<ul><li><code>readback-waveform</code>、<code>readback-output</code>、<code>readback-sync</code> 僅支援已註冊模擬 Profile 與明確的貢獻者實機驗證，不擴大任何型號的 Product Live 範圍。</li>
+<li><code>readback-advanced</code>、status、雙通道狀態及任意波形目錄維持既有範圍。</li>
+<li>離線 capabilities metadata 描述編輯器操作及參數限制；實際接收仍由 Core 決定。</li></ul>
+  </main>
+</body>
+</html>

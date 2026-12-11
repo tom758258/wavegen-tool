@@ -648,3 +648,23 @@ test("Reopen focuses an existing window only without a pending request", async (
   assert.equal(view.visible, true);
   assert.deepEqual(c.calls, ["verify", "verify", "check_control", "check_control", "verify"]);
 });
+
+
+test("Help navigation admits bundled model pages but rejects unrelated URLs", async () => {
+  const view = renderer();
+  const c = controller({ verified: true, window: view.window, replies: [] });
+  await c.openHelp(englishHelp);
+  const guard = view.listeners.get("will-navigate");
+  assert.equal(typeof guard, "function");
+  const allowed = [englishHelp, chineseHelp,
+    "http://127.0.0.1:8030/static/help/supported-models.html?theme=light",
+    "http://127.0.0.1:8030/static/help/supported-models.zh-TW.html#support-matrix"];
+  const blocked = ["http://127.0.0.1:8031/static/help/supported-models.html",
+    "https://example.com/static/help/supported-models.html",
+    "http://127.0.0.1:8030/", "http://127.0.0.1:8030/static/help/other.html"];
+  for (const url of [...allowed, ...blocked]) {
+    let prevented = false;
+    guard({ url, preventDefault() { prevented = true; } }, url);
+    assert.equal(prevented, blocked.includes(url), url);
+  }
+});

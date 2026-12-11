@@ -5,15 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{title}}</title>
   <link rel="stylesheet" href="help.css">
-  <script src="help.js" defer></script>
+  <script defer src="help.js"></script>
 </head>
 <body>
-  <nav aria-label="{{toc_label}}">
-    <h2>{{toc_heading}}</h2>
-    {{toc}}
-  </nav>
-  <main>
-    {{content}}
+  <aside class="help-sidebar">
+    <div class="help-sidebar-title" id="toc-title">{{contents}}</div>
+    <nav id="toc" aria-labelledby="toc-title">
+{{navigation}}
+    </nav>
+  </aside>
+  <main class="help-content" id="help-content">
+{{content}}
   </main>
 </body>
 </html>

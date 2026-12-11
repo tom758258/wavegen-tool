@@ -4,6 +4,8 @@ This page is the authoritative user-facing Wavegen Tool support matrix.
 Registration, hardware-free planning, simulation, contributor validation, and
 Product Live support are distinct.
 
+Desktop's embedded Help does not open external websites. Repository links on this page are optional online references; consult them separately in a normal browser.
+
 ## Support Matrix
 
 | Model | Model ID | Channels | Frequency capability | Registered | Dry-run | Simulator | Product Live |
@@ -21,7 +23,7 @@ The 33510B has a contributor-only validation route for its exact registered
 profile. It is available only through the explicit contributor workflow and
 does not alter the default Product policy or make the model Product Live.
 Evidence handling and support decisions are documented in
-[Contributing](../CONTRIBUTING.md).
+[Contributing](../testing-guidelines.md#contributor-workflow).
 
 ## Exact Live Identity
 
@@ -90,11 +92,9 @@ For admitted 33512B and 33521B resources, Product Live uses the same Core
 request validation and safety rules documented for:
 
 - static sine, square, ramp, triangle, pulse, DC, noise, and PRBS;
-- supported AM, FM, PM, PWM, and Sum carrier combinations with a sine
-  modulation shape, plus supported FSK and BPSK carrier combinations;
+- supported AM, FM, PM, PWM, and Sum carrier combinations with a sine modulation shape, plus supported FSK and BPSK carrier combinations;
 - Counted Burst and Gated Burst on supported carriers with start phase 0°;
-- sine, square, ramp, and triangle ordinary Sweeps with Immediate, Bus, or
-  Timer, and List Sweeps with Immediate or Bus;
+- sine, square, ramp, and triangle ordinary Sweeps with Immediate, Bus, or Timer, and List Sweeps with Immediate or Bus;
 - selected-channel status, output configuration, and output control;
 - explicit front-panel Sync OFF control;
 - bounded error-queue reads, identity, and instrument-wide bus trigger.
@@ -139,12 +139,17 @@ physical timing, polarity, modulation or coupling performance.
 
 ## Selected-channel Safety
 
-On two-channel live instruments, Core requires frequency coupling, voltage
-coupling, Channel 1 tracking, and Channel 2 tracking to be reported off before
-an independent state-changing operation. In Core's contributor validation mode,
-Arbitrary waveform and sequence playback configuration also require Arbitrary
-sample rate coupling to be reported off on a two-channel instrument. Core does
-not disable coupling or tracking automatically. Independent configuration and output-on writes also reject active Combine or other-channel modulation routes. Selected-channel OFF retains the original coupling/tracking guard without the additional cross-channel dependency guard. Tracking requires no active Arbitrary waveform and only the default built-in EXP_RISE entry (or an empty catalog) on both channels (when Arbitrary is supported). Coupled frequency changes require CW frequency mode and valid resulting modulation and pulse timing. Mixed DC/non-DC voltage coupling cannot verify equal amplitudes and is rejected; coupled amplitude/offset updates require two non-DC waveforms. Two DC channels may use voltage coupling for their offset settings. Explicit contributor-only joint operations check both affected outputs and topology; the receiver's waveform may be reconfigured with both outputs OFF to release its other-channel modulation route. Joint OFF attempts both outputs even if one fails and confirms both states.
+- On two-channel live instruments, Core requires frequency coupling, voltage coupling, Channel 1 tracking, and Channel 2 tracking to be reported off before an independent state-changing operation.
+- In Core's contributor validation mode, Arbitrary waveform and sequence playback configuration also require Arbitrary sample rate coupling to be reported off on a two-channel instrument.
+- Core does not disable coupling or tracking automatically.
+- Independent configuration and output-on writes also reject active Combine or other-channel modulation routes.
+- Selected-channel OFF retains the original coupling/tracking guard without the additional cross-channel dependency guard.
+- Tracking requires no active Arbitrary waveform and only the default built-in EXP_RISE entry (or an empty catalog) on both channels (when Arbitrary is supported).
+- Coupled frequency changes require CW frequency mode and valid resulting modulation and pulse timing.
+- Mixed DC/non-DC voltage coupling cannot verify equal amplitudes and is rejected; coupled amplitude/offset updates require two non-DC waveforms.
+- Two DC channels may use voltage coupling for their offset settings.
+- Explicit contributor-only joint operations check both affected outputs and topology; the receiver's waveform may be reconfigured with both outputs OFF to release its other-channel modulation route.
+- Joint OFF attempts both outputs even if one fails and confirms both states.
 
 Configuration leaves the selected output off. Joint configuration confirms all
 affected outputs OFF at completion. After a joint configuration write starts,
@@ -185,4 +190,7 @@ Core or CLI command availability must not be used to infer Worker commands.
 
 ## Independent settings inspection
 
-`readback-waveform`, `readback-output` and `readback-sync` support registered simulator profiles and explicit contributor live validation only. They do not expand Product Live admission for any model. `readback-advanced`, status, dual-channel status and Arbitrary catalog retain their existing scopes. Offline capabilities metadata describes editor operations and parameter restrictions; Core admission remains authoritative.
+- `readback-waveform`, `readback-output` and `readback-sync` support registered simulator profiles and explicit contributor live validation only.
+- They do not expand Product Live admission for any model.
+- `readback-advanced`, status, dual-channel status and Arbitrary catalog retain their existing scopes.
+- Offline capabilities metadata describes editor operations and parameter restrictions; Core admission remains authoritative.

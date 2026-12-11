@@ -5189,3 +5189,41 @@ def test_independent_settings_cli_json(command, capsys):
     with pytest.raises(SystemExit) as error:
         main([command, "--dry-run", "--json"])
     assert error.value.code == 2
+
+
+def test_user_guide_opens_bundled_language_without_hardware(monkeypatch):
+    from wavegen_tool_cli import cli
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Opening offline Help must not create a VISA resource manager")
+
+    monkeypatch.setattr(visa, "create_resource_manager", forbidden)
+    opened = []
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or True)
+    assert cli.main(["user-guide"]) == 0
+    assert cli.main(["user-guide", "--lang", "en"]) == 0
+    assert cli.main(["user-guide", "--lang", "zh-TW"]) == 0
+    assert [url.rsplit("/", 1)[-1] for url in opened] == [
+        "cli.html", "cli.html", "cli.zh-TW.html",
+    ]
+    assert all(url.startswith("file:") for url in opened)
+
+
+def test_user_guide_reports_browser_failure(monkeypatch, capsys):
+    from wavegen_tool_cli import cli
+
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: False)
+    assert cli.main(["user-guide"]) == cli.ExitCode.INTERNAL_ERROR
+    assert "User Guide:" in capsys.readouterr().err
+
+
+def test_user_guide_missing_file_and_invalid_language(monkeypatch, tmp_path, capsys):
+    from wavegen_tool_cli import cli
+
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "cli.py"))
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: pytest.fail("Missing page was opened"))
+    assert cli.main(["user-guide"]) == cli.ExitCode.INTERNAL_ERROR
+    assert "missing" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        cli.main(["user-guide", "--lang", "invalid"])
+    assert error.value.code == 2

@@ -1,0 +1,3 @@
+docs/help/* text eol=lf
+src/wavegen_tool_cli/help/* text eol=lf
+src/wavegen_tool_webui/static/help/* text eol=lf

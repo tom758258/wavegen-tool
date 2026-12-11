@@ -7,6 +7,8 @@ from dataclasses import asdict
 import json
 import os
 import sys
+from pathlib import Path
+import webbrowser
 from enum import IntEnum
 from typing import Any, Sequence
 
@@ -918,6 +920,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Safely identify and control an explicitly selected waveform generator.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    guide = subparsers.add_parser("user-guide", help="Open the offline CLI User Guide.")
+    guide.add_argument("--lang", choices=("en", "zh-TW"), default="en", help="Guide language (default: en).")
     _add_arbitrary_parsers(subparsers)
     _add_sequence_parsers(subparsers)
 
@@ -2239,11 +2243,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _open_user_guide(language: str) -> int:
+    """Open bundled Help without initializing an instrument or WebUI."""
+    name = "cli.zh-TW.html" if language == "zh-TW" else "cli.html"
+    page = Path(__file__).resolve().parent / "help" / name
+    try:
+        if not page.is_file():
+            raise OSError(f"Bundled User Guide is missing: {name}")
+        if not webbrowser.open(page.as_uri()):
+            raise OSError("The default browser could not open the User Guide.")
+    except (OSError, webbrowser.Error) as exc:
+        print(f"User Guide: {exc}", file=sys.stderr)
+        return int(ExitCode.INTERNAL_ERROR)
+    return int(ExitCode.SUCCESS)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return a stable process exit code."""
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "user-guide":
+        return _open_user_guide(args.lang)
     if (
         getattr(args, "verify_readback", False)
         and args.command in _ADVANCED_STATIC_ACTIONS

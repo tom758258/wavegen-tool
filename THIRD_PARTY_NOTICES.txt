@@ -1,17 +1,32 @@
-Wavegen Tool Third-Party Notices
+Wavegen Tool - Third-Party Notices
 
 Wavegen Tool is licensed under MIT. See LICENSE and the application source at
 https://github.com/tom758258/wavegen-tool.
 
+The Windows distribution includes components under their own license terms.
+This notice supplements, and does not replace, the original notices and license texts.
+Locked dependencies are recorded in uv.lock and desktop/package-lock.json.
+
+Python components
+-----------------
 The Windows bundle uses CPython, Tcl/Tk, PyInstaller, PyVISA, PyVISA-py, psutil,
 ifaddr, zeroconf and the WebUI's Python dependencies. Their installed upstream
 notices are retained under _internal, including the distribution metadata
 and licenses for PyVISA 1.16.2, PyVISA-py 0.8.1, psutil 7.2.2, and ifaddr 0.2.0.
-The Python runtime license is under _internal/third_party/Python. Tcl/Tk
-licenses accompany their runtime data at _internal/_tcl_data/license.terms
-and _internal/_tk_data/license.terms. The PyInstaller bootloader exception
+Runtime and packaging licenses
+------------------------------
+The Python runtime license is under _internal/third_party/Python. The PyInstaller bootloader exception
 and license are in _internal/third_party/PyInstaller/COPYING.txt.
 
+Tcl/Tk
+------
+The Browser WebUI Launcher uses Tcl/Tk. The original license terms accompany
+the runtime data at _internal/_tcl_data/license.terms and
+_internal/_tk_data/license.terms. The source fallback notice is
+scripts/licenses/tcl-8.6.license.terms.
+
+Electron and Chromium
+---------------------
 The desktop bundle uses Electron 43.9.0. Keep LICENSE.electron.txt and
 LICENSES.chromium.html with the Electron runtime.
 
@@ -31,8 +46,16 @@ permits reverse engineering for debugging modifications to this library.
 
 To rebuild the application with a modified zeroconf, start with the
 Wavegen Tool revision used for your distribution. Follow the Windows build
-instructions in docs/windows-packaging.md, then install the modified
+instructions in README.md, then install the modified
 compatible zeroconf wheel (retaining version 0.154.1) with
 uv pip install --python .venv/Scripts/python.exe --no-deps --reinstall <wheel>.
 Run scripts/build_release.ps1 without another uv sync between installation
 and build.
+
+Vendor VISA software and instruments
+------------------------------------
+Vendor system VISA runtimes and instrument software are not distributed with Wavegen Tool.
+Their respective license terms apply. Manufacturer names and trademarks remain their owners' property.
+
+Source and build instructions:
+https://github.com/tom758258/wavegen-tool

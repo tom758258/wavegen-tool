@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wavegen Tool CLI User Guide</title>
+  <link rel="stylesheet" href="help.css">
+  <script defer src="help.js"></script>
+</head>
+<body>
+  <aside class="help-sidebar">
+    <div class="help-sidebar-title" id="toc-title">Contents</div>
+    <nav id="toc" aria-labelledby="toc-title">
+      <a href="supported-models.html">Supported Models</a>
+      <a href="#choose-your-interface">Choose Your Interface</a>
+      <a href="#start-the-cli-and-open-help">Start the CLI and Open Help</a>
+      <a href="#choose-an-execution-mode">Choose an Execution Mode</a>
+      <a href="#first-simulated-run">First Simulated Run</a>
+      <a href="#connect-to-an-instrument">Connect to an Instrument</a>
+      <a href="#output-and-safety">Output and Safety</a>
+      <a href="#explicitly-authorized-live-sine-example" class="level-3">Explicitly authorized Live sine example</a>
+      <a href="#system-information-and-readback">System Information and Readback</a>
+      <a href="#basic-waveform-configuration">Basic Waveform Configuration</a>
+      <a href="#modulation-sum-and-burst">Modulation, Sum and Burst</a>
+      <a href="#frequency-sweep-and-list-sweep">Frequency Sweep and List Sweep</a>
+      <a href="#output-trigger-and-sync">Output, Trigger and Sync</a>
+      <a href="#dual-channel-operations">Dual-channel Operations</a>
+      <a href="#arbitrary-and-sequences">Arbitrary and Sequences</a>
+      <a href="#basic-workflows">Basic Workflows</a>
+      <a href="#worker-automation">Worker Automation</a>
+      <a href="#common-problems-and-stopping">Common Problems and Stopping</a>
+    </nav>
+  </aside>
+  <main class="help-content" id="help-content">
+<h1 id="wavegen-tool-cli-user-guide">Wavegen Tool CLI User Guide</h1>
+<p><a href="cli.zh-TW.html">繁體中文</a> · <a href="supported-models.html">Supported Models</a></p>
+<h2 id="choose-your-interface">Choose Your Interface</h2>
+<p>Use the CLI for command-line operation and automation, or Desktop / Browser WebUI for graphical operation. Extract the entire Windows ZIP and use <code>wavegen-tool.exe</code>; an installed Python distribution provides <code>wavegen-tool</code>. From a checkout, prefix commands with <code>uv run</code>.</p>
+<h2 id="start-the-cli-and-open-help">Start the CLI and Open Help</h2>
+<p>Run in PowerShell or a terminal. The guide opens offline in the default browser without starting WebUI or connecting to an instrument.</p>
+<pre><code>wavegen-tool --help
+wavegen-tool user-guide --lang en
+wavegen-tool user-guide --lang zh-TW
+wavegen-tool configure-sine --help
+</code></pre>
+<h2 id="choose-an-execution-mode">Choose an Execution Mode</h2>
+<table><thead><tr><th>Mode</th><th>Purpose</th></tr></thead><tbody><tr><td><code>--dry-run</code></td><td>Inspect SCPI plans without connection</td></tr>
+<tr><td><code>--simulate</code></td><td>In-memory simulator without connection</td></tr>
+<tr><td>Live</td><td>Explicit resource, subject to model and operation admission</td></tr></tbody></table>
+<p>Dry-run and Simulate use a registered <code>--model</code>. Live uses detected IDN, not a model override. Offline results are not physical validation.</p>
+<h2 id="first-simulated-run">First Simulated Run</h2>
+<p>Configure a 1 kHz, 0.1 Vpp sine; output remains OFF. One-shot simulated CLI invocations do not persist state across processes; use Worker for persistent simulation.</p>
+<pre><code>wavegen-tool configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
+wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
+</code></pre>
+<h2 id="connect-to-an-instrument">Connect to an Instrument</h2>
+<table><thead><tr><th>Backend</th><th>USB</th><th>TCPIP / LAN</th></tr></thead><tbody><tr><td><code>system</code></td><td>Yes</td><td>Yes</td></tr>
+<tr><td><code>@py</code></td><td>No</td><td>Yes</td></tr>
+<tr><td><code>@bt</code></td><td>No</td><td>No</td></tr></tbody></table>
+<p>Explicitly list resources, then set <code>WAVEGEN_TOOL_RESOURCE</code> to the exact selected instrument resource. Choose the corresponding backend; there is no added backend fallback. <code>--live-only</code> opens resources and queries IDN; normal listing does not open instruments. 33510B is not Product Live.</p>
+<pre><code>wavegen-tool list-resources --backend system
+wavegen-tool list-resources --backend '@py'
+wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --json
+wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend '@py' --json
+</code></pre>
+<p>Choose one of the two identify examples; <code>@py</code> is TCPIP only.</p>
+<h2 id="output-and-safety">Output and Safety</h2>
+<ul><li>Check load, amplitude, offset, grounding and channel first.</li>
+<li>Ordinary configuration leaves affected outputs OFF. Main output can be enabled only through explicit <code>output --state on</code> or explicit execution of a workflow or Software Sequence that enables output.</li>
+<li>Explicitly turn off and read status when finished; unknown is not confirmed OFF.</li>
+<li>Ctrl+C or Worker Stop is not an emergency output-off action.</li></ul>
+<h3 id="explicitly-authorized-live-sine-example">Explicitly authorized Live sine example</h3>
+<p>Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test. Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.</p>
+<pre><code>$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
+$backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
+wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>Confirm identification, channel and current output state. Establish safe OFF before configuring the waveform and reading back status.</p>
+<pre><code>wavegen-tool configure-sine --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>Confirm successful configuration, output OFF and applicable readback such as frequency and amplitude. Only if the physical load and signal are safe and output is required, deliberately execute:</p>
+<pre><code>wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state on --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>When finished or after a controllable failure, explicitly turn output OFF and verify:</p>
+<pre><code>wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state off --json
+wavegen-tool status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
+</code></pre>
+<p>Do not continue to Output ON after a failed step. If communication fails or OFF cannot be confirmed, use the instrument's physical safety controls and verify directly. An interrupted process does not guarantee OFF.</p>
+<h2 id="system-information-and-readback">System Information and Readback</h2>
+<p><code>capabilities</code> describes planning capabilities; <code>status</code> and <code>readback-advanced</code> read current state. Independent waveform/output/sync reads are available in simulation in the normal product interface. <code>read-errors</code> consumes error-queue entries.</p>
+<pre><code>wavegen-tool capabilities --model keysight-33512b --json
+wavegen-tool status --simulate --model keysight-33512b --channel 2 --json
+wavegen-tool readback-waveform --simulate --model keysight-33512b --channel 2 --json
+wavegen-tool readback-output --simulate --model keysight-33521b --channel 1 --json
+wavegen-tool readback-sync --simulate --model keysight-33512b --json
+</code></pre>
+<h2 id="basic-waveform-configuration">Basic Waveform Configuration</h2>
+<p>Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported. Use each <code>configure-* --help</code> for options. Channel defaults to 1, amplitude uses Vpp; match the load setting to the actual termination.</p>
+<pre><code>wavegen-tool configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
+wavegen-tool configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
+</code></pre>
+<h2 id="modulation-sum-and-burst">Modulation, Sum and Burst</h2>
+<p>AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups. Product Live has additional restrictions; consult Supported Models first.</p>
+<pre><code>wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
+wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
+</code></pre>
+<h2 id="frequency-sweep-and-list-sweep">Frequency Sweep and List Sweep</h2>
+<p>Linear/logarithmic sweep uses start/stop frequencies and time. List Sweep accepts up to 128 frequencies; Immediate uses a shared dwell, Bus omits dwell and advances with a separate trigger.</p>
+<pre><code>wavegen-tool configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
+wavegen-tool configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
+</code></pre>
+<h2 id="output-trigger-and-sync">Output, Trigger and Sync</h2>
+<p><code>configure-output</code> sets load, polarity, limits and autorange; <code>trigger</code> is instrument-wide Bus Trigger. Product Live admits explicit Sync OFF only; simulated Sync configuration does not imply live support.</p>
+<pre><code>wavegen-tool configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
+wavegen-tool configure-sync --dry-run --model keysight-33512b --source-channel 2 --mode carrier --polarity inverted
+wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --channel 1 --state off
+</code></pre>
+<h2 id="dual-channel-operations">Dual-channel Operations</h2>
+<p>Dual-channel models support applicable offline coupling, tracking, combine, group output and other-channel modulation. Single-channel 33521B has no second channel. Confirm affected outputs OFF before configuring shared topology.</p>
+<pre><code>wavegen-tool configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
+wavegen-tool output --model keysight-33512b --simulate --channel all --state off --json
+</code></pre>
+<h2 id="arbitrary-and-sequences">Arbitrary and Sequences</h2>
+<p>33512B and 33521B support applicable offline Arbitrary operations. CSV upload is not playback; configuration and output enabling are separate. Native Sequence differs from Software Sequence, which executes host-side JSON steps.</p>
+<pre><code>wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
+wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
+</code></pre>
+<p>Save the following UTF-8 document as <code>sequence.json</code>, then run the Dry-run command above. The plan should show configuration, ON, a one-second wait and OFF in order. Replace <code>--dry-run</code> with <code>--simulate</code> to execute in one simulator process; inspect cleanup at completion.</p>
+<pre><code>{
+  &quot;version&quot;: 1,
+  &quot;loop_count&quot;: 1,
+  &quot;steps&quot;: [
+    {
+      &quot;action&quot;: &quot;configure-sine&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    {
+      &quot;action&quot;: &quot;output&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;enabled&quot;: true
+      }
+    },
+    {
+      &quot;action&quot;: &quot;wait&quot;,
+      &quot;arguments&quot;: {
+        &quot;seconds&quot;: 1
+      }
+    },
+    {
+      &quot;action&quot;: &quot;output&quot;,
+      &quot;arguments&quot;: {
+        &quot;channel&quot;: 1,
+        &quot;enabled&quot;: false
+      }
+    }
+  ]
+}
+</code></pre>
+<h2 id="basic-workflows">Basic Workflows</h2>
+<p>Inspect the plan with Dry-run; use <code>--simulate</code> for offline execution. Affected outputs must start OFF; inspect cleanup at completion.</p>
+<table><thead><tr><th>Command</th><th>Example arguments</th></tr></thead><tbody><tr><td><code>run-timed-output</code></td><td><code>--file waveform.json --duration-s 2 --dry-run</code></td></tr>
+<tr><td><code>run-waveform-sequence</code></td><td><code>--file waveforms.json --dry-run</code></td></tr>
+<tr><td><code>run-output-cycle</code></td><td><code>--on-s 1 --off-s 1 --cycles 2 --dry-run</code></td></tr>
+<tr><td><code>run-amplitude-ramp</code></td><td><code>--start-vpp 0.1 --stop-vpp 0.25 --step-vpp 0.1 --dwell-s 1 --dry-run</code></td></tr>
+<tr><td><code>run-frequency-step</code></td><td><code>--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run</code></td></tr>
+<tr><td><code>apply-quick-output-preset</code></td><td><code>--preset square --dry-run</code></td></tr></tbody></table>
+<p>Save the following Timed Output JSON as <code>waveform.json</code>. Waveform Sequence uses up to 62 entries containing <code>waveform</code> and positive <code>duration_s</code>. Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell; Frequency Step up to 128 points. Presets do not enable output.</p>
+<pre><code>{&quot;action&quot;:&quot;configure-sine&quot;,&quot;arguments&quot;:{&quot;frequency_hz&quot;:1000,&quot;amplitude_vpp&quot;:0.1}}
+</code></pre>
+<p>Save the following JSON as <code>waveforms.json</code> to plan two timed waveforms. The expected scheduled dwell is three seconds, excluding communication; execution must confirm OFF at completion.</p>
+<pre><code>[
+  {
+    &quot;waveform&quot;: {
+      &quot;action&quot;: &quot;configure-sine&quot;,
+      &quot;arguments&quot;: {
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    &quot;duration_s&quot;: 1
+  },
+  {
+    &quot;waveform&quot;: {
+      &quot;action&quot;: &quot;configure-square&quot;,
+      &quot;arguments&quot;: {
+        &quot;frequency_hz&quot;: 1000,
+        &quot;amplitude_vpp&quot;: 0.1
+      }
+    },
+    &quot;duration_s&quot;: 2
+  }
+]
+</code></pre>
+<pre><code>wavegen-tool run-timed-output --file waveform.json --duration-s 2 --dry-run --json
+wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
+</code></pre>
+<h2 id="worker-automation">Worker Automation</h2>
+<p>Start the simulated Worker in the first terminal, then use a second terminal for commands. Worker command exposure differs from Direct CLI. Check job results and output safety before shutdown.</p>
+<pre><code>wavegen-tool worker --mode simulate --control-port 8765
+# In another terminal:
+wavegen-tool wait-ready --port 8765 --json
+wavegen-tool send-command --port 8765 --command status --context-json '{&quot;mode&quot;:&quot;simulate&quot;,&quot;planning_model_id&quot;:&quot;keysight-33521b&quot;}' --json
+wavegen-tool worker-status --port 8765 --json
+wavegen-tool worker-stop --port 8765 --json
+</code></pre>
+<h2 id="common-problems-and-stopping">Common Problems and Stopping</h2>
+<table><thead><tr><th>Problem</th><th>Action</th></tr></thead><tbody><tr><td>Missing VISA runtime</td><td>Use offline mode or install the appropriate system VISA</td></tr>
+<tr><td>Resource mismatch</td><td>Check the explicit resource, backend and model</td></tr>
+<tr><td>Command rejected</td><td>Check <code>--help</code> and Supported Models</td></tr>
+<tr><td>Uncertain output</td><td>Explicitly turn OFF and read back or verify manually under safe conditions</td></tr>
+<tr><td>Help cannot open</td><td>Check complete extraction or reinstall the tool</td></tr></tbody></table>
+<p>See the <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.md">CLI README</a> for detailed command arguments.</p>
+  </main>
+</body>
+</html>

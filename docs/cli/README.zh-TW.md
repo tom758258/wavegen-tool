@@ -1,4 +1,12 @@
-# Wavegen CLI
+# Wavegen Tool CLI
+
+[English](README.md) · [使用指南](USER_GUIDE.zh-TW.md)
+
+## 文件分工
+
+本 README 為開發、指令參考與驗證文件；日常操作請參閱使用指南。
+
+## 用途與目前範圍
 
 `wavegen-tool` 命令提供兩個相關介面：
 
@@ -6,6 +14,21 @@
 - Worker CLI 啟動或與僅限 loopback 的 Worker 通訊，其命令及生命週期介面由 [Worker 合約](../contracts/wavegen-worker-contract.md) 定義。
 
 Direct CLI 支援不代表 Worker 亦支援。兩個 Adapter 均依賴 Core 的型號身分、能力、SCPI、VISA/Backend 行為及安全機制。
+
+## 套件內容與 Adapter 整合
+
+| 模組 | 責任 |
+| --- | --- |
+| `cli.py` | Direct CLI、參數、呈現與退出碼 |
+| `worker.py`、`worker_commands.py` | Worker 生命週期及命令接收 |
+| `worker_protocol.py`、`lifecycle_client.py` | JSONL 協定與本機 Client |
+| `manifest.py`、`capabilities.py` | 離線自我檢查 |
+
+Core 為儀器行為的權威來源；Worker 指令支援範圍以合約為準。
+
+## 需求
+
+Python 3.10+；實機操作須使用支援的 VISA Backend。開發、打包與依賴請參閱[專案 README](../../README.zh-TW.md)。
 
 <a id="installation-and-invocation"></a>
 
@@ -23,7 +46,11 @@ uv run wavegen-tool <command> --help
 
 一般安裝包含 `pyvisa`、`pyvisa-py`、`psutil` 及 `zeroconf`。鎖定的環境支援 `--backend @py` TCPIP/LAN，不需另行安裝。
 
-預設 `--backend system` 需要系統提供的 VISA 執行環境，例如 Keysight IO Libraries Suite。它呼叫 `pyvisa.ResourceManager()` 並使用 PyVISA 自身的預設 Backend 解析，不保證選用 `@ivi`。明確指定 `--backend @py` 則呼叫 `pyvisa.ResourceManager("@py")`。Wavegen 不提供 Backend fallback。Product Live 仍接受 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN；`@py` 搭配 USB 遭拒絕，`@bt` 沒有 Product Live 範圍。
+- 預設 `--backend system` 需要系統提供的 VISA 執行環境，例如 Keysight IO Libraries Suite。
+- 它呼叫 `pyvisa.ResourceManager()` 並使用 PyVISA 自身的預設 Backend 解析，不保證選用 `@ivi`。
+- 明確指定 `--backend @py` 則呼叫 `pyvisa.ResourceManager("@py")`。
+- Wavegen 不提供 Backend fallback。
+- Product Live 仍接受 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN；`@py` 搭配 USB 遭拒絕，`@bt` 沒有 Product Live 範圍。
 
 <a id="safe-quick-start"></a>
 
@@ -59,11 +86,26 @@ uv run wavegen-tool configure-sine `
 
 兩種途徑都不使用硬體，皆非實機驗證。
 
+## 指令分類索引
+
+| 分類 | 指令／說明 |
+| --- | --- |
+| 離線 | `user-guide`、`manifest`、`capabilities` |
+| 連線與查詢 | `list-resources`、`identify`、`status`、`read-errors`、`readback-*` |
+| 波形與進階模式 | `configure-*` 基本波形、調變、Burst、Sweep、List Sweep |
+| 輸出與觸發 | `configure-output`、`output`、`configure-sync`、`sync-output`、`trigger` |
+| 雙通道 | 耦合、Tracking、Combine、Phase Sync、群組輸出 |
+| Arbitrary 與序列 | 上傳、播放、原生序列、Software Sequence |
+| 工作流程 | [Basic Workflows](#basic-workflows基本工作流程) |
+| Worker | `worker`、`send-command`、`wait-ready`、`worker-status`、`worker-stop` |
+
 ## 安全與執行模式
 
 ### Live（實機）
 
-未指定 `--dry-run` 或 `--simulate` 時，Direct CLI 的儀器檢查與控制命令使用明確提供的 `--resource`；若未提供，則使用操作人員設定的 `WAVEGEN_TOOL_RESOURCE` 環境變數。Core 在執行操作前驗證適用的 Backend、傳輸、身分、能力與安全條件。離線自我檢查及明確的資源列出診斷不需選定 Resource。
+- 未指定 `--dry-run` 或 `--simulate` 時，Direct CLI 的儀器檢查與控制命令使用明確提供的 `--resource`；若未提供，則使用操作人員設定的 `WAVEGEN_TOOL_RESOURCE` 環境變數。
+- Core 在執行操作前驗證適用的 Backend、傳輸、身分、能力與安全條件。
+- 離線自我檢查及明確的資源列出診斷不需選定 Resource。
 
 一般 Direct CLI 實機操作不接受規劃用型號覆寫。偵測到的實體身分為權威依據。驗證 Runner 透過其私有驗證途徑提供預期型號防護；防護可以拒絕不相符的身分，但不能覆寫偵測結果。
 
@@ -80,7 +122,9 @@ uv run wavegen-tool identify --json
 
 ### Dry-run
 
-波形、Sweep、List Sweep、輸出設定及 Arbitrary 命令接受 `--dry-run`。dry-run 使用精確已註冊的 `--model`、執行 Core 驗證，並回傳依序排列的 SCPI 計畫，其中 `executed` 為 false。不會建立 VISA Resource Manager、開啟 Resource、查詢身分、傳送 SCPI 或變更硬體。
+- 波形、Sweep、List Sweep、輸出設定及 Arbitrary 命令接受 `--dry-run`。
+- dry-run 使用精確已註冊的 `--model`、執行 Core 驗證，並回傳依序排列的 SCPI 計畫，其中 `executed` 為 false。
+- 不會建立 VISA Resource Manager、開啟 Resource、查詢身分、傳送 SCPI 或變更硬體。
 
 規劃用型號選項：
 
@@ -113,6 +157,15 @@ uv run wavegen-tool identify --json
 在雙通道實機上，所有所選通道的狀態變更操作皆採 fail-closed，除非頻率耦合、電壓耦合、Channel 1 追蹤及 Channel 2 追蹤均回報 OFF。Wavegen 從不自動停用這些狀態。唯讀 `status` 不需要此防護。
 
 ## 離線自我檢查
+
+### `user-guide`
+
+以預設瀏覽器開啟本機指南；預設英文，不需 VISA 或 WebUI Server。
+
+```powershell
+wavegen-tool user-guide --lang en
+wavegen-tool user-guide --lang zh-TW
+```
 
 ### `manifest`
 
@@ -183,9 +236,14 @@ uv run wavegen-tool list-resources --simulate --json
 
 `--live-only` 是明確且需主動選擇的探索診斷。它開啟符合條件的候選 Resource，各傳送至多一次有界限的 `*IDN?` 查詢。System VISA 檢查 USB、TCPIP/LAN 及已設定的 ASRL 候選項目；`@py` 檢查 TCPIP/LAN；`@bt` 無符合條件的 live-only 連線範圍。ASRL 探索不代表 ASRL 是已允許的識別／控制傳輸方式。
 
-使用 `--live-only` 時，每個回應項目會依型號支援狀態標記：`PRODUCT_LIVE_MODEL`（型號符合 Product 政策）、`REGISTERED_ONLY`（已註冊但非 Product Live）、`UNSUPPORTED`（未註冊的製造商／型號組合）或 `UNIDENTIFIED`（非空但無法解析的 IDN）。不支援或未識別的回應項目仍會列出。JSON 項目也提供 `model_id` 與 `model_support_status`；原始清單未執行 IDN 查詢，因此這些欄位為 `null`。清單輸出不包含序號、韌體或原始 IDN。
+- 使用 `--live-only` 時，每個回應項目會依型號支援狀態標記：`PRODUCT_LIVE_MODEL`（型號符合 Product 政策）、`REGISTERED_ONLY`（已註冊但非 Product Live）、`UNSUPPORTED`（未註冊的製造商／型號組合）或 `UNIDENTIFIED`（非空但無法解析的 IDN）。
+- 不支援或未識別的回應項目仍會列出。
+- JSON 項目也提供 `model_id` 與 `model_support_status`；原始清單未執行 IDN 查詢，因此這些欄位為 `null`。
+- 清單輸出不包含序號、韌體或原始 IDN。
 
-列出 Resource 或取得 IDN 回應，不能建立所選 Backend／傳輸方式的可用 Product Live 控制。Core 識別／控制矩陣仍為 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN。Wavegen 不額外提供 Backend fallback；一般操作的 `system` 保留 PyVISA 自身的預設解析。
+- 列出 Resource 或取得 IDN 回應，不能建立所選 Backend／傳輸方式的可用 Product Live 控制。
+- Core 識別／控制矩陣仍為 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN。
+- Wavegen 不額外提供 Backend fallback；一般操作的 `system` 保留 PyVISA 自身的預設解析。
 
 ## 儀器檢查
 
@@ -224,7 +282,11 @@ uv run wavegen-tool readback-advanced --resource "$env:WAVEGEN_TOOL_RESOURCE" --
 uv run wavegen-tool readback-advanced --simulate --model keysight-33512b --channel 2 --json
 ```
 
-這是唯讀組態檢查，並非波形量測或與先前請求比較。絕不設定輸出、觸發或波形參數。`--simulate` Direct CLI 命令在每次呼叫時啟動全新模擬器；若要測試另一項模擬 configure job 後的讀回，請使用持續運作的 Worker 模擬器。既有 `--verify-readback` 仍是主動選擇的設定與比較操作。對啟用中的 Counted Burst 與一般 Sweep，`settings.trigger_delay_s` 回報所選通道儲存的延遲，包括先前操作保留的設定。
+- 這是唯讀組態檢查，並非波形量測或與先前請求比較。
+- 絕不設定輸出、觸發或波形參數。
+- `--simulate` Direct CLI 命令在每次呼叫時啟動全新模擬器；若要測試另一項模擬 configure job 後的讀回，請使用持續運作的 Worker 模擬器。
+- 既有 `--verify-readback` 仍是主動選擇的設定與比較操作。
+- 對啟用中的 Counted Burst 與一般 Sweep，`settings.trigger_delay_s` 回報所選通道儲存的延遲，包括先前操作保留的設定。
 
 ### `read-errors`
 
@@ -299,7 +361,7 @@ uv run wavegen-tool configure-noise --dry-run --model keysight-33521b --bandwidt
 uv run wavegen-tool configure-prbs --dry-run --model keysight-33521b --bit-rate-bps 1000000 --amplitude-vpp 0.1 --pattern PN7
 ```
 
-Sine 參閱 [安全快速開始](#safe-quick-start)；Pulse 如上所示。
+Sine 參閱 [安全快速開始](#安全快速開始)；Pulse 如上所示。
 
 使用 `--leading-edge-s` 與 `--trailing-edge-s` 一起設定獨立脈衝邊緣，不能與 `--edge-time-s` 混用。實機 pulse 設定會查詢並驗證儀器適用的動態邊緣限制；dry-run 只能驗證無硬體限制。
 
@@ -317,7 +379,11 @@ Sine 參閱 [安全快速開始](#safe-quick-start)；Pulse 如上所示。
 | PWM | pulse | `--pwm-frequency`、`--pwm-deviation-s` |
 | Sum | sine, square, ramp, triangle, pulse | `--sum-frequency`、`--sum-amplitude-percent` |
 
-使用 `--am-shape`、`--fm-shape`、`--pm-shape`、`--pwm-shape` 或 `--sum-shape` 選擇內部調變波形。各接受 `sine`（預設）、`square`（固定 50% 占空比）、`up-ramp`、`triangle` 或 `down-ramp`。設定波形時須提供該模式的必要選項。Product Live 要求 `sine` 波形。dry-run 與模擬對支援的載波接受全部五種波形。
+- 使用 `--am-shape`、`--fm-shape`、`--pm-shape`、`--pwm-shape` 或 `--sum-shape` 選擇內部調變波形。
+- 各接受 `sine`（預設）、`square`（固定 50% 占空比）、`up-ramp`、`triangle` 或 `down-ramp`。
+- 設定波形時須提供該模式的必要選項。
+- Product Live 要求 `sine` 波形。
+- dry-run 與模擬對支援的載波接受全部五種波形。
 
 主要限制及參數關係：
 
@@ -416,7 +482,11 @@ Gated Burst 使用：
 
 與所有 Counted Burst 選項互斥。兩種 Burst 模式均維持輸出 OFF，且只影響所選通道。
 
-兩種模式均接受 `--burst-start-phase-deg`。範圍為 −360.0° 至 +360.0°，以 0.1° 為增量，預設為 0.0°。啟用 Burst 時，一般波形的 `--phase-deg`（如有提供）須保持 0°。Product Live 支援 0° 的 Burst 起始相位。非零值可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。
+- 兩種模式均接受 `--burst-start-phase-deg`。
+- 範圍為 −360.0° 至 +360.0°，以 0.1° 為增量，預設為 0.0°。
+- 啟用 Burst 時，一般波形的 `--phase-deg`（如有提供）須保持 0°。
+- Product Live 支援 0° 的 Burst 起始相位。
+- 非零值可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。
 
 下列為**互為替代**的 Sine 預覽，不是可合併的選項。Immediate Counted Burst 提供 period：
 
@@ -475,7 +545,13 @@ Direct CLI 提供：
 - `--spacing {linear,logarithmic}`
 - `--sweep-time-s`
 
-選用的共用選項包括 `--hold-time-s`、`--return-time-s`、`--trigger-source {immediate,bus,timer,external}`、`--trigger-timer-s`、`--trigger-slope {positive,negative}`、`--trigger-delay-s`、一種電壓輸入形式、`--phase-deg` 及 `--load`。Hold 與 Return 預設為零。觸發來源預設為 Immediate。Timer 間隔須為 0.000001 至 8000 秒，且至少為完整 Sweep、Hold 及 Return 的總時間。只有 External 接受 `--trigger-slope`，預設為 `positive` 且一律會寫入。External 須省略 `--trigger-timer-s`。External Sweep 可用於 dry-run、模擬與貢獻者驗證。
+- 選用的共用選項包括 `--hold-time-s`、`--return-time-s`、`--trigger-source {immediate,bus,timer,external}`、`--trigger-timer-s`、`--trigger-slope {positive,negative}`、`--trigger-delay-s`、一種電壓輸入形式、`--phase-deg` 及 `--load`。
+- Hold 與 Return 預設為零。
+- 觸發來源預設為 Immediate。
+- Timer 間隔須為 0.000001 至 8000 秒，且至少為完整 Sweep、Hold 及 Return 的總時間。
+- 只有 External 接受 `--trigger-slope`，預設為 `positive` 且一律會寫入。
+- External 須省略 `--trigger-timer-s`。
+- External Sweep 可用於 dry-run、模擬與貢獻者驗證。
 
 `--trigger-delay-s` 使用與 Counted Burst delay 相同的範圍及接收規則。適用於具有其他條件皆受支援的觸發來源的線性與對數 Sweep。List Sweep 沒有 delay 選項。
 
@@ -530,8 +606,15 @@ wavegen-tool list-arbitrary-memory --simulate
 wavegen-tool configure-arbitrary --name WAVE_A --sample-rate-hz 1000000 --amplitude-vpp 1 --dry-run
 ```
 
-上傳只會儲存 segment。設定會選擇該 segment 並保持輸出 OFF。Arb 播放使用 Sa/s 與儀器目前的濾波器設定。Core 檢查儀器可用的點數，並計入 128 點的配置單位。重複名稱會遭拒絕。若要移除所選通道的**全部**揮發性 segment 與 Sequence，使用 `wavegen-tool clear-arbitrary-memory --simulate --confirm-clear`。Clear 關閉所選輸出並重新載入預設 Arbitrary 波形。
-對於目錄中以路徑顯示的已載入檔案，播放或 Sequence 步驟應使用不含副檔名的基本名稱。比對不區分大小寫，有歧義的基本名稱會遭拒絕。
+- 上傳只會儲存 segment。
+- 設定會選擇該 segment 並保持輸出 OFF。
+- Arb 播放使用 Sa/s 與儀器目前的濾波器設定。
+- Core 檢查儀器可用的點數，並計入 128 點的配置單位。
+- 重複名稱會遭拒絕。
+- 若要移除所選通道的**全部**揮發性 segment 與 Sequence，使用 `wavegen-tool clear-arbitrary-memory --simulate --confirm-clear`。
+- Clear 關閉所選輸出並重新載入預設 Arbitrary 波形。
+- 對於目錄中以路徑顯示的已載入檔案，播放或 Sequence 步驟應使用不含副檔名的基本名稱。
+- 比對不區分大小寫，有歧義的基本名稱會遭拒絕。
 
 若要選擇 Keysight 內建波形而不使用 CSV，加入 `--load-builtin`：
 
@@ -539,8 +622,12 @@ wavegen-tool configure-arbitrary --name WAVE_A --sample-rate-hz 1000000 --amplit
 wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 ```
 
-內建名稱不區分大小寫：`CARDIAC`、`EXP_RISE`、`EXP_FALL`、`GAUSSIAN`、`HAVERSINE`、`LORENTZ`、`D_LORENTZ`、`NEG_RAMP` 及 `SINC`。
-也可將 `Exponential Rise`、`Exponential Fall`、`D-Lorentz` 或 `Negative Ramp` 加上引號使用。Core 將缺少的波形載入所選通道，或重複使用已驗證的內建目錄項目。來源未確認的同名項目會造成錯誤。設定保持所選輸出 OFF，並保留既有記憶體。dry-run 顯示缺少時載入的途徑。
+- 內建名稱不區分大小寫：`CARDIAC`、`EXP_RISE`、`EXP_FALL`、`GAUSSIAN`、`HAVERSINE`、`LORENTZ`、`D_LORENTZ`、`NEG_RAMP` 及 `SINC`。
+- 也可將 `Exponential Rise`、`Exponential Fall`、`D-Lorentz` 或 `Negative Ramp` 加上引號使用。
+- Core 將缺少的波形載入所選通道，或重複使用已驗證的內建目錄項目。
+- 來源未確認的同名項目會造成錯誤。
+- 設定保持所選輸出 OFF，並保留既有記憶體。
+- dry-run 顯示缺少時載入的途徑。
 
 使用 `configure-arbitrary-sequence --file sequence.json` 與版本 1 文件。例如，套用此組態前請先上傳各具名 segment。
 
@@ -561,9 +648,18 @@ wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 100
 }
 ```
 
-一個 Sequence 接受 1–512 個步驟。每個通道的所有已儲存 Sequence 共有 512 個步驟的空間。使用 `once` 播放一次、`repeat` 搭配 1 至 1,000,000 的 `repeat_count`、`onceWaitTrig` 播放後等待觸發，或 `repeatTilTrig` 重複至觸發。Marker 固定為 `lowAtStart`。使用外部觸發時將 `trigger_source` 設定為 `"external"`，並可選擇將 `trigger_slope` 設定為 `"negative"` 或 `"positive"`（預設）。使用 Bus 時，明確執行 `wavegen-tool trigger` 以傳送整台儀器的觸發。僅透過獨立的 `output` 命令啟用輸出。
+- 一個 Sequence 接受 1–512 個步驟。
+- 每個通道的所有已儲存 Sequence 共有 512 個步驟的空間。
+- 使用 `once` 播放一次、`repeat` 搭配 1 至 1,000,000 的 `repeat_count`、`onceWaitTrig` 播放後等待觸發，或 `repeatTilTrig` 重複至觸發。
+- Marker 固定為 `lowAtStart`。
+- 使用外部觸發時將 `trigger_source` 設定為 `"external"`，並可選擇將 `trigger_slope` 設定為 `"negative"` 或 `"positive"`（預設）。
+- 使用 Bus 時，明確執行 `wavegen-tool trigger` 以傳送整台儀器的觸發。
+- 僅透過獨立的 `output` 命令啟用輸出。
 
-使用 `--dry-run` 驗證本機輸入並在不使用 VISA 的情況下檢查計畫。對儀器或模擬器執行時，會檢查記憶體可用性與已載入的參照。若數個模擬操作需共用揮發性目錄，請使用 simulate 模式的 Worker，因每次 Direct CLI `--simulate` 呼叫均啟動全新模擬器。Worker 請求中，CSV 使用 Worker Host 的絕對路徑傳入 `arguments.path`，Sequence 物件傳入 `arguments.document`。
+- 使用 `--dry-run` 驗證本機輸入並在不使用 VISA 的情況下檢查計畫。
+- 對儀器或模擬器執行時，會檢查記憶體可用性與已載入的參照。
+- 若數個模擬操作需共用揮發性目錄，請使用 simulate 模式的 Worker，因每次 Direct CLI `--simulate` 呼叫均啟動全新模擬器。
+- Worker 請求中，CSV 使用 Worker Host 的絕對路徑傳入 `arguments.path`，Sequence 物件傳入 `arguments.document`。
 
 ## Software Sequence
 
@@ -587,10 +683,18 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 wavegen-tool run-software-sequence --file sequence.json --simulate --model keysight-33512b --json
 ```
 
-即使文件設定重複執行，dry-run 也只顯示一次可供審閱的步驟順序與排程等待總時間。模擬會跨步驟共用波形記憶體。
-[Software Sequence 合約](../contracts/wavegen-worker-contract.md#software-sequences) 定義允許的動作與引數。CSV 上傳使用 `arguments.path`，接受絕對路徑或相對於目前工作目錄的路徑。`configure-arbitrary-sequence` 將既有原生 Sequence 文件放入步驟的 `arguments.document`。
+- 即使文件設定重複執行，dry-run 也只顯示一次可供審閱的步驟順序與排程等待總時間。
+- 模擬會跨步驟共用波形記憶體。
+- [Software Sequence 合約](../contracts/wavegen-worker-contract.md#software-sequences) 定義允許的動作與引數。
+- CSV 上傳使用 `arguments.path`，接受絕對路徑或相對於目前工作目錄的路徑。
+- `configure-arbitrary-sequence` 將既有原生 Sequence 文件放入步驟的 `arguments.document`。
 
-實機執行使用 `--resource` 或操作人員的 `WAVEGEN_TOOL_RESOURCE`。Core 依偵測到的身分與實機政策對整個 Sequence 進行 Preflight，並要求受控輸出在開始時均為 OFF。可在可控制的步驟或等待期間按 Ctrl+C 中斷。Sequence 會嘗試關閉並確認所有曾嘗試啟用的輸出，包括失敗或中斷後。通訊中斷或程序遭強制終止可能使輸出狀態未知。設定及上傳的波形可能在失敗後仍保留。
+- 實機執行使用 `--resource` 或操作人員的 `WAVEGEN_TOOL_RESOURCE`。
+- Core 依偵測到的身分與實機政策對整個 Sequence 進行 Preflight，並要求受控輸出在開始時均為 OFF。
+- 可在可控制的步驟或等待期間按 Ctrl+C 中斷。
+- Sequence 會嘗試關閉並確認所有曾嘗試啟用的輸出，包括失敗或中斷後。
+- 通訊中斷或程序遭強制終止可能使輸出狀態未知。
+- 設定及上傳的波形可能在失敗後仍保留。
 
 <a id="basic-workflows"></a>
 
@@ -607,15 +711,37 @@ wavegen-tool run-software-sequence --file sequence.json --simulate --model keysi
 | `run-frequency-step` | `--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run` |
 | `apply-quick-output-preset` | `--preset square --dry-run` |
 
-對 Timed Output，`waveform.json` 包含一個靜態波形組態，例如 `{"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}`。
-對 Waveform Sequence，`waveforms.json` 為最多 62 個項目的陣列。各項目包含放在 `waveform` 下的該組態，以及其各自的正值 `duration_s`。工具在波形設定之間關閉輸出。
-Output Cycle 使用通道目前的波形，等待每個 ON 與 OFF 間隔，包括最後的 OFF 間隔。
+### Timed Output / Waveform Sequence / Output Cycle
 
-Amplitude Ramp 設定 sine 的 `--frequency-hz`（預設 1000 Hz）、零 Offset 及 50 Ω 負載設定。輸入正值的步進幅度。Ramp 自動選擇方向且包含兩端點，必要時使用較短的最後一步。所有點（包含首尾）均有 dwell。124 點限制來自 250 個 Sequence 步驟：三個步驟用於 configure、ON 與 OFF，每點一次 wait，後續每點一次振幅更新。排程 dwell 總時間最多 600 秒，另加儀器通訊時間。振幅更新之間輸出保持啟用。儀器保留目前的 autorange 設定，硬體換檔時可能產生暫態。Ramp 可用於 dry-run、模擬及明確的 Direct CLI 貢獻者途徑。
+- 對 Timed Output，`waveform.json` 包含一個靜態波形組態，例如 `{"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}`。
+- 對 Waveform Sequence，`waveforms.json` 為最多 62 個項目的陣列。
+- 各項目包含放在 `waveform` 下的該組態，以及其各自的正值 `duration_s`。
+- 工具在波形設定之間關閉輸出。
+- Output Cycle 使用通道目前的波形，等待每個 ON 與 OFF 間隔，包括最後的 OFF 間隔。
 
-Frequency Step 在輸出 OFF 時將 sine 設定於第一個頻率，再讀回起始頻率與 Immediate List Sweep 設定。啟用輸出後，才啟動一次執行的 counted 原生 List。儀器依設定的 dwell 逐點前進。工作流程允許最後一個 dwell 完成、關閉輸出，再返回 CW。文件所述排程時間涵蓋 List 本身；啟用及停用輸出也需要儀器通訊時間。
+### Amplitude Ramp
+
+- Amplitude Ramp 設定 sine 的 `--frequency-hz`（預設 1000 Hz）、零 Offset 及 50 Ω 負載設定。
+- 輸入正值的步進幅度。
+- Ramp 自動選擇方向且包含兩端點，必要時使用較短的最後一步。
+- 所有點（包含首尾）均有 dwell。
+- 124 點限制來自 250 個 Sequence 步驟：三個步驟用於 configure、ON 與 OFF，每點一次 wait，後續每點一次振幅更新。
+- 排程 dwell 總時間最多 600 秒，另加儀器通訊時間。
+- 振幅更新之間輸出保持啟用。
+- 儀器保留目前的 autorange 設定，硬體換檔時可能產生暫態。
+- Ramp 可用於 dry-run、模擬及明確的 Direct CLI 貢獻者途徑。
+
+### Frequency Step
+
+- Frequency Step 在輸出 OFF 時將 sine 設定於第一個頻率，再讀回起始頻率與 Immediate List Sweep 設定。
+- 啟用輸出後，才啟動一次執行的 counted 原生 List。
+- 儀器依設定的 dwell 逐點前進。
+- 工作流程允許最後一個 dwell 完成、關閉輸出，再返回 CW。
+- 文件所述排程時間涵蓋 List 本身；啟用及停用輸出也需要儀器通訊時間。
 
 產生的 List 包含精確的停止頻率，並採用既有的 128 點及 dwell 限制。`--amplitude-vpp`、`--offset-v` 與 `--load` 選擇 sine 電壓設定。
+
+### Quick Output Preset
 
 Quick Output Preset 支援 `sine`、`square` 及 `triangle`，均設定為 1 kHz、0.1 Vpp、零 Offset 與高阻抗。Square 使用 50% 占空比。三者均保持輸出 OFF。
 
@@ -672,7 +798,11 @@ uv run wavegen-tool configure-output `
   --autorange off
 ```
 
-至少需要一個欄位。選項為 `--load <1..10000|high-z>`、`--polarity {normal,inverted}`、`--voltage-limit-low`、`--voltage-limit-high`、`--voltage-limits {on,off}` 及 `--autorange {on,off}`。啟用限制需要完整的 low/high 組合，且 high 至少比 low 高 0.001 V。限制啟用時變更負載，需要在同一請求中明確停用或完整重新設定限制。不支援 `ONCE` autorange。
+- 至少需要一個欄位。
+- 選項為 `--load <1..10000|high-z>`、`--polarity {normal,inverted}`、`--voltage-limit-low`、`--voltage-limit-high`、`--voltage-limits {on,off}` 及 `--autorange {on,off}`。
+- 啟用限制需要完整的 low/high 組合，且 high 至少比 low 高 0.001 V。
+- 限制啟用時變更負載，需要在同一請求中明確停用或完整重新設定限制。
+- 不支援 `ONCE` autorange。
 
 ### `output`
 
@@ -700,7 +830,7 @@ uv run wavegen-tool sync-output --simulate --state on --json
 
 兩者都支援 `--simulate` 與 `--json`。僅設定命令支援 `--dry-run`。每次 Direct CLI 模擬都從全新狀態開始。使用模擬 Worker 可跨命令保留 Sync 設定。儀器讀回會回報接頭狀態及設定。Carrier 時序取決於啟用中的波形及操作模式。
 
-Product Live 支援明確 Sync OFF。實機 Sync 設定或 Sync ON 請使用 Direct CLI [貢獻者驗證工作流程](../CONTRIBUTING.md#real-live)。
+Product Live 支援明確 Sync OFF。實機 Sync 設定或 Sync ON 請使用 Direct CLI [貢獻者驗證工作流程](../testing-guidelines.md#real-live)。
 
 ### `trigger`
 
@@ -731,7 +861,10 @@ uv run wavegen-tool output --state off
 
 ## 雙通道操作
 
-這些操作在 33510B/33512B 的 dry-run 與模擬中受支援；33521B 也支援 `phase-sync`。貢獻者驗證需要既有的明確 Resource、預期型號及貢獻者授權。這些操作不會擴大 Product Live 或 Worker Live 支援。模擬器程序從全新狀態開始；相依操作請使用 Software Sequence 或持續運作的 Worker。
+- 這些操作在 33510B/33512B 的 dry-run 與模擬中受支援；33521B 也支援 `phase-sync`。
+- 貢獻者驗證需要既有的明確 Resource、預期型號及貢獻者授權。
+- 這些操作不會擴大 Product Live 或 Worker Live 支援。
+- 模擬器程序從全新狀態開始；相依操作請使用 Software Sequence 或持續運作的 Worker。
 
 | 命令 | 引數 |
 | --- | --- |
@@ -746,14 +879,44 @@ uv run wavegen-tool output --state off
 | `configure-combine` | `--channel 1 --source ch2\|none` 或 `--channel 2 --source ch1\|none` |
 | `dual-channel-status` | 無通道引數；兩通道狀態及耦合、追蹤與 Combine 設定 |
 
-在 `phase-sync` 前設定兩個波形及其相對 `--phase-deg`。既有 `trigger` 傳送一次整台儀器的 Bus 觸發。Group ON 為明確操作，命令層級依序執行；不保證硬體輸出邊緣同時發生。設定與耦合更新要求兩個主輸出均已確認 OFF。Group OFF 一律嘗試關閉並驗證兩個輸出；部分 ON 失敗時會嘗試關閉兩個輸出。ON 失敗仍使該命令失敗；只有確認兩個輸出與清理皆成功時，錯誤才回報輸出 OFF。
-Group ON 前，Core 除檢查拓樸及電壓外，也檢查目前的波形速率與受支援的頻率相關調變／時序設定。啟用追蹤時也會在複製前檢查參考波形目前的速率設定。Keying 檢查會驗證已設定的 FSK hop frequency 與 BPSK phase shift；只有選用內部來源時才檢查內部 keying rate。既有外部 FM、PM 或 PWM 來源的 Group ON 與 Tracking 參考檢查會驗證已設定的 deviation，而非外部輸入訊號。耦合頻率變更仍拒絕這些外部調變來源。啟用中的 Burst 檢查會連同 count 及 timing 一起驗證適用的已設定起始相位、延遲、觸發斜率或 Gate 極性；角度讀回使用目前的度／弧度單位。這些檢查不會變更觸發設定。
+- 在 `phase-sync` 前設定兩個波形及其相對 `--phase-deg`。
+- 既有 `trigger` 傳送一次整台儀器的 Bus 觸發。
+- Group ON 為明確操作，命令層級依序執行；不保證硬體輸出邊緣同時發生。
+- 設定與耦合更新要求兩個主輸出均已確認 OFF。
+- Group OFF 一律嘗試關閉並驗證兩個輸出；部分 ON 失敗時會嘗試關閉兩個輸出。
+- ON 失敗仍使該命令失敗；只有確認兩個輸出與清理皆成功時，錯誤才回報輸出 OFF。
+- Group ON 前，Core 除檢查拓樸及電壓外，也檢查目前的波形速率與受支援的頻率相關調變／時序設定。
+- 啟用追蹤時也會在複製前檢查參考波形目前的速率設定。
+- Keying 檢查會驗證已設定的 FSK hop frequency 與 BPSK phase shift；只有選用內部來源時才檢查內部 keying rate。
+- 既有外部 FM、PM 或 PWM 來源的 Group ON 與 Tracking 參考檢查會驗證已設定的 deviation，而非外部輸入訊號。
+- 耦合頻率變更仍拒絕這些外部調變來源。
+- 啟用中的 Burst 檢查會連同 count 及 timing 一起驗證適用的已設定起始相位、延遲、觸發斜率或 Gate 極性；角度讀回使用目前的度／弧度單位。
+- 這些檢查不會變更觸發設定。
 
-衝突設定會遭拒絕，而非隱含解除。聯合設定的讀回會檢查要求的拓樸變更，並保留其他耦合、追蹤與 Combine 狀態，包括未要求變更的啟用中頻率耦合關係。非解除設定也會檢查任何啟用中的電壓耦合關係。即使拓樸衝突，仍可明確解除。原生追蹤會複製參考通道設定（包含頻率 List 設定與已載入 Arbitrary 記憶體），並將 Sync 來源指定為參考通道。啟用追蹤會驗證此來源及 Sync 保持 OFF。追蹤 Pulse 的讀回在兩個通道採用既有 Pulse 時序與相位檢查。
-為避免不支援的記憶體變更，工具拒絕啟用中的 Arbitrary 波形設定；支援 Arbitrary 時，兩個通道皆只允許空白目錄或預設內建 EXP_RISE 項目。不會自動清除記憶體。反相追蹤保留 DC Offset。
-耦合頻率變更需要 CW 頻率模式及有效的變更後調變、占空比、Pulse 與 Burst 時序。電壓耦合維持振幅、Offset、Range、負載及單位。混合 DC／非 DC 的電壓耦合無法驗證振幅相等；耦合振幅／Offset 更新需要兩個非 DC 波形。兩個 DC 通道可使用電壓耦合設定其 Offset。Combine 將來源訊號加至接收端；不會加上來源的 DC Offset。
+- 衝突設定會遭拒絕，而非隱含解除。
+- 聯合設定的讀回會檢查要求的拓樸變更，並保留其他耦合、追蹤與 Combine 狀態，包括未要求變更的啟用中頻率耦合關係。
+- 非解除設定也會檢查任何啟用中的電壓耦合關係。
+- 即使拓樸衝突，仍可明確解除。
+- 原生追蹤會複製參考通道設定（包含頻率 List 設定與已載入 Arbitrary 記憶體），並將 Sync 來源指定為參考通道。
+- 啟用追蹤會驗證此來源及 Sync 保持 OFF。
+- 追蹤 Pulse 的讀回在兩個通道採用既有 Pulse 時序與相位檢查。
+- 為避免不支援的記憶體變更，工具拒絕啟用中的 Arbitrary 波形設定；支援 Arbitrary 時，兩個通道皆只允許空白目錄或預設內建 EXP_RISE 項目。
+- 不會自動清除記憶體。
+- 反相追蹤保留 DC Offset。
+- 耦合頻率變更需要 CW 頻率模式及有效的變更後調變、占空比、Pulse 與 Burst 時序。
+- 電壓耦合維持振幅、Offset、Range、負載及單位。
+- 混合 DC／非 DC 的電壓耦合無法驗證振幅相等；耦合振幅／Offset 更新需要兩個非 DC 波形。
+- 兩個 DC 通道可使用電壓耦合設定其 Offset。
+- Combine 將來源訊號加至接收端；不會加上來源的 DC Offset。
 
-對 AM、FM、PM、PWM 與 Sum，使用 `--am-source`、`--fm-source`、`--pm-source`、`--pwm-source` 或 `--sum-source` 搭配 `ch1` 或 `ch2`。選擇另一通道，提供一般的 depth/deviation/amplitude，並省略內部調變頻率與波形。內部調變仍是預設值。先設定來源端，再設定接收端。設定此路由前兩個輸出必須皆為 OFF。另一通道 PM 會檢查來源頻率範圍及實際設定的載波頻率；無法確認頻率範圍的來源會遭拒絕。在兩個輸出皆為 OFF 時重新設定接收端波形以解除路由。FSK 與 BPSK 維持不變。
+- 對 AM、FM、PM、PWM 與 Sum，使用 `--am-source`、`--fm-source`、`--pm-source`、`--pwm-source` 或 `--sum-source` 搭配 `ch1` 或 `ch2`。
+- 選擇另一通道，提供一般的 depth/deviation/amplitude，並省略內部調變頻率與波形。
+- 內部調變仍是預設值。
+- 先設定來源端，再設定接收端。
+- 設定此路由前兩個輸出必須皆為 OFF。
+- 另一通道 PM 會檢查來源頻率範圍及實際設定的載波頻率；無法確認頻率範圍的來源會遭拒絕。
+- 在兩個輸出皆為 OFF 時重新設定接收端波形以解除路由。
+- FSK 與 BPSK 維持不變。
 
 ```powershell
 wavegen-tool configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
@@ -761,11 +924,16 @@ wavegen-tool configure-sine --model keysight-33512b --dry-run --channel 2 --freq
 wavegen-tool output --model keysight-33512b --simulate --channel all --state off --json
 ```
 
-Sequence 與 Worker 引數由 [Worker 合約](../contracts/wavegen-worker-contract.md#dual-channel-arguments) 定義。Sequence 清理將受影響輸出關閉並保留拓樸設定。回到獨立設定或 output-on 寫入前，須明確解除拓樸。所選通道 OFF 保留原有耦合／追蹤防護，不套用額外的 Combine／另一通道調變防護。
+- Sequence 與 Worker 引數由 [Worker 合約](../contracts/wavegen-worker-contract.md#dual-channel-arguments) 定義。
+- Sequence 清理將受影響輸出關閉並保留拓樸設定。
+- 回到獨立設定或 output-on 寫入前，須明確解除拓樸。
+- 所選通道 OFF 保留原有耦合／追蹤防護，不套用額外的 Combine／另一通道調變防護。
 
 ## 選用的 Advanced Mode 讀回
 
-受支援的 Direct CLI Advanced Mode 設定接受 `--verify-readback`。啟用時，在組態設定後的同一 VISA 工作階段查詢及比較儀器已設定的模式參數，輸出保持 OFF。涵蓋既有支援載波上的 AM/DSSC、FM、PM、FSK、BPSK、PWM、Sum、Counted/Gated Burst、線性／對數 Sweep 及 List Sweep；不引入新組合。
+- 受支援的 Direct CLI Advanced Mode 設定接受 `--verify-readback`。
+- 啟用時，在組態設定後的同一 VISA 工作階段查詢及比較儀器已設定的模式參數，輸出保持 OFF。
+- 涵蓋既有支援載波上的 AM/DSSC、FM、PM、FSK、BPSK、PWM、Sum、Counted/Gated Burst、線性／對數 Sweep 及 List Sweep；不引入新組合。
 
 沒有 Advanced Mode 選項的一般靜態 sine、square、ramp、triangle、pulse 或 PRBS 設定，會在傳送任何設定前拒絕此 Flag。DC、noise 與輸出設定不接受此 Flag。
 
@@ -777,7 +945,9 @@ uv run wavegen-tool configure-sine --simulate --frequency-hz 1000 `
   --verify-readback --json
 ```
 
-成功執行驗證時，Direct CLI JSON 增加 `readback_verified: true`，文字輸出增加 `Advanced Mode readback: PASS`。不相符、格式不正確的回應或查詢失敗會回傳波形驗證錯誤（exit code 29），在可取得時包含預期及實際值。只有本次設定明確設定 Trigger Delay 時，驗證才查詢該延遲。
+- 成功執行驗證時，Direct CLI JSON 增加 `readback_verified: true`，文字輸出增加 `Advanced Mode readback: PASS`。
+- 不相符、格式不正確的回應或查詢失敗會回傳波形驗證錯誤（exit code 29），在可取得時包含預期及實際值。
+- 只有本次設定明確設定 Trigger Delay 時，驗證才查詢該延遲。
 
 明確提供 delay 時，即使沒有 `--verify-readback`，仍會在設定前後檢查儀器錯誤佇列。每次檢查至多讀取一項。若首次檢查發現佇列內的錯誤，命令會回報並在寫入任何設定前停止。第二次檢查回報寫入後讀到的任何錯誤。使用 `read-errors` 檢查剩餘項目。
 
@@ -830,18 +1000,26 @@ Worker 啟動會驗證接收條件，但不開啟實機 Resource 或識別儀器
 
 31 個領域命令及其請求欄位請參閱 [Worker 合約](../contracts/wavegen-worker-contract.md)。Worker 命令名稱使用 kebab-case，請求引數欄位使用 snake_case。所選通道結果保留 Core 的整數 `channel`，預設 1。Bus `trigger` 適用於整台儀器。
 
-實機波形設定、Sync 設定及 trigger 需要 Worker 以 `--allow-output-writes` 啟動。模擬 Arbitrary Clear 需要在請求中提供 `confirm_clear: true`。主輸出 ON 與 Sync ON 同時需要 `--allow-output-writes` 及 `confirm_output: true`。唯讀命令及明確主輸出 OFF、Sync OFF 不需要啟動 Flag。
+- 實機波形設定、Sync 設定及 trigger 需要 Worker 以 `--allow-output-writes` 啟動。
+- 模擬 Arbitrary Clear 需要在請求中提供 `confirm_clear: true`。
+- 主輸出 ON 與 Sync ON 同時需要 `--allow-output-writes` 及 `confirm_output: true`。
+- 唯讀命令及明確主輸出 OFF、Sync OFF 不需要啟動 Flag。
 
 Worker 有一個作用中 job slot。第二個請求會以 `busy` 拒絕，或在 cooperative stop 請求後以 `stopping` 拒絕。
 
-每個 `POST /command` 都提供請求 Context。`simulate` 與 `dry_run` Context 需要精確已註冊的 `planning_model_id`，並須省略 `expected_model_id`。dry-run 絕不綁定模擬器狀態。第一個被接受的 simulate job 將 Worker 綁定至其規劃用型號，直到程序結束；後續請求不能擅自切換型號。
+- 每個 `POST /command` 都提供請求 Context。
+- `simulate` 與 `dry_run` Context 需要精確已註冊的 `planning_model_id`，並須省略 `expected_model_id`。
+- dry-run 絕不綁定模擬器狀態。
+- 第一個被接受的 simulate job 將 Worker 綁定至其規劃用型號，直到程序結束；後續請求不能擅自切換型號。
 
 `live` Context 可選擇提供精確已註冊的 `expected_model_id` 作為型號不符防護，並須省略 `planning_model_id`。偵測到的 `*IDN?` 身分與 Core Product 政策仍為權威依據。省略防護不會預設為 33521B。精確的 Context 與引數 Schema 仍由合約管理。
 
 被接受的命令回傳 HTTP 202，並以非同步方式執行。格式不正確或不符合接收條件的請求回傳 HTTP 400；busy 或 stopping 的接收結果回傳 HTTP 409。Worker 不建立每個 job 的產物。
 
-Worker HTTP 請求／回應及機器模式 stdout JSONL 使用 Schema 版本 3。同一程序的事件共用 `run_id`，包含 `ready`、`job_accepted`、`job_started`、`job_finished`、`stop_requested`、`error` 與 `summary` 等生命週期事件。
-`job_finished` 是成功及失敗 async job 的共用終止事件。人員可讀診斷不是機器 API。
+- Worker HTTP 請求／回應及機器模式 stdout JSONL 使用 Schema 版本 3。
+- 同一程序的事件共用 `run_id`，包含 `ready`、`job_accepted`、`job_started`、`job_finished`、`stop_requested`、`error` 與 `summary` 等生命週期事件。
+- `job_finished` 是成功及失敗 async job 的共用終止事件。
+- 人員可讀診斷不是機器 API。
 
 Common `worker_state="running"` 搭配 `fatal_error=null` 表示控制介面已就緒，即使 job 正忙碌亦然；不代表命令 slot 閒置。
 
@@ -892,6 +1070,16 @@ uv run wavegen-tool worker-stop --port 8765 --json
 
 這只使用模擬器，不使用實機。`send-command` 回傳 HTTP 202 表示接收而非完成；後續 readiness/status 呼叫提供生命週期資訊。Worker stop 請求不會關閉實體輸出：停止 **Live** Worker 前，須傳送帶有 `{"enabled":false}` 的明確 `output` 命令並等待完成。
 
+## 測試
+
+從專案根目錄執行受影響的無硬體測試。Direct CLI、Worker 與驗證腳本的測試各自位於 `tests/cli/`；Help 生成一致性請參閱 [Help 維護](../help/README.md)。
+
+```powershell
+uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
+```
+
+依 [Testing Guidelines](../testing-guidelines.md) 選擇必要的整合與安全檢查，不將模擬結果視為實機證據。
+
 ## CLI 驗證腳本
 
 這些貢獻者腳本獨立於一般 Product Live，且在實體 VISA I/O 前需要操作人員授權。它們共用一份 Full 案例清單。
@@ -920,26 +1108,46 @@ uv run wavegen-tool worker-stop --port 8765 --json
 | `dual-channel` | 33510B/33512B 的雙通道相位、Group Output 及 Bus 觸發、頻率／電壓耦合、追蹤、另一通道調變及 Combine |
 | `basic-workflows` | 定時輸出、雙向 Amplitude Ramp 與 Frequency Step、Output Cycle、Waveform Sequence、Sine/Square/Triangle Quick Output Preset，以及模擬 Worker 取消與停止 |
 
-Full Static 與 Sweep 案例使用 `--verify-waveform-readback`，在輸出 OFF 時比較已設定的 Square、Ramp、Triangle 相位、PRBS pattern 及 edge time、Square Sweep 占空比及 Ramp Sweep 對稱性與讀回值。Pulse 相位使用 Pulse 設定已內建的讀回。Preflight 檢查模擬讀回，PlanOnly 顯示預定驗證。
+- Full Static 與 Sweep 案例使用 `--verify-waveform-readback`，在輸出 OFF 時比較已設定的 Square、Ramp、Triangle 相位、PRBS pattern 及 edge time、Square Sweep 占空比及 Ramp Sweep 對稱性與讀回值。
+- Pulse 相位使用 Pulse 設定已內建的讀回。
+- Preflight 檢查模擬讀回，PlanOnly 顯示預定驗證。
 
 `-Suite full -Modes burst` 包含兩個非零 Burst 起始相位案例。這些貢獻者驗證案例保持輸出 OFF，透過讀回驗證已設定相位。量測實體波形行為需要另行授權的觀察。每當選擇 Burst，Preflight 也會檢查無效相位遭拒絕。在獲授權的 Real Live 執行前，Preflight 與 PlanOnly 使用相同模式選擇。
 
-33512B 接受 CH1/CH2 Arbitrary；33521B 接受 CH1；33510B 沒有 Arbitrary 能力。All-target Preflight 依 Core 能力選取適用案例；對單一目標明確要求不支援的 Arbitrary/Sequence 會遭拒絕。所選子集 PASS 僅證明該子集。Arbitrary/Sequence 實機執行使用僅供貢獻者的 Core 途徑，而非一般 CLI 或 Worker Product Live。只有 Real Full 可在獨立案例間重設，為經授權的觀察試驗明確啟用輸出，且須獨立確認安全 OFF。所選通道的揮發性記憶體 Clear 會刪除全部 segment 與 Sequence；PlanOnly 會指出此操作，Real Live 則要求操作人員在該步驟另外輸入 `CLEAR`。
+- 33512B 接受 CH1/CH2 Arbitrary；33521B 接受 CH1；33510B 沒有 Arbitrary 能力。
+- All-target Preflight 依 Core 能力選取適用案例；對單一目標明確要求不支援的 Arbitrary/Sequence 會遭拒絕。
+- 所選子集 PASS 僅證明該子集。
+- Arbitrary/Sequence 實機執行使用僅供貢獻者的 Core 途徑，而非一般 CLI 或 Worker Product Live。
+- 只有 Real Full 可在獨立案例間重設，為經授權的觀察試驗明確啟用輸出，且須獨立確認安全 OFF。
+- 所選通道的揮發性記憶體 Clear 會刪除全部 segment 與 Sequence；PlanOnly 會指出此操作，Real Live 則要求操作人員在該步驟另外輸入 `CLEAR`。
 
 ### 腳本參數
 
-| 參數 | Preflight | Live/PlanOnly | 預設值／限制 |
-| --- | --- | --- | --- |
-| `-Suite` | 選用 | 選用 | `smoke`；另一個值為 `full` |
-| `-Modes` | 僅 Full | 僅 Full | 省略時選取所有適用功能系列；逗號分隔或陣列 |
-| `-Target` | 選用 | 必要 | Preflight 為 `all`；Live 為一個精確已註冊型號 |
-| `-Connection` | 不使用 | 必要 | `usb` 或 `tcpip`（LAN），須符合 Resource 前綴 |
-| `-Resource` | 不使用 | 必要 | 操作人員明確選擇的 VISA Resource，包含 PlanOnly |
-| `-Backend` | 不使用 | 選用 | `system`（USB/TCPIP）；Full 亦接受 `@py`（僅 TCPIP） |
-| `-PlanOnly` | 不使用 | 選用 Switch | 不建立 VISA Manager、不執行硬體 I/O、重設或輸出 |
-| `-Python` | 選用 | 選用 | `.\.venv\Scripts\python.exe`；Full 需要專案 Python |
-| `-OutputRoot` | 選用 | 選用 | `.tmp_tests\cli_preflight` / `.tmp_tests\cli_live` |
-| `-DebugArtifacts` | 選用 | 選用 | 預設停用；額外私人診斷及去識別化的公開證據 |
+#### Preflight runner 參數
+
+| 參數 | 必填／預設值 | 用途 |
+| --- | --- | --- |
+| `-Suite` | `smoke` | `smoke`；另一個值為 `full` |
+| `-Modes` | 所有適用模式（僅 Full） | 省略時選取所有適用功能系列；逗號分隔或陣列 |
+| `-Target` | `all` | 所有型號或一個精確已註冊型號 |
+| `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`；Full 需要專案 Python |
+| `-OutputRoot` | `.tmp_tests\cli_preflight` | 驗證產物目錄 |
+| `-DebugArtifacts` | 關閉 | 預設停用；額外私人診斷及去識別化的公開證據 |
+
+#### Live runner 參數
+
+| 參數 | 必填／預設值 | 用途 |
+| --- | --- | --- |
+| `-Suite` | `smoke` | `smoke`；另一個值為 `full` |
+| `-Modes` | 所有適用模式（僅 Full） | 省略時選取所有適用功能系列；逗號分隔或陣列 |
+| `-Target` | 必填 | 一個精確已註冊型號；不接受 `all` |
+| `-Connection` | 必填 | `usb` 或 `tcpip`（LAN），須符合 Resource 前綴 |
+| `-Resource` | 必填（含 PlanOnly） | 操作人員明確選擇的 VISA Resource，包含 PlanOnly |
+| `-Backend` | `system` | `system`：USB 或 TCPIP；`@py`：僅 TCPIP；`@bt` 無實機支援。Full 固定對應 VISA wrapper。 |
+| `-PlanOnly` | 關閉 | 不建立 VISA Manager、不執行硬體 I/O、重設或輸出 |
+| `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`；Full 需要專案 Python |
+| `-OutputRoot` | `.tmp_tests\cli_live` | 驗證產物目錄 |
+| `-DebugArtifacts` | 關閉 | 預設停用；額外私人診斷及去識別化的公開證據 |
 
 `Full` 另外需要 Windows PowerShell Desktop 與乾淨、未變更的 Git HEAD。一般 Smoke 不要求乾淨的 Git 工作樹。腳本不會掃描或推斷 Resource；重新導向的 stdin 無法核准 Real Live 執行。
 Real Full 前應檢查示波器／終端負載、適用時的外部觸發來源、輸出／接地限制，以及手動安全關閉輸出的應變措施。
@@ -968,14 +1176,26 @@ Real Full 前應檢查示波器／終端負載、適用時的外部觸發來源�
 
 僅於另行授權的互動式實機工作階段移除 `-PlanOnly`。不得將 Preflight、PlanOnly、模擬、所選模式的 Real Live 或僅供貢獻者的 Arbitrary 案例視為自動授予 Product Live。
 
-這些腳本是貢獻者工具，並非每個 PR 的一般要求。證據接收與隱私政策請參閱 [Contributing](../CONTRIBUTING.md)。
+這些腳本是貢獻者工具，並非每個 PR 的一般要求。證據接收與隱私政策請參閱 [Contributing](../testing-guidelines.md#contributor-workflow)。
 
 `smoke` 保留代表性的各通道 Sine 基本檢查；**smoke PASS != all implemented features validated**（Smoke 通過不代表所有已實作功能均已驗證）。`full` 使用共用標準案例清單驗證目前已實作的 Direct CLI Live 功能系列，以 CH1 為主要涵蓋範圍，CH2 僅做必要的對等驗證。
 
 Full 在建立產物前需要可讀取的 Git HEAD 及乾淨的工作樹，並記錄 `git_head` 與 `git_clean=true`。Smoke 不要求乾淨的工作樹。Full Preflight 亦需要 Windows 上的 Windows PowerShell Desktop 與專案 Python 環境。
 
-Full 需要 Windows PowerShell 及專案 `.venv/Scripts/python.exe`。使用 `-Connection usb -Backend system` 對應明確的 `USB...` Resource，或使用 `-Connection tcpip` 搭配 `-Backend system` 或 `-Backend '@py'` 對應明確的 `TCPIP...`（LAN）Resource。其他 Backend／傳輸方式組合會遭拒絕。LAN PlanOnly 與 Real Full 應選用相同的預定 Backend；證據僅適用於實際執行的 Backend 與傳輸方式。Real Full 在每個實機子程序固定 VISA wrapper：`system` 需要 IVI（`@ivi`），`@py` 需要 PyVISA-py。保留明確設定的 IVI 程式庫路徑；若 `PYVISA_LIBRARY` 指定其他 wrapper，僅於這些子程序覆寫。缺少 IVI 時會失敗，不會改用 PyVISA-py。PlanOnly 記錄所需 wrapper，但不載入；一般 Product Live 與 Smoke 保留 PyVISA 既有的解析行為。Real Live 偵測到的身分須精確符合 `-Target`。若要進行 Full 接收驗證，請對下列每個命令加入 `-Suite full`。Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。對目前已允許的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據，不代表自動擴大支援。僅供貢獻者的 Arbitrary/Sequence 結果不開放 Product Live；33510B 仍不具 Product Live 資格。
-參閱 [完整案例清單與接收規則](../CONTRIBUTING.md#real-live)。
+- Full 需要 Windows PowerShell 及專案 `.venv/Scripts/python.exe`。
+- 使用 `-Connection usb -Backend system` 對應明確的 `USB...` Resource，或使用 `-Connection tcpip` 搭配 `-Backend system` 或 `-Backend '@py'` 對應明確的 `TCPIP...`（LAN）Resource。
+- 其他 Backend／傳輸方式組合會遭拒絕。
+- LAN PlanOnly 與 Real Full 應選用相同的預定 Backend；證據僅適用於實際執行的 Backend 與傳輸方式。
+- Real Full 在每個實機子程序固定 VISA wrapper：`system` 需要 IVI（`@ivi`），`@py` 需要 PyVISA-py。
+- 保留明確設定的 IVI 程式庫路徑；若 `PYVISA_LIBRARY` 指定其他 wrapper，僅於這些子程序覆寫。
+- 缺少 IVI 時會失敗，不會改用 PyVISA-py。
+- PlanOnly 記錄所需 wrapper，但不載入；一般 Product Live 與 Smoke 保留 PyVISA 既有的解析行為。
+- Real Live 偵測到的身分須精確符合 `-Target`。
+- 若要進行 Full 接收驗證，請對下列每個命令加入 `-Suite full`。
+- Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。
+- 對目前已允許的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據，不代表自動擴大支援。
+- 僅供貢獻者的 Arbitrary/Sequence 結果不開放 Product Live；33510B 仍不具 Product Live 資格。
+- 參閱 [完整案例清單與接收規則](../testing-guidelines.md#real-live)。
 
 ### 無硬體 Preflight
 
@@ -986,6 +1206,13 @@ Full 需要 Windows PowerShell 及專案 `.venv/Scripts/python.exe`。使用 `-C
 `-Suite` 接受 `smoke`（預設）或 `full`。`-Target` 接受 `all` 或一個已註冊 model ID。`-Python` 與 `-OutputRoot` 為選用：Python 預設為 `.\.venv\Scripts\python.exe`，輸出根目錄預設為 `.tmp_tests\cli_preflight`。Preflight 執行能力、dry-run 及模擬器檢查，不需要 Resource 或硬體 I/O。
 
 ### PlanOnly
+
+LAN + PyVISA-py 的無硬體規劃範例（Resource 必須為明確 TCPIP VISA Resource）：
+
+```powershell
+.\scripts\live-cli-check.ps1 -Target keysight-33512b -Connection tcpip `
+  -Backend '@py' -Resource "$env:WAVEGEN_TOOL_RESOURCE" -Suite full -PlanOnly
+```
 
 ```powershell
 .\scripts\live-cli-check.ps1 `
@@ -998,26 +1225,23 @@ Full 需要 Windows PowerShell 及專案 `.venv/Scripts/python.exe`。使用 `-C
 
 PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送實機 SCPI。Console 與 shareable 輸出會遮蔽 Resource；`-DebugArtifacts` 將它保留在本機私人證據中。
 
-Live Runner 的參數：
-
-| 參數 | 行為 |
-| --- | --- |
-| `-Suite` | `smoke`（預設）或 `full` |
-| `-Modes` | 僅 Full 選用；單一／逗號分隔模式，預設所有適用模式 |
-| `-Target` | 必要的精確 model ID；拒絕 `all` |
-| `-Connection` | 必要的 `usb` 或 `tcpip`，須符合 Resource 前綴 |
-| `-Resource` | 必要的操作人員提供的精確 Resource |
-| `-Backend` | 選用；預設 `system` |
-| `-PlanOnly` | 選用的無硬體規劃 Switch |
-| `-DebugArtifacts` | 選用的詳細私人及去識別化命令產物，也傳給 Preflight |
-| `-Python` | 選用；預設 `.\.venv\Scripts\python.exe` |
-| `-OutputRoot` | 選用；預設 `.tmp_tests\cli_live` |
+完整參數請見上方 Live runner 參數表。
 
 ### Real Live
 
-僅在需要明確的硬體驗證時移除 `-PlanOnly`。任何 I/O 前，Runner 印出精確目標、連線、Backend、Resource、通道、案例、代表性波形及安全計畫。拒絕重新導向輸入；按 Enter 啟動，Ctrl+C 取消。Runner 不掃描、猜測或自動選擇 Resource。Smoke 保持輸出 OFF。Full 僅為輸出控制及經確認的觀察案例使用輸出。Real Full 需要示波器及另一個 Ext Trig/Gate 來源。未確認的觀察會使 Full 失敗。
+- 僅在需要明確的硬體驗證時移除 `-PlanOnly`。
+- 任何 I/O 前，Runner 印出精確目標、連線、Backend、Resource、通道、案例、代表性波形及安全計畫。
+- 拒絕重新導向輸入；按 Enter 啟動，Ctrl+C 取消。
+- Runner 不掃描、猜測或自動選擇 Resource。
+- Smoke 保持輸出 OFF。
+- Full 僅為輸出控制及經確認的觀察案例使用輸出。
+- Real Full 需要示波器及另一個 Ext Trig/Gate 來源。
+- 未確認的觀察會使 Full 失敗。
 
-兩個腳本一般保留 `shareable/report.json` 與 `shareable/summary.md`。使用 `-DebugArtifacts` 取得詳細診斷。所有 `private/` 產物應保留在本機。產物處理、證據接收及 Product Live 決策請參閱 [Contributing](../CONTRIBUTING.md)。
+- 兩個腳本一般保留 `shareable/report.json` 與 `shareable/summary.md`。
+- 使用 `-DebugArtifacts` 取得詳細診斷。
+- 所有 `private/` 產物應保留在本機。
+- 產物處理、證據接收及 Product Live 決策請參閱 [Contributing](../testing-guidelines.md#contributor-workflow)。
 
 ### Full 與 Debug 範例
 
@@ -1048,9 +1272,12 @@ Live Runner 的參數：
   -Suite full
 ```
 
-不同於一般 CLI/Worker 控制，明確啟動的 Real Live Full 在確認主輸出與 Sync 皆 OFF 後，於**每個獨立案例**前執行有界限的 `*RST`。等待 `*OPC?`、再次關閉 Sync、驗證安全 OFF 狀態並檢查有界限的錯誤佇列。**重設可能短暫啟用 Sync BNC。確認 Real Full 前須檢查接線並斷開敏感設備。** 不安全或失敗的重設會阻止後續案例。
-Real Full 可為允許的觀察案例明確啟用主輸出，這些案例需要示波器觀察與安全 OFF 清理。
-專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。只有 Real Live Full 執行此重設。
+- 不同於一般 CLI/Worker 控制，明確啟動的 Real Live Full 在確認主輸出與 Sync 皆 OFF 後，於**每個獨立案例**前執行有界限的 `*RST`。
+- 等待 `*OPC?`、再次關閉 Sync、驗證安全 OFF 狀態並檢查有界限的錯誤佇列。
+- **重設可能短暫啟用 Sync BNC。** 確認 Real Full 前須檢查接線並斷開敏感設備。不安全或失敗的重設會阻止後續案例。
+- Real Full 可為允許的觀察案例明確啟用主輸出，這些案例需要示波器觀察與安全 OFF 清理。
+- 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。
+- 只有 Real Live Full 執行此重設。
 
 ## 獨立設定讀回
 
@@ -1062,4 +1289,22 @@ uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel
 uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
 ```
 
-這些命令皆為唯讀，無 dry-run 回應，僅支援模擬或明確的貢獻者實機驗證。後者須明確提供型號、驗證政策旗標與操作人員選定的 Resource。Worker 模擬會保留各 job 間的狀態，獨立 Direct CLI 模擬程序則不會。離線 `capabilities` 回應新增 `settings_metadata`，描述編輯器操作、參數、單位、選項、基本限制與支援範圍。使用 `modulation_sources.configurable_by_channel` 取得各接收通道實際接受的來源值；`readable_only_values` 標示無法透過設定操作指定的狀態。以 Core 驗證為準。內部 PRBS 調變的 `internal_frequency_hz` 表示 bit/s 而非 Hz；請依 `internal_function` 與 `readback_units` 解讀。儀器合法的 AM 深度可讀至 120%，但設定仍限制為 0–100%。Gated Noise 的 Burst 起始相位無效，因此省略該欄位。Full 驗證在指定設定案例後獨立讀回；Preflight 在這些讀回中保留模擬器狀態。Smoke 維持不變。請參閱 [JSON 合約](../contracts/wavegen-cli-jsonl-contract.md)。
+- 這些命令皆為唯讀，無 dry-run 回應，僅支援模擬或明確的貢獻者實機驗證。
+- 後者須明確提供型號、驗證政策旗標與操作人員選定的 Resource。
+- Worker 模擬會保留各 job 間的狀態，獨立 Direct CLI 模擬程序則不會。
+- 離線 `capabilities` 回應新增 `settings_metadata`，描述編輯器操作、參數、單位、選項、基本限制與支援範圍。
+- 使用 `modulation_sources.configurable_by_channel` 取得各接收通道實際接受的來源值；`readable_only_values` 標示無法透過設定操作指定的狀態。
+- 以 Core 驗證為準。
+- 內部 PRBS 調變的 `internal_frequency_hz` 表示 bit/s 而非 Hz；請依 `internal_function` 與 `readback_units` 解讀。
+- 儀器合法的 AM 深度可讀至 120%，但設定仍限制為 0–100%。
+- Gated Noise 的 Burst 起始相位無效，因此省略該欄位。
+- Full 驗證在指定設定案例後獨立讀回；Preflight 在這些讀回中保留模擬器狀態。
+- Smoke 維持不變。
+- 請參閱 [JSON 合約](../contracts/wavegen-cli-jsonl-contract.md)。
+
+## 疑難排解
+
+- 指令或參數遭拒：先看 `wavegen-tool <command> --help`、本頁的參數說明與[支援型號](../core/supported-models.zh-TW.md)，不要自行繞過 Core 驗證。
+- VISA 或識別失敗：確認明確選取的 Resource、Backend 及偵測型號，不自動切換 Backend 或掃描其他裝置。
+- Worker 未就緒：使用生命週期 Client 查詢狀態，先確認工作結果再決定是否重試。
+- 無法確認 OFF：依 [使用指南](USER_GUIDE.zh-TW.md) 的安全步驟處理；停止程序不等於關閉輸出。

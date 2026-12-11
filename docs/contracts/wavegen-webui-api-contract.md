@@ -1,5 +1,7 @@
 # Wavegen WebUI Contract
 
+## Local session and Host identity
+
 The foreground job API is local to one browser host process. The server binds
 to IPv4 loopback. API calls use a same-origin session cookie issued by the
 index page. The server checks the Host and browser request origin. A job ID
@@ -11,6 +13,8 @@ are valid. Observation requests with that header must match as well. The
 browser pins its generation on startup and requires a page reload after
 host/session loss; old results, authorization and subscriptions are discarded,
 not carried over.
+
+### Mutation epoch and reconciliation
 
 Health and context include a host-wide monotonic `mutation_epoch`. Every POST
 also carries `X-Wavegen-Mutation-Epoch`; admission checks it in the endpoint

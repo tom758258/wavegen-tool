@@ -1,4 +1,12 @@
-# Wavegen CLI
+# Wavegen Tool CLI
+
+[繁體中文](README.zh-TW.md) · [User Guide](USER_GUIDE.md)
+
+## Documentation Set
+
+This README covers development, command reference and validation; use the User Guide for normal operation.
+
+## Purpose and Current Scope
 
 The `wavegen-tool` command exposes two related surfaces:
 
@@ -10,6 +18,21 @@ The `wavegen-tool` command exposes two related surfaces:
 
 Direct CLI support does not imply Worker support. Both adapters rely on Core
 for model identity, capabilities, SCPI, VISA/backend behavior, and safety.
+
+## Package Contents and Adapter Integration
+
+| Module | Responsibility |
+| --- | --- |
+| `cli.py` | Direct CLI, arguments, presentation and exit codes |
+| `worker.py`, `worker_commands.py` | Worker lifecycle and command admission |
+| `worker_protocol.py`, `lifecycle_client.py` | JSONL protocol and local clients |
+| `manifest.py`, `capabilities.py` | Offline introspection |
+
+Core is the authority for instrument behavior; Worker command exposure follows its contract.
+
+## Requirements
+
+Python 3.10+; live operation requires an admitted VISA backend. See the [project README](../../README.md) for development, dependencies and packaging.
 
 ## Installation and Invocation
 
@@ -28,13 +51,11 @@ Normal installation includes `pyvisa`, `pyvisa-py`, `psutil`, and `zeroconf`.
 The locked environment supports `--backend @py` TCPIP/LAN use without a
 separate installation step.
 
-The default `--backend system` requires a system-provided VISA runtime, such as
-Keysight IO Libraries Suite. It calls `pyvisa.ResourceManager()` using PyVISA's
-own default backend resolution, which does not guarantee selection of `@ivi`.
-Explicit `--backend @py` calls `pyvisa.ResourceManager("@py")`. Wavegen adds no
-backend fallback. Product Live still admits `system` with USB or TCPIP/LAN and
-`@py` with TCPIP/LAN; `@py` with USB is rejected, and `@bt` has no Product Live
-scope.
+- The default `--backend system` requires a system-provided VISA runtime, such as Keysight IO Libraries Suite.
+- It calls `pyvisa.ResourceManager()` using PyVISA's own default backend resolution, which does not guarantee selection of `@ivi`.
+- Explicit `--backend @py` calls `pyvisa.ResourceManager("@py")`.
+- Wavegen adds no backend fallback.
+- Product Live still admits `system` with USB or TCPIP/LAN and `@py` with TCPIP/LAN; `@py` with USB is rejected, and `@bt` has no Product Live scope.
 
 ## Safe Quick Start
 
@@ -67,6 +88,19 @@ uv run wavegen-tool configure-sine `
 ```
 
 Both paths are hardware-free. Neither is real-instrument validation.
+
+## Command Family Index
+
+| Family | Commands / scope |
+| --- | --- |
+| Offline | `user-guide`, `manifest`, `capabilities` |
+| Connection and queries | `list-resources`, `identify`, `status`, `read-errors`, `readback-*` |
+| Waveforms and advanced modes | Basic `configure-*`, modulation, Burst, Sweep, List Sweep |
+| Output and trigger | `configure-output`, `output`, `configure-sync`, `sync-output`, `trigger` |
+| Dual-channel | Coupling, tracking, combine, phase sync and group output |
+| Arbitrary and sequences | Upload, playback, native sequences and software sequences |
+| Workflows | [Basic Workflows](#basic-workflows) |
+| Worker | `worker`, `send-command`, `wait-ready`, `worker-status`, `worker-stop` |
 
 ## Safety and Execution Modes
 
@@ -150,6 +184,15 @@ those states automatically. Read-only `status` does not require this guard.
 
 ## Offline Introspection
 
+### `user-guide`
+
+Open the local guide in the default browser; English by default, without VISA or a WebUI server.
+
+```powershell
+wavegen-tool user-guide --lang en
+wavegen-tool user-guide --lang zh-TW
+```
+
 ### `manifest`
 
 Print static tool identity and Worker protocol compatibility without starting a
@@ -227,14 +270,10 @@ checks USB, TCPIP/LAN, and configured ASRL candidates; `@py` checks TCPIP/LAN;
 `@bt` has no eligible live-only connection scope. ASRL discovery does not make
 ASRL an admitted identify/control transport.
 
-With `--live-only`, each reported responder is labeled by its model support
-status: `PRODUCT_LIVE_MODEL` (model admitted by Product policy),
-`REGISTERED_ONLY` (registered but not Product Live), `UNSUPPORTED`
-(unregistered manufacturer/model combination), or `UNIDENTIFIED`
-(nonempty but unparseable IDN). Unsupported and unidentified responders remain
-listed. JSON entries also provide `model_id` and `model_support_status`;
-raw listing uses `null` for these fields because it performs no IDN query.
-No serial number, firmware, or raw IDN is included in list output.
+- With `--live-only`, each reported responder is labeled by its model support status: `PRODUCT_LIVE_MODEL` (model admitted by Product policy), `REGISTERED_ONLY` (registered but not Product Live), `UNSUPPORTED` (unregistered manufacturer/model combination), or `UNIDENTIFIED` (nonempty but unparseable IDN).
+- Unsupported and unidentified responders remain listed.
+- JSON entries also provide `model_id` and `model_support_status`; raw listing uses `null` for these fields because it performs no IDN query.
+- No serial number, firmware, or raw IDN is included in list output.
 
 Listing or receiving an IDN response does not establish usable Product Live
 control over the selected backend/transport. The Core identify/control matrix
@@ -286,14 +325,11 @@ uv run wavegen-tool readback-advanced --resource "$env:WAVEGEN_TOOL_RESOURCE" --
 uv run wavegen-tool readback-advanced --simulate --model keysight-33512b --channel 2 --json
 ```
 
-This is a read-only configuration inspection, not a waveform measurement or a
-comparison with a previous request. It never sets output, trigger, or waveform
-parameters. The `--simulate` Direct CLI command starts a fresh simulator on
-each invocation; use a persistent Worker simulator to test readback after a
-separate simulated configure job. The existing `--verify-readback` remains
-the opt-in configure-and-compare operation. For active Counted Burst and
-ordinary Sweep, `settings.trigger_delay_s` reports the delay stored on the
-selected channel, including a setting retained from an earlier operation.
+- This is a read-only configuration inspection, not a waveform measurement or a comparison with a previous request.
+- It never sets output, trigger, or waveform parameters.
+- The `--simulate` Direct CLI command starts a fresh simulator on each invocation; use a persistent Worker simulator to test readback after a separate simulated configure job.
+- The existing `--verify-readback` remains the opt-in configure-and-compare operation.
+- For active Counted Burst and ordinary Sweep, `settings.trigger_delay_s` reports the delay stored on the selected channel, including a setting retained from an earlier operation.
 
 ### `read-errors`
 
@@ -603,15 +639,13 @@ Required sweep options are:
 - `--spacing {linear,logarithmic}`
 - `--sweep-time-s`
 
-Optional common options include `--hold-time-s`, `--return-time-s`,
-`--trigger-source {immediate,bus,timer,external}`, `--trigger-timer-s`,
-`--trigger-slope {positive,negative}`, `--trigger-delay-s`, one voltage form,
-`--phase-deg`, and `--load`. Hold and return default to zero. The trigger source defaults to
-Immediate. A Timer interval must be 0.000001 through 8000 seconds and at least
-the complete sweep, hold, and return duration. Only External accepts
-`--trigger-slope`, which defaults to `positive` and is always programmed.
-Omit `--trigger-timer-s` with External. External Sweep is available in dry-run,
-simulation, and contributor validation.
+- Optional common options include `--hold-time-s`, `--return-time-s`, `--trigger-source {immediate,bus,timer,external}`, `--trigger-timer-s`, `--trigger-slope {positive,negative}`, `--trigger-delay-s`, one voltage form, `--phase-deg`, and `--load`.
+- Hold and return default to zero.
+- The trigger source defaults to Immediate.
+- A Timer interval must be 0.000001 through 8000 seconds and at least the complete sweep, hold, and return duration.
+- Only External accepts `--trigger-slope`, which defaults to `positive` and is always programmed.
+- Omit `--trigger-timer-s` with External.
+- External Sweep is available in dry-run, simulation, and contributor validation.
 
 `--trigger-delay-s` uses the same range and access rules as Counted Burst
 delay. It applies to linear and logarithmic sweeps with any otherwise
@@ -679,16 +713,15 @@ wavegen-tool list-arbitrary-memory --simulate
 wavegen-tool configure-arbitrary --name WAVE_A --sample-rate-hz 1000000 --amplitude-vpp 1 --dry-run
 ```
 
-Upload only stores the segment. Configuration selects it and leaves the
-output off. Arb playback uses Sa/s and the instrument's current filter
-settings. Core checks the instrument's free points and accounts for 128-point
-allocation. A duplicate name is rejected. To remove **all** volatile segments
-and sequences on the selected channel, use
-`wavegen-tool clear-arbitrary-memory --simulate --confirm-clear`. Clear turns
-off the selected output and reloads the default Arbitrary waveform.
-For a loaded file shown as a path in the catalog, use its base name without
-the extension in playback or Sequence steps. Matching is case-insensitive,
-and an ambiguous base name is rejected.
+- Upload only stores the segment.
+- Configuration selects it and leaves the output off.
+- Arb playback uses Sa/s and the instrument's current filter settings.
+- Core checks the instrument's free points and accounts for 128-point allocation.
+- A duplicate name is rejected.
+- To remove **all** volatile segments and sequences on the selected channel, use `wavegen-tool clear-arbitrary-memory --simulate --confirm-clear`.
+- Clear turns off the selected output and reloads the default Arbitrary waveform.
+- For a loaded file shown as a path in the catalog, use its base name without the extension in playback or Sequence steps.
+- Matching is case-insensitive, and an ambiguous base name is rejected.
 
 To select a Keysight built-in waveform without a CSV, add `--load-builtin`:
 
@@ -696,13 +729,12 @@ To select a Keysight built-in waveform without a CSV, add `--load-builtin`:
 wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 ```
 
-Built-in names are case-insensitive: `CARDIAC`, `EXP_RISE`, `EXP_FALL`,
-`GAUSSIAN`, `HAVERSINE`, `LORENTZ`, `D_LORENTZ`, `NEG_RAMP`, and `SINC`.
-You can also quote `Exponential Rise`, `Exponential Fall`, `D-Lorentz`, or
-`Negative Ramp`. Core loads a missing waveform into the selected channel or
-reuses the verified built-in catalog entry. A same-name entry with an
-unconfirmed origin causes an error. Configuration leaves the selected output
-off and preserves existing memory. A dry-run shows the load-if-absent path.
+- Built-in names are case-insensitive: `CARDIAC`, `EXP_RISE`, `EXP_FALL`, `GAUSSIAN`, `HAVERSINE`, `LORENTZ`, `D_LORENTZ`, `NEG_RAMP`, and `SINC`.
+- You can also quote `Exponential Rise`, `Exponential Fall`, `D-Lorentz`, or `Negative Ramp`.
+- Core loads a missing waveform into the selected channel or reuses the verified built-in catalog entry.
+- A same-name entry with an unconfirmed origin causes an error.
+- Configuration leaves the selected output off and preserves existing memory.
+- A dry-run shows the load-if-absent path.
 
 Use `configure-arbitrary-sequence --file sequence.json` with a version 1
 document. For example, upload each named segment before applying this
@@ -725,23 +757,18 @@ configuration.
 }
 ```
 
-A sequence accepts 1–512 steps. Each channel has space for 512 steps across
-its stored sequences. Use `once` for one playback, `repeat` with
-`repeat_count` from 1 to 1,000,000, `onceWaitTrig` to wait after playing, or
-`repeatTilTrig` to repeat until triggered. The marker is fixed to
-`lowAtStart`. For external triggering, set `trigger_source` to `"external"`
-and optionally set `trigger_slope` to `"negative"` or `"positive"`
-(default). With Bus, an explicit `wavegen-tool trigger` sends the
-instrument-wide trigger. Turn the output on only through the separate
-`output` command.
+- A sequence accepts 1–512 steps.
+- Each channel has space for 512 steps across its stored sequences.
+- Use `once` for one playback, `repeat` with `repeat_count` from 1 to 1,000,000, `onceWaitTrig` to wait after playing, or `repeatTilTrig` to repeat until triggered.
+- The marker is fixed to `lowAtStart`.
+- For external triggering, set `trigger_source` to `"external"` and optionally set `trigger_slope` to `"negative"` or `"positive"` (default).
+- With Bus, an explicit `wavegen-tool trigger` sends the instrument-wide trigger.
+- Turn the output on only through the separate `output` command.
 
-Use `--dry-run` to validate local input and inspect the plan without VISA.
-Memory availability and loaded references are checked when executing against a
-device or simulator. For several simulated operations sharing a volatile
-catalog, use the Worker in simulate mode because each Direct CLI
-`--simulate` invocation starts a fresh simulator. In Worker requests, pass
-CSV as an absolute Worker-host path in `arguments.path` and submit the
-Sequence object in `arguments.document`.
+- Use `--dry-run` to validate local input and inspect the plan without VISA.
+- Memory availability and loaded references are checked when executing against a device or simulator.
+- For several simulated operations sharing a volatile catalog, use the Worker in simulate mode because each Direct CLI `--simulate` invocation starts a fresh simulator.
+- In Worker requests, pass CSV as an absolute Worker-host path in `arguments.path` and submit the Sequence object in `arguments.document`.
 
 ## Software Sequences
 
@@ -766,30 +793,25 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 wavegen-tool run-software-sequence --file sequence.json --simulate --model keysight-33512b --json
 ```
 
-Dry-run shows the reviewable step order and total scheduled wait once, even
-when the document repeats. Simulation shares waveform memory across steps.
-The [Software Sequence contract](../contracts/wavegen-worker-contract.md#software-sequences)
-defines the allowed actions and their arguments. For a CSV upload, use
-`arguments.path` with an absolute path or a path relative to the current
-working directory. `configure-arbitrary-sequence` takes the existing native
-sequence document inside the step's `arguments.document`.
+- Dry-run shows the reviewable step order and total scheduled wait once, even when the document repeats.
+- Simulation shares waveform memory across steps.
+- The [Software Sequence contract](../contracts/wavegen-worker-contract.md#software-sequences) defines the allowed actions and their arguments.
+- For a CSV upload, use `arguments.path` with an absolute path or a path relative to the current working directory. `configure-arbitrary-sequence` takes the existing native sequence document inside the step's `arguments.document`.
 
-Live execution uses `--resource` or the operator's
-`WAVEGEN_TOOL_RESOURCE`. Core preflights the entire sequence against detected
-identity and live policy and requires controlled outputs to be OFF at entry.
-Press Ctrl+C to interrupt at a controllable step or wait. The sequence
-attempts to turn off and confirm every output it tried to enable, including
-after failure or interruption. A communication loss or a forcibly terminated
-process can leave the output state unknown. Configuration and uploaded
-waveforms can persist after a failure.
+- Live execution uses `--resource` or the operator's `WAVEGEN_TOOL_RESOURCE`.
+- Core preflights the entire sequence against detected identity and live policy and requires controlled outputs to be OFF at entry.
+- Press Ctrl+C to interrupt at a controllable step or wait.
+- The sequence attempts to turn off and confirm every output it tried to enable, including after failure or interruption.
+- A communication loss or a forcibly terminated process can leave the output state unknown.
+- Configuration and uploaded waveforms can persist after a failure.
 
 ## Basic Workflows
 
-The following examples plan each workflow without opening VISA. Use
-`--simulate` in place of `--dry-run` to execute against a simulator. Each
-command accepts `--channel` (default 1) and `--json`. Execution requires the
-selected channel to be OFF at entry and confirms OFF after execution. Inspect
-`cleanup` on success or failure before relying on the final output state.
+- The following examples plan each workflow without opening VISA.
+- Use `--simulate` in place of `--dry-run` to execute against a simulator.
+- Each command accepts `--channel` (default 1) and `--json`.
+- Execution requires the selected channel to be OFF at entry and confirms OFF after execution.
+- Inspect `cleanup` on success or failure before relying on the final output state.
 
 | Command | Example arguments |
 | --- | --- |
@@ -800,37 +822,40 @@ selected channel to be OFF at entry and confirms OFF after execution. Inspect
 | `run-frequency-step` | `--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run` |
 | `apply-quick-output-preset` | `--preset square --dry-run` |
 
-For Timed Output, `waveform.json` contains one static waveform configuration
-such as `{"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}`.
-For Waveform Sequence, `waveforms.json` is an array with up to 62 entries.
-Each entry contains that configuration under `waveform` and its own positive
-`duration_s`. The tool turns output OFF between waveform configurations.
-Output Cycle uses the channel's current waveform and waits through each ON
-and OFF interval, including the last OFF interval.
+### Timed Output / Waveform Sequence / Output Cycle
 
-Amplitude Ramp configures a sine at `--frequency-hz` (default 1000 Hz),
-zero offset, and a 50-ohm load setting. Enter a positive step magnitude.
-The ramp automatically selects the direction and includes both endpoints,
-using a shorter final step when necessary. All points, including the first
-and last, get a dwell. The 124-point limit follows from 250 Sequence steps:
-three for configure, ON and OFF, one wait per point, and one amplitude
-update per later point. Total scheduled dwell is at most 600 seconds, plus
-instrument communication time. Output stays enabled between amplitude
-updates. The instrument retains its current autorange setting and may
-produce transients when its hardware changes range. The ramp is available
-in dry-run, simulation, and the explicit Direct CLI Contributor route.
+- For Timed Output, `waveform.json` contains one static waveform configuration such as `{"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}`.
+- For Waveform Sequence, `waveforms.json` is an array with up to 62 entries.
+- Each entry contains that configuration under `waveform` and its own positive `duration_s`.
+- The tool turns output OFF between waveform configurations.
+- Output Cycle uses the channel's current waveform and waits through each ON and OFF interval, including the last OFF interval.
 
-Frequency Step configures the sine at the first frequency with output OFF,
-then reads back the starting frequency and Immediate List Sweep settings.
-It enables output before starting a counted native list for one pass. The
-instrument advances each point using the configured dwell. The workflow
-allows the final dwell to finish, switches output OFF, and returns to CW.
-The documented scheduled duration covers the list itself. Enabling and
-disabling output also take instrument communication time.
+### Amplitude Ramp
+
+- Amplitude Ramp configures a sine at `--frequency-hz` (default 1000 Hz), zero offset, and a 50-ohm load setting.
+- Enter a positive step magnitude.
+- The ramp automatically selects the direction and includes both endpoints, using a shorter final step when necessary.
+- All points, including the first and last, get a dwell.
+- The 124-point limit follows from 250 Sequence steps: three for configure, ON and OFF, one wait per point, and one amplitude update per later point.
+- Total scheduled dwell is at most 600 seconds, plus instrument communication time.
+- Output stays enabled between amplitude updates.
+- The instrument retains its current autorange setting and may produce transients when its hardware changes range.
+- The ramp is available in dry-run, simulation, and the explicit Direct CLI Contributor route.
+
+### Frequency Step
+
+- Frequency Step configures the sine at the first frequency with output OFF, then reads back the starting frequency and Immediate List Sweep settings.
+- It enables output before starting a counted native list for one pass.
+- The instrument advances each point using the configured dwell.
+- The workflow allows the final dwell to finish, switches output OFF, and returns to CW.
+- The documented scheduled duration covers the list itself.
+- Enabling and disabling output also take instrument communication time.
 
 The generated list includes the exact stop frequency and uses the existing
 128-point and dwell limits. `--amplitude-vpp`, `--offset-v`, and `--load`
 select the sine voltage settings.
+
+### Quick Output Preset
 
 Quick Output Preset supports `sine`, `square`, and `triangle`, each
 configured at 1 kHz, 0.1 Vpp, zero offset, and high impedance. The square
@@ -944,7 +969,7 @@ reports connector state and settings. Carrier timing depends on the active
 waveform and operating mode.
 
 Product Live supports explicit Sync OFF. For live Sync configuration or Sync ON,
-use the Direct CLI [contributor validation workflow](../CONTRIBUTING.md#real-live).
+use the Direct CLI [contributor validation workflow](../testing-guidelines.md#real-live).
 
 ### `trigger`
 
@@ -1001,56 +1026,43 @@ dependent operations.
 | `configure-combine` | `--channel 1 --source ch2\|none` or `--channel 2 --source ch1\|none` |
 | `dual-channel-status` | No channel argument; both channel states and coupling, tracking and Combine settings |
 
-Set both waveforms and their relative `--phase-deg` before `phase-sync`.
-The existing `trigger` sends one instrument-wide Bus trigger. Group ON is
-explicit and sequential at the command level; it does not guarantee simultaneous
-hardware output edges. Configuration and coupled updates require both main
-outputs confirmed OFF. Group OFF always attempts both outputs and verifies
-both; a partial ON failure attempts both OFF. An ON failure still fails the
-command; the error reports output OFF only if both outputs and cleanup were
-confirmed. Before group ON, Core checks current waveform rates and supported
-frequency-sensitive modulation/timing settings, in addition to the topology
-and voltage checks. Tracking activation also checks the reference waveform's
-current rate settings before copying. Keying checks validate the programmed
-FSK hop frequency and BPSK phase shift; the internal keying rate is checked
-only when the internal source is selected. For an existing external FM, PM
-or PWM source, joint ON and Tracking reference checks validate the programmed
-deviation, not the external input signal. Coupled frequency changes still
-reject these external modulation sources. Active Burst checks validate the
-applicable programmed start phase, delay, trigger slope or gate polarity
-alongside count and timing; angle readback uses the current degree/radian
-unit. These checks do not change trigger configuration.
-Conflicting settings are
-rejected rather than implicitly released. Joint configuration readback checks
-the requested topology change and preserves other coupling, tracking and
-Combine states, including the active frequency coupling relation when it is
-not being changed. Non-release configuration also checks any active voltage
-coupling relation. Explicit release remains available from a conflicting
-topology. Native tracking copies reference
-channel settings (including frequency list settings and loaded Arbitrary
-memory) and assigns the Sync source to the reference channel. Tracking
-activation verifies that source and that Sync remains OFF. Tracked Pulse
-readback uses the existing Pulse timing and phase checks on both channels.
-To avoid unsupported memory changes,
-the tool rejects active Arbitrary waveform settings and permits only an empty catalog or the default built-in EXP_RISE entry
-on both channels, when Arbitrary is supported. No memory is cleared automatically. Inverted tracking
-preserves the DC offset. Coupled frequency changes require CW frequency mode
-and valid resulting modulation, duty cycle, pulse and Burst timing. Voltage coupling maintains
-amplitude, offset, range, load and units. Mixed DC/non-DC voltage coupling
-cannot verify equal amplitudes; coupled amplitude/offset updates require two
-non-DC waveforms. Two DC channels may use voltage coupling for their offset
-settings. Combine adds the source signal to
-the receiver; the source's DC offset is not added.
+- Set both waveforms and their relative `--phase-deg` before `phase-sync`.
+- The existing `trigger` sends one instrument-wide Bus trigger.
+- Group ON is explicit and sequential at the command level; it does not guarantee simultaneous hardware output edges.
+- Configuration and coupled updates require both main outputs confirmed OFF.
+- Group OFF always attempts both outputs and verifies both; a partial ON failure attempts both OFF.
+- An ON failure still fails the command; the error reports output OFF only if both outputs and cleanup were confirmed.
+- Before group ON, Core checks current waveform rates and supported frequency-sensitive modulation/timing settings, in addition to the topology and voltage checks.
+- Tracking activation also checks the reference waveform's current rate settings before copying.
+- Keying checks validate the programmed FSK hop frequency and BPSK phase shift; the internal keying rate is checked only when the internal source is selected.
+- For an existing external FM, PM or PWM source, joint ON and Tracking reference checks validate the programmed deviation, not the external input signal.
+- Coupled frequency changes still reject these external modulation sources.
+- Active Burst checks validate the applicable programmed start phase, delay, trigger slope or gate polarity alongside count and timing; angle readback uses the current degree/radian unit.
+- These checks do not change trigger configuration.
+- Conflicting settings are rejected rather than implicitly released.
+- Joint configuration readback checks the requested topology change and preserves other coupling, tracking and Combine states, including the active frequency coupling relation when it is not being changed.
+- Non-release configuration also checks any active voltage coupling relation.
+- Explicit release remains available from a conflicting topology.
+- Native tracking copies reference channel settings (including frequency list settings and loaded Arbitrary memory) and assigns the Sync source to the reference channel.
+- Tracking activation verifies that source and that Sync remains OFF.
+- Tracked Pulse readback uses the existing Pulse timing and phase checks on both channels.
+- To avoid unsupported memory changes, the tool rejects active Arbitrary waveform settings and permits only an empty catalog or the default built-in EXP_RISE entry on both channels, when Arbitrary is supported.
+- No memory is cleared automatically.
+- Inverted tracking preserves the DC offset.
+- Coupled frequency changes require CW frequency mode and valid resulting modulation, duty cycle, pulse and Burst timing.
+- Voltage coupling maintains amplitude, offset, range, load and units.
+- Mixed DC/non-DC voltage coupling cannot verify equal amplitudes; coupled amplitude/offset updates require two non-DC waveforms.
+- Two DC channels may use voltage coupling for their offset settings.
+- Combine adds the source signal to the receiver; the source's DC offset is not added.
 
-For AM, FM, PM, PWM and Sum, use `--am-source`, `--fm-source`,
-`--pm-source`, `--pwm-source` or `--sum-source` with `ch1` or `ch2`.
-Select the other channel, supply the usual depth/deviation/amplitude,
-and omit the internal modulation frequency and shape. Internal modulation
-remains the default. Configure the source before the receiver. Both outputs
-must be OFF before configuring this route. Other-channel PM checks the source
-frequency range and the actual programmed carrier frequency; sources whose
-frequency range cannot be confirmed are rejected. Reconfigure the receiving waveform
-with both outputs OFF to release the route. FSK and BPSK are unchanged.
+- For AM, FM, PM, PWM and Sum, use `--am-source`, `--fm-source`, `--pm-source`, `--pwm-source` or `--sum-source` with `ch1` or `ch2`.
+- Select the other channel, supply the usual depth/deviation/amplitude, and omit the internal modulation frequency and shape.
+- Internal modulation remains the default.
+- Configure the source before the receiver.
+- Both outputs must be OFF before configuring this route.
+- Other-channel PM checks the source frequency range and the actual programmed carrier frequency; sources whose frequency range cannot be confirmed are rejected.
+- Reconfigure the receiving waveform with both outputs OFF to release the route.
+- FSK and BPSK are unchanged.
 
 ```powershell
 wavegen-tool configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
@@ -1265,6 +1277,16 @@ provide lifecycle information. The Worker stop request does not turn a
 physical output off: send an explicit `output` command with
 `{"enabled":false}` and await its completion before stopping a **Live** Worker.
 
+## Test
+
+Run focused hardware-free checks from the repository root. Direct CLI, Worker and validation-script tests live in `tests/cli/`; see [Help maintenance](../help/README.md) for generation consistency.
+
+```powershell
+uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
+```
+
+Choose necessary integration and safety checks using the [Testing Guidelines](../testing-guidelines.md). Simulator results are not hardware evidence.
+
 ## CLI Validation Scripts
 
 These contributor scripts are separate from normal Product Live and require
@@ -1311,31 +1333,40 @@ separately authorized observation. Whenever Burst is selected, Preflight
 also checks that an invalid phase is rejected. Use the same mode selection for
 Preflight and PlanOnly before an authorized Real Live run.
 
-33512B admits CH1/CH2 Arbitrary; 33521B admits CH1; 33510B has no
-Arbitrary capability. All-target Preflight selects applicable recipes per
-Core capabilities; explicitly requesting unsupported Arbitrary/Sequence on
-one target is refused. A selected subset PASS only proves that subset.
-Arbitrary/Sequence physical execution uses the contributor-only Core path,
-not ordinary CLI or Worker Product Live. Real Full alone can reset between
-independent cases, explicitly enable output for authorized observed trials,
-and must independently confirm safe OFF. The selected-channel volatile Clear
-erases ALL segments and sequences: PlanOnly identifies it, and Real Live
-requires the operator to type `CLEAR` separately at that exact step.
+- 33512B admits CH1/CH2 Arbitrary; 33521B admits CH1; 33510B has no Arbitrary capability.
+- All-target Preflight selects applicable recipes per Core capabilities; explicitly requesting unsupported Arbitrary/Sequence on one target is refused.
+- A selected subset PASS only proves that subset.
+- Arbitrary/Sequence physical execution uses the contributor-only Core path, not ordinary CLI or Worker Product Live.
+- Real Full alone can reset between independent cases, explicitly enable output for authorized observed trials, and must independently confirm safe OFF.
+- The selected-channel volatile Clear erases ALL segments and sequences: PlanOnly identifies it, and Real Live requires the operator to type `CLEAR` separately at that exact step.
 
 ### Script parameters
 
-| Parameter | Preflight | Live/PlanOnly | Default / limits |
-| --- | --- | --- | --- |
-| `-Suite` | Optional | Optional | `smoke`; other value `full` |
-| `-Modes` | Full only | Full only | All applicable families when omitted; comma-separated or array |
-| `-Target` | Optional | Required | Preflight `all`; Live one exact registered model |
-| `-Connection` | Not used | Required | `usb` or `tcpip` (LAN), matching the resource prefix |
-| `-Resource` | Not used | Required | Explicit operator-chosen VISA resource, including PlanOnly |
-| `-Backend` | Not used | Optional | `system` (USB/TCPIP); Full also accepts `@py` (TCPIP only) |
-| `-PlanOnly` | Not used | Optional switch | No VISA manager, hardware I/O, reset or output |
-| `-Python` | Optional | Optional | `.\.venv\Scripts\python.exe`; Full requires project Python |
-| `-OutputRoot` | Optional | Optional | `.tmp_tests\cli_preflight` / `.tmp_tests\cli_live` |
-| `-DebugArtifacts` | Optional | Optional | Off; additional private diagnostics, sanitized public evidence |
+#### Preflight runner parameters
+
+| Parameter | Required / default | Purpose |
+| --- | --- | --- |
+| `-Suite` | `smoke` | `smoke`; other value `full` |
+| `-Modes` | All applicable (Full only) | All applicable families when omitted; comma-separated or array |
+| `-Target` | `all` | All or one exact registered model |
+| `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`; Full requires project Python |
+| `-OutputRoot` | `.tmp_tests\cli_preflight` | Validation artifact directory |
+| `-DebugArtifacts` | Off | Off; additional private diagnostics, sanitized public evidence |
+
+#### Live runner parameters
+
+| Parameter | Required / default | Purpose |
+| --- | --- | --- |
+| `-Suite` | `smoke` | `smoke`; other value `full` |
+| `-Modes` | All applicable (Full only) | All applicable families when omitted; comma-separated or array |
+| `-Target` | Required | One exact registered model; `all` is rejected |
+| `-Connection` | Required | `usb` or `tcpip` (LAN), matching the resource prefix |
+| `-Resource` | Required, including PlanOnly | Explicit operator-chosen VISA resource, including PlanOnly |
+| `-Backend` | `system` | `system`: USB or TCPIP; `@py`: TCPIP only; `@bt`: no live scope. Full pins the corresponding VISA wrapper. |
+| `-PlanOnly` | Off | No VISA manager, hardware I/O, reset or output |
+| `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`; Full requires project Python |
+| `-OutputRoot` | `.tmp_tests\cli_live` | Validation artifact directory |
+| `-DebugArtifacts` | Off | Off; additional private diagnostics, sanitized public evidence |
 
 `Full` additionally requires Windows PowerShell Desktop and a clean unchanged
 Git HEAD. Normal Smoke does not require a clean Git tree. No script scans or
@@ -1370,7 +1401,7 @@ session. Do not treat Preflight, PlanOnly, simulation, selected-mode Real Live,
 or contributor-only Arbitrary cases as automatic Product Live admission.
 
 These scripts are contributor tools, not normal requirements for every pull
-request. See [Contributing](../CONTRIBUTING.md) for evidence acceptance and
+request. See [Contributing](../testing-guidelines.md#contributor-workflow) for evidence acceptance and
 privacy policy.
 
 `smoke` preserves the representative per-channel Sine sanity check;
@@ -1383,26 +1414,20 @@ are created, and records `git_head` and `git_clean=true`. Smoke has no clean-tre
 requirement. Full preflight also requires Windows PowerShell Desktop on Windows
 and the project Python environment.
 
-Full requires Windows PowerShell and the project `.venv/Scripts/python.exe`.
-Use `-Connection usb -Backend system` for an explicit `USB...` resource, or
-`-Connection tcpip` with `-Backend system` or `-Backend '@py'` for an explicit
-`TCPIP...` (LAN) resource. Other backend/transport combinations are rejected.
-For LAN PlanOnly, select the intended backend and use the same backend for
-Real Full; evidence applies only to the exercised backend and transport.
-Real Full pins the VISA wrapper in every live child process: `system` requires
-IVI (`@ivi`) and `@py` requires PyVISA-py. An explicitly configured IVI library
-path is retained; conflicting `PYVISA_LIBRARY` wrappers are overridden for
-those children only. Missing IVI fails rather than selecting PyVISA-py.
-PlanOnly records the required wrapper without loading it; ordinary Product
-Live and Smoke retain PyVISA's existing resolution. The identity
-detected during Real Live must exactly match `-Target`. Add `-Suite full` to
-each command below for Full admission. Preflight Full, PlanOnly Full, and
-Real Full must all pass, with all required cases PASS, successful cleanup,
-outputs confirmed safe OFF, a clean final error queue, and successfully
-generated shareable evidence. For currently admitted Product Live families this is eligible evidence for a
-separate model/revision review, not automatic promotion. Contributor-only
-Arbitrary/Sequence results do not open Product Live; 33510B remains validation-pending.
-See [the full inventory and acceptance rules](../CONTRIBUTING.md#real-live).
+- Full requires Windows PowerShell and the project `.venv/Scripts/python.exe`.
+- Use `-Connection usb -Backend system` for an explicit `USB...` resource, or `-Connection tcpip` with `-Backend system` or `-Backend '@py'` for an explicit `TCPIP...` (LAN) resource.
+- Other backend/transport combinations are rejected.
+- For LAN PlanOnly, select the intended backend and use the same backend for Real Full; evidence applies only to the exercised backend and transport.
+- Real Full pins the VISA wrapper in every live child process: `system` requires IVI (`@ivi`) and `@py` requires PyVISA-py.
+- An explicitly configured IVI library path is retained; conflicting `PYVISA_LIBRARY` wrappers are overridden for those children only.
+- Missing IVI fails rather than selecting PyVISA-py.
+- PlanOnly records the required wrapper without loading it; ordinary Product Live and Smoke retain PyVISA's existing resolution.
+- The identity detected during Real Live must exactly match `-Target`.
+- Add `-Suite full` to each command below for Full admission.
+- Preflight Full, PlanOnly Full, and Real Full must all pass, with all required cases PASS, successful cleanup, outputs confirmed safe OFF, a clean final error queue, and successfully generated shareable evidence.
+- For currently admitted Product Live families this is eligible evidence for a separate model/revision review, not automatic promotion.
+- Contributor-only Arbitrary/Sequence results do not open Product Live; 33510B remains validation-pending.
+- See [the full inventory and acceptance rules](../testing-guidelines.md#real-live).
 
 ### Hardware-free Preflight
 
@@ -1417,6 +1442,13 @@ dry-run, and simulator checks without a resource or hardware I/O.
 
 ### PlanOnly
 
+Hardware-free LAN plan using PyVISA-py (the supplied resource must be an explicit TCPIP VISA resource):
+
+```powershell
+.\scripts\live-cli-check.ps1 -Target keysight-33512b -Connection tcpip `
+  -Backend '@py' -Resource "$env:WAVEGEN_TOOL_RESOURCE" -Suite full -PlanOnly
+```
+
 ```powershell
 .\scripts\live-cli-check.ps1 `
   -Target keysight-33512b `
@@ -1430,34 +1462,23 @@ PlanOnly requires the exact intended resource but does not open VISA, touch
 hardware, or send live SCPI. Console and shareable output redact the resource;
 `-DebugArtifacts` retains it in local private evidence.
 
-The live runner parameters are:
-
-| Parameter | Behavior |
-| --- | --- |
-| `-Suite` | `smoke` (default) or `full` |
-| `-Modes` | Optional for Full only; single/comma-separated modes, default all applicable |
-| `-Target` | Required exact model ID; `all` is rejected |
-| `-Connection` | Required `usb` or `tcpip`, matching the resource prefix |
-| `-Resource` | Required exact operator-supplied resource |
-| `-Backend` | Optional; defaults to `system` |
-| `-PlanOnly` | Optional hardware-free planning switch |
-| `-DebugArtifacts` | Optional detailed private and sanitized command artifacts, also passed to Preflight |
-| `-Python` | Optional; defaults to `.\.venv\Scripts\python.exe` |
-| `-OutputRoot` | Optional; defaults to `.tmp_tests\cli_live` |
+See the Live runner parameters table above.
 
 ### Real Live
 
-Remove `-PlanOnly` only when explicit hardware validation is required. Before
-any I/O, the runner prints the exact target, connection, backend, resource,
-channels, cases, representative waveform, and safety plan. Redirected input is
-rejected and Enter starts the run. Ctrl+C cancels. The runner does not scan, guess, or
-auto-select a resource. Smoke keeps output off. Full uses output only for
-output control and confirmed observation cases. Real Full requires a scope
-and a separate Ext Trig/Gate source. An unconfirmed observation fails Full.
+- Remove `-PlanOnly` only when explicit hardware validation is required.
+- Before any I/O, the runner prints the exact target, connection, backend, resource, channels, cases, representative waveform, and safety plan.
+- Redirected input is rejected and Enter starts the run.
+- Ctrl+C cancels.
+- The runner does not scan, guess, or auto-select a resource.
+- Smoke keeps output off.
+- Full uses output only for output control and confirmed observation cases.
+- Real Full requires a scope and a separate Ext Trig/Gate source.
+- An unconfirmed observation fails Full.
 
 Both scripts normally retain `shareable/report.json` and
 `shareable/summary.md`. Use `-DebugArtifacts` for detailed diagnostics.
-Keep any `private/` artifacts local. See [Contributing](../CONTRIBUTING.md)
+Keep any `private/` artifacts local. See [Contributing](../testing-guidelines.md#contributor-workflow)
 for artifact handling, evidence acceptance, and Product Live decisions.
 
 ### Full and Debug Examples
@@ -1495,16 +1516,11 @@ the same runner can be invoked without `-PlanOnly`:
   -Suite full
 ```
 
-Unlike normal CLI/Worker control, explicitly initiated Real Live Full performs
-a bounded `*RST` before **each independent case**, after confirming the main
-outputs and Sync are OFF. It waits for `*OPC?`, turns Sync OFF again, verifies
-safe-off state and checks the bounded error queue. **Reset may briefly enable
-the Sync BNC. Check its wiring and disconnect sensitive equipment before
-confirming Real Full.** An unsafe or failed reset blocks subsequent cases.
-Real Full can explicitly turn main output on for permitted observation cases,
-which require a scope observation and safe-off cleanup.
-The dedicated Sync control case checks Sync ON then OFF by instrument readback.
-Only Real Live Full performs this reset.
+- Unlike normal CLI/Worker control, explicitly initiated Real Live Full performs a bounded `*RST` before **each independent case**, after confirming the main outputs and Sync are OFF.
+- It waits for `*OPC?`, turns Sync OFF again, verifies safe-off state and checks the bounded error queue. **Reset may briefly enable the Sync BNC.** Check its wiring and disconnect sensitive equipment before confirming Real Full. An unsafe or failed reset blocks subsequent cases.
+- Real Full can explicitly turn main output on for permitted observation cases, which require a scope observation and safe-off cleanup.
+- The dedicated Sync control case checks Sync ON then OFF by instrument readback.
+- Only Real Live Full performs this reset.
 
 ## Independent settings readback
 
@@ -1516,4 +1532,22 @@ uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel
 uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
 ```
 
-Each command is read-only, has no dry-run result, and is restricted to simulation or explicit contributor live validation. For the latter use the explicit model, validation-policy flag, and operator-selected resource. Worker simulation retains state between jobs; separate Direct CLI simulator processes do not. The offline `capabilities` response includes additive `settings_metadata` for editor operations, parameters, units, choices, nominal limits and support scope. Use `modulation_sources.configurable_by_channel` for actual source tokens; `readable_only_values` identifies states not accepted by configuration. Core validation remains authoritative. For internal PRBS modulation, `internal_frequency_hz` means bit/s, not Hz; use `internal_function` and `readback_units` to interpret it. Valid instrument AM depth up to 120% can be read, but configuration remains limited to 0–100%. Gated Noise has no effective Burst start phase, so that field is omitted. Full validation uses independent reads after selected configuration cases; Preflight retains simulator state for those reads. Smoke remains unchanged. See the [JSON contract](../contracts/wavegen-cli-jsonl-contract.md).
+- Each command is read-only, has no dry-run result, and is restricted to simulation or explicit contributor live validation.
+- For the latter use the explicit model, validation-policy flag, and operator-selected resource.
+- Worker simulation retains state between jobs; separate Direct CLI simulator processes do not.
+- The offline `capabilities` response includes additive `settings_metadata` for editor operations, parameters, units, choices, nominal limits and support scope.
+- Use `modulation_sources.configurable_by_channel` for actual source tokens; `readable_only_values` identifies states not accepted by configuration.
+- Core validation remains authoritative.
+- For internal PRBS modulation, `internal_frequency_hz` means bit/s, not Hz; use `internal_function` and `readback_units` to interpret it.
+- Valid instrument AM depth up to 120% can be read, but configuration remains limited to 0–100%.
+- Gated Noise has no effective Burst start phase, so that field is omitted.
+- Full validation uses independent reads after selected configuration cases; Preflight retains simulator state for those reads.
+- Smoke remains unchanged.
+- See the [JSON contract](../contracts/wavegen-cli-jsonl-contract.md).
+
+## Troubleshooting
+
+- Rejected command or argument: check `wavegen-tool <command> --help`, the parameters above and [Supported Models](../core/supported-models.md); do not bypass Core validation.
+- VISA or identity failure: check the explicitly selected resource, backend and detected model. Do not switch backends or scan other devices automatically.
+- Worker not ready: query its lifecycle status and check the job result before deciding whether to retry.
+- OFF cannot be confirmed: follow the safety steps in the [User Guide](USER_GUIDE.md); stopping a process is not Output OFF.
