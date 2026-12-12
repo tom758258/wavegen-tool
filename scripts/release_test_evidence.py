@@ -199,6 +199,9 @@ def clean_source(commit):
 def environment():
     if sys.flags.optimize or os.environ.get("PYTHONOPTIMIZE") not in (None, "", "0"):
         raise RuntimeError("Local release tests require Python optimization to be disabled")
+    # External import paths can change code without changing installed package metadata.
+    if os.environ.get("PYTHONPATH"):
+        raise RuntimeError("Local release tests require PYTHONPATH to be unset or empty")
     details = {
         "python": sys.version, "executable": sys.executable, "platform": platform.platform(),
         "packages": sorted([d.metadata["Name"].lower(), d.version]

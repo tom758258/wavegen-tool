@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 
 import pytest
 
@@ -206,12 +207,13 @@ def test_local_evidence_reuse_invalidation_and_failure(monkeypatch, tmp_path):
     assert not cache.exists()
 
 
-def test_tool_paths_and_optimization_invalidate_local_evidence(monkeypatch, tmp_path):
+def test_tool_paths_and_python_environment_invalidate_local_evidence(monkeypatch, tmp_path):
     run_dir = tmp_path / "run-1"
     run_dir.mkdir()
     tools = {name: str(tmp_path / name) for name in ("node", "pwsh", "powershell.exe")}
     calls = []
     monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.setattr(HELPER["shutil"], "which", tools.get)
     monkeypatch.setitem(LOCAL.__globals__, "checked_output", lambda *args: "1.2.3")
     monkeypatch.setitem(LOCAL.__globals__, "clean_source", lambda commit: None)
@@ -221,6 +223,26 @@ def test_tool_paths_and_optimization_invalidate_local_evidence(monkeypatch, tmp_
         tools[name] = str(tmp_path / "other" / name)
         assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is False
     assert len(calls) == 4
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "wavegen_release_import_fixture.py").write_text("VALUE = 0\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(external))
+    output = subprocess.check_output(
+        [sys.executable, "-c", "import wavegen_release_import_fixture as m; print(m.VALUE)"],
+        text=True,
+    )
+    assert output.strip() == "0"
+    with pytest.raises(RuntimeError, match="PYTHONPATH"):
+        LOCAL(COMMIT, "Auto", run_dir, calls.append)
+    assert len(calls) == 4
+    monkeypatch.setenv("PYTHONPATH", "")
+    assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is True
+    monkeypatch.setenv("PYTHONPATH", str(external))
+    with pytest.raises(RuntimeError, match="PYTHONPATH"):
+        LOCAL(COMMIT, "Full", run_dir, calls.append)
+    assert not (tmp_path / "test-evidence.json").exists()
+    monkeypatch.delenv("PYTHONPATH")
+    assert LOCAL(COMMIT, "Auto", run_dir, calls.append)["reused"] is False
     monkeypatch.setenv("PYTHONOPTIMIZE", "1")
     with pytest.raises(RuntimeError, match="optimization"):
         LOCAL(COMMIT, "Full", run_dir, calls.append)

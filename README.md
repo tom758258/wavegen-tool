@@ -232,7 +232,8 @@ Missing, pending, cancelled or unavailable CI evidence falls back to local tests
 unless a completed CI run or job explicitly failed. Acceptance reports record
 the test source, fallback and failure category without uploading raw test logs.
 A fresh Actions acceptance cannot reuse a local test cache. Local tests require Node,
-Windows PowerShell and PowerShell 7, with Python optimization disabled.
+Windows PowerShell and PowerShell 7, with Python optimization disabled and
+`PYTHONPATH` unset or empty. External import paths are not allowed for local test evidence.
 Use `-TestMode Full` to run the
 required tests again without reusing evidence. After tests pass, acceptance
 builds once in its own run directory, installs the wheel and source distribution
