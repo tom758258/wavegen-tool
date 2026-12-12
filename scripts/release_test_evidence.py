@@ -17,7 +17,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
-LOCAL_PROFILE = "windows-no-hardware-v2"
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL_PROFILE = "windows-no-hardware-v3"
 CI_PROFILE = "github-tests-v1"
 REQUIRED_JOBS = {
     "Code quality", "Detect affected test areas",
@@ -187,7 +188,8 @@ def verify_node_report(output):
 
 
 def checked_output(*args):
-    return subprocess.check_output(args, text=True).strip()
+    # Source checks must cover the same checkout as the release build.
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
 def clean_source(commit):
