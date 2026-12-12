@@ -4,7 +4,7 @@ This page is the authoritative user-facing Wavegen Tool support matrix.
 Registration, hardware-free planning, simulation, contributor validation, and
 Product Live support are distinct.
 
-Desktop's embedded Help does not open external websites. Repository links on this page are optional online references; consult them separately in a normal browser.
+Desktop opens Help in the system default browser. Repository links on this page are optional online references.
 
 ## Support Matrix
 

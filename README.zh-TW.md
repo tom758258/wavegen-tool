@@ -175,12 +175,23 @@ npm --prefix desktop start
 | `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/`，包含三個 Python 執行檔及共用的 `_internal` |
 | `./scripts/build_desktop.ps1` | `dist/desktop/win-unpacked/`，包含 Electron 與共用的 Windows 套件 |
 | `./scripts/build_release.ps1` | `release/<version>/`，包含 Windows x64 ZIP、wheel、原始碼套件及 `checksums.txt` |
-| `./scripts/release-acceptance.ps1` | 發行檔案及 `.tmp_tests/packaging-acceptance.json` |
+| `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/`，內含 `release/<version>/`、`report.json` 及 `summary.md` |
 
-每次建置發行檔案都使用新的 `release/<version>/` 目錄，ZIP 解壓縮後的根目錄為
-`wavegen-tool-<version>/`。完整驗收從乾淨且已提交的工作
-副本開始，一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，從含空格與
-非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔，並執行無硬體測試。
+每次建置發行檔案都使用新的 `release/<version>/` 目錄，發行 ZIP 解壓縮後的根目錄為
+`wavegen-tool-<version>/`。驗收需要完整、乾淨且已提交的工作副本，不可使用稀疏簽出（Sparse Checkout）、
+skip-worktree 或 assume-unchanged 索引標記。
+預設 `-TestMode Auto` 重用同一提交且本機環境相符的完整測試成功證據，或符合條件的
+main push Tests CI 完整測試證據；沒有合格證據時，執行所有必要的無硬體 pytest 與 Node 測試。
+CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job
+明確失敗則阻擋驗收。驗收報告記錄測試來源、是否補測及失敗分類，不上傳原始測試日誌。
+本機 pytest 與 Desktop Node 檢查結果只描述本次執行；重用證據時不重新執行這些檢查。
+Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`。
+全新的 Actions 驗收不得重用本機測試快取。本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化。
+`PYTHONPATH` 必須未設定或為空值；本機測試證據不允許外部匯入路徑。
+使用 `-TestMode Full` 可重新執行必要測試，不重用證據。確認輸出位置安全後，Full 會在前置檢查前
+使原有本機 PASS 證據失效，僅在測試通過後儲存新 PASS。
+測試通過後才在獨立的驗收目錄內一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，
+並從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
 隨 Windows 程式保留聲明與授權檔案，並以 `checksums.txt` 的 SHA-256 核對交付檔案。
 
 ## 測試
@@ -211,6 +222,10 @@ uv run python -m ruff check src tests
 
 GitHub Actions 的 **Build Windows** 可手動執行。選擇 `build_mode`（`bundle`、
 `desktop`、`release` 或 `release-acceptance`），預設為 `release`。
+下載產物命名為 `wavegen-tool-windows-<build_mode>-<short-sha>`，保留 30 天。
+`bundle` 與 `desktop` 包含根目錄為 `wavegen-tool/` 的 ZIP；
+`release` 與 `release-acceptance` 直接包含 Windows ZIP、wheel、原始碼套件及
+`checksums.txt`，不再多一層版本目錄。驗收報告另以上傳名稱的 `-evidence` 後綴區分。
 `create_draft` 預設關閉。建立草稿須在 `main` 上明確選擇、使用
 `release-acceptance` 模式，且同一提交與相同檔案雜湊的完整驗收報告均通過。
 正式發布前請完成 Windows 實機檢查；正式發布需另外執行。

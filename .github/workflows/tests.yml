@@ -99,6 +99,7 @@ jobs:
               - 'scripts/windows_artifact_smoke.py'
               - 'scripts/build-constraints.txt'
               - 'scripts/packaging_acceptance.py'
+              - 'scripts/release_test_evidence.py'
               - 'THIRD_PARTY_NOTICES.txt'
               - 'LICENSE'
               - 'scripts/_required_pytest.py'
@@ -113,6 +114,7 @@ jobs:
               - 'scripts/_required_pytest.py'
               - 'scripts/build-constraints.txt'
               - 'scripts/packaging_acceptance.py'
+              - 'scripts/release_test_evidence.py'
               - 'scripts/windows_artifact_smoke.py'
               - 'src/**'
               - 'tests/architecture/**'
@@ -281,6 +283,8 @@ jobs:
   pytest-windows:
     name: Windows Python ${{ matrix.python-version }}
     needs: detect-changes
+    env:
+      FULL_RELEASE_TESTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-changes.outputs.core == 'true' && needs.detect-changes.outputs.cli == 'true' && needs.detect-changes.outputs.worker == 'true' && needs.detect-changes.outputs.validation == 'true' && needs.detect-changes.outputs.packaging == 'true' && needs.detect-changes.outputs.desktop == 'true' && needs.detect-changes.outputs.webui == 'true' }}
     if: >-
       needs.detect-changes.outputs.core == 'true' ||
       needs.detect-changes.outputs.cli == 'true' ||
@@ -305,7 +309,7 @@ jobs:
       - name: Prepare test artifacts directory
         run: New-Item -ItemType Directory -Force .tmp_tests | Out-Null
       - name: Core tests (Windows primary Python)
-        if: needs.detect-changes.outputs.core == 'true' && matrix.python-version == '3.13'
+        if: env.FULL_RELEASE_TESTS != 'true' && needs.detect-changes.outputs.core == 'true' && matrix.python-version == '3.13'
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-core
@@ -321,7 +325,7 @@ jobs:
           tests/core/test_identity.py tests/core/test_capabilities.py
           tests/core/test_transport.py tests/core/test_backends.py
       - name: Direct CLI tests (Windows primary Python)
-        if: needs.detect-changes.outputs.cli == 'true' && matrix.python-version == '3.13'
+        if: env.FULL_RELEASE_TESTS != 'true' && needs.detect-changes.outputs.cli == 'true' && matrix.python-version == '3.13'
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-cli
@@ -334,7 +338,7 @@ jobs:
           --basetemp .tmp_tests/ci-windows-cli-compat
           tests/cli/test_capabilities_cli.py tests/cli/test_manifest.py
       - name: Worker tests (Windows primary Python)
-        if: needs.detect-changes.outputs.worker == 'true' && matrix.python-version == '3.13'
+        if: env.FULL_RELEASE_TESTS != 'true' && needs.detect-changes.outputs.worker == 'true' && matrix.python-version == '3.13'
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-worker
@@ -347,11 +351,12 @@ jobs:
           --basetemp .tmp_tests/ci-windows-worker-compat
           tests/cli/test_worker_commands.py tests/cli/test_lifecycle_client.py
       - name: WebUI backend contracts (Windows primary Python)
-        if: needs.detect-changes.outputs.webui == 'true' && matrix.python-version == '3.13'
+        if: env.FULL_RELEASE_TESTS != 'true' && needs.detect-changes.outputs.webui == 'true' && matrix.python-version == '3.13'
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs --strict-markers -p no:cacheprovider
           -m "not frontend_node" --basetemp .tmp_tests/ci-windows-webui tests/webui
       - name: Core and adapter import boundaries
+        if: matrix.python-version != '3.13' || env.FULL_RELEASE_TESTS != 'true'
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-architecture
@@ -366,6 +371,8 @@ jobs:
   windows-validation:
     name: Windows PowerShell validation scripts (no hardware)
     needs: detect-changes
+    env:
+      FULL_RELEASE_TESTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-changes.outputs.core == 'true' && needs.detect-changes.outputs.cli == 'true' && needs.detect-changes.outputs.worker == 'true' && needs.detect-changes.outputs.validation == 'true' && needs.detect-changes.outputs.packaging == 'true' && needs.detect-changes.outputs.desktop == 'true' && needs.detect-changes.outputs.webui == 'true' }}
     if: needs.detect-changes.outputs.validation == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
@@ -374,6 +381,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@v6
+        if: env.FULL_RELEASE_TESTS == 'true'
+        with:
+          node-version: '22'
       - name: Require Windows PowerShell
         run: |
           if (-not (Get-Command powershell.exe -ErrorAction SilentlyContinue)) {
@@ -385,7 +396,11 @@ jobs:
         run: uv sync --python 3.13 --all-extras --locked --link-mode=copy
       - name: Prepare test artifacts directory
         run: New-Item -ItemType Directory -Force .tmp_tests | Out-Null
+      - name: Full release test evidence
+        if: env.FULL_RELEASE_TESTS == 'true'
+        run: ./.venv/Scripts/python.exe scripts/packaging_acceptance.py test-evidence --output-root .tmp_tests/ci-release-tests
       - name: Test preflight, PlanOnly and privacy contracts without hardware
+        if: env.FULL_RELEASE_TESTS != 'true'
         run: >-
           .\.venv\Scripts\python.exe -m pytest -vv -rs --durations=12 -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-validation

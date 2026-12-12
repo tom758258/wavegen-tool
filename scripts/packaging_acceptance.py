@@ -15,8 +15,13 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import uuid
 import xml.etree.ElementTree as ET
 
+from release_test_evidence import (
+    clean_source, invalidate_local_evidence, select_evidence, validate_attempt, validate_evidence,
+    verify_node_report,
+)
 from windows_artifact_smoke import CLI, HOST, LAUNCHER, frozen_smoke, installed_smoke, require
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +30,7 @@ DIST = ROOT / "dist"
 BUNDLE = DIST / "wavegen-tool"
 DESKTOP = DIST / "desktop/win-unpacked"
 RELEASE_ROOT = ROOT / "release"
-REPORT = WORK / "packaging-acceptance.json"
+ACCEPTANCE_ROOT = WORK / "release_acceptance"
 PYTHON = sys.executable
 SOURCE_ICON = ROOT / "src/wavegen_tool_webui/static/wavegen-icon.ico"
 
@@ -42,8 +47,7 @@ def run(*command, cwd=ROOT, capture=False, env=None, timeout=1800):
 
 def clean_head():
     revision = run("git", "rev-parse", "HEAD", capture=True)
-    require(not run("git", "status", "--porcelain", "--untracked-files=all", capture=True),
-            "Acceptance requires a clean committed checkout")
+    clean_source(revision)
     return revision
 
 
@@ -195,11 +199,12 @@ def release_folder(app_version):
     return RELEASE_ROOT / app_version
 
 
-def windows_zip(folder, archive, app_version):
+def windows_zip(folder, archive, app_version=None):
+    root_name = f"wavegen-tool-{app_version}" if app_version is not None else "wavegen-tool"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as package:
         for file in sorted(folder.rglob("*")):
             if file.is_file():
-                package.write(file, Path(f"wavegen-tool-{app_version}") / file.relative_to(folder))
+                package.write(file, Path(root_name) / file.relative_to(folder))
 
 
 def files_for_release(folder, app_version):
@@ -216,9 +221,9 @@ def files_for_release(folder, app_version):
     return sorted(names)
 
 
-def build_release():
+def build_release(folder=None):
     app_version = version_info()
-    folder = release_folder(app_version)
+    folder = folder if folder is not None else release_folder(app_version)
     require(not folder.exists(), "Move the existing versioned release directory before rebuilding")
     folder.mkdir(parents=True)
     build_desktop()
@@ -266,13 +271,13 @@ def smoke_folder(folder, *, desktop=False):
     download.mkdir(exist_ok=True)
     mode = "desktop" if desktop else "bundle"
     archive = download / f"wavegen-tool-{mode}-windows-x64.zip"
-    windows_zip(folder, archive, app_version)
+    windows_zip(folder, archive)
     with tempfile.TemporaryDirectory(prefix="Windows 測試 ", dir=WORK) as path:
-        extract_smoke(archive, app_version, Path(path), desktop=desktop)
+        extract_smoke(archive, app_version, Path(path), desktop=desktop, versioned=False)
 
 
-def extract_smoke(archive, app_version, work, *, desktop=True):
-    root_name = f"wavegen-tool-{app_version}"
+def extract_smoke(archive, app_version, work, *, desktop=True, versioned=True):
+    root_name = f"wavegen-tool-{app_version}" if versioned else "wavegen-tool"
     with zipfile.ZipFile(archive) as packaged:
         for entry in packaged.infolist():
             name = Path(entry.filename)
@@ -322,22 +327,61 @@ def verify_pytest_report(report_path):
                 "Required pytest cases failed, were skipped or were missing")
 
 
-def verify_node_report(output):
-    counts = dict(re.findall(r"^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$", output, re.M))
-    require(set(counts) == {"tests", "pass", "fail", "cancelled", "skipped", "todo"}
-            and int(counts["tests"]) > 0 and counts["tests"] == counts["pass"]
-            and all(counts[key] == "0" for key in ("fail", "cancelled", "skipped", "todo")),
-            "Required Node tests failed, were skipped or were missing")
+def run_required_tests(run_dir, checks=None):
+    checks = {} if checks is None else checks
+    checks.update(pytest="not_run", desktop_node="not_run")
+    checks["pytest"] = "failed"
+    junit = run_dir / "release-pytest.xml"
+    env = required_test_env()
+    run(PYTHON, "-m", "pytest", "-q", "-rs", "--strict-markers", "-p", "no:cacheprovider",
+        "-p", "scripts._required_pytest",
+        "--basetemp", run_dir / "pytest", "--junitxml", junit, env=env)
+    verify_pytest_report(junit)
+    checks["pytest"] = "passed"
+    checks["desktop_node"] = "failed"
+    desktop = ROOT / "desktop"
+    node = shutil.which("node")
+    files = sorted(file.name for file in desktop.glob("*.test.cjs"))
+    require(node is not None and bool(files), "Required Desktop Node tests are missing")
+    command = [str(Path(node).resolve()), "--test", "--test-reporter=tap", *files]
+    print("+", Path(node).name, "--test --test-reporter=tap", flush=True)
+    # Keep raw diagnostics local, including output produced before a failure or timeout.
+    node_log = run_dir / "release-node.txt"
+    with node_log.open("w", encoding="utf-8") as stdout, (
+        run_dir / "release-node.stderr.txt"
+    ).open("w", encoding="utf-8") as stderr:
+        subprocess.run(command, cwd=desktop, check=True, stdout=stdout, stderr=stderr,
+                       timeout=1800, env=env)
+    verify_node_report(node_log.read_text(encoding="utf-8"))
+    checks["desktop_node"] = "passed"
 
 
-def acceptance():
-    need_windows()
+def new_run_directory(output_root):
+    output_root = output_root.absolute()
+    # Release evidence is local, ignored, and must not traverse links.
+    require(output_root.resolve() != WORK.resolve() and output_root.resolve().is_relative_to(WORK.resolve()),
+            "Acceptance output must be below .tmp_tests")
+    for ancestor in (output_root, *output_root.parents):
+        require(not ancestor.is_symlink() and not getattr(ancestor, "is_junction", lambda: False)(),
+                "Acceptance output cannot traverse links")
+        if ancestor == WORK:
+            break
+    run_dir = output_root / ("run-" + uuid.uuid4().hex)
+    run_dir.mkdir(parents=True)
+    return run_dir
+
+
+def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
+    run_dir = new_run_directory(output_root)
     report = {
         "status": "failed", "hardware_touched": False,
+        "test_mode": test_mode, "test_evidence": None,
+        "test_attempt": dict(source="unknown", status="not_run", fallback=False, failure_kind=None),
         "checks": {name: "not_run" for name in (
             "clean_commit", "locked_tools", "tests", "build", "hashes",
             "isolated_python_install", "extracted_windows_apps", "same_revision_and_hashes",
         )},
+        "local_test_checks": dict(pytest="not_run", desktop_node="not_run"),
         "manual_native_review": "not_run",
         "real_instrument_validation": "not_run",
         "artifacts": {},
@@ -350,33 +394,30 @@ def acceptance():
         return result
 
     try:
+        if test_mode == "Full":
+            invalidate_local_evidence(run_dir)
+        need_windows()
         revision = check("clean_commit", clean_head)
         app_version = version_info()
         report.update({"commit": revision, "version": app_version})
         check("locked_tools", lambda: run("uv", "sync", "--python", "3.13", "--all-extras",
                                           "--locked", "--link-mode", "copy"))
 
-        def tests():
-            junit = WORK / "release-pytest.xml"
-            junit.unlink(missing_ok=True)
-            env = required_test_env()
-            run(PYTHON, "-m", "pytest", "-q", "-rs", "--strict-markers", "-p", "no:cacheprovider",
-                "-p", "scripts._required_pytest",
-                "--basetemp", WORK / "release-pytest", "--junitxml", junit, env=env)
-            verify_pytest_report(junit)
-            node_output = run("npm", "test", cwd=ROOT / "desktop", capture=True, env=env)
-            print(node_output, flush=True)
-            verify_node_report(node_output)
-        folder = release_folder(app_version)
-        check("build", build_release)
+        report["test_evidence"] = check(
+            "tests", lambda: select_evidence(
+                revision, test_mode, run_dir,
+                lambda directory: run_required_tests(directory, report["local_test_checks"]),
+                report["test_attempt"],
+            ),
+        )
+        folder = run_dir / "release" / app_version
+        check("build", lambda: build_release(folder))
         hashes = check("hashes", lambda: verify_release(folder, app_version))
         with tempfile.TemporaryDirectory(prefix="Acceptance 驗收 ", dir=WORK) as path:
             work = Path(path)
             check("isolated_python_install", lambda: install_distributions(folder, work))
             archive = next(folder.glob("*.zip"))
             check("extracted_windows_apps", lambda: extract_smoke(archive, app_version, work))
-
-        check("tests", tests)
 
         def compare():
             require(clean_head() == revision, "Checkout changed during acceptance")
@@ -385,7 +426,26 @@ def acceptance():
         report["artifacts"] = hashes
         report["status"] = "passed"
     finally:
-        REPORT.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        summary = [
+            "# Wavegen Tool Release Acceptance", "", f"Result: {report['status']}",
+            f"Commit: {report.get('commit', 'unavailable')}",
+            f"Version: {report.get('version', 'unavailable')}",
+            "Hardware touched: false",
+            f"Test evidence: {(report['test_evidence'] or {}).get('source', 'unavailable')}",
+            f"Test source: {report['test_attempt']['source']}",
+            f"Test result: {report['test_attempt']['status']}",
+            f"Fallback: {report['test_attempt']['fallback']}",
+            f"Test failure: {report['test_attempt']['failure_kind'] or 'none'}",
+            *(f"CI {key}: {report['test_attempt'][key]}" for key in ("run_id", "job")
+              if key in report["test_attempt"]),
+            "", "| Check | Result |", "| --- | --- |",
+            *(f"| {name} | {result} |" for name, result in report["checks"].items()),
+            "", "## Local tests in this run", "", "| Check | Result |", "| --- | --- |",
+            *(f"| {name} | {result} |" for name, result in report["local_test_checks"].items()),
+        ]
+        (run_dir / "summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
+        print(f"Acceptance report: {run_dir / 'report.json'}", flush=True)
 
 
 def verify_accepted(folder, report_path):
@@ -399,6 +459,12 @@ def verify_accepted(folder, report_path):
             "The complete hardware-free acceptance report is required")
     require(report["commit"] == clean_head() and report["version"] == app_version,
             "Acceptance revision or version mismatch")
+    validate_evidence(report.get("test_evidence"), report["commit"], report.get("test_mode"))
+    validate_attempt(report.get("test_attempt"), report["test_evidence"], report["test_mode"],
+                     fresh_actions=os.environ.get("GITHUB_ACTIONS") == "true")
+    expected = "not_run" if report["test_evidence"]["reused"] else "passed"
+    require(report.get("local_test_checks") == dict(pytest=expected, desktop_node=expected),
+            "Missing or inconsistent local test checks")
     require(report["artifacts"] == verify_release(folder, app_version), "Acceptance hashes do not match")
 
 
@@ -406,9 +472,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("build-bundle", "build-desktop", "build-release",
                                           "acceptance", "smoke-bundle", "smoke-desktop", "smoke-release",
-                                          "smoke-python", "verify-acceptance"))
+                                          "smoke-python", "verify-acceptance", "test-evidence"))
     parser.add_argument("--folder", type=Path)
-    parser.add_argument("--report", type=Path, default=REPORT)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--test-mode", choices=("Auto", "Full"), default="Auto")
+    parser.add_argument("--output-root", type=Path, default=ACCEPTANCE_ROOT)
     args = parser.parse_args()
     match args.action:
         case "build-bundle":
@@ -418,7 +486,12 @@ def main():
         case "build-release":
             build_release()
         case "acceptance":
-            acceptance()
+            acceptance(args.test_mode, args.output_root)
+        case "test-evidence":
+            run_dir = new_run_directory(args.output_root)
+            invalidate_local_evidence(run_dir)
+            need_windows()
+            select_evidence(clean_head(), "Full", run_dir, run_required_tests)
         case "smoke-bundle":
             smoke_folder(BUNDLE)
         case "smoke-desktop":
@@ -440,7 +513,9 @@ def main():
                 build_distributions(distributions)
                 install_distributions(distributions, work)
         case "verify-acceptance":
-            verify_accepted(args.folder or release_folder(version_info()), args.report)
+            require(args.folder is not None and args.report is not None,
+                    "Verification requires the exact release folder and report")
+            verify_accepted(args.folder, args.report)
 
 
 if __name__ == "__main__":

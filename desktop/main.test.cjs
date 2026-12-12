@@ -6,11 +6,14 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 
 // Exercise the actual controller without launching Electron or an instrument.
-function controller({ verified, replies, response = 0, window, onDialog, startHost }) {
+function controller({ verified, replies, response = 0, window, onDialog, startHost,
+  workArea = { width: 1920, height: 1040 }, openExternal }) {
   const calls = [];
   const messages = [];
   const dialogs = [];
   const recovery = [];
+  const browserURLs = [];
+  const windowOptions = [];
   const appEvents = new Map();
   const fakeHost = {
     finished: false, pending: null, origin: "http://127.0.0.1:8030", identity: { host_id: "child" },
@@ -36,10 +39,15 @@ function controller({ verified, replies, response = 0, window, onDialog, startHo
     quit() { calls.push("quit"); },
     exit(code) { calls.push(["exit", code]); },
   };
-  function BrowserWindow() { return typeof window === "function" ? window() : window; }
+  function BrowserWindow(options) {
+    windowOptions.push(options);
+    return typeof window === "function" ? window() : window;
+  }
   BrowserWindow.getAllWindows = () => [];
   const electron = {
     app, BrowserWindow,
+    screen: { getPrimaryDisplay: () => ({ workAreaSize: workArea }) },
+    shell: { async openExternal(url) { browserURLs.push(url); await openExternal?.(url); } },
     dialog: { async showMessageBox(...args) {
       const options = args.at(-1);
       messages.push(options.message);
@@ -65,7 +73,7 @@ function controller({ verified, replies, response = 0, window, onDialog, startHo
       start: () => startup().catch(startupFailed),
       hostExited() { hostAvailable = false; fakeHost.finished = true; abnormalExit = true; },
     })`, context);
-  return { ...api, calls, messages, dialogs, recovery, fakeHost, appEvents };
+  return { ...api, calls, messages, dialogs, recovery, fakeHost, appEvents, browserURLs, windowOptions };
 }
 
 test("unverified startup cannot resume admission; safe quit remains available", async () => {
@@ -144,7 +152,7 @@ function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
   const window = {
     webContents: {
       on(name, callback) { listeners.set(name, callback); },
-      setWindowOpenHandler() {},
+      setWindowOpenHandler(callback) { listeners.set("open-window", callback); },
       getURL() { return url; },
       executeJavaScript: probe ?? (async () => ({ hostId: "child", version: "0.1.0" })),
     },
@@ -162,114 +170,6 @@ function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
   };
   return { window, listeners, get visible() { return visible; }, get destroyed() { return destroyed; } };
 }
-
-function helpRenderer() {
-  const loads = [];
-  let active = false;
-  const view = renderer({
-    load: url => {
-      // Electron can deliver the same cancellation to overlapping promises.
-      // Require a single outstanding navigation on each actual window.
-      assert.equal(active, false, "overlapping Help navigation");
-      active = true;
-      return new Promise((resolve, reject) => loads.push({
-        url,
-        resolve() { active = false; resolve(); },
-        reject(error) { active = false; reject(error); },
-      }));
-    },
-  });
-  return Object.assign(view, { loads });
-}
-
-const englishHelp = "http://127.0.0.1:8030/static/help/webui.html?theme=light";
-const chineseHelp = "http://127.0.0.1:8030/static/help/webui.zh-TW.html?theme=dark";
-
-test("Help serializes navigation and coalesces waiting language/theme requests", async () => {
-  for (const [outcome, latest] of [
-    ["resolve", englishHelp], ["reject", englishHelp],
-    ["resolve", chineseHelp], ["reject", chineseHelp],
-  ]) {
-    const view = helpRenderer();
-    let windows = 0;
-    const c = controller({
-      verified: true, replies: [], window: () => { windows++; return view.window; },
-    });
-    const first = c.openHelp(englishHelp);
-    // Same-URL repeats and multiple language/theme changes while loading.
-    await c.openHelp(englishHelp);
-    await c.openHelp(chineseHelp);
-    await c.openHelp(englishHelp);
-    await c.openHelp(latest);
-    assert.equal(windows, 1);
-    assert.deepEqual(view.loads.map(load => load.url), [englishHelp]);
-    view.loads[0][outcome](new Error("ERR_ABORTED"));
-    await new Promise(resolve => setImmediate(resolve));
-    if (outcome === "resolve" && latest === englishHelp) {
-      assert.equal(view.loads.length, 1);
-    } else {
-      assert.equal(view.destroyed, false);
-      assert.equal(view.visible, false);
-      assert.deepEqual(view.loads.map(load => load.url), [englishHelp, latest]);
-      view.loads[1].resolve();
-    }
-    await first;
-    assert.equal(view.visible, true);
-    assert.equal(view.destroyed, false);
-    assert.deepEqual(c.calls, []);
-  }
-});
-
-test("Help reuses its window, closes on a current failure, and can be reopened", async () => {
-  const original = helpRenderer();
-  const replacement = helpRenderer();
-  const windows = [original.window, replacement.window];
-  const c = controller({ verified: true, replies: [], window: () => windows.shift() });
-  let opening = c.openHelp(englishHelp);
-  original.loads[0].resolve();
-  await opening;
-  assert.equal(original.visible, true);
-  opening = c.openHelp(chineseHelp);
-  original.loads[1].resolve();
-  await opening;
-  assert.equal(original.visible, true);
-  assert.deepEqual(original.loads.map(load => load.url), [englishHelp, chineseHelp]);
-  assert.equal(windows.length, 1);
-
-  opening = c.openHelp(englishHelp);
-  await c.openHelp(chineseHelp);
-  original.loads[2].reject(new Error("ERR_ABORTED"));
-  await new Promise(resolve => setImmediate(resolve));
-  original.loads[3].reject(new Error("ERR_FAILED"));
-  await opening;
-  assert.equal(original.destroyed, true);
-
-  opening = c.openHelp(englishHelp);
-  replacement.loads[0].resolve();
-  await opening;
-  assert.equal(replacement.visible, true);
-  assert.deepEqual(c.calls, []);
-});
-
-test("closing a Help window discards its queued requests without touching a replacement", async () => {
-  const original = helpRenderer();
-  const replacement = helpRenderer();
-  const windows = [original.window, replacement.window];
-  const c = controller({ verified: true, replies: [], window: () => windows.shift() });
-  const stale = c.openHelp(englishHelp);
-  await c.openHelp(chineseHelp);
-  original.window.destroy();
-  const opening = c.openHelp(chineseHelp);
-  original.loads[0].reject(new Error("ERR_ABORTED"));
-  await stale;
-  assert.equal(original.loads.length, 1);
-  assert.equal(replacement.destroyed, false);
-  assert.equal(replacement.visible, false);
-  replacement.loads[0].resolve();
-  await opening;
-  assert.equal(replacement.visible, true);
-  assert.deepEqual(c.calls, []);
-});
 
 test("Quit during initial Host verification owns the shutdown result", async () => {
   for (const [outcome, beforeShutdown] of [
@@ -650,21 +550,59 @@ test("Reopen focuses an existing window only without a pending request", async (
 });
 
 
-test("Help navigation admits bundled model pages but rejects unrelated URLs", async () => {
+test("Help opens only bundled pages in the default browser with current preferences", async () => {
   const view = renderer();
-  const c = controller({ verified: true, window: view.window, replies: [] });
-  await c.openHelp(englishHelp);
-  const guard = view.listeners.get("will-navigate");
-  assert.equal(typeof guard, "function");
-  const allowed = [englishHelp, chineseHelp,
-    "http://127.0.0.1:8030/static/help/supported-models.html?theme=light",
-    "http://127.0.0.1:8030/static/help/supported-models.zh-TW.html#support-matrix"];
-  const blocked = ["http://127.0.0.1:8031/static/help/supported-models.html",
-    "https://example.com/static/help/supported-models.html",
-    "http://127.0.0.1:8030/", "http://127.0.0.1:8030/static/help/other.html"];
-  for (const url of [...allowed, ...blocked]) {
-    let prevented = false;
-    guard({ url, preventDefault() { prevented = true; } }, url);
-    assert.equal(prevented, blocked.includes(url), url);
+  const c = controller({ verified: true, replies: [], window: view.window });
+  await c.reopen();
+  const open = view.listeners.get("open-window");
+  const allowed = [
+    "http://127.0.0.1:8030/static/help/webui.html?theme=light",
+    "http://127.0.0.1:8030/static/help/webui.zh-TW.html?theme=dark",
+    "http://127.0.0.1:8030/static/help/supported-models.html?theme=system",
+    "http://127.0.0.1:8030/static/help/supported-models.zh-TW.html?theme=dark#support-matrix",
+  ];
+  const blocked = [
+    "http://127.0.0.1:8031/static/help/webui.html",
+    "https://example.com/static/help/webui.html",
+    "http://127.0.0.1:8030/",
+    "http://127.0.0.1:8030/static/help/other.html",
+    "http://user@127.0.0.1:8030/static/help/webui.html",
+  ];
+  for (const url of [...allowed, ...blocked]) assert.equal(open({ url }).action, "deny");
+  assert.deepEqual(c.browserURLs, allowed);
+  assert.equal(c.windowOptions.length, 1);
+  assert.equal(view.visible, true);
+  assert.deepEqual(c.calls, ["verify"]);
+  c.hostExited();
+  open({ url: allowed[0] });
+  assert.deepEqual(c.browserURLs, allowed);
+});
+
+test("browser launch failure leaves the main window and Host available", async () => {
+  const view = renderer();
+  const c = controller({ verified: true, replies: [], window: view.window,
+    openExternal: async () => { throw new Error("OS refused"); } });
+  await c.reopen();
+  view.listeners.get("open-window")({ url: "http://127.0.0.1:8030/static/help/webui.html" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(c.messages.at(-1), /Could not open Help/);
+  assert.equal(view.visible, true);
+  assert.deepEqual(c.calls, ["verify"]);
+  assert.equal(c.browserURLs[0], "http://127.0.0.1:8030/static/help/webui.html?theme=system");
+});
+
+test("main window uses the primary display work area up to 1920 by 1080", async () => {
+  for (const [width, height, expectedWidth, expectedHeight] of [
+    [2560, 1440, 1920, 1080], [1920, 1040, 1920, 1040], [1280, 680, 1280, 680],
+  ]) {
+    const view = renderer();
+    const c = controller({ verified: true, replies: [], window: view.window, workArea: { width, height } });
+    await c.reopen();
+    const options = c.windowOptions[0];
+    assert.equal(options.width, expectedWidth);
+    assert.equal(options.height, expectedHeight);
+    assert.equal(options.minWidth, undefined);
+    assert.equal(options.minHeight, undefined);
+    assert.equal(view.visible, true);
   }
 });
