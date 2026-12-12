@@ -231,6 +231,9 @@ if none qualifies, it runs all required hardware-free pytest and Node tests.
 Missing, pending, cancelled or unavailable CI evidence falls back to local tests
 unless a completed CI run or job explicitly failed. Acceptance reports record
 the test source, fallback and failure category without uploading raw test logs.
+The local pytest and Desktop Node check results describe only the current run;
+reused evidence does not rerun those checks. Node TAP and stderr are retained
+locally in `release-node.txt` and `release-node.stderr.txt` even on test failure.
 A fresh Actions acceptance cannot reuse a local test cache. Local tests require Node,
 Windows PowerShell and PowerShell 7, with Python optimization disabled and
 `PYTHONPATH` unset or empty. External import paths are not allowed for local test evidence.

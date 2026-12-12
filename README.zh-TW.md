@@ -183,6 +183,8 @@ npm --prefix desktop start
 main push Tests CI 完整測試證據；沒有合格證據時，執行所有必要的無硬體 pytest 與 Node 測試。
 CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job
 明確失敗則阻擋驗收。驗收報告記錄測試來源、是否補測及失敗分類，不上傳原始測試日誌。
+本機 pytest 與 Desktop Node 檢查結果只描述本次執行；重用證據時不重新執行這些檢查。
+Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`。
 全新的 Actions 驗收不得重用本機測試快取。本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化。
 `PYTHONPATH` 必須未設定或為空值；本機測試證據不允許外部匯入路徑。
 使用 `-TestMode Full` 可重新執行必要測試，不重用證據。

@@ -75,40 +75,81 @@ def test_missing_node_report_fails():
         verify_node_report("")
 
 
-@pytest.mark.parametrize("skip_second", [False, True])
-def test_required_desktop_node_suite(tmp_path, monkeypatch, skip_second):
+@pytest.mark.parametrize("outcome", [
+    "pass", "skip", "todo", "fail", "missing_files", "missing_node",
+    "pytest_fail", "pytest_skip", "pytest_missing", "timeout",
+])
+def test_required_desktop_node_suite(tmp_path, monkeypatch, outcome):
     if acceptance.shutil.which("node") is None:
         pytest.skip("Node.js is required for Desktop release tests")
     desktop = tmp_path / "desktop"
     desktop.mkdir()
-    (desktop / "first.test.cjs").write_text(
-        "require('node:test').test('first', () => {});\n", encoding="utf-8",
-    )
-    directive = ".skip" if skip_second else ""
-    (desktop / "second.test.cjs").write_text(
-        f"require('node:test').test{directive}('second', () => {{}});\n",
-        encoding="utf-8",
-    )
-    original_run = acceptance.run
+    if outcome != "missing_files":
+        (desktop / "first.test.cjs").write_text(
+            "require('node:test').test('first', () => {});\n", encoding="utf-8",
+        )
+        directive = {"skip": ".skip", "todo": ".todo"}.get(outcome, "")
+        body = "throw new Error('private diagnostic');" if outcome == "fail" else ""
+        (desktop / "second.test.cjs").write_text(
+            f"require('node:test').test{directive}('second', () => {{ {body} }});\n"
+            "console.error('private stderr');\n", encoding="utf-8",
+        )
 
     def run(*args, **kwargs):
-        if args[0] == acceptance.PYTHON:
-            report = Path(args[args.index("--junitxml") + 1])
+        assert args[0] == acceptance.PYTHON
+        report = Path(args[args.index("--junitxml") + 1])
+        if outcome == "pytest_fail":
+            raise subprocess.CalledProcessError(1, args)
+        if outcome != "pytest_missing":
+            counts, case = ('skipped="1"', "<testcase><skipped/></testcase>") if (
+                outcome == "pytest_skip"
+            ) else ('skipped="0"', "<testcase/>")
             report.write_text(
-                '<testsuite tests="1" failures="0" errors="0" skipped="0">'
-                '<testcase/></testsuite>', encoding="utf-8",
+                f'<testsuite tests="1" failures="0" errors="0" {counts}>'
+                f'{case}</testsuite>', encoding="utf-8",
             )
-            return None
-        return original_run(*args, **kwargs)
 
     monkeypatch.setattr(acceptance, "ROOT", tmp_path)
     monkeypatch.setattr(acceptance, "run", run)
-    if skip_second:
-        with pytest.raises(RuntimeError, match="Required Node tests"):
-            acceptance.run_required_tests(tmp_path)
+    if outcome == "missing_node":
+        monkeypatch.setattr(acceptance.shutil, "which", lambda _: None)
+    if outcome == "timeout":
+        def timeout(command, **kwargs):
+            assert kwargs["check"] and kwargs["timeout"] == 1800
+            kwargs["stdout"].write("partial TAP\n")
+            kwargs["stderr"].write("partial diagnostic\n")
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        monkeypatch.setattr(acceptance.subprocess, "run", timeout)
+
+    checks = {}
+    errors = {
+        "fail": subprocess.CalledProcessError, "pytest_fail": subprocess.CalledProcessError,
+        "pytest_missing": FileNotFoundError, "timeout": subprocess.TimeoutExpired,
+    }
+    if outcome == "pass":
+        acceptance.run_required_tests(tmp_path, checks)
     else:
-        acceptance.run_required_tests(tmp_path)
-        assert "# tests 2" in (tmp_path / "release-node.txt").read_text(encoding="utf-8")
+        with pytest.raises(errors.get(outcome, RuntimeError)):
+            acceptance.run_required_tests(tmp_path, checks)
+    pytest_failed = outcome.startswith("pytest_")
+    assert checks == {
+        "pytest": "failed" if pytest_failed else "passed",
+        "desktop_node": "not_run" if pytest_failed else "passed" if outcome == "pass" else "failed",
+    }
+    node_log = tmp_path / "release-node.txt"
+    stderr_log = tmp_path / "release-node.stderr.txt"
+    if pytest_failed or outcome in {"missing_files", "missing_node"}:
+        assert not node_log.exists() and not stderr_log.exists()
+    elif outcome == "timeout":
+        assert "partial TAP" in node_log.read_text(encoding="utf-8")
+        assert "partial diagnostic" in stderr_log.read_text(encoding="utf-8")
+    else:
+        output = node_log.read_text(encoding="utf-8")
+        assert "# tests 2" in output
+        assert "private stderr" in output + stderr_log.read_text(encoding="utf-8")
+        if outcome == "fail":
+            assert "private diagnostic" in output
+            assert "# fail 1" in output
 
 
 def test_loopback_vxi11_identify():
@@ -222,8 +263,11 @@ def test_native_smoke_distinguishes_main_window_from_same_title_dialog(
         user.SetWindowPos.assert_not_called()
 
 
-@pytest.mark.parametrize("source", ["local", "fallback", "github"])
-@pytest.mark.parametrize("test_passed", [True, False])
+@pytest.mark.parametrize(("source", "test_passed"), [
+    ("local", True), ("local", False), ("fallback", True), ("fallback", False),
+    ("github", True), ("github", False), ("full", True), ("full", False),
+    ("reused", True), ("preflight", False),
+])
 def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, test_passed):
     work = tmp_path / ".tmp_tests"
     work.mkdir()
@@ -238,7 +282,17 @@ def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, t
     monkeypatch.setattr(test_evidence, "clean_source", lambda revision: None)
     monkeypatch.setattr(test_evidence, "environment", lambda: "b" * 64)
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/wavegen-tool")
-    if source == "local":
+    mode = "Full" if source == "full" else "Auto"
+    if source in {"reused", "full"}:
+        output.mkdir()
+        (output / "test-evidence.json").write_text(json.dumps(test_evidence.evidence(
+            commit, "local", test_evidence.LOCAL_PROFILE, environment="b" * 64,
+        )), encoding="utf-8")
+    if source == "preflight":
+        def reject_environment():
+            raise RuntimeError("private diagnostic")
+        monkeypatch.setattr(test_evidence, "environment", reject_environment)
+    if source not in {"fallback", "github"}:
         monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     else:
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -254,8 +308,11 @@ def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, t
             repository="owner/wavegen-tool", run_id=42, run_attempt=1,
         )
 
-    def tests(directory):
+    def tests(directory, checks):
         calls.append("tests")
+        checks["pytest"] = "passed" if test_passed or source == "full" else "failed"
+        if checks["pytest"] == "passed":
+            checks["desktop_node"] = "passed" if test_passed else "failed"
         if not test_passed:
             raise RuntimeError("private diagnostic")
 
@@ -276,13 +333,13 @@ def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, t
     monkeypatch.setattr(acceptance, "build_release", build)
     monkeypatch.setattr(acceptance, "install_distributions", lambda *_: calls.append("install"))
     monkeypatch.setattr(acceptance, "extract_smoke", lambda *_: calls.append("smoke"))
-    expected = ["ci" if source == "github" else "tests"]
+    expected = [] if source in {"reused", "preflight"} else ["ci" if source == "github" else "tests"]
     if test_passed:
-        acceptance.acceptance("Auto", output)
+        acceptance.acceptance(mode, output)
         assert calls == expected + ["build", "install", "smoke"]
     else:
         with pytest.raises(RuntimeError, match="private diagnostic"):
-            acceptance.acceptance("Auto", output)
+            acceptance.acceptance(mode, output)
         assert calls == expected
     run_dir, = output.glob("run-*")
     report_path = run_dir / "report.json"
@@ -292,12 +349,26 @@ def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, t
     assert report["test_attempt"]["status"] == report["status"]
     assert report["test_attempt"]["fallback"] is (source == "fallback")
     assert report["test_attempt"]["failure_kind"] == (
-        None if test_passed else "ci_failure" if source == "github" else "test_failure"
+        None if test_passed else "ci_failure" if source == "github" else
+        "environment_failure" if source == "preflight" else "test_failure"
     )
     assert report["checks"]["build"] == ("passed" if test_passed else "not_run")
     assert (output / "test-evidence.json").exists() is (test_passed and source != "github")
     summary = (run_dir / "summary.md").read_text(encoding="utf-8")
     assert "private diagnostic" not in summary + report_path.read_text(encoding="utf-8")
+    if source in {"github", "reused", "preflight"}:
+        expected_checks = dict(pytest="not_run", desktop_node="not_run")
+    elif test_passed:
+        expected_checks = dict(pytest="passed", desktop_node="passed")
+    elif source == "full":
+        expected_checks = dict(pytest="passed", desktop_node="failed")
+    else:
+        expected_checks = dict(pytest="failed", desktop_node="not_run")
+    assert report["local_test_checks"] == expected_checks
+    for name, result in expected_checks.items():
+        assert f"| {name} | {result} |" in summary
+    if test_passed:
+        assert report["test_evidence"]["reused"] is (source in {"github", "reused"})
     if not test_passed:
         assert report["test_evidence"] is None
         assert all(report["checks"][name] == "not_run" for name in (

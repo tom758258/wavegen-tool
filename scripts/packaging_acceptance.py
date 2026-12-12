@@ -327,22 +327,33 @@ def verify_pytest_report(report_path):
                 "Required pytest cases failed, were skipped or were missing")
 
 
-def run_required_tests(run_dir):
+def run_required_tests(run_dir, checks=None):
+    checks = {} if checks is None else checks
+    checks.update(pytest="not_run", desktop_node="not_run")
+    checks["pytest"] = "failed"
     junit = run_dir / "release-pytest.xml"
     env = required_test_env()
     run(PYTHON, "-m", "pytest", "-q", "-rs", "--strict-markers", "-p", "no:cacheprovider",
         "-p", "scripts._required_pytest",
         "--basetemp", run_dir / "pytest", "--junitxml", junit, env=env)
     verify_pytest_report(junit)
+    checks["pytest"] = "passed"
+    checks["desktop_node"] = "failed"
     desktop = ROOT / "desktop"
     node = shutil.which("node")
     files = sorted(file.name for file in desktop.glob("*.test.cjs"))
     require(node is not None and bool(files), "Required Desktop Node tests are missing")
-    node_output = run(str(Path(node).resolve()), "--test", "--test-reporter=tap", *files,
-                      cwd=desktop, capture=True, env=env)
-    print(node_output, flush=True)
-    (run_dir / "release-node.txt").write_text(node_output + "\n", encoding="utf-8")
-    verify_node_report(node_output)
+    command = [str(Path(node).resolve()), "--test", "--test-reporter=tap", *files]
+    print("+", Path(node).name, "--test --test-reporter=tap", flush=True)
+    # Keep raw diagnostics local, including output produced before a failure or timeout.
+    node_log = run_dir / "release-node.txt"
+    with node_log.open("w", encoding="utf-8") as stdout, (
+        run_dir / "release-node.stderr.txt"
+    ).open("w", encoding="utf-8") as stderr:
+        subprocess.run(command, cwd=desktop, check=True, stdout=stdout, stderr=stderr,
+                       timeout=1800, env=env)
+    verify_node_report(node_log.read_text(encoding="utf-8"))
+    checks["desktop_node"] = "passed"
 
 
 def new_run_directory(output_root):
@@ -371,6 +382,7 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
             "clean_commit", "locked_tools", "tests", "build", "hashes",
             "isolated_python_install", "extracted_windows_apps", "same_revision_and_hashes",
         )},
+        "local_test_checks": dict(pytest="not_run", desktop_node="not_run"),
         "manual_native_review": "not_run",
         "real_instrument_validation": "not_run",
         "artifacts": {},
@@ -391,7 +403,9 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
 
         report["test_evidence"] = check(
             "tests", lambda: select_evidence(
-                revision, test_mode, run_dir, run_required_tests, report["test_attempt"],
+                revision, test_mode, run_dir,
+                lambda directory: run_required_tests(directory, report["local_test_checks"]),
+                report["test_attempt"],
             ),
         )
         folder = run_dir / "release" / app_version
@@ -425,6 +439,8 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
               if key in report["test_attempt"]),
             "", "| Check | Result |", "| --- | --- |",
             *(f"| {name} | {result} |" for name, result in report["checks"].items()),
+            "", "## Local tests in this run", "", "| Check | Result |", "| --- | --- |",
+            *(f"| {name} | {result} |" for name, result in report["local_test_checks"].items()),
         ]
         (run_dir / "summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
         print(f"Acceptance report: {run_dir / 'report.json'}", flush=True)
