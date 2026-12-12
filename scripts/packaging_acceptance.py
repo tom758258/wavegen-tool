@@ -18,7 +18,7 @@ import zipfile
 import uuid
 import xml.etree.ElementTree as ET
 
-from release_test_evidence import select_evidence, validate_evidence
+from release_test_evidence import select_evidence, validate_evidence, verify_node_report
 from windows_artifact_smoke import CLI, HOST, LAUNCHER, frozen_smoke, installed_smoke, require
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -325,14 +325,6 @@ def verify_pytest_report(report_path):
                 "Required pytest cases failed, were skipped or were missing")
 
 
-def verify_node_report(output):
-    counts = dict(re.findall(r"^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$", output, re.M))
-    require(set(counts) == {"tests", "pass", "fail", "cancelled", "skipped", "todo"}
-            and int(counts["tests"]) > 0 and counts["tests"] == counts["pass"]
-            and all(counts[key] == "0" for key in ("fail", "cancelled", "skipped", "todo")),
-            "Required Node tests failed, were skipped or were missing")
-
-
 def run_required_tests(run_dir):
     junit = run_dir / "release-pytest.xml"
     env = required_test_env()
@@ -340,7 +332,12 @@ def run_required_tests(run_dir):
         "-p", "scripts._required_pytest",
         "--basetemp", run_dir / "pytest", "--junitxml", junit, env=env)
     verify_pytest_report(junit)
-    node_output = run("npm", "test", cwd=ROOT / "desktop", capture=True, env=env)
+    desktop = ROOT / "desktop"
+    node = shutil.which("node")
+    files = sorted(file.name for file in desktop.glob("*.test.cjs"))
+    require(node is not None and bool(files), "Required Desktop Node tests are missing")
+    node_output = run(str(Path(node).resolve()), "--test", "--test-reporter=tap", *files,
+                      cwd=desktop, capture=True, env=env)
     print(node_output, flush=True)
     (run_dir / "release-node.txt").write_text(node_output + "\n", encoding="utf-8")
     verify_node_report(node_output)

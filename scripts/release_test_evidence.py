@@ -50,14 +50,12 @@ def github_evidence(repo, commit, get):
     if not matching:
         return None
     run = max(matching, key=lambda r: (r["run_number"], r["run_attempt"]))
-    if run["status"] != "completed":
-        return None
-    if run["conclusion"] not in ("success", "skipped", "neutral", "cancelled"):
+    if (run["status"] == "completed"
+            and run["conclusion"] not in ("success", "skipped", "neutral", "cancelled")):
         raise RuntimeError(f"Tests CI run {run['id']} concluded {run['conclusion']}")
-    if run["conclusion"] in ("skipped", "neutral"):
-        return None
     response = get(f"{base}/runs/{run['id']}/jobs?filter=latest&per_page=100")
     jobs = response["jobs"]
+    # A completed job can fail before the overall run finishes.
     for job in jobs:
         if (job["head_sha"] == commit and job["status"] == "completed"
                 and job["conclusion"] not in ("success", "skipped", "neutral", "cancelled")):
@@ -77,7 +75,8 @@ def github_evidence(repo, commit, get):
     if any(type(job.get("run_attempt")) is not int
            or not 1 <= job["run_attempt"] <= run["run_attempt"] for job in jobs):
         return None
-    if run["conclusion"] == "cancelled" or response["total_count"] != len(jobs):
+    if (run["status"] != "completed" or run["conclusion"] != "success"
+            or response["total_count"] != len(jobs)):
         return None
     by_name = {j["name"]: j for j in jobs}
     if len(by_name) != len(jobs) or not REQUIRED_JOBS <= by_name.keys():
@@ -116,6 +115,14 @@ def cloud_evidence(commit, token):
     except (OSError, URLError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
         print("Tests CI evidence unavailable; running local tests.", file=sys.stderr)
         return None
+
+
+def verify_node_report(output):
+    counts = dict(re.findall(r"^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$", output, re.M))
+    if not (set(counts) == {"tests", "pass", "fail", "cancelled", "skipped", "todo"}
+            and int(counts["tests"]) > 0 and counts["tests"] == counts["pass"]
+            and all(counts[key] == "0" for key in ("fail", "cancelled", "skipped", "todo"))):
+        raise RuntimeError("Required Node tests failed, were skipped or were missing")
 
 
 def checked_output(*args):

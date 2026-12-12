@@ -95,6 +95,16 @@ def test_cloud_evidence_uses_exact_successful_push_and_required_jobs(monkeypatch
     required["conclusion"] = "success"
     assert CI(REPO, COMMIT, get) is None
     other["conclusion"] = "success"
+    for status, conclusion in (("in_progress", None), ("completed", "neutral"),
+                               ("completed", "skipped")):
+        run.update(status=status, conclusion=conclusion)
+        assert CI(REPO, COMMIT, get) is None
+        for failure in ("failure", "timed_out"):
+            required["conclusion"] = failure
+            with pytest.raises(RuntimeError, match="Tests CI job"):
+                CI(REPO, COMMIT, get)
+        required["conclusion"] = "success"
+    run.update(status="completed", conclusion="success")
     jobs.pop()
     assert CI(REPO, COMMIT, get) is None
     run["conclusion"] = "failure"

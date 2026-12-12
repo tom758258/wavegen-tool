@@ -74,6 +74,42 @@ def test_missing_node_report_fails():
         verify_node_report("")
 
 
+@pytest.mark.parametrize("skip_second", [False, True])
+def test_required_desktop_node_suite(tmp_path, monkeypatch, skip_second):
+    if acceptance.shutil.which("node") is None:
+        pytest.skip("Node.js is required for Desktop release tests")
+    desktop = tmp_path / "desktop"
+    desktop.mkdir()
+    (desktop / "first.test.cjs").write_text(
+        "require('node:test').test('first', () => {});\n", encoding="utf-8",
+    )
+    directive = ".skip" if skip_second else ""
+    (desktop / "second.test.cjs").write_text(
+        f"require('node:test').test{directive}('second', () => {{}});\n",
+        encoding="utf-8",
+    )
+    original_run = acceptance.run
+
+    def run(*args, **kwargs):
+        if args[0] == acceptance.PYTHON:
+            report = Path(args[args.index("--junitxml") + 1])
+            report.write_text(
+                '<testsuite tests="1" failures="0" errors="0" skipped="0">'
+                '<testcase/></testsuite>', encoding="utf-8",
+            )
+            return None
+        return original_run(*args, **kwargs)
+
+    monkeypatch.setattr(acceptance, "ROOT", tmp_path)
+    monkeypatch.setattr(acceptance, "run", run)
+    if skip_second:
+        with pytest.raises(RuntimeError, match="Required Node tests"):
+            acceptance.run_required_tests(tmp_path)
+    else:
+        acceptance.run_required_tests(tmp_path)
+        assert "# tests 2" in (tmp_path / "release-node.txt").read_text(encoding="utf-8")
+
+
 def test_loopback_vxi11_identify():
     # Exercise the locked real @py session and fake peer before Windows builds.
     with fake_idn_resource() as resource:
