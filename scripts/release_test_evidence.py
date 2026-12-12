@@ -62,6 +62,21 @@ def github_evidence(repo, commit, get):
         if (job["head_sha"] == commit and job["status"] == "completed"
                 and job["conclusion"] not in ("success", "skipped", "neutral", "cancelled")):
             raise RuntimeError(f"Tests CI job {job['name']} concluded {job['conclusion']}")
+    # A rerun can change the latest jobs between API requests. Recheck the run
+    # before attributing those jobs to its recorded attempt.
+    latest = get(f"{base}/runs/{run['id']}")
+    if latest["id"] != run["id"] or latest["head_sha"] != commit:
+        return None
+    if (latest["status"] == "completed"
+            and latest["conclusion"] not in ("success", "skipped", "neutral", "cancelled")):
+        raise RuntimeError(f"Tests CI run {latest['id']} concluded {latest['conclusion']}")
+    if any(latest[key] != run[key] for key in ("run_attempt", "status", "conclusion")):
+        return None
+    # Earlier successful jobs may be retained after a partial rerun, but jobs
+    # from a newer attempt cannot belong to the run snapshot we just checked.
+    if any(type(job.get("run_attempt")) is not int
+           or not 1 <= job["run_attempt"] <= run["run_attempt"] for job in jobs):
+        return None
     if run["conclusion"] == "cancelled" or response["total_count"] != len(jobs):
         return None
     by_name = {j["name"]: j for j in jobs}

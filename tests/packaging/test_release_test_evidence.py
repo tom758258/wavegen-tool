@@ -26,21 +26,47 @@ def test_cloud_evidence_uses_exact_successful_push_and_required_jobs(monkeypatch
                repository={"full_name": REPO}, head_repository={"full_name": REPO},
                status="completed", conclusion="success")
     jobs = [dict(name=name, status="completed", head_sha=COMMIT, conclusion="success",
+                 run_attempt=2,
                  steps=[dict(name=HELPER["FULL_TEST_STEP"], status="completed", conclusion="success")]
                  if name == HELPER["FULL_TEST_JOB"] else [])
             for name in sorted(HELPER["REQUIRED_JOBS"])]
     requests = []
+    refreshed = {}
 
     def get(path):
         requests.append(path)
         if "/workflows/" in path:
             return {"total_count": 1, "workflow_runs": [run]}
-        return {"total_count": len(jobs), "jobs": jobs}
+        if "/jobs?" in path:
+            return {"total_count": len(jobs), "jobs": jobs}
+        return dict(run, **refreshed)
 
     result = CI(REPO, COMMIT, get)
     assert result["source"] == "github" and result["commit_sha"] == COMMIT
     assert result["run_id"] == 42 and result["run_attempt"] == 2
     HELPER["validate_evidence"](result, COMMIT, "Auto")
+    # A partial rerun can legitimately retain successful jobs from an earlier attempt.
+    jobs[0]["run_attempt"] = 1
+    assert CI(REPO, COMMIT, get)["run_attempt"] == 2
+    jobs[0]["run_attempt"] = 2
+
+    # A rerun between the run listing and jobs lookup must not reuse stale provenance.
+    refreshed.update(run_attempt=3)
+    for job in jobs:
+        job["run_attempt"] = 3
+    assert CI(REPO, COMMIT, get) is None
+    # A stale run lookup must not accept jobs from a newer attempt either.
+    refreshed.clear()
+    assert CI(REPO, COMMIT, get) is None
+    for job in jobs:
+        job["run_attempt"] = 2
+    refreshed.update(run_attempt=3, status="in_progress", conclusion=None)
+    assert CI(REPO, COMMIT, get) is None
+    refreshed.update(status="completed", conclusion="failure")
+    with pytest.raises(RuntimeError, match="Tests CI run 42 concluded failure"):
+        CI(REPO, COMMIT, get)
+    refreshed.clear()
+    assert CI(REPO, COMMIT, get)["run_attempt"] == 2
     full_step = next(j for j in jobs if j["name"] == HELPER["FULL_TEST_JOB"])["steps"][0]
     full_step["conclusion"] = "skipped"
     assert CI(REPO, COMMIT, get) is None
