@@ -1,12 +1,15 @@
 """Run the browser transport contract in Node, without hardware or a browser."""
 
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from scripts.release_test_evidence import verify_node_report
+verify_node_report = runpy.run_path(str(
+    Path(__file__).resolve().parents[2] / "scripts/release_test_evidence.py"
+))["verify_node_report"]
 
 
 def _run_frontend_tests(script):

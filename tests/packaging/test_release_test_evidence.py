@@ -191,13 +191,17 @@ def test_local_evidence_reuse_invalidation_and_failure(monkeypatch, tmp_path):
     assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
     env[0] = "b" * 64
     assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
+    old = json.loads(cache.read_text(encoding="utf-8"))
+    old["profile"] = "windows-no-hardware-v1"
+    cache.write_text(json.dumps(old), encoding="utf-8")
+    assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
     cache.write_text("invalid", encoding="utf-8")
     assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
     invalid = json.loads(cache.read_text(encoding="utf-8"))
     invalid["hardware_touched"] = 0
     cache.write_text(json.dumps(invalid), encoding="utf-8")
     assert LOCAL("b" * 40, "Auto", run_dir, calls.append)["reused"] is False
-    assert len(calls) == 6
+    assert len(calls) == 7
 
     def fail(_):
         raise subprocess.CalledProcessError(1, "pytest")
@@ -205,6 +209,62 @@ def test_local_evidence_reuse_invalidation_and_failure(monkeypatch, tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         LOCAL("b" * 40, "Full", run_dir, fail)
     assert not cache.exists()
+
+
+@pytest.mark.parametrize("hidden", ["sparse", "skip-worktree", "assume-unchanged"])
+def test_incomplete_checkout_cannot_create_or_reuse_evidence(monkeypatch, tmp_path, hidden):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    git("init", "-q")
+    (repo / "keep.txt").write_text("fixture\n", encoding="utf-8")
+    target = repo / "tests/test_fixture.py"
+    target.parent.mkdir()
+    target.write_text("def test_fixture(): pass\n", encoding="utf-8")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+    commit = git("rev-parse", "HEAD")
+    run_dir = tmp_path / "run-1"
+    run_dir.mkdir()
+    cache = tmp_path / "test-evidence.json"
+    monkeypatch.setitem(LOCAL.__globals__, "environment", lambda: "a" * 64)
+    calls = []
+
+    def hide(_=None):
+        if hidden == "sparse":
+            git("sparse-checkout", "set", "--no-cone", "/keep.txt")
+        else:
+            git("update-index", "--" + hidden, "tests/test_fixture.py")
+            target.unlink()
+        assert not target.exists()
+        assert not git("status", "--porcelain", "--untracked-files=all")
+
+    def restore():
+        if hidden == "sparse":
+            git("sparse-checkout", "disable")
+        else:
+            git("update-index", "--no-" + hidden, "tests/test_fixture.py")
+            git("checkout", "--", "tests/test_fixture.py")
+        assert target.is_file()
+
+    assert LOCAL(commit, "Full", run_dir, calls.append)["reused"] is False
+    assert LOCAL(commit, "Auto", run_dir, calls.append)["reused"] is True
+    hide()
+    for mode in ("Auto", "Full"):
+        with pytest.raises(RuntimeError, match="complete Git checkout"):
+            LOCAL(commit, mode, run_dir, calls.append)
+    assert calls == [run_dir] and not cache.exists()
+    restore()
+    assert LOCAL(commit, "Auto", run_dir, calls.append)["reused"] is False
+    with pytest.raises(RuntimeError, match="complete Git checkout"):
+        LOCAL(commit, "Full", run_dir, hide)
+    assert not cache.exists()
+    restore()
 
 
 def test_tool_paths_and_python_environment_invalidate_local_evidence(monkeypatch, tmp_path):
@@ -311,7 +371,7 @@ def test_invalid_evidence_is_not_accepted():
                                    reused=True, environment="a" * 64)
     validate(candidate, COMMIT, "Auto")
     for changes in ({"commit_sha": "b" * 40}, {"hardware_touched": 0},
-                    {"status": "failed"}, {"profile": "other"}, {"reused": "true"}):
+                    {"status": "failed"}, {"profile": "windows-no-hardware-v1"}, {"reused": "true"}):
         with pytest.raises(RuntimeError):
             validate(dict(candidate, **changes), COMMIT, "Auto")
     with pytest.raises(RuntimeError):

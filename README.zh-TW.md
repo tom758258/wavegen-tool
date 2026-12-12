@@ -178,7 +178,8 @@ npm --prefix desktop start
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/`，內含 `release/<version>/`、`report.json` 及 `summary.md` |
 
 每次建置發行檔案都使用新的 `release/<version>/` 目錄，發行 ZIP 解壓縮後的根目錄為
-`wavegen-tool-<version>/`。驗收從乾淨且已提交的工作副本開始。
+`wavegen-tool-<version>/`。驗收需要完整、乾淨且已提交的工作副本，不可使用稀疏簽出（Sparse Checkout）、
+skip-worktree 或 assume-unchanged 索引標記。
 預設 `-TestMode Auto` 重用同一提交且本機環境相符的完整測試成功證據，或符合條件的
 main push Tests CI 完整測試證據；沒有合格證據時，執行所有必要的無硬體 pytest 與 Node 測試。
 CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job
@@ -187,7 +188,8 @@ CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；�
 Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`。
 全新的 Actions 驗收不得重用本機測試快取。本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化。
 `PYTHONPATH` 必須未設定或為空值；本機測試證據不允許外部匯入路徑。
-使用 `-TestMode Full` 可重新執行必要測試，不重用證據。
+使用 `-TestMode Full` 可重新執行必要測試，不重用證據。確認輸出位置安全後，Full 會在前置檢查前
+使原有本機 PASS 證據失效，僅在測試通過後儲存新 PASS。
 測試通過後才在獨立的驗收目錄內一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，
 並從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
 隨 Windows 程式保留聲明與授權檔案，並以 `checksums.txt` 的 SHA-256 核對交付檔案。

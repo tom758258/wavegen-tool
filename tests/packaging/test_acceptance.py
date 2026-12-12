@@ -382,6 +382,22 @@ def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, t
 
     folder = run_dir / "release" / "0.1.0"
     acceptance.verify_accepted(folder, report_path)
+    # The same report verifier protects both artifact upload and Draft Release.
+    opposite = "passed" if expected_checks["pytest"] == "not_run" else "not_run"
+    for invalid in (
+        dict(expected_checks, pytest="failed"), dict(expected_checks, desktop_node="failed"),
+        dict(pytest=opposite, desktop_node=opposite), {"pytest": expected_checks["pytest"]},
+        dict(expected_checks, unexpected="passed"), None, [],
+    ):
+        report["local_test_checks"] = invalid
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        with pytest.raises(RuntimeError, match="inconsistent local test checks"):
+            acceptance.verify_accepted(folder, report_path)
+    del report["local_test_checks"]
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="inconsistent local test checks"):
+        acceptance.verify_accepted(folder, report_path)
+    report["local_test_checks"] = expected_checks
     if source == "fallback":
         report["test_evidence"]["reused"] = True
         report_path.write_text(json.dumps(report), encoding="utf-8")
@@ -403,3 +419,52 @@ def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, t
     with pytest.raises(RuntimeError, match="checksums did not match"):
         acceptance.verify_accepted(folder, report_path)
     assert acceptance.new_run_directory(output) != run_dir
+
+
+@pytest.mark.parametrize(("entry", "step"), [
+    ("acceptance", "need_windows"), ("acceptance", "clean_head"),
+    ("acceptance", "version_info"), ("acceptance", "run"),
+    ("test-evidence", "need_windows"), ("test-evidence", "clean_head"),
+])
+def test_full_preflight_failure_invalidates_cache(tmp_path, monkeypatch, entry, step):
+    work = tmp_path / ".tmp_tests"
+    output = work / "acceptance"
+    output.mkdir(parents=True)
+    cache = output / "test-evidence.json"
+    commit = "a" * 40
+    fingerprint = "b" * 64
+    cache.write_text(json.dumps(test_evidence.evidence(
+        commit, "local", test_evidence.LOCAL_PROFILE, environment=fingerprint,
+    )), encoding="utf-8")
+    monkeypatch.setattr(acceptance, "WORK", work)
+    monkeypatch.setattr(acceptance, "need_windows", lambda: None)
+    monkeypatch.setattr(acceptance, "clean_head", lambda: commit)
+    monkeypatch.setattr(acceptance, "version_info", lambda: "0.1.0")
+    monkeypatch.setattr(acceptance, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(test_evidence, "clean_source", lambda revision: None)
+    monkeypatch.setattr(test_evidence, "environment", lambda: fingerprint)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    calls = []
+    monkeypatch.setattr(acceptance, "run_required_tests", lambda *_: calls.append("tests"))
+    monkeypatch.setattr(acceptance, "build_release", lambda *_: calls.append("build"))
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("fixture preflight failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(acceptance, step, fail)
+        patch.setattr(sys, "argv", ["packaging_acceptance.py", entry, "--output-root",
+                                    str(output), "--test-mode", "Full"])
+        with pytest.raises(RuntimeError, match="fixture preflight failure"):
+            acceptance.main()
+    assert not cache.exists() and not calls
+    if entry == "acceptance":
+        run_dir, = output.glob("run-*")
+        report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+        assert report["status"] == "failed" and report["test_evidence"] is None
+        assert report["local_test_checks"] == dict(pytest="not_run", desktop_node="not_run")
+        assert report["checks"]["build"] == "not_run"
+    run_dir = acceptance.new_run_directory(output)
+    result = test_evidence.select_evidence(commit, "Auto", run_dir, calls.append)
+    assert result["reused"] is False and calls == [run_dir]
+    assert cache.exists()

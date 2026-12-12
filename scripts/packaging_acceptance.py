@@ -19,7 +19,8 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from release_test_evidence import (
-    select_evidence, validate_attempt, validate_evidence, verify_node_report,
+    clean_source, invalidate_local_evidence, select_evidence, validate_attempt, validate_evidence,
+    verify_node_report,
 )
 from windows_artifact_smoke import CLI, HOST, LAUNCHER, frozen_smoke, installed_smoke, require
 
@@ -46,8 +47,7 @@ def run(*command, cwd=ROOT, capture=False, env=None, timeout=1800):
 
 def clean_head():
     revision = run("git", "rev-parse", "HEAD", capture=True)
-    require(not run("git", "status", "--porcelain", "--untracked-files=all", capture=True),
-            "Acceptance requires a clean committed checkout")
+    clean_source(revision)
     return revision
 
 
@@ -372,7 +372,6 @@ def new_run_directory(output_root):
 
 
 def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
-    need_windows()
     run_dir = new_run_directory(output_root)
     report = {
         "status": "failed", "hardware_touched": False,
@@ -395,6 +394,9 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
         return result
 
     try:
+        if test_mode == "Full":
+            invalidate_local_evidence(run_dir)
+        need_windows()
         revision = check("clean_commit", clean_head)
         app_version = version_info()
         report.update({"commit": revision, "version": app_version})
@@ -460,6 +462,9 @@ def verify_accepted(folder, report_path):
     validate_evidence(report.get("test_evidence"), report["commit"], report.get("test_mode"))
     validate_attempt(report.get("test_attempt"), report["test_evidence"], report["test_mode"],
                      fresh_actions=os.environ.get("GITHUB_ACTIONS") == "true")
+    expected = "not_run" if report["test_evidence"]["reused"] else "passed"
+    require(report.get("local_test_checks") == dict(pytest=expected, desktop_node=expected),
+            "Missing or inconsistent local test checks")
     require(report["artifacts"] == verify_release(folder, app_version), "Acceptance hashes do not match")
 
 
@@ -483,8 +488,9 @@ def main():
         case "acceptance":
             acceptance(args.test_mode, args.output_root)
         case "test-evidence":
-            need_windows()
             run_dir = new_run_directory(args.output_root)
+            invalidate_local_evidence(run_dir)
+            need_windows()
             select_evidence(clean_head(), "Full", run_dir, run_required_tests)
         case "smoke-bundle":
             smoke_folder(BUNDLE)

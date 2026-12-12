@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
-LOCAL_PROFILE = "windows-no-hardware-v1"
+LOCAL_PROFILE = "windows-no-hardware-v2"
 CI_PROFILE = "github-tests-v1"
 REQUIRED_JOBS = {
     "Code quality", "Detect affected test areas",
@@ -194,6 +194,12 @@ def clean_source(commit):
     if (checked_output("git", "rev-parse", "HEAD") != commit
             or checked_output("git", "status", "--porcelain", "--untracked-files=all")):
         raise RuntimeError("Test evidence requires the same clean committed HEAD")
+    sparse = checked_output("git", "config", "--bool", "--default", "false", "--get",
+                            "core.sparseCheckout")
+    entries = checked_output("git", "ls-files", "-v", "-z").split("\0")
+    # Sparse checkout, skip-worktree and assume-unchanged can hide missing or changed files.
+    if sparse != "false" or any(not entry.startswith("H ") for entry in entries if entry):
+        raise RuntimeError("Release test evidence requires a complete Git checkout without hidden index flags")
 
 
 def environment():
@@ -218,13 +224,22 @@ def environment():
     return hashlib.sha256(json.dumps(details, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def local_evidence(commit, mode, run_dir, run_tests):
-    clean_source(commit)
+def local_cache(run_dir):
     cache = run_dir.parent / "test-evidence.json"
     if cache.is_symlink():
         raise RuntimeError("Test evidence cache must not be a symbolic link")
+    return cache
+
+
+def invalidate_local_evidence(run_dir):
+    local_cache(run_dir).unlink(missing_ok=True)
+
+
+def local_evidence(commit, mode, run_dir, run_tests):
+    cache = local_cache(run_dir)
     if mode == "Full":
-        cache.unlink(missing_ok=True)
+        invalidate_local_evidence(run_dir)
+    clean_source(commit)
     fingerprint = environment()
     expected = evidence(commit, "local", LOCAL_PROFILE, environment=fingerprint)
     if mode == "Auto":
@@ -294,6 +309,8 @@ def select_evidence(commit, mode, run_dir, run_tests, attempt=None):
     attempt.update(source="unknown", status="failed", fallback=False,
                    failure_kind="environment_failure")
     token = os.environ.pop("WAVEGEN_RELEASE_CI_TOKEN", "")
+    if mode == "Full":
+        invalidate_local_evidence(run_dir)
     clean_source(commit)
     candidate = None
     cloud = mode == "Auto" and os.environ.get("GITHUB_ACTIONS") == "true"

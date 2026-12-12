@@ -224,7 +224,8 @@ to the full path of another interpreter that has this checkout and the
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/` with `release/<version>/`, `report.json` and `summary.md` |
 
 Use a fresh `release/<version>/` for each release build. The release ZIP extracts to
-`wavegen-tool-<version>/`. Acceptance starts from a clean committed checkout.
+`wavegen-tool-<version>/`. Acceptance requires a complete, clean committed checkout,
+without sparse checkout, skip-worktree or assume-unchanged index flags.
 The default `-TestMode Auto` reuses successful full test evidence for the exact
 commit from a matching local environment or an eligible main-push Tests CI run;
 if none qualifies, it runs all required hardware-free pytest and Node tests.
@@ -237,8 +238,10 @@ locally in `release-node.txt` and `release-node.stderr.txt` even on test failure
 A fresh Actions acceptance cannot reuse a local test cache. Local tests require Node,
 Windows PowerShell and PowerShell 7, with Python optimization disabled and
 `PYTHONPATH` unset or empty. External import paths are not allowed for local test evidence.
-Use `-TestMode Full` to run the
-required tests again without reusing evidence. After tests pass, acceptance
+Use `-TestMode Full` to run the required tests again without reusing evidence.
+After validating the output location, Full invalidates the previous local PASS
+before preflight checks; a new PASS is saved only after successful tests.
+After tests pass, acceptance
 builds once in its own run directory, installs the wheel and source distribution
 in separate environments, and tests the extracted Windows executables from a
 path with spaces and non-ASCII characters. Keep the notice and license files with the Windows program.
