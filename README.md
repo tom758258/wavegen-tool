@@ -229,7 +229,9 @@ The default `-TestMode Auto` reuses successful full test evidence for the exact
 commit from a matching local environment or an eligible main-push Tests CI run;
 if none qualifies, it runs all required hardware-free pytest and Node tests.
 Missing, pending, cancelled or unavailable CI evidence falls back to local tests
-unless a completed CI run or job explicitly failed. Local tests require Node,
+unless a completed CI run or job explicitly failed. Acceptance reports record
+the test source, fallback and failure category without uploading raw test logs.
+A fresh Actions acceptance cannot reuse a local test cache. Local tests require Node,
 Windows PowerShell and PowerShell 7, with Python optimization disabled.
 Use `-TestMode Full` to run the
 required tests again without reusing evidence. After tests pass, acceptance

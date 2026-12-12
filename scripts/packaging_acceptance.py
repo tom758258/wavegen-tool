@@ -18,7 +18,9 @@ import zipfile
 import uuid
 import xml.etree.ElementTree as ET
 
-from release_test_evidence import select_evidence, validate_evidence, verify_node_report
+from release_test_evidence import (
+    select_evidence, validate_attempt, validate_evidence, verify_node_report,
+)
 from windows_artifact_smoke import CLI, HOST, LAUNCHER, frozen_smoke, installed_smoke, require
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -364,6 +366,7 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
     report = {
         "status": "failed", "hardware_touched": False,
         "test_mode": test_mode, "test_evidence": None,
+        "test_attempt": dict(source="unknown", status="not_run", fallback=False, failure_kind=None),
         "checks": {name: "not_run" for name in (
             "clean_commit", "locked_tools", "tests", "build", "hashes",
             "isolated_python_install", "extracted_windows_apps", "same_revision_and_hashes",
@@ -387,7 +390,9 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
                                           "--locked", "--link-mode", "copy"))
 
         report["test_evidence"] = check(
-            "tests", lambda: select_evidence(revision, test_mode, run_dir, run_required_tests),
+            "tests", lambda: select_evidence(
+                revision, test_mode, run_dir, run_required_tests, report["test_attempt"],
+            ),
         )
         folder = run_dir / "release" / app_version
         check("build", lambda: build_release(folder))
@@ -412,6 +417,12 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
             f"Version: {report.get('version', 'unavailable')}",
             "Hardware touched: false",
             f"Test evidence: {(report['test_evidence'] or {}).get('source', 'unavailable')}",
+            f"Test source: {report['test_attempt']['source']}",
+            f"Test result: {report['test_attempt']['status']}",
+            f"Fallback: {report['test_attempt']['fallback']}",
+            f"Test failure: {report['test_attempt']['failure_kind'] or 'none'}",
+            *(f"CI {key}: {report['test_attempt'][key]}" for key in ("run_id", "job")
+              if key in report["test_attempt"]),
             "", "| Check | Result |", "| --- | --- |",
             *(f"| {name} | {result} |" for name, result in report["checks"].items()),
         ]
@@ -431,6 +442,8 @@ def verify_accepted(folder, report_path):
     require(report["commit"] == clean_head() and report["version"] == app_version,
             "Acceptance revision or version mismatch")
     validate_evidence(report.get("test_evidence"), report["commit"], report.get("test_mode"))
+    validate_attempt(report.get("test_attempt"), report["test_evidence"], report["test_mode"],
+                     fresh_actions=os.environ.get("GITHUB_ACTIONS") == "true")
     require(report["artifacts"] == verify_release(folder, app_version), "Acceptance hashes do not match")
 
 

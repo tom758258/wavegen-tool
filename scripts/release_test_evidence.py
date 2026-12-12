@@ -35,64 +35,125 @@ def evidence(commit, source, profile, **details):
                 hardware_touched=False, **details)
 
 
+class CiFailure(RuntimeError):
+    def __init__(self, message, run_id, job=None):
+        super().__init__(message)
+        self.run_id = run_id
+        self.job = job
+
+
+def positive_integer(value):
+    return type(value) is int and value > 0
+
+
 def github_evidence(repo, commit, get):
     """Only main push Tests runs cover the exact checkout in every required job."""
     base = f"/repos/{repo}/actions"
     query = urlencode(dict(head_sha=commit, branch="main", event="push", per_page=100))
-    response = get(f"{base}/workflows/tests.yml/runs?{query}")
-    runs = response["workflow_runs"]
-    if response["total_count"] != len(runs):
-        return None
-    matching = [r for r in runs if r["head_sha"] == commit and r["event"] == "push"
-                and r["head_branch"] == "main" and r["path"] == ".github/workflows/tests.yml"
-                and r["repository"]["full_name"] == repo
-                and r["head_repository"]["full_name"] == repo]
-    if not matching:
-        return None
-    run = max(matching, key=lambda r: (r["run_number"], r["run_attempt"]))
-    if (run["status"] == "completed"
-            and run["conclusion"] not in ("success", "skipped", "neutral", "cancelled")):
-        raise RuntimeError(f"Tests CI run {run['id']} concluded {run['conclusion']}")
-    response = get(f"{base}/runs/{run['id']}/jobs?filter=latest&per_page=100")
-    jobs = response["jobs"]
-    # A completed job can fail before the overall run finishes.
-    for job in jobs:
-        if (job["head_sha"] == commit and job["status"] == "completed"
-                and job["conclusion"] not in ("success", "skipped", "neutral", "cancelled")):
-            raise RuntimeError(f"Tests CI job {job['name']} concluded {job['conclusion']}")
-    # A rerun can change the latest jobs between API requests. Recheck the run
-    # before attributing those jobs to its recorded attempt.
-    latest = get(f"{base}/runs/{run['id']}")
-    if latest["id"] != run["id"] or latest["head_sha"] != commit:
-        return None
-    if (latest["status"] == "completed"
-            and latest["conclusion"] not in ("success", "skipped", "neutral", "cancelled")):
-        raise RuntimeError(f"Tests CI run {latest['id']} concluded {latest['conclusion']}")
-    if any(latest[key] != run[key] for key in ("run_attempt", "status", "conclusion")):
-        return None
-    # Earlier successful jobs may be retained after a partial rerun, but jobs
-    # from a newer attempt cannot belong to the run snapshot we just checked.
-    if any(type(job.get("run_attempt")) is not int
-           or not 1 <= job["run_attempt"] <= run["run_attempt"] for job in jobs):
-        return None
-    if (run["status"] != "completed" or run["conclusion"] != "success"
-            or response["total_count"] != len(jobs)):
-        return None
-    by_name = {j["name"]: j for j in jobs}
-    if len(by_name) != len(jobs) or not REQUIRED_JOBS <= by_name.keys():
-        return None
-    for name, job in by_name.items():
-        if job["status"] != "completed" or job["head_sha"] != commit:
+    failure_conclusions = ("failure", "timed_out", "action_required", "startup_failure", "stale")
+
+    # A rerun may start between the run and jobs requests. Retry the pair once,
+    # never wait for CI or reuse results attributed to a different attempt.
+    minimum_run = (0, 0)
+    for _ in range(2):
+        response = get(f"{base}/workflows/tests.yml/runs?{query}")
+        runs = response["workflow_runs"]
+        if not isinstance(runs, list):
             return None
-        if name in REQUIRED_JOBS and job["conclusion"] != "success":
+        matching = [r for r in runs if isinstance(r, dict) and r.get("head_sha") == commit
+                    and r.get("event") == "push" and r.get("head_branch") == "main"
+                    and r.get("path") == ".github/workflows/tests.yml"
+                    and isinstance(r.get("repository"), dict)
+                    and r["repository"].get("full_name") == repo
+                    and isinstance(r.get("head_repository"), dict)
+                    and r["head_repository"].get("full_name") == repo]
+        if not matching:
             return None
-    # Wavegen's path-filtered jobs alone do not establish full coverage.
-    # Only the explicit strict, all-tests Windows step is equivalent to local Full.
-    steps = [step for step in by_name[FULL_TEST_JOB]["steps"] if step["name"] == FULL_TEST_STEP]
-    if len(steps) != 1 or steps[0]["status"] != "completed" or steps[0]["conclusion"] != "success":
-        return None
-    return evidence(commit, "github", CI_PROFILE, reused=True, repository=repo,
-                    run_id=run["id"], run_attempt=run["run_attempt"])
+        run = max(matching, key=lambda r: (
+            r["run_number"] if positive_integer(r.get("run_number")) else 0,
+            r["run_attempt"] if positive_integer(r.get("run_attempt")) else 0,
+        ))
+        run_id = run.get("id")
+        attempt = run.get("run_attempt")
+        conclusion = run.get("conclusion")
+        if run.get("status") == "completed" and conclusion in failure_conclusions:
+            raise CiFailure(f"Tests CI run {run_id} concluded {conclusion}", run_id)
+        if not positive_integer(run_id):
+            return None
+        jobs_response = get(f"{base}/runs/{run_id}/jobs?filter=latest&per_page=100")
+        jobs = jobs_response["jobs"]
+        if not isinstance(jobs, list):
+            return None
+        # Missing fields in one record must not hide a known failure in another.
+        # A job with unknown SHA is not evidence about this commit.
+        for job in jobs:
+            if (isinstance(job, dict) and job.get("head_sha") == commit
+                    and (not positive_integer(job.get("run_id")) or job["run_id"] == run_id)
+                    and job.get("status") == "completed"
+                    and job.get("conclusion") in failure_conclusions):
+                raise CiFailure(f"Tests CI job {job.get('name', 'unknown')} "
+                                f"concluded {job['conclusion']}", run_id, job.get("name"))
+        if (not positive_integer(attempt) or not positive_integer(run.get("run_number"))
+                or response.get("total_count") != len(runs)
+                or any(not positive_integer(r.get("run_number"))
+                       or not positive_integer(r.get("run_attempt")) for r in matching)):
+            return None
+        if (run["run_number"], attempt) < minimum_run:
+            return None
+        newest_job_attempt = max(
+            (j["run_attempt"] for j in jobs
+             if isinstance(j, dict) and j.get("head_sha") == commit
+             and j.get("run_id") == run_id and positive_integer(j.get("run_attempt"))),
+            default=attempt,
+        )
+        if newest_job_attempt > attempt:
+            minimum_run = (run["run_number"], newest_job_attempt)
+            continue
+        # Keep Wavegen's run refresh check as well as job-attempt provenance.
+        latest = get(f"{base}/runs/{run_id}")
+        if not isinstance(latest, dict) or latest.get("id") != run_id or latest.get("head_sha") != commit:
+            return None
+        if latest.get("status") == "completed" and latest.get("conclusion") in failure_conclusions:
+            raise CiFailure(f"Tests CI run {run_id} concluded {latest['conclusion']}", run_id)
+        if latest.get("run_attempt") != attempt:
+            refreshed = latest.get("run_attempt")
+            if positive_integer(refreshed) and refreshed > attempt:
+                minimum_run = (run["run_number"], refreshed)
+                continue
+            return None
+        if any(latest.get(key) != run.get(key) for key in ("status", "conclusion")):
+            return None
+        if (run.get("status") != "completed" or conclusion != "success"
+                or jobs_response.get("total_count") != len(jobs)):
+            return None
+        by_name = {}
+        for job in jobs:
+            if (not isinstance(job, dict) or not isinstance(job.get("name"), str)
+                    or job["name"] in by_name or job.get("head_sha") != commit
+                    or not positive_integer(job.get("run_id")) or job["run_id"] != run_id
+                    or not positive_integer(job.get("run_attempt")) or job["run_attempt"] > attempt
+                    or job.get("status") != "completed"):
+                return None
+            name = job["name"]
+            allowed = ("success",) if name in REQUIRED_JOBS else ("success", "skipped", "neutral", "cancelled")
+            if job.get("conclusion") not in allowed:
+                return None
+            by_name[name] = job
+        if (not REQUIRED_JOBS <= by_name.keys()
+                or not any(j["run_attempt"] == attempt for j in jobs)):
+            return None
+        # Path-filtered green CI alone is not equivalent to full local tests.
+        steps = by_name[FULL_TEST_JOB].get("steps")
+        if not isinstance(steps, list):
+            return None
+        full_steps = [step for step in steps if isinstance(step, dict)
+                      and step.get("name") == FULL_TEST_STEP]
+        if (len(full_steps) != 1 or full_steps[0].get("status") != "completed"
+                or full_steps[0].get("conclusion") != "success"):
+            return None
+        return evidence(commit, "github", CI_PROFILE, reused=True, repository=repo,
+                        run_id=run_id, run_attempt=attempt)
+    return None
 
 
 def cloud_evidence(commit, token):
@@ -213,12 +274,47 @@ def validate_evidence(candidate, commit, mode):
         raise RuntimeError("Unrecognized release test evidence profile")
 
 
-def select_evidence(commit, mode, run_dir, run_tests):
+def validate_attempt(attempt, candidate, mode, *, fresh_actions=False):
+    if (not isinstance(attempt, dict) or attempt.get("status") != "passed"
+            or attempt.get("source") != candidate["source"]
+            or "failure_kind" not in attempt or attempt["failure_kind"] is not None
+            or type(attempt.get("fallback")) is not bool
+            or ((candidate["source"] == "github" or mode == "Full") and attempt["fallback"])):
+        raise RuntimeError("Missing or inconsistent successful test attempt")
+    if fresh_actions and (attempt["fallback"] != (mode == "Auto" and candidate["source"] == "local")
+                          or (candidate["source"] == "local" and candidate["reused"])):
+        raise RuntimeError("Fresh Actions acceptance cannot reuse local test evidence")
+
+
+def select_evidence(commit, mode, run_dir, run_tests, attempt=None):
+    attempt = {} if attempt is None else attempt
+    attempt.update(source="unknown", status="failed", fallback=False,
+                   failure_kind="environment_failure")
     token = os.environ.pop("WAVEGEN_RELEASE_CI_TOKEN", "")
     clean_source(commit)
-    candidate = cloud_evidence(commit, token) if mode == "Auto" else None
+    candidate = None
+    cloud = mode == "Auto" and os.environ.get("GITHUB_ACTIONS") == "true"
+    if mode == "Auto":
+        attempt.update(source="github", failure_kind="ci_failure")
+        try:
+            candidate = cloud_evidence(commit, token)
+        except CiFailure as error:
+            if positive_integer(error.run_id):
+                attempt["run_id"] = error.run_id
+            if isinstance(error.job, str) and error.job in REQUIRED_JOBS:
+                attempt["job"] = error.job
+            raise
     if candidate is None:
-        candidate = local_evidence(commit, mode, run_dir, run_tests)
+        attempt.update(source="local", fallback=cloud, failure_kind="environment_failure")
+
+        def execute(directory):
+            attempt["failure_kind"] = "test_failure"
+            run_tests(directory)
+            attempt["failure_kind"] = "environment_failure"
+
+        candidate = local_evidence(commit, mode, run_dir, execute)
+    attempt["failure_kind"] = "environment_failure"
     clean_source(commit)
     validate_evidence(candidate, commit, mode)
+    attempt.update(status="passed", failure_kind=None)
     return candidate

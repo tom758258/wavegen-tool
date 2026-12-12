@@ -26,7 +26,7 @@ def test_cloud_evidence_uses_exact_successful_push_and_required_jobs(monkeypatch
                repository={"full_name": REPO}, head_repository={"full_name": REPO},
                status="completed", conclusion="success")
     jobs = [dict(name=name, status="completed", head_sha=COMMIT, conclusion="success",
-                 run_attempt=2,
+                 run_id=42, run_attempt=2,
                  steps=[dict(name=HELPER["FULL_TEST_STEP"], status="completed", conclusion="success")]
                  if name == HELPER["FULL_TEST_JOB"] else [])
             for name in sorted(HELPER["REQUIRED_JOBS"])]
@@ -49,6 +49,16 @@ def test_cloud_evidence_uses_exact_successful_push_and_required_jobs(monkeypatch
     jobs[0]["run_attempt"] = 1
     assert CI(REPO, COMMIT, get)["run_attempt"] == 2
     jobs[0]["run_attempt"] = 2
+
+    # Jobs from another run or an entirely older attempt cannot prove this run.
+    jobs[0]["run_id"] = 99
+    assert CI(REPO, COMMIT, get) is None
+    jobs[0]["run_id"] = 42
+    for job in jobs:
+        job["run_attempt"] = 1
+    assert CI(REPO, COMMIT, get) is None
+    for job in jobs:
+        job["run_attempt"] = 2
 
     # A rerun between the run listing and jobs lookup must not reuse stale provenance.
     refreshed.update(run_attempt=3)
@@ -105,6 +115,27 @@ def test_cloud_evidence_uses_exact_successful_push_and_required_jobs(monkeypatch
                 CI(REPO, COMMIT, get)
         required["conclusion"] = "success"
     run.update(status="completed", conclusion="success")
+    # Malformed metadata is not a failed test, but must never mask a known failure.
+    run["conclusion"] = None
+    assert CI(REPO, COMMIT, get) is None
+    run["conclusion"] = "success"
+    required["conclusion"] = None
+    assert CI(REPO, COMMIT, get) is None
+    required["conclusion"] = "failure"
+    for malformed in ({}, {"head_sha": COMMIT, "status": "in_progress"}):
+        for index in (0, len(jobs)):
+            jobs.insert(index, malformed)
+            with pytest.raises(HELPER["CiFailure"]):
+                CI(REPO, COMMIT, get)
+            jobs.remove(malformed)
+    name = required.pop("name")
+    with pytest.raises(HELPER["CiFailure"]):
+        CI(REPO, COMMIT, get)
+    required["name"] = name
+    required["run_id"] = 99
+    assert CI(REPO, COMMIT, get) is None
+    required["run_id"] = 42
+    required["conclusion"] = "success"
     jobs.pop()
     assert CI(REPO, COMMIT, get) is None
     run["conclusion"] = "failure"
@@ -243,7 +274,11 @@ def test_select_evidence_source(monkeypatch, tmp_path, mode, remote):
 
     monkeypatch.setitem(select.__globals__, "cloud_evidence", cloud)
     monkeypatch.setitem(select.__globals__, "local_evidence", local)
-    result = select(COMMIT, mode, run_dir, None)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    attempt = {}
+    result = select(COMMIT, mode, run_dir, None, attempt)
+    assert attempt == dict(source=result["source"], status="passed",
+                           fallback=mode == "Auto" and not remote, failure_kind=None)
     assert calls == (["local"] if mode == "Full" else ["cloud"] if remote else ["cloud", "local"])
     assert result["source"] == ("github" if calls[-1] == "cloud" else "local")
 
@@ -259,3 +294,57 @@ def test_invalid_evidence_is_not_accepted():
             validate(dict(candidate, **changes), COMMIT, "Auto")
     with pytest.raises(RuntimeError):
         validate(candidate, COMMIT, "Full")
+
+
+@pytest.mark.parametrize("ci_failure", [True, False])
+def test_failed_attempt_keeps_safe_source_and_never_builds_evidence(monkeypatch, tmp_path, ci_failure):
+    select = HELPER["select_evidence"]
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setitem(select.__globals__, "clean_source", lambda commit: None)
+    attempt = {}
+
+    def cloud(*_):
+        if ci_failure:
+            raise HELPER["CiFailure"]("private diagnostic", 42, "private job")
+        return None
+
+    def local(commit, mode, directory, run_tests):
+        run_tests(directory)
+        pytest.fail("failed tests must not return evidence")
+
+    def fail(_):
+        raise RuntimeError("private diagnostic")
+
+    monkeypatch.setitem(select.__globals__, "cloud_evidence", cloud)
+    monkeypatch.setitem(select.__globals__, "local_evidence", local)
+    with pytest.raises(RuntimeError, match="private diagnostic"):
+        select(COMMIT, "Auto", tmp_path, fail, attempt)
+    expected = dict(source="github" if ci_failure else "local", status="failed",
+                    fallback=not ci_failure,
+                    failure_kind="ci_failure" if ci_failure else "test_failure")
+    if ci_failure:
+        expected["run_id"] = 42
+    assert attempt == expected
+
+
+def test_successful_attempt_consistency():
+    validate = HELPER["validate_attempt"]
+    local = HELPER["evidence"](COMMIT, "local", HELPER["LOCAL_PROFILE"],
+                               reused=True, environment="a" * 64)
+    attempt = dict(source="local", status="passed", fallback=False, failure_kind=None)
+    validate(attempt, local, "Auto")
+    with pytest.raises(RuntimeError):
+        validate(dict(attempt, fallback=True), local, "Auto", fresh_actions=True)
+    fresh = dict(local, reused=False)
+    validate(dict(attempt, fallback=True), fresh, "Auto", fresh_actions=True)
+    validate(attempt, fresh, "Full", fresh_actions=True)
+    with pytest.raises(RuntimeError):
+        validate(dict(attempt, fallback=True), fresh, "Full")
+    with pytest.raises(RuntimeError):
+        validate(attempt, fresh, "Auto", fresh_actions=True)
+    for change in ({"source": "github"}, {"status": "failed"}, {"failure_kind": "test_failure"},
+                   {"fallback": 0}):
+        with pytest.raises(RuntimeError):
+            validate(dict(attempt, **change), local, "Auto")
+    with pytest.raises(RuntimeError):
+        validate(None, local, "Auto")

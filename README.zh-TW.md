@@ -182,7 +182,8 @@ npm --prefix desktop start
 預設 `-TestMode Auto` 重用同一提交且本機環境相符的完整測試成功證據，或符合條件的
 main push Tests CI 完整測試證據；沒有合格證據時，執行所有必要的無硬體 pytest 與 Node 測試。
 CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job
-明確失敗則阻擋驗收。本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化。
+明確失敗則阻擋驗收。驗收報告記錄測試來源、是否補測及失敗分類，不上傳原始測試日誌。
+全新的 Actions 驗收不得重用本機測試快取。本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化。
 使用 `-TestMode Full` 可重新執行必要測試，不重用證據。
 測試通過後才在獨立的驗收目錄內一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，
 並從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。

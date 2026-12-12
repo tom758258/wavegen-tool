@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import packaging_acceptance as acceptance  # noqa: E402
+import release_test_evidence as test_evidence  # noqa: E402
 from packaging_acceptance import (  # noqa: E402
     required_test_env, verify_node_report, verify_pytest_report, windows_zip,
 )
@@ -221,59 +222,113 @@ def test_native_smoke_distinguishes_main_window_from_same_title_dialog(
         user.SetWindowPos.assert_not_called()
 
 
+@pytest.mark.parametrize("source", ["local", "fallback", "github"])
 @pytest.mark.parametrize("test_passed", [True, False])
-def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, test_passed):
+def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, test_passed):
     work = tmp_path / ".tmp_tests"
     work.mkdir()
     output = work / "acceptance"
     commit = "a" * 40
-    evidence = {
-        "commit_sha": commit, "status": "passed", "hardware_touched": False,
-        "source": "local", "profile": "windows-no-hardware-v1", "reused": False,
-        "environment": "b" * 64,
-    }
     calls = []
     monkeypatch.setattr(acceptance, "WORK", work)
     monkeypatch.setattr(acceptance, "need_windows", lambda: None)
     monkeypatch.setattr(acceptance, "clean_head", lambda: commit)
     monkeypatch.setattr(acceptance, "version_info", lambda: "0.1.0")
     monkeypatch.setattr(acceptance, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(test_evidence, "clean_source", lambda revision: None)
+    monkeypatch.setattr(test_evidence, "environment", lambda: "b" * 64)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/wavegen-tool")
+    if source == "local":
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
 
-    def select(*args):
+    def cloud(revision, token):
+        if source != "github":
+            return None
+        calls.append("ci")
+        if not test_passed:
+            raise test_evidence.CiFailure("private diagnostic", 42, "Code quality")
+        return test_evidence.evidence(
+            revision, "github", test_evidence.CI_PROFILE, reused=True,
+            repository="owner/wavegen-tool", run_id=42, run_attempt=1,
+        )
+
+    def tests(directory):
         calls.append("tests")
         if not test_passed:
-            raise RuntimeError("Required tests failed")
-        return evidence
+            raise RuntimeError("private diagnostic")
 
     def build(folder):
         calls.append("build")
         folder.mkdir(parents=True)
-        (folder / "wavegen-tool-0.1.0-windows-x64.zip").write_bytes(b"fixture")
+        names = sorted(("wavegen-tool-0.1.0-windows-x64.zip",
+                        "wavegen_tool-0.1.0-py3-none-any.whl", "wavegen_tool-0.1.0.tar.gz"))
+        for name in names:
+            (folder / name).write_bytes(b"fixture")
+        (folder / "checksums.txt").write_text(
+            "".join(f"{acceptance.hash_file(folder / name)}  {name}\n" for name in names),
+            encoding="ascii",
+        )
 
-    monkeypatch.setattr(acceptance, "select_evidence", select)
+    monkeypatch.setattr(test_evidence, "cloud_evidence", cloud)
+    monkeypatch.setattr(acceptance, "run_required_tests", tests)
     monkeypatch.setattr(acceptance, "build_release", build)
-    monkeypatch.setattr(acceptance, "verify_release", lambda *_: {"fixture": "hash"})
     monkeypatch.setattr(acceptance, "install_distributions", lambda *_: calls.append("install"))
     monkeypatch.setattr(acceptance, "extract_smoke", lambda *_: calls.append("smoke"))
+    expected = ["ci" if source == "github" else "tests"]
     if test_passed:
         acceptance.acceptance("Auto", output)
-        assert calls == ["tests", "build", "install", "smoke"]
+        assert calls == expected + ["build", "install", "smoke"]
     else:
-        with pytest.raises(RuntimeError, match="Required tests failed"):
+        with pytest.raises(RuntimeError, match="private diagnostic"):
             acceptance.acceptance("Auto", output)
-        assert calls == ["tests"]
+        assert calls == expected
     run_dir, = output.glob("run-*")
-    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    report_path = run_dir / "report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["status"] == ("passed" if test_passed else "failed")
-    assert report["test_evidence"] == (evidence if test_passed else None)
+    assert report["test_attempt"]["source"] == ("github" if source == "github" else "local")
+    assert report["test_attempt"]["status"] == report["status"]
+    assert report["test_attempt"]["fallback"] is (source == "fallback")
+    assert report["test_attempt"]["failure_kind"] == (
+        None if test_passed else "ci_failure" if source == "github" else "test_failure"
+    )
     assert report["checks"]["build"] == ("passed" if test_passed else "not_run")
-    assert (run_dir / "summary.md").is_file()
-    if test_passed:
-        report_path = run_dir / "report.json"
-        folder = run_dir / "release" / "0.1.0"
-        acceptance.verify_accepted(folder, report_path)
-        report["test_evidence"]["commit_sha"] = "c" * 40
+    assert (output / "test-evidence.json").exists() is (test_passed and source != "github")
+    summary = (run_dir / "summary.md").read_text(encoding="utf-8")
+    assert "private diagnostic" not in summary + report_path.read_text(encoding="utf-8")
+    if not test_passed:
+        assert report["test_evidence"] is None
+        assert all(report["checks"][name] == "not_run" for name in (
+            "build", "hashes", "isolated_python_install", "extracted_windows_apps",
+            "same_revision_and_hashes",
+        ))
+        if source == "github":
+            assert report["test_attempt"]["run_id"] == 42
+            assert report["test_attempt"]["job"] == "Code quality"
+        return
+
+    folder = run_dir / "release" / "0.1.0"
+    acceptance.verify_accepted(folder, report_path)
+    if source == "fallback":
+        report["test_evidence"]["reused"] = True
         report_path.write_text(json.dumps(report), encoding="utf-8")
-        with pytest.raises(RuntimeError, match="matching no-hardware test evidence"):
+        with pytest.raises(RuntimeError, match="Fresh Actions"):
             acceptance.verify_accepted(folder, report_path)
+        report["test_evidence"]["reused"] = False
+    report["test_attempt"]["status"] = "failed"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="inconsistent"):
+        acceptance.verify_accepted(folder, report_path)
+    report["test_attempt"]["status"] = "passed"
+    report["test_evidence"]["commit_sha"] = "c" * 40
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="matching no-hardware test evidence"):
+        acceptance.verify_accepted(folder, report_path)
+    report["test_evidence"]["commit_sha"] = commit
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    (folder / "wavegen-tool-0.1.0-windows-x64.zip").write_bytes(b"changed")
+    with pytest.raises(RuntimeError, match="checksums did not match"):
+        acceptance.verify_accepted(folder, report_path)
     assert acceptance.new_run_directory(output) != run_dir
