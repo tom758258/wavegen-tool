@@ -452,7 +452,7 @@ jobs:
       - name: Build and smoke versioned release artifacts without publishing
         shell: powershell
         run: |
-          ./.venv/Scripts/python.exe scripts/packaging_acceptance.py build-release --snapshot
+          ./.venv/Scripts/python.exe scripts/packaging_acceptance.py build-release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-release
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging smoke failed.' }

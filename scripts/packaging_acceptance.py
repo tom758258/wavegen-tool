@@ -245,13 +245,15 @@ def build_distributions(destination, source=ROOT):
 
 
 def snapshot(destination):
-    # Copy only committed source paths, not ignored build outputs or developer files.
+    # Copy tracked working-tree files, not ignored build outputs or untracked files.
     raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
     for name in filter(None, raw.decode("utf-8").split("\0")):
         source = ROOT / name
         require(source.resolve().is_relative_to(ROOT) and not any(
             linked(p) for p in (source, *source.parents)), "Unsafe tracked source path")
-        require(source.is_file(), "Missing tracked source file")
+        if not source.exists():
+            continue
+        require(source.is_file(), "Expected a tracked source file")
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
@@ -314,7 +316,7 @@ def windows_zip(folder, archive, app_version=None):
     create_windows_zip(folder, archive, app_version)
 
 
-def build_release(folder=None, *, use_snapshot=False):
+def build_release(folder=None):
     need_windows()
     app_version = version_info()
     formal = folder is not None
@@ -322,20 +324,17 @@ def build_release(folder=None, *, use_snapshot=False):
                          WORK if formal else RELEASE_ROOT)
     require(not folder.exists(), "Move the existing versioned release directory before rebuilding")
     folder.mkdir(parents=True)
-    if formal or use_snapshot:
-        with tempfile.TemporaryDirectory(prefix="source-", dir=WORK) as temporary:
-            source = Path(temporary)
-            revision = clean_head()
-            snapshot(source)
+    with tempfile.TemporaryDirectory(prefix="source-", dir=WORK) as temporary:
+        source = Path(temporary)
+        revision = clean_head() if formal else None
+        snapshot(source)
+        if formal:
             require(clean_head() == revision, "Source changed while preparing snapshot")
-            build_distributions(folder, source)
-            desktop = build_desktop(source)
-            windows_zip(desktop, folder / release_names(app_version)[0], app_version)
-            require(clean_head() == revision, "Source changed during snapshot build")
-    else:
-        desktop = build_desktop()
-        build_distributions(folder)
+        build_distributions(folder, source)
+        desktop = build_desktop(source)
         windows_zip(desktop, folder / release_names(app_version)[0], app_version)
+        if formal:
+            require(clean_head() == revision, "Source changed during snapshot build")
     check_distribution_metadata(folder, app_version)
     write_checksums(folder, app_version)
 
@@ -689,7 +688,6 @@ def main():
     parser.add_argument("--expected-mode", choices=("Auto", "Full"))
     parser.add_argument("--mode", choices=("bundle", "desktop", "release", "release-acceptance"))
     parser.add_argument("--basic", action="store_true")
-    parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--test-mode", choices=("Auto", "Full"), default="Auto")
     parser.add_argument("--output-root", type=Path, default=ACCEPTANCE_ROOT)
     args = parser.parse_args()
@@ -699,7 +697,7 @@ def main():
         case "build-desktop":
             build_desktop()
         case "build-release":
-            build_release(use_snapshot=args.snapshot)
+            build_release()
         case "acceptance":
             acceptance(args.test_mode, args.output_root)
         case "test-evidence":
@@ -725,7 +723,7 @@ def main():
                     install_distributions(folder, work)
                 extract_smoke(next(folder.glob("*.zip")), app_version, work, basic=args.basic)
         case "smoke-python":
-            WORK.mkdir(exist_ok=True)
+            safe_output(WORK, ROOT).mkdir(exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="Python 安裝 ", dir=WORK) as path:
                 work = Path(path)
                 distributions = work / "packages"

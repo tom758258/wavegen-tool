@@ -225,7 +225,8 @@ npm --prefix desktop start
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/`，內含 `release/<version>/`、`report.json` 及 `summary.md` |
 
 每次建置發行檔案都使用新的 `release/<version>/` 目錄，發行 ZIP 解壓縮後的根目錄為
-`wavegen-tool-<version>/`。
+`wavegen-tool-<version>/`。普通發行建置與正式驗收共用同一套已追蹤來源快照建置流程。
+只有正式驗收要求乾淨且已提交的工作副本；普通建置包含已追蹤檔案的工作目錄修改，但不包含未追蹤檔案。
 
 #### 發行驗收前置需求
 

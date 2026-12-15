@@ -256,7 +256,10 @@ to the full path of another interpreter that has this checkout and the
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/` with `release/<version>/`, `report.json` and `summary.md` |
 
 Use a fresh `release/<version>/` for each release build. The release ZIP extracts to
-`wavegen-tool-<version>/`.
+`wavegen-tool-<version>/`. Ordinary release builds and formal acceptance use the
+same snapshot of tracked source files. Only formal acceptance requires a clean
+committed checkout; ordinary builds include tracked working-tree edits but not
+untracked files.
 
 #### Release acceptance prerequisites
 

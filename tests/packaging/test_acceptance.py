@@ -75,6 +75,80 @@ def test_release_output_rejects_path_escape(tmp_path):
     assert safe_output(root / "run", root) == root / "run"
 
 
+@pytest.mark.parametrize("formal", [False, True])
+def test_release_build_uses_common_tracked_source(tmp_path, monkeypatch, formal):
+    root = tmp_path / "repo"
+    root.mkdir()
+    work = root / ".tmp_tests"
+    work.mkdir()
+    release = root / "release"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    tracked = root / "tracked.txt"
+    tracked.write_text("original", encoding="utf-8")
+    subprocess.run(["git", "add", "tracked.txt"], cwd=root, check=True)
+    tracked.write_text("working copy", encoding="utf-8")
+    (root / "untracked.txt").write_text("not included", encoding="utf-8")
+    monkeypatch.setattr(acceptance, "ROOT", root)
+    monkeypatch.setattr(acceptance, "WORK", work)
+    monkeypatch.setattr(acceptance, "RELEASE_ROOT", release)
+    monkeypatch.setattr(acceptance, "need_windows", lambda: None)
+    monkeypatch.setattr(acceptance, "version_info", lambda: "0.1.0")
+    revisions = []
+    builds = []
+
+    def clean_head():
+        revisions.append("a" * 40)
+        return revisions[-1]
+
+    def distributions(destination, source):
+        builds.append(("python", source))
+        assert (source / "tracked.txt").read_text(encoding="utf-8") == "working copy"
+        assert not (source / "untracked.txt").exists()
+        assert destination.is_dir()
+
+    def desktop(source):
+        builds.append(("desktop", source))
+        assert (source / "tracked.txt").read_text(encoding="utf-8") == "working copy"
+        return source / "desktop"
+
+    monkeypatch.setattr(acceptance, "clean_head", clean_head)
+    monkeypatch.setattr(acceptance, "build_distributions", distributions)
+    monkeypatch.setattr(acceptance, "build_desktop", desktop)
+    monkeypatch.setattr(acceptance, "windows_zip", lambda *args: None)
+    monkeypatch.setattr(acceptance, "check_distribution_metadata", lambda *args: None)
+    monkeypatch.setattr(acceptance, "write_checksums", lambda *args: None)
+    if formal:
+        acceptance.build_release(work / "run" / "release" / "0.1.0")
+    else:
+        acceptance.build_release()
+    assert [kind for kind, _ in builds] == ["python", "desktop"]
+    source = builds[0][1]
+    assert source == builds[1][1] and source != root and source.parent == work
+    assert not source.exists()
+    assert len(revisions) == (3 if formal else 0)
+
+
+@pytest.mark.parametrize("escape", [False, True])
+def test_smoke_python_respects_output_root(tmp_path, monkeypatch, escape):
+    root = tmp_path / "repo"
+    root.mkdir()
+    work = tmp_path / "outside" if escape else root / ".tmp_tests"
+    monkeypatch.setattr(acceptance, "ROOT", root)
+    monkeypatch.setattr(acceptance, "WORK", work)
+    monkeypatch.setattr(sys, "argv", ["packaging_acceptance.py", "smoke-python"])
+    calls = []
+    monkeypatch.setattr(acceptance, "build_distributions", lambda path: calls.append(path))
+    monkeypatch.setattr(acceptance, "install_distributions", lambda path, _: calls.append(path))
+    if escape:
+        with pytest.raises(ValueError, match="Unsafe release output path"):
+            acceptance.main()
+        assert not work.exists() and not calls
+    else:
+        acceptance.main()
+        assert len(calls) == 2 and calls[0] == calls[1]
+        assert calls[0].parent.parent == work and not calls[0].parent.exists()
+
+
 @pytest.mark.parametrize("hardware", [False, True])
 def test_acceptance_plan_only_consumes_existing_preflight(tmp_path, monkeypatch, hardware):
     commit = "a" * 40
