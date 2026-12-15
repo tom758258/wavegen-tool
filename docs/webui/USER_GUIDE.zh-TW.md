@@ -88,11 +88,11 @@ WebUI 初次開啟時處於實機模式，尚未選擇資源。可在「支援�
 ### 調變、突發、掃頻、同步與系統資訊（Modulation, Burst, Sweep, Sync and System Information）
 
 - 「波形設定」（Waveform Setup）的「調變」（Modulation）依型號可選 AM、AM-DSSC、FM、PM、FSK、BPSK、PWM 和訊號相加（Sum）。選擇載波（Carrier）和調變來源（Modulation source），再設定深度（Depth）、偏移等參數。
-- 「突發」（Burst）提供計數突發（Counted burst）與閘控突發（Gated burst）。計數突發須設定計數（Count）、突發週期（Burst period）和觸發來源（Trigger source）。閘控突發依支援範圍設定閘控參數。
+- 在「運作模式」（Operating Mode）選擇「突發」（Burst），再於「類型」（Type）選擇「計數突發」（Counted）或「閘控突發」（Gated）。計數突發須設定計數（Count (cycles)）、突發週期（Burst period）和觸發來源（Trigger source）。閘控突發依支援範圍設定閘控參數。
 - 「掃頻」（Sweep）提供線性（Linear）、對數（Logarithmic）和清單掃頻（List Sweep）。頻率掃頻（Frequency Sweep）須設定起始頻率（Start frequency）、終止頻率（Stop frequency）及掃頻時間（Sweep time），清單掃頻須填入有序頻率清單（Ordered frequencies）與停留時間（Dwell time）。
 - 「同步」（Sync）分類包含同步輸出（Sync Output）和相位同步（Phase Sync）。模擬模式可以設定並開啟同步輸出，規劃模式可查看設定計畫，符合條件的實機操作可明確關閉同步輸出。
-- 「軟體觸發（Bus）」（Bus Trigger）是「波形設定」內的操作。例如選擇「突發」、「計數突發」（Counted burst），再將觸發來源設為匯流排（Bus）。在支援的模式中，「追蹤」（Tracking）的計數突發及原生任意波形序列選擇匯流排（Bus）觸發來源時，旁邊也有此操作。軟體觸發會觸發所有等待 BUS 的通道，送出後即返回，不等待播放完成。編輯觸發欄位後，如需確認儀器實際使用的來源，請讀回設定。
-- 「系統資訊」（System Information）顯示選定型號和可取得的裝置資訊。「診斷」（Diagnostics）會透過「讀取錯誤（移除）」（Read errors (drain)）明確讀取並消耗有限筆錯誤佇列。「通道狀態」（Channel Status）和「進階模式讀回」（Advanced Mode Readback）顯示可取得的觀察值。
+- 「軟體觸發（Bus）」（Bus Trigger）是「波形設定」內的操作。例如選擇「突發」、「計數突發」（Counted），再將觸發來源設為匯流排（Bus）。在支援的模式中，「追蹤」（Tracking）的計數突發及原生任意波形序列選擇匯流排（Bus）觸發來源時，旁邊也有此操作。軟體觸發會觸發所有等待 BUS 的通道，送出後即返回，不等待播放完成。編輯觸發欄位後，如需確認儀器實際使用的來源，請讀回設定。
+- 「系統資訊」（System Information）顯示選定型號和可取得的裝置資訊。「診斷」（Diagnostics）會透過「讀取錯誤（移除）」（Read errors (drain)）明確讀取並消耗有限筆錯誤佇列。「通道狀態」（Channel Status）顯示可取得的通道觀察值。在模擬或實機模式讀取進階模式設定時，請於波形設定按「讀取設定」（Read settings），再到「最新成功結果」（Latest Successful Result）或「結果明細」（Result Detail）查看可取得的讀回資料。進階模式讀回不是獨立工作區。
 
 實機模式限制跨通道調變、AM／FM／PM／PWM／Sum 的非正弦調變形狀、非零突發起始相位（Burst start phase）、明確設定觸發延遲（Set trigger delay explicitly），以及一般掃頻的外部觸發。工作區會說明操作不可用的原因。
 

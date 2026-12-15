@@ -88,11 +88,11 @@ Open operations by category; entries without an executable editor show the reaso
 ### Modulation, Burst, Sweep, Sync and System Information
 
 - Modulation in Waveform Setup offers AM, AM-DSSC, FM, PM, FSK, BPSK, PWM and Sum where supported. Choose a carrier, source and modulation parameters such as depth or deviation.
-- Burst offers Counted and Gated modes. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
+- In Operating Mode, choose Burst, then select Counted or Gated from Type. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
 - Sweep offers Linear, Logarithmic and List. Use start, stop and sweep time for a range, or enter the frequencies and dwell for a list.
 - Sync contains Sync Output and Phase Sync. Sync configuration and Sync ON are available in Simulate, with configuration planning in Dry-run. Supported Live contexts allow explicit Sync OFF.
 - Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. In supported modes, the same button appears beside a BUS trigger source in Tracking Counted Burst and Native Arbitrary Sequence. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.
-- System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status and Advanced Mode Readback show observed values when available.
+- System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status shows available channel observations. To read advanced-mode settings in Simulate or Live, use Read settings in Waveform Setup and inspect the available readback in Latest Successful Result or Result Detail. Advanced Mode Readback is not a separate workspace.
 
 Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, PM, PWM and Sum, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps. The workspace explains unavailable actions.
 
