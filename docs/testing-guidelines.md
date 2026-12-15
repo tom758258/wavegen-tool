@@ -192,10 +192,10 @@ bounded final error queue, and shareable evidence PASS. This covers the exact
 model and revision's exercised Direct CLI scope under Windows PowerShell,
 project Python, and the selected backend with a matching explicit resource:
 `system` (explicit IVI wrapper) for USB or TCPIP (LAN), or `@py` for TCPIP
-only. Real Full pins the wrapper for every live child, without changing the
-parent environment or ordinary Product Live/Smoke resolution. PlanOnly does
-not load it. Evidence from one backend/transport combination does not
-establish another.
+only. Product Live, Smoke and Real Full use the same explicit Core wrapper
+selection without fallback. Real Full also pins the wrapper in every live
+child without changing the parent environment. PlanOnly does not load it.
+Evidence from one backend/transport combination does not establish another.
 Required FAIL/N/A, missing cases, cleanup errors, unconfirmed OFF, dirty or
 unbounded final queue, and shareable generation failure must fail the gate.
 Only output-control and operator-confirmed observation cases may enable output.
@@ -463,12 +463,13 @@ Full admission is limited to Windows PowerShell, the project's
 resource with a matching `-Connection`, and an admitted backend: `system`
 for USB or TCPIP, or `@py` for TCPIP only. Full rejects `@py` for USB,
 `@bt`, and unknown backends before opening VISA or creating artifacts.
-Real Full pins `@ivi` for `system` and `@py` for PyVISA-py in each live
-child process, including identity, reset, commands and cleanup. A configured
-IVI library path is retained; conflicting `PYVISA_LIBRARY` wrappers are
-overridden only in those children. Missing IVI fails without fallback.
-PlanOnly describes the required wrapper without loading it. Smoke and ordinary
-Product Live retain PyVISA's default resolution.
+Product Live, Smoke and Real Full explicitly select `@ivi` for `system` and
+`@py` for PyVISA-py through Core. Real Full also pins the selected wrapper in
+each live child process, including identity, reset, commands and cleanup,
+without changing the parent environment. `PYVISA_LIBRARY` cannot override the
+selected wrapper or provide a custom IVI library path for Wavegen. A backend
+load failure does not trigger fallback. PlanOnly describes the required wrapper
+without loading it.
 Detected `*IDN?` must exactly match `-Target`.
 Neither suite scans, guesses, recalls a setup, or changes coupling/tracking
 automatically. Smoke, Full Preflight, and Full PlanOnly never reset the

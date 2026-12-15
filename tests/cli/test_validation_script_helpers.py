@@ -207,7 +207,7 @@ def test_process_capture_success_and_failure(artifact_root: Path) -> None:
     assert Path(failure["stderr"]) == failure_stderr
     assert failure_stderr.read_text(encoding="utf-8").strip() == "@py"
     assert payload["parent"] == "@py"
-    assert payload["configured"] == payload["configured_ivi"] == "synthetic-visa-library@ivi"
+    assert payload["configured"] == payload["configured_ivi"] == "@ivi"
     assert payload["explicit"] == "@py"
     assert payload["default"] == "@ivi"
 

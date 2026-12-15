@@ -96,9 +96,8 @@ dry-run 驗證已註冊的規劃用型號、所選通道、請求的組態及安
 
 - 實機操作會在開啟唯一明確指定的 Resource 前，驗證傳輸方式與 Backend。
 - Core 解析精確身分，並在執行該操作專屬的實機 I/O 前套用適用的支援與安全檢查。
-- 不允許型號覆寫，Wavegen 也不額外提供 Backend fallback。
-- 一般操作的 `system` 使用 PyVISA 自身的預設解析；IVI 不可用時可能選用 PyVISA-py。
-- 明確指定 `@py` 則選用 PyVISA-py。
+- 不允許型號覆寫或自動切換 Backend。
+- `system` 明確選用 IVI（`@ivi`）；`@py` 明確選用 PyVISA-py。所選 Backend 無法載入時，操作會失敗。
 
 ## VISA 與 Backend 邊界
 
@@ -241,7 +240,7 @@ Live 須明確提供精確 Resource；Core 在建立 Resource Manager 前分類�
 | `@py` | `pyvisa_py` | 僅 TCPIP/LAN |
 | `@bt` | `pyvisa_bt` | 無 |
 
-Wavegen 不加入自動 Backend fallback。一般 `system` 使用 PyVISA 預設解析，IVI 不可用時可能選取 PyVISA-py；明確 `@py` 選擇 PyVISA-py。Direct Identify／Control 拒絕 GPIB、ASRL、PXI、VXI、未知 Transport 與未支援的 Backend／Transport 組合。
+`system` 明確選用 IVI（`@ivi`）；`@py` 明確選用 PyVISA-py。`PYVISA_LIBRARY` 無法覆寫 Wavegen 選用的 wrapper 或指定自訂 VISA 程式庫。Backend 載入失敗時不會自動切換。Direct Identify／Control 拒絕 GPIB、ASRL、PXI、VXI、未知 Transport 與未支援的 Backend／Transport 組合。
 
 一般實機不掃描、猜測、推斷或自動選取 Resource；僅明確資源列出診斷會探索。列出不代表允許控制。
 

@@ -44,7 +44,7 @@ wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 100
 | `@py` | No | Yes |
 | `@bt` | No | No |
 
-Explicitly list resources, then set `WAVEGEN_TOOL_RESOURCE` to the exact selected instrument resource. Choose the corresponding backend; there is no added backend fallback. `--live-only` opens resources and queries IDN; normal listing does not open instruments. 33510B is not Product Live.
+Explicitly list resources, then set `WAVEGEN_TOOL_RESOURCE` to the exact selected instrument resource. Choose the corresponding backend: `system` selects IVI (`@ivi`), and `@py` selects PyVISA-py. There is no automatic backend fallback. `--live-only` opens resources and queries IDN; normal listing does not open instruments. 33510B is not Product Live.
 
 ```powershell
 wavegen-tool list-resources --backend system

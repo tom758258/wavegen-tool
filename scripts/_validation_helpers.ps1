@@ -267,13 +267,7 @@ function Get-FullVisaLibrary {
     if ($Backend -ceq '@py') { return '@py' }
     if ($Backend -cne 'system') { throw 'Unsupported Full VISA backend.' }
 
-    # Preserve an explicitly configured IVI library, but never let PyVISA's
-    # default resolution or a non-IVI environment override select another wrapper.
-    $configured = [string]$env:PYVISA_LIBRARY
-    if (-not [string]::IsNullOrWhiteSpace($configured)) {
-        if (-not $configured.Contains('@')) { return "$configured@ivi" }
-        if ($configured.EndsWith('@ivi', [StringComparison]::Ordinal)) { return $configured }
-    }
+    # Match Core's explicit wrapper; do not retain environment library overrides.
     return '@ivi'
 }
 

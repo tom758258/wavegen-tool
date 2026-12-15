@@ -280,36 +280,47 @@ class RecordingFactory:
         return self.manager
 
 
-@pytest.mark.parametrize(
-    ("library", "expected_args"),
-    [("@ivi", ()), ("@py", ("@py",)), ("@bt", ("@bt",))],
-)
+@pytest.mark.parametrize("library", ["@ivi", "@py", "@bt"])
+@pytest.mark.parametrize("configured_library", ["@py", "synthetic-visa-library@ivi"])
 def test_create_resource_manager_uses_requested_pyvisa_arguments(
-    monkeypatch, library, expected_args
+    monkeypatch, library, configured_library
 ):
     manager = FakeManager()
     resource_manager = Mock(return_value=manager)
+    monkeypatch.setenv("PYVISA_LIBRARY", configured_library)
     monkeypatch.setattr(pyvisa, "ResourceManager", resource_manager)
 
     assert visa_module.create_resource_manager(library) is manager
 
-    resource_manager.assert_called_once_with(*expected_args)
+    resource_manager.assert_called_once_with(library)
 
 
 @pytest.mark.parametrize("operation", [identify_instrument, list_resources])
-def test_missing_pyvisa_py_backend_uses_existing_error_without_fallback(monkeypatch, operation):
-    load_error = ValueError("Wrapper not found: No package named pyvisa_py")
+@pytest.mark.parametrize(
+    ("backend", "library"),
+    [(None, "@ivi"), ("system", "@ivi"), ("@py", "@py")],
+)
+def test_missing_requested_backend_uses_existing_error_without_fallback(
+    monkeypatch, operation, backend, library
+):
+    load_error = ValueError(
+        "Wrapper not found: No package named pyvisa_py"
+        if library == "@py"
+        else "IVI VISA library not found"
+    )
     resource_manager = Mock(side_effect=load_error)
+    monkeypatch.setenv("PYVISA_LIBRARY", "@ivi" if library == "@py" else "@py")
     monkeypatch.setattr(pyvisa, "ResourceManager", resource_manager)
 
+    args = (TCPIP_RESOURCE,) if operation is identify_instrument else ()
     with pytest.raises(ResourceManagerError) as error:
-        if operation is identify_instrument:
-            operation(TCPIP_RESOURCE, "@py")
+        if backend is None:
+            operation(*args)
         else:
-            operation("@py")
+            operation(*args, backend=backend)
 
-    resource_manager.assert_called_once_with("@py")
-    assert error.value.backend == "@py"
+    resource_manager.assert_called_once_with(library)
+    assert error.value.backend == (backend or "system")
     assert str(error.value) == "Could not create the requested VISA ResourceManager."
     assert error.value.__cause__ is load_error
 

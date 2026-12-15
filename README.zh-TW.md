@@ -89,8 +89,9 @@ uv run wavegen-tool --help
 | `@py` | 否 | 是 |
 | `@bt` | 否 | 否 |
 
-預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。
-Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍。
+預設 `--backend system` 明確選用 IVI（`@ivi`）；`--backend @py` 明確選用 PyVISA-py。
+Backend 載入失敗時不會自動切換。`PYVISA_LIBRARY` 無法覆寫 Wavegen 選用的 wrapper 或程式庫路徑。
+安裝 Backend 不會擴大 Product Live 範圍。
 
 參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#安裝與呼叫)。
 

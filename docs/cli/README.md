@@ -52,9 +52,9 @@ The locked environment supports `--backend @py` TCPIP/LAN use without a
 separate installation step.
 
 - The default `--backend system` requires a system-provided VISA runtime, such as Keysight IO Libraries Suite.
-- It calls `pyvisa.ResourceManager()` using PyVISA's own default backend resolution, which does not guarantee selection of `@ivi`.
+- It explicitly calls `pyvisa.ResourceManager("@ivi")`.
 - Explicit `--backend @py` calls `pyvisa.ResourceManager("@py")`.
-- Wavegen adds no backend fallback.
+- `PYVISA_LIBRARY` cannot override the selected wrapper or specify a custom VISA library for Wavegen. If the requested backend cannot load, the operation fails without fallback.
 - Product Live still admits `system` with USB or TCPIP/LAN and `@py` with TCPIP/LAN; `@py` with USB is rejected, and `@bt` has no Product Live scope.
 
 ## Safe Quick Start
@@ -278,8 +278,7 @@ ASRL an admitted identify/control transport.
 Listing or receiving an IDN response does not establish usable Product Live
 control over the selected backend/transport. The Core identify/control matrix
 remains `system` with USB or TCPIP/LAN and `@py` with TCPIP/LAN. There is
-no Wavegen-owned backend fallback; ordinary `system` retains PyVISA's default
-resolution.
+no automatic backend fallback; `system` explicitly selects IVI (`@ivi`).
 
 ## Instrument Inspection
 
@@ -1418,10 +1417,10 @@ and the project Python environment.
 - Use `-Connection usb -Backend system` for an explicit `USB...` resource, or `-Connection tcpip` with `-Backend system` or `-Backend '@py'` for an explicit `TCPIP...` (LAN) resource.
 - Other backend/transport combinations are rejected.
 - For LAN PlanOnly, select the intended backend and use the same backend for Real Full; evidence applies only to the exercised backend and transport.
-- Real Full pins the VISA wrapper in every live child process: `system` requires IVI (`@ivi`) and `@py` requires PyVISA-py.
-- An explicitly configured IVI library path is retained; conflicting `PYVISA_LIBRARY` wrappers are overridden for those children only.
-- Missing IVI fails rather than selecting PyVISA-py.
-- PlanOnly records the required wrapper without loading it; ordinary Product Live and Smoke retain PyVISA's existing resolution.
+- Product Live, Smoke and Real Full use the same explicit Core wrapper selection: `system` requires IVI (`@ivi`) and `@py` requires PyVISA-py.
+- Real Full also pins the corresponding `PYVISA_LIBRARY` value in each live child process, without changing the parent environment. Custom IVI library paths from that variable are not retained.
+- A backend load failure does not trigger fallback.
+- PlanOnly records the required wrapper without loading it.
 - The identity detected during Real Live must exactly match `-Target`.
 - Add `-Suite full` to each command below for Full admission.
 - Preflight Full, PlanOnly Full, and Real Full must all pass, with all required cases PASS, successful cleanup, outputs confirmed safe OFF, a clean final error queue, and successfully generated shareable evidence.

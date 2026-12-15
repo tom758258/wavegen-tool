@@ -134,9 +134,9 @@ the simulator module. Simulator behavior is not hardware validation.
 Live operations validate the resource transport and backend before opening the
 single explicit resource. Core resolves exact identity and applies the
 applicable support and safety checks before operation-specific live I/O. There
-is no model override or Wavegen-owned backend fallback. Ordinary `system`
-uses PyVISA's default resolution, which can select PyVISA-py when IVI is
-unavailable. Explicit `@py` selects PyVISA-py.
+is no model override or automatic backend fallback. `system` explicitly
+selects IVI (`@ivi`); `@py` explicitly selects PyVISA-py. If the requested
+backend cannot load, the operation fails.
 
 ## VISA and Backend Boundary
 
@@ -373,9 +373,10 @@ resource transport and normalized backend before creating a resource manager:
 | `@py` | `pyvisa_py` | TCPIP/LAN only |
 | `@bt` | `pyvisa_bt` | None |
 
-Wavegen does not add an automatic backend fallback. Ordinary `system` uses
-PyVISA's default resolution, which can select PyVISA-py when IVI is unavailable;
-explicit `@py` selects PyVISA-py. GPIB, ASRL, PXI, VXI, unknown
+`system` explicitly selects IVI (`@ivi`); `@py` explicitly selects PyVISA-py.
+`PYVISA_LIBRARY` cannot override the selected wrapper or specify a custom VISA
+library for Wavegen. Backend load failures do not trigger fallback. GPIB,
+ASRL, PXI, VXI, unknown
 transports, and unsupported backend/transport combinations are rejected for
 direct identify and control.
 

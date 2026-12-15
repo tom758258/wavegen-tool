@@ -44,7 +44,7 @@ wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 100
 | `@py` | 否 | 是 |
 | `@bt` | 否 | 否 |
 
-先明確列出資源，再由操作人員設定 `WAVEGEN_TOOL_RESOURCE` 為所選儀器的精確 VISA Resource；選擇對應 Backend，不自動切換。`--live-only` 會開啟資源並查詢 IDN；一般列出不開啟儀器。33510B 不支援 Product Live。
+先明確列出資源，再由操作人員設定 `WAVEGEN_TOOL_RESOURCE` 為所選儀器的精確 VISA Resource；選擇對應 Backend：`system` 選用 IVI（`@ivi`），`@py` 選用 PyVISA-py，不會自動切換 Backend。`--live-only` 會開啟資源並查詢 IDN；一般列出不開啟儀器。33510B 不支援 Product Live。
 
 ```powershell
 wavegen-tool list-resources --backend system
