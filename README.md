@@ -8,12 +8,12 @@ a reusable Core package, a Direct CLI, and a local Worker control plane. The
 [local WebUI](docs/webui/README.md) is available through the optional
 `webui` extra.
 
-Live use is fail-closed: Core checks the detected instrument identity, selected
-resource, backend, model support, channel, and requested operation. Configuration
-leaves the selected output off; enabling output always requires an explicit
-command. Normal instrument control does not reset the instrument or automatically
-select a VISA resource. The explicitly initiated Real Live Full validation suite
-is a separate, bounded reset exception described below.
+**Live safety:** Core checks the detected instrument identity, selected resource,
+backend, model support, channel, and requested operation. Live use is fail-closed.
+
+- Configuration leaves the selected output off; enabling output always requires an explicit command.
+- Normal instrument control does not reset the instrument or automatically select a VISA resource.
+- The explicitly initiated Real Live Full validation suite is a separate, bounded reset exception described below.
 
 ## Features
 
@@ -46,7 +46,9 @@ rules, and practical examples.
 | Keysight/Agilent 33521B | 1 | Yes | Yes | Yes |
 
 The 33510B is a registered hardware-free profile with a separate contributor
-validation route; it is not Product Live. Product Live admission does not mean
+validation route; it is not Product Live.
+
+Product Live admission does not mean
 that every command, backend, or transport combination has been independently
 verified on hardware. The [supported-models matrix](docs/core/supported-models.md)
 is authoritative for model, transport, backend, and feature boundaries.
@@ -99,11 +101,20 @@ uv run wavegen-tool --help
 ```
 
 The locked environment includes PyVISA-py and its network discovery
-dependencies; no separate installation is required. The default
-`--backend system` uses PyVISA's runtime resolution; it does not guarantee a
-particular underlying library. Wavegen does not add a backend fallback.
-Installing a backend does not expand Product Live scope: `system` admits USB
-and TCPIP/LAN, `@py` admits TCPIP/LAN only, and `@bt` has no Product Live scope.
+dependencies; no separate installation is required.
+
+### VISA backends
+
+| Backend | USB Product Live | TCPIP/LAN Product Live |
+| --- | --- | --- |
+| `system` (default) | Yes | Yes |
+| `@py` | No | Yes |
+| `@bt` | No | No |
+
+The default `--backend system` uses PyVISA's runtime resolution; it does not
+guarantee a particular underlying library. Wavegen does not add a backend fallback.
+Installing a backend does not expand Product Live scope.
+
 See [CLI installation and safety](docs/cli/README.md#installation-and-invocation).
 
 ## Quick Start
@@ -155,38 +166,54 @@ The optional `--live-only` discovery mode **does** open eligible resources and
 query `*IDN?`. Neither listing nor a responding IDN automatically grants
 Product Live control. See [resource listing](docs/cli/README.md#visa-resource-listing).
 
-Dry-run and simulation are hardware-free, not real-instrument validation.
-Direct CLI Live needs an operator-supplied `--resource` or the operator-set
-`WAVEGEN_TOOL_RESOURCE`; Worker Live and live validation scripts require
-explicit resource arguments. Signal configuration stays OFF until a separate
-`output --state on` command.
+**Live operation and safety**
+
+- Dry-run and simulation are hardware-free, not real-instrument validation.
+- Direct CLI Live needs an operator-supplied `--resource` or the operator-set `WAVEGEN_TOOL_RESOURCE`.
+- Worker Live and live validation scripts require explicit resource arguments.
+- Signal configuration stays OFF until a separate `output --state on` command.
 
 ### Windows Desktop
 
 Extract the whole Windows x64 ZIP to one folder and open **Wavegen Tool.exe**.
 Windows needs neither Python nor Node.js to run the extracted application.
-The package also includes the command-line `wavegen-tool.exe` and
-`wavegen-tool-webui-launcher.exe` for opening the WebUI in your browser.
+
+#### Included applications
+
+| Executable | Purpose |
+| --- | --- |
+| `Wavegen Tool.exe` | Desktop application |
+| `wavegen-tool.exe` | Direct CLI |
+| `wavegen-tool-webui-launcher.exe` | Launcher for opening the WebUI in your browser |
+| `wavegen-tool-webui-host.exe` | Local WebUI Host |
+
 Keep `wavegen-tool-webui-host.exe` and the shared `_internal` folder next to
-these executables. Each desktop or launcher session owns its local WebUI Host.
+the other executables. Each desktop or launcher session owns its local WebUI Host.
+
+#### Port configuration
 
 The desktop tries port 8030 first and may use an available port through 8129.
 To select a fixed port, run the desktop from PowerShell with
 `& './Wavegen Tool.exe' --port 8031`. The browser launcher also offers port
-selection in its window. In the desktop, the Wavegen Tool menu lets you reopen
-the window, return to controls after an interrupted quit, or retry shutdown.
-If the display process closes unexpectedly on Windows, those actions are
-available from the Wavegen tray icon. Review any output warning before leaving
-an instrument unattended. If startup identity verification fails, retry safe shutdown
-and restart; returning to controls is not permitted for an unverified Host.
+selection in its window.
+
+#### Session and shutdown
+
+- The Wavegen Tool menu lets you reopen the window, return to controls after an interrupted quit, or retry shutdown.
+- If the display process closes unexpectedly on Windows, those actions are available from the Wavegen tray icon.
+- Review any output warning before leaving an instrument unattended.
+- If startup identity verification fails, retry safe shutdown and restart; returning to controls is not permitted for an unverified Host.
+
+#### Live instrument access and Help
 
 Dry-run and Sim work without an instrument. For live work, explicitly select
 the hardware resource and follow the [WebUI user guide](docs/webui/USER_GUIDE.md).
+
 System VISA requires a separately installed vendor runtime when that backend
 is used. The bundled `@py` backend supports admitted TCPIP/LAN connections.
-Product Live USB requires system VISA. Help is available offline in English
-and Traditional Chinese.
+Product Live USB requires system VISA.
 
+Help is available offline in English and Traditional Chinese.
 
 ## Build
 
@@ -202,6 +229,8 @@ Artifacts are written to `dist/`. This uses the root `pyproject.toml` and its
 
 ### Versioned Windows release
 
+#### Build prerequisites and source desktop
+
 On Windows x64, install 64-bit Python 3.13 with Tcl/Tk, Node.js 22.12 or later
 in the 22 series, and uv. From the repository root:
 
@@ -216,6 +245,8 @@ to the full path of another interpreter that has this checkout and the
 `webui` extra installed. For a specific source port, use
 `npm --prefix desktop start -- --port 8031`.
 
+#### Build commands
+
 | Command from the repository root | Output |
 | --- | --- |
 | `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/` with the three Python executables and one shared `_internal` |
@@ -224,28 +255,39 @@ to the full path of another interpreter that has this checkout and the
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/` with `release/<version>/`, `report.json` and `summary.md` |
 
 Use a fresh `release/<version>/` for each release build. The release ZIP extracts to
-`wavegen-tool-<version>/`. Acceptance requires a complete, clean committed checkout,
-without sparse checkout, skip-worktree or assume-unchanged index flags.
-The default `-TestMode Auto` reuses successful full test evidence for the exact
-commit from a matching local environment or an eligible main-push Tests CI run;
-if none qualifies, it runs all required hardware-free pytest and Node tests.
-Missing, pending, cancelled or unavailable CI evidence falls back to local tests
-unless a completed CI run or job explicitly failed. Acceptance reports record
-the test source, fallback and failure category without uploading raw test logs.
-The local pytest and Desktop Node check results describe only the current run;
-reused evidence does not rerun those checks. Node TAP and stderr are retained
-locally in `release-node.txt` and `release-node.stderr.txt` even on test failure.
-A fresh Actions acceptance cannot reuse a local test cache. Local tests require Node,
-Windows PowerShell and PowerShell 7, with Python optimization disabled and
-`PYTHONPATH` unset or empty. External import paths are not allowed for local test evidence.
-Use `-TestMode Full` to run the required tests again without reusing evidence.
-After validating the output location, Full invalidates the previous local PASS
-before preflight checks; a new PASS is saved only after successful tests.
-After tests pass, acceptance
-builds once in its own run directory, installs the wheel and source distribution
-in separate environments, and tests the extracted Windows executables from a
-path with spaces and non-ASCII characters. Keep the notice and license files with the Windows program.
-Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
+`wavegen-tool-<version>/`.
+
+#### Release acceptance prerequisites
+
+- Use a complete, clean committed checkout, without sparse checkout, skip-worktree or assume-unchanged index flags.
+- Local tests require Node, Windows PowerShell and PowerShell 7, with Python optimization disabled and `PYTHONPATH` unset or empty.
+- External import paths are not allowed for local test evidence.
+
+#### Test modes and evidence
+
+| Mode | Behavior |
+| --- | --- |
+| `-TestMode Auto` (default) | Reuses successful full test evidence for the exact commit from a matching local environment or an eligible main-push Tests CI run. If none qualifies, runs all required hardware-free pytest and Node tests, subject to the CI failure rule below. |
+| `-TestMode Full` | Runs the required tests again without reusing evidence. |
+
+- **CI fallback:** Missing, pending, cancelled or unavailable CI evidence falls back to local tests unless a completed CI run or job explicitly failed.
+- **Actions cache:** A fresh Actions acceptance cannot reuse a local test cache.
+- **Full cache invalidation:** After validating the output location, Full invalidates the previous local PASS before preflight checks; a new PASS is saved only after successful tests.
+
+#### Acceptance process
+
+1. Resolve eligible test evidence or run the required tests according to the selected mode.
+2. After tests pass, acceptance builds once in its own run directory.
+3. Install the wheel and source distribution in separate environments.
+4. Test the extracted Windows executables from a path with spaces and non-ASCII characters.
+
+#### Reports and release artifacts
+
+- Acceptance reports record the test source, fallback and failure category without uploading raw test logs.
+- The local pytest and Desktop Node check results describe only the current run; reused evidence does not rerun those checks.
+- Node TAP and stderr are retained locally in `release-node.txt` and `release-node.stderr.txt` even on test failure.
+- Keep the notice and license files with the Windows program.
+- Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
 
 ## Test
 
@@ -264,38 +306,54 @@ also perform a hardware-free CLI preflight:
 .\scripts\preflight-cli.ps1 -Target all
 ```
 
-The separately initiated Real Live Full suite is **not** a default test. As a
-specific validation exception, it performs a bounded `*RST` before each
-independent case, only after verifying all outputs OFF, then checks completion
-and the safe-off state. Normal CLI, Worker, dry-run, simulator, and preflight
-paths do not perform this reset. Real hardware validation requires an explicit
-operator resource and the procedures in
-[Contributing](docs/testing-guidelines.md#contributor-workflow).
+### Real Live Full validation
+
+The separately initiated Real Live Full suite is **not** a default test.
+
+- As a specific validation exception, it performs a bounded `*RST` before each independent case, only after verifying all outputs OFF, then checks completion and the safe-off state.
+- Normal CLI, Worker, dry-run, simulator, and preflight paths do not perform this reset.
+- Real hardware validation requires an explicit operator resource and the procedures in [Contributing](docs/testing-guidelines.md#contributor-workflow).
 
 ### Native Windows review
 
-On the same revision, open the extracted Electron and browser launchers. Check
-the window and taskbar icons at normal and higher display scaling, resize the
-window, switch themes and languages, and open both offline Help pages. Run a
-Dry-run and a Sim operation. Toggle simulated output on to exercise the quit
-warning, return to controls, then turn simulated output off and quit. Confirm
-the owned Host port closes. Try an occupied fixed port and verify that the app
-reports the startup failure. Perform these checks with simulation or dry-run
-selected and without a connected instrument.
+Perform these checks on the same revision, with simulation or dry-run selected
+and without a connected instrument.
 
-The **Build Windows** GitHub Actions workflow runs on demand. Select
-`build_mode` (`bundle`, `desktop`, `release`, or `release-acceptance`); the
-default is `release`. Downloads are named
-`wavegen-tool-windows-<build_mode>-<short-sha>` and retained for 30 days.
-The `bundle` and `desktop` artifacts contain a ZIP with a `wavegen-tool/` root;
-`release` and `release-acceptance` contain the Windows ZIP, wheel, source
-archive and `checksums.txt` directly, without a version directory. Acceptance
-reports are uploaded separately with an `-evidence` suffix.
-The `create_draft` option defaults to off. Creating a
-draft requires an explicit request on `main`, `release-acceptance` mode,
-and a passing acceptance report for the same commit and artifact hashes.
-Complete the native Windows review before publishing, which remains a
-separate action.
+**Visual checks**
+
+1. Open the extracted Electron and browser launchers.
+2. Check the window and taskbar icons at normal and higher display scaling.
+3. Resize the window, switch themes and languages, and open both offline Help pages.
+
+**Functional checks**
+
+1. Run a Dry-run and a Sim operation.
+2. Toggle simulated output on to exercise the quit warning, return to controls, then turn simulated output off and quit.
+3. Confirm the owned Host port closes.
+4. Try an occupied fixed port and verify that the app reports the startup failure.
+
+### GitHub Actions: Build Windows
+
+The **Build Windows** GitHub Actions workflow runs on demand.
+
+| `build_mode` | Download contents |
+| --- | --- |
+| `bundle`, `desktop` | ZIP with a `wavegen-tool/` root |
+| `release` (default), `release-acceptance` | Windows ZIP, wheel, source archive and `checksums.txt` directly, without a version directory |
+
+Downloads are named `wavegen-tool-windows-<build_mode>-<short-sha>` and
+retained for 30 days. Acceptance reports are uploaded separately with an
+`-evidence` suffix.
+
+**Draft release and publication**
+
+The `create_draft` option defaults to off. Creating a draft requires:
+
+- An explicit request on `main`.
+- `release-acceptance` mode.
+- A passing acceptance report for the same commit and artifact hashes.
+
+Complete the native Windows review before publishing, which remains a separate action.
 
 ## Documentation
 
@@ -311,7 +369,6 @@ separate action.
 - [Common CLI JSONL contract](docs/contracts/common-cli-jsonl-contract.md)
 - [Common Worker protocol](docs/contracts/common-worker-protocol.md)
 - [Common orchestrator workflows](docs/contracts/common-orchestrator-workflows.md)
-
 - [WebUI / Desktop README](docs/webui/README.md)
 - [WebUI / Desktop User Guide](docs/webui/USER_GUIDE.md)
 - [WebUI API contract](docs/contracts/wavegen-webui-api-contract.md)

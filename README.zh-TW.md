@@ -4,7 +4,11 @@
 
 Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控制明確選擇的波形產生器。單一發行套件提供可重複使用的 Core 套件、Direct CLI 與本機 Worker 控制介面。[本機 WebUI](docs/webui/README.zh-TW.md) 可透過選用的 `webui` extra 使用。
 
-實機操作採 fail-closed（預設拒絕）：Core 檢查偵測到的儀器身分、所選 Resource、Backend、型號支援、通道及請求的操作。設定完成後所選輸出保持 OFF；啟用輸出一律需要明確命令。一般儀器控制不會重設儀器或自動選擇 VISA Resource。另有明確啟動的 Real Live Full 驗證 Suite，屬於下文說明的有界限重設例外。
+**實機安全：** Core 檢查偵測到的儀器身分、所選 Resource、Backend、型號支援、通道及請求的操作。實機操作採 fail-closed（預設拒絕）。
+
+- 設定完成後所選輸出保持 OFF；啟用輸出一律需要明確命令。
+- 一般儀器控制不會重設儀器或自動選擇 VISA Resource。
+- 另有明確啟動的 Real Live Full 驗證 Suite，屬於下文說明的有界限重設例外。
 
 ## 功能特性
 
@@ -30,7 +34,9 @@ Wavegen Tool 是以安全為優先的 Python 工具，透過 VISA 識別並控�
 | Keysight/Agilent 33512B | 2 | 是 | 是 | 是 |
 | Keysight/Agilent 33521B | 1 | 是 | 是 | 是 |
 
-33510B 為已註冊的無硬體 Profile，另有獨立的貢獻者驗證途徑；並非 Product Live。Product Live 接收不代表每種命令、Backend 或傳輸方式組合皆已經過獨立硬體驗證。型號、傳輸、Backend 與功能邊界以 [支援型號矩陣](docs/core/supported-models.zh-TW.md) 為準。
+33510B 為已註冊的無硬體 Profile，另有獨立的貢獻者驗證途徑；並非 Product Live。
+
+Product Live 接收不代表每種命令、Backend 或傳輸方式組合皆已經過獨立硬體驗證。型號、傳輸、Backend 與功能邊界以 [支援型號矩陣](docs/core/supported-models.zh-TW.md) 為準。
 
 ## 專案結構
 
@@ -60,7 +66,6 @@ Core 不匯入 CLI 或 WebUI。Adapter 透過 Core 取得儀器命令、型號�
 - **System VISA 執行環境**（例如 Keysight IO Libraries Suite）：供文件中的預設 `--backend system` 實機途徑使用，不隨套件提供
 - **PyVISA-py** (`pyvisa-py`)：必要的 Python 依賴套件，供 `--backend @py` TCPIP/LAN 使用，並包含網路探索所需的 `psutil` 與 `zeroconf`
 - **uv**：用於文件說明的貢獻者工作流程；**pytest**、**Ruff** 與 **build** 由專案開發依賴提供
-
 - **FastAPI**、**Pydantic** 與 **Uvicorn** 包含於 `webui` extra
 
 根目錄的 [pyproject.toml](pyproject.toml) 是唯一的發行套件及 console entry point 定義。
@@ -74,7 +79,20 @@ uv sync --all-extras --locked --link-mode=copy
 uv run wavegen-tool --help
 ```
 
-鎖定的環境包含 PyVISA-py 及其網路探索依賴，不需另行安裝。預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍：`system` 接受 USB 與 TCPIP/LAN，`@py` 僅接受 TCPIP/LAN，`@bt` 沒有 Product Live 範圍。參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#安裝與呼叫)。
+鎖定的環境包含 PyVISA-py 及其網路探索依賴，不需另行安裝。
+
+### VISA Backend
+
+| Backend | USB Product Live | TCPIP/LAN Product Live |
+| --- | --- | --- |
+| `system`（預設） | 是 | 是 |
+| `@py` | 否 | 是 |
+| `@bt` | 否 | 否 |
+
+預設 `--backend system` 使用 PyVISA 的執行環境解析機制，不保證特定底層程式庫。
+Wavegen 不額外提供 Backend fallback。安裝 Backend 不會擴大 Product Live 範圍。
+
+參閱 [CLI 安裝與安全](docs/cli/README.zh-TW.md#安裝與呼叫)。
 
 ## 快速開始
 
@@ -122,28 +140,52 @@ uv run wavegen-tool list-resources --backend system
 
 選用的 `--live-only` 探索模式**確實會**開啟符合條件的 Resource 並查詢 `*IDN?`。列出 Resource 或取得 IDN 回應皆不會自動授予 Product Live 控制權限。參閱 [Resource 列出](docs/cli/README.zh-TW.md#visa-resource-列出)。
 
-dry-run 與模擬不使用硬體，不等於實機驗證。Direct CLI Live 需要操作人員提供 `--resource` 或由操作人員設定 `WAVEGEN_TOOL_RESOURCE`；Worker Live 及實機驗證腳本需要明確的 Resource 引數。訊號設定後保持 OFF，直到另行執行 `output --state on`。
+**實機操作與安全**
+
+- dry-run 與模擬不使用硬體，不等於實機驗證。
+- Direct CLI Live 需要操作人員提供 `--resource` 或由操作人員設定 `WAVEGEN_TOOL_RESOURCE`。
+- Worker Live 及實機驗證腳本需要明確的 Resource 引數。
+- 訊號設定後保持 OFF，直到另行執行 `output --state on`。
 
 ### Windows Desktop
 
 將 Windows x64 ZIP 完整解壓縮至同一個資料夾，再開啟 **Wavegen Tool.exe**。
-解壓縮後的程式可直接在 Windows 執行，無需另裝 Python 或 Node.js。套件也包含
-命令列工具 `wavegen-tool.exe`，以及可用系統瀏覽器開啟 WebUI 的
-`wavegen-tool-webui-launcher.exe`。請將 `wavegen-tool-webui-host.exe` 和共用的
-`_internal` 資料夾與這些程式留在一起。每個桌面程式或啟動器工作階段各自管理
-自己的本機 WebUI Host。
+解壓縮後的程式可直接在 Windows 執行，無需另裝 Python 或 Node.js。
 
-桌面版優先嘗試連接埠 8030，再依序嘗試至 8129。若要指定固定連接埠，請在
-PowerShell 執行 `& './Wavegen Tool.exe' --port 8031`。瀏覽器啟動器也可在視窗內
-選擇連接埠。桌面版的 Wavegen Tool 選單可以重新開啟視窗、在離開時中斷後返回
-操作，或重試關閉。在 Windows 上，若顯示程序意外關閉，可用 Wavegen 系統匣
-圖示執行這些動作。離開儀器前請先確認所有輸出警告。若啟動時未能驗證 Host 身分，請重試安全關閉後重新啟動；未驗證的 Host 不允許返回操作。
+#### 隨附程式
+
+| 執行檔 | 用途 |
+| --- | --- |
+| `Wavegen Tool.exe` | 桌面程式 |
+| `wavegen-tool.exe` | Direct CLI |
+| `wavegen-tool-webui-launcher.exe` | 使用系統瀏覽器開啟 WebUI 的啟動器 |
+| `wavegen-tool-webui-host.exe` | 本機 WebUI Host |
+
+請將 `wavegen-tool-webui-host.exe` 和共用的 `_internal` 資料夾與其他執行檔留在一起。
+每個桌面程式或啟動器工作階段各自管理自己的本機 WebUI Host。
+
+#### 連接埠設定
+
+桌面版優先嘗試連接埠 8030，再依序嘗試至 8129。
+若要指定固定連接埠，請在 PowerShell 執行 `& './Wavegen Tool.exe' --port 8031`。
+瀏覽器啟動器也可在視窗內選擇連接埠。
+
+#### 工作階段與關閉
+
+- 桌面版的 Wavegen Tool 選單可以重新開啟視窗、在離開時中斷後返回操作，或重試關閉。
+- 在 Windows 上，若顯示程序意外關閉，可用 Wavegen 系統匣圖示執行這些動作。
+- 離開儀器前請先確認所有輸出警告。
+- 若啟動時未能驗證 Host 身分，請重試安全關閉後重新啟動；未驗證的 Host 不允許返回操作。
+
+#### 實機操作與說明
 
 Dry-run 和 Sim 可在無儀器時使用。若要操作實體儀器，請明確選取資源並遵循
-[WebUI 使用指南](docs/webui/USER_GUIDE.zh-TW.md)。使用系統 VISA 時，需另行安裝供應商
-的執行環境。隨附的 `@py` 後端支援已開放的 TCPIP/LAN 連線，實機 USB 操作須使用
-系統 VISA。英文與繁體中文說明可離線閱讀。
+[WebUI 使用指南](docs/webui/USER_GUIDE.zh-TW.md)。
 
+使用系統 VISA 時，需另行安裝供應商的執行環境。隨附的 `@py` 後端支援已開放的
+TCPIP/LAN 連線，實機 USB 操作須使用系統 VISA。
+
+英文與繁體中文說明可離線閱讀。
 
 ## 建置
 
@@ -156,6 +198,8 @@ uv run python -m build
 產物寫入 `dist/`。使用根目錄 `pyproject.toml` 及其 `setuptools` 建置 Backend，不另行定義元件套件。
 
 ### 版本化 Windows 發行
+
+#### 建置前置需求與原始碼桌面版
 
 在 Windows x64 安裝含 Tcl/Tk 的 64 位元 Python 3.13、Node.js 22.12 或更新的 22.x
 版本，以及 uv。從儲存庫根目錄執行：
@@ -170,6 +214,8 @@ npm --prefix desktop start
 `webui` 選用依賴的其他直譯器，請將 `WAVEGEN_DESKTOP_PYTHON` 設為該直譯器的
 完整路徑。若要指定連接埠，請執行 `npm --prefix desktop start -- --port 8031`。
 
+#### 建置指令
+
 | 從儲存庫根目錄執行 | 輸出 |
 | --- | --- |
 | `./scripts/build_windows_bundle.ps1` | `dist/wavegen-tool/`，包含三個 Python 執行檔及共用的 `_internal` |
@@ -178,21 +224,39 @@ npm --prefix desktop start
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/`，內含 `release/<version>/`、`report.json` 及 `summary.md` |
 
 每次建置發行檔案都使用新的 `release/<version>/` 目錄，發行 ZIP 解壓縮後的根目錄為
-`wavegen-tool-<version>/`。驗收需要完整、乾淨且已提交的工作副本，不可使用稀疏簽出（Sparse Checkout）、
-skip-worktree 或 assume-unchanged 索引標記。
-預設 `-TestMode Auto` 重用同一提交且本機環境相符的完整測試成功證據，或符合條件的
-main push Tests CI 完整測試證據；沒有合格證據時，執行所有必要的無硬體 pytest 與 Node 測試。
-CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job
-明確失敗則阻擋驗收。驗收報告記錄測試來源、是否補測及失敗分類，不上傳原始測試日誌。
-本機 pytest 與 Desktop Node 檢查結果只描述本次執行；重用證據時不重新執行這些檢查。
-Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`。
-全新的 Actions 驗收不得重用本機測試快取。本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化。
-`PYTHONPATH` 必須未設定或為空值；本機測試證據不允許外部匯入路徑。
-使用 `-TestMode Full` 可重新執行必要測試，不重用證據。確認輸出位置安全後，Full 會在前置檢查前
-使原有本機 PASS 證據失效，僅在測試通過後儲存新 PASS。
-測試通過後才在獨立的驗收目錄內一次完成建置，在各自隔離的環境中安裝 wheel 與原始碼套件，
-並從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
-隨 Windows 程式保留聲明與授權檔案，並以 `checksums.txt` 的 SHA-256 核對交付檔案。
+`wavegen-tool-<version>/`。
+
+#### 發行驗收前置需求
+
+- 使用完整、乾淨且已提交的工作副本，不可使用稀疏簽出（Sparse Checkout）、skip-worktree 或 assume-unchanged 索引標記。
+- 本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化；`PYTHONPATH` 必須未設定或為空值。
+- 本機測試證據不允許外部匯入路徑。
+
+#### 測試模式與證據
+
+| 模式 | 行為 |
+| --- | --- |
+| `-TestMode Auto`（預設） | 重用同一提交且本機環境相符的完整測試成功證據，或符合條件的 main push Tests CI 完整測試證據；沒有合格證據時，依下方 CI 失敗規則執行所有必要的無硬體 pytest 與 Node 測試。 |
+| `-TestMode Full` | 重新執行必要測試，不重用證據。 |
+
+- **CI 補測：** CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job 明確失敗則阻擋驗收。
+- **Actions 快取：** 全新的 Actions 驗收不得重用本機測試快取。
+- **Full 快取失效：** 確認輸出位置安全後，Full 會在前置檢查前使原有本機 PASS 證據失效，僅在測試通過後儲存新 PASS。
+
+#### 驗收流程
+
+1. 依選定模式取得合格的測試證據或執行必要測試。
+2. 測試通過後才在獨立的驗收目錄內一次完成建置。
+3. 在各自隔離的環境中安裝 wheel 與原始碼套件。
+4. 從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
+
+#### 報告與發行產物
+
+- 驗收報告記錄測試來源、是否補測及失敗分類，不上傳原始測試日誌。
+- 本機 pytest 與 Desktop Node 檢查結果只描述本次執行；重用證據時不重新執行這些檢查。
+- Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`。
+- 隨 Windows 程式保留聲明與授權檔案。
+- 以 `checksums.txt` 的 SHA-256 核對交付檔案。
 
 ## 測試
 
@@ -209,26 +273,52 @@ uv run python -m ruff check src tests
 .\scripts\preflight-cli.ps1 -Target all
 ```
 
-另行啟動的 Real Live Full Suite **不是**預設測試。作為特定的驗證例外，它僅在確認所有輸出 OFF 後，於每個獨立案例前執行有界限的 `*RST`，接著檢查完成狀態與安全 OFF 狀態。一般 CLI、Worker、dry-run、模擬器及 Preflight 途徑不執行此重設。實機驗證需要操作人員明確提供 Resource，並遵循 [Contributing](docs/testing-guidelines.md#contributor-workflow) 的程序。
+### Real Live Full 驗證
+
+另行啟動的 Real Live Full Suite **不是**預設測試。
+
+- 作為特定的驗證例外，它僅在確認所有輸出 OFF 後，於每個獨立案例前執行有界限的 `*RST`，接著檢查完成狀態與安全 OFF 狀態。
+- 一般 CLI、Worker、dry-run、模擬器及 Preflight 途徑不執行此重設。
+- 實機驗證需要操作人員明確提供 Resource，並遵循 [Contributing](docs/testing-guidelines.md#contributor-workflow) 的程序。
 
 ### Windows 桌面驗收
 
-使用同一提交的套件，開啟解壓縮的 Electron 桌面版和瀏覽器啟動器。檢查視窗與
-工作列圖示在一般和較高顯示縮放下的效果，調整視窗大小，切換外觀與語言，並
-開啟兩種語言的離線說明。執行一次 Dry-run 和一次 Sim 操作。開啟模擬輸出以
-檢查離開警告，返回操作後再關閉模擬輸出並離開。確認自有 Host 的連接埠已關閉。
-以已被佔用的固定連接埠啟動，確認程式顯示失敗。請在 Sim 或 Dry-run 模式下
-執行這些檢查，並保持實體儀器未連線。
+使用同一提交的套件執行以下檢查。請選擇 Sim 或 Dry-run 模式，並保持實體儀器未連線。
 
-GitHub Actions 的 **Build Windows** 可手動執行。選擇 `build_mode`（`bundle`、
-`desktop`、`release` 或 `release-acceptance`），預設為 `release`。
+**外觀檢查**
+
+1. 開啟解壓縮的 Electron 桌面版和瀏覽器啟動器。
+2. 檢查視窗與工作列圖示在一般和較高顯示縮放下的效果。
+3. 調整視窗大小，切換外觀與語言，並開啟兩種語言的離線說明。
+
+**功能檢查**
+
+1. 執行一次 Dry-run 和一次 Sim 操作。
+2. 開啟模擬輸出以檢查離開警告，返回操作後再關閉模擬輸出並離開。
+3. 確認自有 Host 的連接埠已關閉。
+4. 以已被佔用的固定連接埠啟動，確認程式顯示失敗。
+
+### GitHub Actions：Build Windows
+
+GitHub Actions 的 **Build Windows** 可手動執行。
+
+| `build_mode` | 下載產物內容 |
+| --- | --- |
+| `bundle`、`desktop` | 根目錄為 `wavegen-tool/` 的 ZIP |
+| `release`（預設）、`release-acceptance` | 直接包含 Windows ZIP、wheel、原始碼套件及 `checksums.txt`，不再多一層版本目錄 |
+
 下載產物命名為 `wavegen-tool-windows-<build_mode>-<short-sha>`，保留 30 天。
-`bundle` 與 `desktop` 包含根目錄為 `wavegen-tool/` 的 ZIP；
-`release` 與 `release-acceptance` 直接包含 Windows ZIP、wheel、原始碼套件及
-`checksums.txt`，不再多一層版本目錄。驗收報告另以上傳名稱的 `-evidence` 後綴區分。
-`create_draft` 預設關閉。建立草稿須在 `main` 上明確選擇、使用
-`release-acceptance` 模式，且同一提交與相同檔案雜湊的完整驗收報告均通過。
-正式發布前請完成 Windows 實機檢查；正式發布需另外執行。
+驗收報告另以上傳名稱的 `-evidence` 後綴區分。
+
+**發行草稿與正式發布**
+
+`create_draft` 預設關閉。建立草稿須符合以下條件：
+
+- 在 `main` 上明確選擇。
+- 使用 `release-acceptance` 模式。
+- 同一提交與相同檔案雜湊的完整驗收報告均通過。
+
+正式發布前請完成 Windows 桌面驗收；正式發布需另外執行。
 
 ## 文件
 
@@ -244,7 +334,6 @@ GitHub Actions 的 **Build Windows** 可手動執行。選擇 `build_mode`（`bu
 - [Common CLI JSONL 合約](docs/contracts/common-cli-jsonl-contract.md)
 - [Common Worker Protocol](docs/contracts/common-worker-protocol.md)
 - [Common Orchestrator 工作流程](docs/contracts/common-orchestrator-workflows.md)
-
 - [WebUI / Desktop 技術文件](docs/webui/README.zh-TW.md)
 - [WebUI / Desktop 使用指南](docs/webui/USER_GUIDE.zh-TW.md)
 - [WebUI API 合約](docs/contracts/wavegen-webui-api-contract.md)
