@@ -126,7 +126,7 @@ def test_cloud_evidence_uses_exact_successful_push_and_full_step(monkeypatch):
         run[field] = original
 
 
-def test_cloud_evidence_does_not_skip_newer_incomplete_runs():
+def test_cloud_evidence_does_not_skip_newer_incomplete_runs(monkeypatch, tmp_path):
     def run(number, conclusion, status="completed"):
         return dict(id=number, run_number=number, run_attempt=1, head_sha=COMMIT,
                     event="push", head_branch="main", path=".github/workflows/tests.yml",
@@ -162,7 +162,7 @@ def test_cloud_evidence_does_not_skip_newer_incomplete_runs():
         runs[0].update(status=status, conclusion=conclusion)
         queried.clear()
         assert CI(REPO, COMMIT, get) is None
-        assert queried == [3, 2]
+        assert queried == [3, 2, 1]
 
     # The known failed job between newest and older success blocks fallback.
     jobs[2] = [job(2, "failure")]
@@ -179,6 +179,43 @@ def test_cloud_evidence_does_not_skip_newer_incomplete_runs():
     runs[0].update(status="completed", conclusion="success")
     jobs[3] = [job(3)]
     assert CI(REPO, COMMIT, get)["run_id"] == 3
+
+    # An overall green run is not a supersession boundary until the full
+    # evidence qualifies. Auto must not run fresh tests over a failed job.
+    select = HELPER["select_evidence"]
+    run_dir = tmp_path / "run-1"
+    run_dir.mkdir()
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setitem(select.__globals__, "clean_source", lambda commit: None)
+    monkeypatch.setitem(select.__globals__, "cloud_evidence",
+                        lambda commit, token: CI(REPO, commit, get))
+    calls = []
+    for missing_newest in (False, True):
+        jobs[3][0]["steps"][0]["conclusion"] = "success" if missing_newest else "skipped"
+        unavailable.clear()
+        if missing_newest:
+            unavailable.add(3)
+        queried.clear()
+        attempt = {}
+        with pytest.raises(HELPER["CiFailure"]) as error:
+            select(COMMIT, "Auto", run_dir, calls.append, attempt)
+        assert error.value.run_id == 2
+        assert queried == [3, 2]
+        assert attempt["failure_kind"] == "ci_failure" and not attempt["fallback"]
+        assert not calls and not (tmp_path / "test-evidence.json").exists()
+    unavailable.clear()
+    jobs[3][0]["steps"][0]["conclusion"] = "skipped"
+    jobs[2] = []
+    # An older complete success ends the failure search but does not become
+    # reusable when a newer run lacks full evidence.
+    queried.clear()
+    assert CI(REPO, COMMIT, get) is None
+    assert queried == [3, 2, 1]
+    jobs[3][0]["steps"][0]["conclusion"] = "success"
+    jobs[2] = [job(2, "failure")]
+    queried.clear()
+    assert CI(REPO, COMMIT, get)["run_id"] == 3
+    assert queried == [3]
 
     # Match Meters' exception: a complete success after an older failed run
     # remains usable behind newer incomplete runs, unless those contain a

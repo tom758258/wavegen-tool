@@ -84,12 +84,11 @@ def github_evidence(repo, commit, get):
                       and (known is None or order(r) > order(known))), None)
     if known is not None and candidate is None:
         return unavailable()
-    boundary = matching.index(candidate) if candidate is not None else len(matching)
     reusable = candidate is not None and (candidate is newest or known is not None)
-    # Inspect intervening incomplete runs once, not just the newest. A failed
-    # job must block even when another run's API data is unavailable.
+    # Scan once, newest first. Only verified full evidence ends the search
+    # for earlier failures; an unqualified green run must not hide them.
     incomplete = False
-    for run in matching[:boundary + int(reusable)]:
+    for run in matching:
         try:
             run_id, attempt = run.get("id"), run.get("run_attempt")
             if not positive_integer(run_id):
@@ -120,12 +119,12 @@ def github_evidence(repo, commit, get):
                     or jobs_response.get("total_count") != len(jobs)):
                 incomplete = True
                 continue
-            if run is not candidate:
+            if run.get("status") != "completed" or run.get("conclusion") != "success":
                 continue
-            if (incomplete or response.get("total_count") != len(runs)
+            if (response.get("total_count") != len(runs)
                     or any(not all(order(r)) for r in matching)
                     or not positive_integer(attempt)):
-                return unavailable()
+                continue
             by_name = {}
             for job in jobs:
                 if (not isinstance(job, dict) or not isinstance(job.get("name"), str)
@@ -134,19 +133,25 @@ def github_evidence(repo, commit, get):
                         or not positive_integer(job.get("run_attempt")) or job["run_attempt"] > attempt
                         or job.get("status") != "completed"
                         or job.get("conclusion") not in ("success", "skipped", "neutral")):
-                    return unavailable()
+                    break
                 by_name[job["name"]] = job
+            if len(by_name) != len(jobs):
+                continue
             full = by_name.get(FULL_TEST_JOB)
             if (not full or full.get("conclusion") != "success"
                     or full["run_attempt"] != attempt):
-                return unavailable()
+                continue
             steps = full.get("steps")
             if not isinstance(steps, list):
-                return unavailable()
+                continue
             full_steps = [step for step in steps if isinstance(step, dict)
                           and step.get("name") == FULL_TEST_STEP]
             if (len(full_steps) != 1 or full_steps[0].get("status") != "completed"
                     or full_steps[0].get("conclusion") != "success"):
+                continue
+            # Older qualifying evidence may end the failure search without
+            # becoming reusable under the existing latest-run policy.
+            if run is not candidate or not reusable or incomplete:
                 return unavailable()
             return evidence(commit, "github", CI_PROFILE, reused=True, repository=repo,
                             run_id=run_id, run_attempt=attempt, job_id=full["id"])
