@@ -18,6 +18,8 @@ import tkinter as tk
 from tkinter import messagebox
 import webbrowser
 
+from wavegen_tool_webui.icons import icon_path
+
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8030
 AUTO_PORT_ATTEMPTS = 100
@@ -829,7 +831,7 @@ def main(argv: list[str] | None = None) -> int:
     initial_port = DEFAULT_PORT if args.port is None else args.port
     root = tk.Tk()
     root.withdraw()
-    icon = Path(__file__).parent / "static" / "wavegen-icon.ico"
+    icon = icon_path("wavegen-icon.ico")
     if sys.platform == "win32" and icon.is_file():
         root.iconbitmap(default=str(icon))
     app = LauncherApp(root, expected_version, initial_port=initial_port)

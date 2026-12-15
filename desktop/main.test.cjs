@@ -7,7 +7,7 @@ const { test } = require("node:test");
 
 // Exercise the actual controller without launching Electron or an instrument.
 function controller({ verified, replies, response = 0, window, onDialog, startHost,
-  workArea = { width: 1920, height: 1040 }, openExternal }) {
+  workArea = { width: 1920, height: 1040 }, openExternal, isPackaged = false }) {
   const calls = [];
   const messages = [];
   const dialogs = [];
@@ -33,7 +33,7 @@ function controller({ verified, replies, response = 0, window, onDialog, startHo
     once() {},
   };
   const app = {
-    isPackaged: false, setAppUserModelId() {},
+    isPackaged, setAppUserModelId() {},
     on(name, callback) { appEvents.set(name, callback); },
     whenReady() { return new Promise(() => {}); },
     quit() { calls.push("quit"); },
@@ -288,6 +288,18 @@ test("main window waits for initialized same-Host renderer, not the static shell
   assert.equal(view.visible, true);
   assert.equal(view.destroyed, false);
   assert.equal(c.recovery.length, 0);
+});
+
+test("source and packaged windows use the platform icon from desktop assets", async () => {
+  for (const isPackaged of [false, true]) {
+    const view = renderer();
+    const c = controller({ verified: true, replies: [], window: view.window, isPackaged });
+    await c.reopen();
+    const icon = path.join(__dirname, "assets", process.platform === "win32"
+      ? "wavegen-icon.ico" : "wavegen-icon.png");
+    assert.equal(c.windowOptions[0].icon, icon);
+    assert.ok(fs.statSync(icon).size > 0);
+  }
 });
 
 test("invalid or stalled renderer times out or fails without showing a main window", async () => {

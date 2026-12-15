@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +24,7 @@ from wavegen_tool_core.basic_workflows import WaveformSequenceEntryError
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.errors import WaveformParameterError, WavegenError
 from wavegen_tool_webui.arbitrary_files import FileInputError, InputFiles
+from wavegen_tool_webui.icons import icon_path
 from wavegen_tool_webui.workflows import (
     MAX_WORKFLOW_JSON_BYTES, import_document, prepare_workflow, review_workflow, safe_workflow_result,
 )
@@ -555,6 +556,14 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         if host != host_id:
             raise Rejected("stale_host")
         return StreamingResponse(stream(jobs.get(job_id)), media_type="text/event-stream")
+
+    @app.api_route("/static/wavegen-icon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/static/wavegen-icon.png", methods=["GET", "HEAD"], include_in_schema=False)
+    async def application_icon(request: Request):
+        file = icon_path(Path(request.url.path).name)
+        if not file.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(file)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

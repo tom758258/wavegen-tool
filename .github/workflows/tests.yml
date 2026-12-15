@@ -90,6 +90,8 @@ jobs:
               - '.github/workflows/tests.yml'
             desktop:
               - 'desktop/**'
+              - 'setup.py'
+              - 'MANIFEST.in'
               - 'scripts/windows_entries/**'
               - 'scripts/licenses/**'
               - 'scripts/*windows*.ps1'
@@ -111,6 +113,9 @@ jobs:
               - '.github/workflows/tests.yml'
             packaging:
               - 'LICENSE'
+              - 'desktop/assets/**'
+              - 'setup.py'
+              - 'MANIFEST.in'
               - 'scripts/_required_pytest.py'
               - 'scripts/build-constraints.txt'
               - 'scripts/packaging_acceptance.py'

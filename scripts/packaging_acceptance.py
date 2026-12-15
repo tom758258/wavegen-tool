@@ -32,7 +32,7 @@ DESKTOP = DIST / "desktop/win-unpacked"
 RELEASE_ROOT = ROOT / "release"
 ACCEPTANCE_ROOT = WORK / "release_acceptance"
 PYTHON = sys.executable
-SOURCE_ICON = ROOT / "src/wavegen_tool_webui/static/wavegen-icon.ico"
+SOURCE_ICON = ROOT / "desktop/assets/wavegen-icon.ico"
 
 
 def run(*command, cwd=ROOT, capture=False, env=None, timeout=1800):
@@ -136,7 +136,11 @@ def verify_bundle(folder, app_version, *, desktop=False):
             require((internal / runtime / name).is_file(), f"Bundle is missing Help: {runtime}/{name}")
     for pattern in ("python313.dll", "tcl*.dll", "tk*.dll", "psutil/*.pyd", "zeroconf/**/*.pyd"):
         require(any(internal.glob(pattern)), f"Bundle is missing {pattern}")
-    verify_icons(internal / "wavegen_tool_webui/static/wavegen-icon.ico")
+    installed_icon = internal / "wavegen_tool_webui/static/wavegen-icon.ico"
+    verify_icons(installed_icon)
+    for suffix in (".ico", ".png"):
+        require(hash_file(installed_icon.with_suffix(suffix)) == hash_file(SOURCE_ICON.with_suffix(suffix)),
+                f"Bundled {suffix} icon differs from the desktop source")
     require(any((internal / "third_party/Python").glob("LICENSE*")), "Missing Python runtime license")
     # LGPL Python sources must remain replaceable beside the compiled modules.
     require((internal / "zeroconf/__init__.py").is_file(), "zeroconf must be externally replaceable")
@@ -173,10 +177,6 @@ def build_bundle():
 
 def build_desktop():
     build_bundle()
-    icon_folder = ROOT / "desktop/assets"
-    icon_folder.mkdir(exist_ok=True)
-    for suffix in (".ico", ".png"):
-        shutil.copy2(SOURCE_ICON.with_suffix(suffix), icon_folder)
     run("npm", "ci", "--no-audit", "--no-fund", cwd=ROOT / "desktop")
     env = {**os.environ, "CSC_IDENTITY_AUTO_DISCOVERY": "false"}
     run("npm", "run", "dist:win", cwd=ROOT / "desktop", env=env)
