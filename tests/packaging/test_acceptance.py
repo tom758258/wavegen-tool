@@ -1,6 +1,7 @@
 """Focused hardware-free acceptance gate and versioned archive contracts."""
 
 from contextlib import nullcontext
+from importlib.metadata import distribution
 import io
 import json
 import socket
@@ -16,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import packaging_acceptance as acceptance  # noqa: E402
 import release_test_evidence as test_evidence  # noqa: E402
-from release_artifacts import extract_windows_zip, safe_output  # noqa: E402
+from release_artifacts import extract_windows_zip, installed_project_metadata, safe_output  # noqa: E402
 from packaging_acceptance import (  # noqa: E402
     required_test_env, verify_node_report, verify_pytest_report, windows_zip,
 )
@@ -127,6 +128,31 @@ def test_locked_environment_check_does_not_synchronize(tmp_path, monkeypatch, st
     else:
         acceptance.locked_tools()
     assert sum(args[:2] == ("uv", "sync") for args in calls) == 1
+
+
+def test_installed_project_metadata_ignores_snapshot_egg_info(tmp_path, monkeypatch):
+    site_packages = tmp_path / "site-packages"
+    installed = site_packages / "wavegen_tool-0.1.0.dist-info"
+    installed.mkdir(parents=True)
+    (installed / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: wavegen-tool\nVersion: 0.1.0\n"
+        "Requires-Dist: pyvisa>=1.14\n", encoding="utf-8",
+    )
+    source = tmp_path / "snapshot/src"
+    egg = source / "wavegen_tool.egg-info"
+    egg.mkdir(parents=True)
+    (egg / "PKG-INFO").write_text(
+        "Metadata-Version: 2.4\nName: wavegen-tool\nVersion: 0.1.0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(site_packages))
+    monkeypatch.syspath_prepend(str(source))
+    # Normal discovery sees the source metadata first, as in the failed build.
+    assert distribution("wavegen-tool").read_text("METADATA") is None
+    assert installed_project_metadata(site_packages, "0.1.0") == installed
+    (installed / "METADATA").unlink()
+    with pytest.raises(RuntimeError, match="Installed Wavegen dist-info missing"):
+        installed_project_metadata(site_packages, "0.1.0")
 
 
 def test_distribution_metadata_checks_conditional_dependencies(tmp_path, monkeypatch):

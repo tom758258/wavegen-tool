@@ -1,6 +1,10 @@
-from importlib.metadata import distribution, version
+from importlib.metadata import Distribution, distribution
 from pathlib import Path
 import sys
+import sysconfig
+import tomllib
+
+from packaging.requirements import Requirement
 
 from PyInstaller.building.api import COLLECT, EXE, PYZ
 from PyInstaller.building.build_main import Analysis
@@ -12,7 +16,16 @@ from PyInstaller.utils.win32.versioninfo import (
 
 root = Path(SPECPATH).parent.resolve()
 icon = root / "desktop/assets/wavegen-icon.ico"
-project_version = version("wavegen-tool")
+project_version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+# SPECPATH is not necessarily on sys.path when PyInstaller executes a spec.
+sys.path.insert(0, str(root / "scripts"))
+try:
+    from release_artifacts import installed_project_metadata
+finally:
+    sys.path.pop(0)
+
+project_metadata = installed_project_metadata(Path(sysconfig.get_path("purelib")), project_version)
 version_fields = tuple(map(int, project_version.split("."))) + (0,)
 
 # Collect the installed backend implementation PyVISA imports by name.
@@ -24,7 +37,14 @@ server_imports = [
     "uvicorn.protocols.http.auto", "uvicorn.protocols.http.h11_impl",
     "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.on",
 ]
-metadata = copy_metadata("wavegen-tool", recursive=True)
+# The snapshot may already contain setuptools-generated src/*.egg-info.
+# Do not let importlib.metadata's search order choose that instead of the
+# installed distribution's dist-info. Preserve recursive dependency metadata.
+metadata = [(str(project_metadata), project_metadata.name)]
+for raw in Distribution.at(project_metadata).requires or ():
+    requirement = Requirement(raw)
+    if requirement.marker is None or requirement.marker.evaluate({"extra": ""}):
+        metadata.extend(copy_metadata(requirement.name, recursive=True))
 for dependency in ("fastapi", "uvicorn", "pyinstaller"):
     metadata.extend(copy_metadata(dependency, recursive=dependency != "pyinstaller"))
 

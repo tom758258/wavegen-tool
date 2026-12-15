@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from importlib.metadata import Distribution
 import ntpath
 import re
 import shutil
@@ -20,6 +21,18 @@ def release_names(version: str) -> tuple[str, str, str, str]:
         f"wavegen_tool-{version}.tar.gz",
         "checksums.txt",
     )
+
+
+def installed_project_metadata(site_packages: Path, version: str) -> Path:
+    """Select the installed dist-info, never a source tree's generated egg-info."""
+    release_names(version)
+    directory = site_packages / f"wavegen_tool-{version}.dist-info"
+    if not directory.is_dir() or not (directory / "METADATA").is_file():
+        raise RuntimeError("Installed Wavegen dist-info missing; synchronize the project .venv")
+    metadata = Distribution.at(directory)
+    if metadata.metadata["Name"] != "wavegen-tool" or metadata.version != version:
+        raise RuntimeError("Installed Wavegen distribution metadata does not match the project")
+    return directory
 
 
 def sha256_file(path: Path) -> str:

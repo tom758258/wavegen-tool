@@ -16,13 +16,14 @@ import shutil
 import struct
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import zipfile
 import uuid
 import xml.etree.ElementTree as ET
 
 from release_artifacts import (
-    create_windows_zip, extract_windows_zip, linked, release_names, safe_output,
+    create_windows_zip, extract_windows_zip, installed_project_metadata, linked, release_names, safe_output,
     sha256_file, verify_assets, write_checksums,
 )
 from release_test_evidence import (
@@ -72,11 +73,12 @@ def hash_file(file):
 def version_info(source=ROOT):
     import tomllib
 
-    app_version = version("wavegen-tool")
     project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    app_version = project["version"]
+    installed_project_metadata(Path(sysconfig.get_path("purelib")), app_version)
     package = json.loads((source / "desktop/package.json").read_text(encoding="utf-8"))
     lock = json.loads((source / "desktop/package-lock.json").read_text(encoding="utf-8"))
-    require(app_version == project["version"] == package["version"] == lock["version"]
+    require(app_version == package["version"] == lock["version"]
             == lock["packages"][""]["version"],
             "Python and Desktop package versions differ")
     return app_version
@@ -155,7 +157,7 @@ def verify_bundle(folder, app_version, *, desktop=False):
     require(list(folder.rglob("_internal")) == [internal], "Expected one shared _internal folder")
     require(not {".git", ".venv", ".tmp_tests", "private", "node_modules", "artifacts"} &
             {entry.name for entry in folder.rglob("*")}, "Bundle contains development or private data")
-    require(all(entry.is_file() for entry in (
+    required_runtime = (
         internal / "_tcl_data/init.tcl", internal / "_tk_data/tk.tcl",
         internal / "_tcl_data/license.terms", internal / "_tk_data/license.terms",
         internal / "third_party/PyInstaller/COPYING.txt",
@@ -163,7 +165,9 @@ def verify_bundle(folder, app_version, *, desktop=False):
         internal / "zeroconf-0.154.1.dist-info/licenses/COPYING",
         internal / "ifaddr-0.2.0.dist-info/METADATA",
         internal / "wavegen_tool_webui/static/wavegen-icon.ico",
-    )), "Bundle is missing runtime data, application metadata, offline Help or licenses")
+    )
+    missing = [entry.relative_to(folder).as_posix() for entry in required_runtime if not entry.is_file()]
+    require(not missing, "Bundle is missing required files: " + ", ".join(missing))
     for surface, runtime in (
         ("cli", "wavegen_tool_cli/help"),
         ("webui", "wavegen_tool_webui/static/help"),
