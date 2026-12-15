@@ -2,6 +2,8 @@
 
 The canonical sources are the bilingual CLI and WebUI / Desktop `USER_GUIDE` files and `docs/core/supported-models*.md`. Keep the Markdown operator-facing. The shared HTML template and CSS live here; the theme script is maintained in `src/wavegen_tool_webui/static/help/help.js` and copied to the CLI bundle. No additional dependencies are required.
 
+The root README pair is the repository's language entry point. Do not add cross-language navigation to component READMEs or User Guides. WebUI and Desktop open Help in the current UI language; CLI uses `user-guide --lang en` or `--lang zh-TW` (default: `en`). Both language bundles remain available. Keep guide-to-Supported Models navigation and the return link in the same language. In Traditional Chinese guides, use the existing Chinese UI labels followed by their English counterparts where useful; leave literal commands, options and machine identifiers unchanged.
+
 ## Generate and check
 
 From the repository root:

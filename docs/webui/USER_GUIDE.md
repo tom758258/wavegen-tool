@@ -1,6 +1,6 @@
 # Wavegen Tool WebUI / Desktop User Guide
 
-[繁體中文](USER_GUIDE.zh-TW.md) · [Supported Models](../core/supported-models.md)
+[Supported Models](../core/supported-models.md)
 
 ## Choose Your Interface
 
@@ -41,7 +41,7 @@ Open Desktop or Browser WebUI as described above.
 
 Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.
 
-Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and language links retain the theme. Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages. Optional online references need an internet connection.
+Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and local navigation retains the theme. To read Help in another language, change the UI language and open Help again. Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages. Optional online references need an internet connection.
 
 ## Connect a device and select a mode
 
@@ -83,7 +83,7 @@ State controls show the available action based on confirmed readings. When state
 
 ## Command Workbench
 
-Open operations by category; entries without an executable editor show the reason. The following sections describe the main operating recipes.
+Open operations by category; entries without an executable editor show the reason. The categories are Output, Waveform Setup, Channel Status, Sync, Dual Channel, Arbitrary, System and Workflows. Output contains Output Control and Output Setup; the following sections describe the main operating recipes.
 
 ### Modulation, Burst, Sweep, Sync and System Information
 
@@ -125,7 +125,7 @@ Open the Workflows category in the Command Workbench and select the operation yo
 - Waveform Sequence runs up to 62 timed waveform entries in order. For example, add Sine for 1 s, Square for 2 s and Triangle for 1 s. Expand a card to change its duration or waveform parameters.
 - Software Sequence combines up to 250 ordered operations and waits. Use Category to choose an operation, then configure its channel and parameters on the card. Enable loop to edit Loop count. Turning it off keeps the entered value for later use and runs the sequence once. The limits are 10,000 loops and 1,000,000 total step executions. Creating Arbitrary segments or native sequences requires one loop.
 
-Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loading replaces the draft after confirmation. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.
+Timed Output, Waveform Sequence and Software Sequence support portable JSON. Load JSON replaces the draft after confirmation; Save JSON stores the current settings. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.
 
 ### Operating example: simulated Timed Output
 

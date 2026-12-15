@@ -1,5 +1,6 @@
 """Generated Help matches its editable bilingual sources and local assets."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -32,7 +33,39 @@ def test_offline_help_bundle_matches_sources(tmp_path):
             assert 'href="help.css"' in html and 'src="help.js"' in html
             assert "<script>" not in html
             assert 'href="#' in html and '<h2 id="' in html
+            for target in re.findall(r'href="([^"#?]+\.html)(?:[?#][^"]*)?"', html):
+                if not target.startswith(("http://", "https://")):
+                    assert (".zh-TW." in target) == (lang == "zh-TW"), (name, target)
             if name.startswith(("cli", "supported-models")):
                 assert "<table>" in html
             if name.startswith("cli"):
                 assert "<pre><code>" in html
+
+def test_localized_document_navigation():
+    root = Path(__file__).resolve().parents[2]
+    pairs = [
+        root / "README.md",
+        *(root / "docs").rglob("README.zh-TW.md"),
+        *(root / "docs").rglob("USER_GUIDE.zh-TW.md"),
+        root / "docs/core/supported-models.md",
+    ]
+    english = {path.with_name(path.name.replace(".zh-TW.", ".")) for path in pairs}
+    localized = {
+        path: path.with_name(path.stem + ".zh-TW.md") for path in english
+    }
+    all_pages = english | set(localized.values())
+    for path in all_pages:
+        assert path.is_file(), path
+        links = re.findall(r"\]\(([^)]+)\)", path.read_text(encoding="utf-8"))
+        targets = {
+            (path.parent / link.split("#", 1)[0]).resolve()
+            for link in links
+            if not link.startswith(("#", "http://", "https://"))
+        }
+        is_zh = ".zh-TW." in path.name
+        opposite = english if is_zh else set(localized.values())
+        if path.parent == root:
+            sibling = root / ("README.md" if is_zh else "README.zh-TW.md")
+            assert sibling in targets
+            opposite = opposite - {sibling}
+        assert not (targets & opposite), (path, targets & opposite)
