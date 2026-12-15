@@ -1,7 +1,5 @@
 # Wavegen Tool Core
 
-[繁體中文](README.zh-TW.md)
-
 `wavegen_tool_core` is the instrument-facing authority for Wavegen Tool. It
 owns model identity, capabilities, request admission, command planning,
 VISA/backend behavior, simulation, and hardware safety. The CLI and

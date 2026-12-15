@@ -1,6 +1,6 @@
 # Wavegen Tool CLI
 
-[繁體中文](README.zh-TW.md) · [User Guide](USER_GUIDE.md)
+[User Guide](USER_GUIDE.md)
 
 ## Documentation Set
 

@@ -1,7 +1,5 @@
 # Wavegen Tool Core
 
-[English](README.md)
-
 `wavegen_tool_core` 是 Wavegen Tool 面向儀器行為的權威來源，負責型號身分識別、能力、請求接收、命令規劃、VISA/Backend 行為、模擬及硬體安全。CLI 與 WebUI 套件是 Core 的 Adapter，不得另行實作平行的身分識別、能力、SCPI、VISA 或安全機制。
 
 ## 用途與權責

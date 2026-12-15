@@ -2,8 +2,6 @@
 
 Windows 桌面程式與可攜 ZIP 的說明請見 [Windows 桌面版與打包](../../README.zh-TW.md#windows-desktop)。
 
-[English](README.md)
-
 ## 文件分工
 
 操作及安全說明請見[使用指南](USER_GUIDE.zh-TW.md)。

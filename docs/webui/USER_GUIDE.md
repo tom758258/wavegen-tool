@@ -1,6 +1,6 @@
 # Wavegen Tool WebUI / Desktop User Guide
 
-[繁體中文](USER_GUIDE.zh-TW.md) · [Supported Models](../core/supported-models.md)
+[Supported Models](../core/supported-models.md)
 
 ## Choose Your Interface
 
@@ -41,7 +41,7 @@ Open Desktop or Browser WebUI as described above.
 
 Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.
 
-Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and language links retain the theme. Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages. Optional online references need an internet connection.
+Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and local navigation retains the theme. To read Help in another language, change the UI language and open Help again. Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages. Optional online references need an internet connection.
 
 ## Connect a device and select a mode
 
@@ -83,16 +83,16 @@ State controls show the available action based on confirmed readings. When state
 
 ## Command Workbench
 
-Open operations by category; entries without an executable editor show the reason. The following sections describe the main operating recipes.
+Open operations by category; entries without an executable editor show the reason. The categories are Output, Waveform Setup, Channel Status, Sync, Dual Channel, Arbitrary, System and Workflows. Output contains Output Control and Output Setup; the following sections describe the main operating recipes.
 
 ### Modulation, Burst, Sweep, Sync and System Information
 
 - Modulation in Waveform Setup offers AM, AM-DSSC, FM, PM, FSK, BPSK, PWM and Sum where supported. Choose a carrier, source and modulation parameters such as depth or deviation.
-- Burst offers Counted and Gated modes. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
+- In Operating Mode, choose Burst, then select Counted or Gated from Type. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
 - Sweep offers Linear, Logarithmic and List. Use start, stop and sweep time for a range, or enter the frequencies and dwell for a list.
 - Sync contains Sync Output and Phase Sync. Sync configuration and Sync ON are available in Simulate, with configuration planning in Dry-run. Supported Live contexts allow explicit Sync OFF.
 - Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. In supported modes, the same button appears beside a BUS trigger source in Tracking Counted Burst and Native Arbitrary Sequence. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.
-- System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status and Advanced Mode Readback show observed values when available.
+- System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status shows available channel observations. To read advanced-mode settings in Simulate or Live, use Read settings in Waveform Setup and inspect the available readback in Latest Successful Result or Result Detail. Advanced Mode Readback is not a separate workspace.
 
 Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, PM, PWM and Sum, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps. The workspace explains unavailable actions.
 
@@ -125,7 +125,7 @@ Open the Workflows category in the Command Workbench and select the operation yo
 - Waveform Sequence runs up to 62 timed waveform entries in order. For example, add Sine for 1 s, Square for 2 s and Triangle for 1 s. Expand a card to change its duration or waveform parameters.
 - Software Sequence combines up to 250 ordered operations and waits. Use Category to choose an operation, then configure its channel and parameters on the card. Enable loop to edit Loop count. Turning it off keeps the entered value for later use and runs the sequence once. The limits are 10,000 loops and 1,000,000 total step executions. Creating Arbitrary segments or native sequences requires one loop.
 
-Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loading replaces the draft after confirmation. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.
+Timed Output, Waveform Sequence and Software Sequence support portable JSON. Load JSON replaces the draft after confirmation; Save JSON stores the current settings. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.
 
 ### Operating example: simulated Timed Output
 

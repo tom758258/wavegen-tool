@@ -1,6 +1,6 @@
 # Wavegen Tool CLI User Guide
 
-[繁體中文](USER_GUIDE.zh-TW.md) · [Supported Models](../core/supported-models.md)
+[Supported Models](../core/supported-models.md)
 
 ## Choose Your Interface
 

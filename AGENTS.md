@@ -126,7 +126,13 @@ planning, simple and surgical changes, and text-file hygiene.
   `README.md` or focused contributor documentation. Include in `USER_GUIDE.md`
   only the minimum information required for normal user operation.
 - English documentation is the default. Keep English and Traditional Chinese
-  documentation semantically aligned and update both together. If bundled
+  documentation semantically aligned and update both together. Only the root
+  README language pair provides cross-language navigation; localized component
+  READMEs and User Guides link to the corresponding language when available.
+  WebUI/Desktop Help follows the UI language; CLI Help follows `--lang`.
+  Traditional Chinese User Guides use Chinese-first UI labels with the exact
+  English labels in parentheses at headings, key steps or first use; preserve
+  machine identifiers and avoid repeated annotations in ordinary prose. If bundled
   offline Help is introduced, follow its documented generation workflow, use
   the existing generator, and synchronize only the generated assets owned by
   the affected runtime surface(s). Generated Help HTML must not be manually
