@@ -57,7 +57,7 @@ wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 100
 <table><thead><tr><th>Backend</th><th>USB</th><th>TCPIP / LAN</th></tr></thead><tbody><tr><td><code>system</code></td><td>Yes</td><td>Yes</td></tr>
 <tr><td><code>@py</code></td><td>No</td><td>Yes</td></tr>
 <tr><td><code>@bt</code></td><td>No</td><td>No</td></tr></tbody></table>
-<p>Explicitly list resources, then set <code>WAVEGEN_TOOL_RESOURCE</code> to the exact selected instrument resource. Choose the corresponding backend; there is no added backend fallback. <code>--live-only</code> opens resources and queries IDN; normal listing does not open instruments. 33510B is not Product Live.</p>
+<p>Explicitly list resources, then set <code>WAVEGEN_TOOL_RESOURCE</code> to the exact selected instrument resource. Choose the corresponding backend: <code>system</code> selects IVI (<code>@ivi</code>), and <code>@py</code> selects PyVISA-py. There is no automatic backend fallback. <code>--live-only</code> opens resources and queries IDN; normal listing does not open instruments. 33510B is not Product Live.</p>
 <pre><code>wavegen-tool list-resources --backend system
 wavegen-tool list-resources --backend '@py'
 wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --json

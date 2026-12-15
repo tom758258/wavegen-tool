@@ -47,9 +47,9 @@ uv run wavegen-tool <command> --help
 一般安裝包含 `pyvisa`、`pyvisa-py`、`psutil` 及 `zeroconf`。鎖定的環境支援 `--backend @py` TCPIP/LAN，不需另行安裝。
 
 - 預設 `--backend system` 需要系統提供的 VISA 執行環境，例如 Keysight IO Libraries Suite。
-- 它呼叫 `pyvisa.ResourceManager()` 並使用 PyVISA 自身的預設 Backend 解析，不保證選用 `@ivi`。
+- 它明確呼叫 `pyvisa.ResourceManager("@ivi")`。
 - 明確指定 `--backend @py` 則呼叫 `pyvisa.ResourceManager("@py")`。
-- Wavegen 不提供 Backend fallback。
+- `PYVISA_LIBRARY` 無法覆寫 Wavegen 選用的 wrapper 或指定自訂 VISA 程式庫。所選 Backend 無法載入時，操作會失敗，不會自動切換 Backend。
 - Product Live 仍接受 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN；`@py` 搭配 USB 遭拒絕，`@bt` 沒有 Product Live 範圍。
 
 <a id="safe-quick-start"></a>
@@ -243,7 +243,7 @@ uv run wavegen-tool list-resources --simulate --json
 
 - 列出 Resource 或取得 IDN 回應，不能建立所選 Backend／傳輸方式的可用 Product Live 控制。
 - Core 識別／控制矩陣仍為 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN。
-- Wavegen 不額外提供 Backend fallback；一般操作的 `system` 保留 PyVISA 自身的預設解析。
+- Wavegen 不會自動切換 Backend；`system` 明確選用 IVI（`@ivi`）。
 
 ## 儀器檢查
 
@@ -1186,10 +1186,10 @@ Full 在建立產物前需要可讀取的 Git HEAD 及乾淨的工作樹，並�
 - 使用 `-Connection usb -Backend system` 對應明確的 `USB...` Resource，或使用 `-Connection tcpip` 搭配 `-Backend system` 或 `-Backend '@py'` 對應明確的 `TCPIP...`（LAN）Resource。
 - 其他 Backend／傳輸方式組合會遭拒絕。
 - LAN PlanOnly 與 Real Full 應選用相同的預定 Backend；證據僅適用於實際執行的 Backend 與傳輸方式。
-- Real Full 在每個實機子程序固定 VISA wrapper：`system` 需要 IVI（`@ivi`），`@py` 需要 PyVISA-py。
-- 保留明確設定的 IVI 程式庫路徑；若 `PYVISA_LIBRARY` 指定其他 wrapper，僅於這些子程序覆寫。
-- 缺少 IVI 時會失敗，不會改用 PyVISA-py。
-- PlanOnly 記錄所需 wrapper，但不載入；一般 Product Live 與 Smoke 保留 PyVISA 既有的解析行為。
+- Product Live、Smoke 與 Real Full 使用相同的 Core 明確 wrapper 選擇：`system` 需要 IVI（`@ivi`），`@py` 需要 PyVISA-py。
+- Real Full 也在每個實機子程序固定對應的 `PYVISA_LIBRARY`，不改變父程序環境，且不保留該變數指定的自訂 IVI 程式庫路徑。
+- Backend 載入失敗時不會自動切換。
+- PlanOnly 記錄所需 wrapper，但不載入。
 - Real Live 偵測到的身分須精確符合 `-Target`。
 - 若要進行 Full 接收驗證，請對下列每個命令加入 `-Suite full`。
 - Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。

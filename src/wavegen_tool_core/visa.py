@@ -1374,12 +1374,10 @@ def normalize_serial_termination(value: str) -> str | None:
 
 
 def create_resource_manager(pyvisa_library: str) -> VisaResourceManager:
-    """Use PyVISA's default for System VISA, without Wavegen-owned fallback."""
+    """Select the normalized PyVISA wrapper explicitly, without fallback."""
 
     import pyvisa
 
-    if pyvisa_library == "@ivi":
-        return pyvisa.ResourceManager()
     return pyvisa.ResourceManager(pyvisa_library)
 
 

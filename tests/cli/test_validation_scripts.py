@@ -1136,8 +1136,8 @@ def _use_fake_reset_visa(artifact_root, monkeypatch, *, output_on_after_reset, b
         "class RENLineOperation:\n    address_gtl = object()\n", encoding="utf-8",
     )
     post_reset_output = "1" if output_on_after_reset else "0"
-    expected_args = ("@py",) if backend == "@py" else ()
     expected_library = "@py" if backend == "@py" else "@ivi"
+    expected_args = (expected_library,)
     (package / "__init__.py").write_text(f'''
 import os
 from pathlib import Path

@@ -111,8 +111,9 @@ dependencies; no separate installation is required.
 | `@py` | No | Yes |
 | `@bt` | No | No |
 
-The default `--backend system` uses PyVISA's runtime resolution; it does not
-guarantee a particular underlying library. Wavegen does not add a backend fallback.
+The default `--backend system` explicitly selects IVI (`@ivi`); `--backend @py`
+explicitly selects PyVISA-py. A failed backend load does not trigger a fallback.
+`PYVISA_LIBRARY` cannot override Wavegen's selected wrapper or library path.
 Installing a backend does not expand Product Live scope.
 
 See [CLI installation and safety](docs/cli/README.md#installation-and-invocation).
