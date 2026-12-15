@@ -56,7 +56,10 @@ def test_cloud_evidence_uses_exact_successful_push_and_full_step(monkeypatch):
     assert CI(REPO, COMMIT, get)["run_attempt"] == 2
     full["run_attempt"] = 1
     assert CI(REPO, COMMIT, get) is None
-    full["run_attempt"] = unrelated["run_attempt"] = 2
+    unrelated["run_attempt"] = 2
+    # A successful unrelated rerun cannot lend its attempt to old full evidence.
+    assert CI(REPO, COMMIT, get) is None
+    full["run_attempt"] = 2
     full["run_id"] = 99
     assert CI(REPO, COMMIT, get) is None
     full["run_id"] = 42
@@ -121,6 +124,77 @@ def test_cloud_evidence_uses_exact_successful_push_and_full_step(monkeypatch):
         run[field] = value
         assert CI(REPO, COMMIT, get) is None
         run[field] = original
+
+
+def test_cloud_evidence_does_not_skip_newer_incomplete_runs():
+    def run(number, conclusion, status="completed"):
+        return dict(id=number, run_number=number, run_attempt=1, head_sha=COMMIT,
+                    event="push", head_branch="main", path=".github/workflows/tests.yml",
+                    repository={"full_name": REPO}, head_repository={"full_name": REPO},
+                    status=status, conclusion=conclusion)
+
+    def job(number, conclusion="success"):
+        return dict(id=number * 10, name=HELPER["FULL_TEST_JOB"], status="completed",
+                    head_sha=COMMIT, run_id=number, run_attempt=1, conclusion=conclusion,
+                    steps=[dict(name=HELPER["FULL_TEST_STEP"], status="completed",
+                                conclusion="success")])
+
+    runs = [run(3, "cancelled"), run(2, "cancelled"), run(1, "success")]
+    jobs = {3: [], 2: [], 1: [job(1)]}
+    unavailable = set()
+    queried = []
+
+    def get(path):
+        if "/workflows/" in path:
+            return {"total_count": len(runs), "workflow_runs": runs}
+        number = int(path.split("/runs/")[1].split("/")[0])
+        if "/jobs?" in path:
+            queried.append(number)
+            if number in unavailable:
+                raise OSError("fixture")
+            return {"total_count": len(jobs[number]), "jobs": jobs[number]}
+        return next(item for item in runs if item["id"] == number)
+
+    # Pending/cancelled/skipped newest evidence requires fresh tests, even
+    # when an older successful run exists.
+    for status, conclusion in (("completed", "cancelled"), ("in_progress", None),
+                               ("completed", "skipped")):
+        runs[0].update(status=status, conclusion=conclusion)
+        queried.clear()
+        assert CI(REPO, COMMIT, get) is None
+        assert queried == [3, 2]
+
+    # The known failed job between newest and older success blocks fallback.
+    jobs[2] = [job(2, "failure")]
+    for missing_newest in (False, True):
+        unavailable.clear()
+        if missing_newest:
+            unavailable.add(3)
+        with pytest.raises(HELPER["CiFailure"]) as error:
+            CI(REPO, COMMIT, get)
+        assert error.value.run_id == 2
+    unavailable.clear()
+
+    # A newer complete qualifying run can supersede earlier failures.
+    runs[0].update(status="completed", conclusion="success")
+    jobs[3] = [job(3)]
+    assert CI(REPO, COMMIT, get)["run_id"] == 3
+
+    # Match Meters' exception: a complete success after an older failed run
+    # remains usable behind newer incomplete runs, unless those contain a
+    # failed job or cannot be checked.
+    runs[:] = [run(5, "cancelled"), run(4, "cancelled"), run(3, "success"),
+               run(2, "failure")]
+    jobs.update({5: [], 4: []})
+    assert CI(REPO, COMMIT, get)["run_id"] == 3
+    jobs[4] = [job(4, "failure")]
+    with pytest.raises(HELPER["CiFailure"]) as error:
+        CI(REPO, COMMIT, get)
+    assert error.value.run_id == 4
+    jobs[4] = []
+    unavailable.add(4)
+    with pytest.raises(HELPER["CiFailure"]):
+        CI(REPO, COMMIT, get)
 
 
 def test_cloud_api_failure_or_local_environment_falls_back(monkeypatch):

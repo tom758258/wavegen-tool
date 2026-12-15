@@ -76,23 +76,32 @@ def github_evidence(repo, commit, get):
 
     if not matching:
         return None
-    # Inspect the newest run even if incomplete: its completed failed jobs block fallback.
-    # If an older known failure exists, only a later complete success can supersede it.
+    # Match Meters: normally only the newest run may provide evidence. A later
+    # complete success may supersede an older known failed run.
     newest = matching[0]
     candidate = next((r for r in matching if r.get("status") == "completed"
                       and r.get("conclusion") == "success"
                       and (known is None or order(r) > order(known))), None)
-    try:
-        for run in (newest,) if candidate is None or candidate is newest else (newest, candidate):
+    if known is not None and candidate is None:
+        return unavailable()
+    boundary = matching.index(candidate) if candidate is not None else len(matching)
+    reusable = candidate is not None and (candidate is newest or known is not None)
+    # Inspect intervening incomplete runs once, not just the newest. A failed
+    # job must block even when another run's API data is unavailable.
+    incomplete = False
+    for run in matching[:boundary + int(reusable)]:
+        try:
             run_id, attempt = run.get("id"), run.get("run_attempt")
             if not positive_integer(run_id):
-                return unavailable()
+                incomplete = True
+                continue
             if failed(run):
                 return unavailable()
             jobs_response = get(f"{base}/runs/{run_id}/jobs?filter=latest&per_page=100")
             jobs = jobs_response["jobs"]
             if not isinstance(jobs, list):
-                return unavailable()
+                incomplete = True
+                continue
             for job in jobs:
                 if (isinstance(job, dict) and job.get("head_sha") == commit
                         and (not positive_integer(job.get("run_id")) or job["run_id"] == run_id)
@@ -102,19 +111,19 @@ def github_evidence(repo, commit, get):
             latest = get(f"{base}/runs/{run_id}")
             if (not isinstance(latest, dict) or latest.get("id") != run_id
                     or latest.get("head_sha") != commit):
-                return unavailable()
+                incomplete = True
+                continue
             if failed(latest):
                 raise CiFailure(f"Tests CI run {run_id} concluded {latest['conclusion']}", run_id)
             if (latest.get("run_attempt") != attempt
-                    or any(latest.get(key) != run.get(key) for key in ("status", "conclusion"))):
-                return unavailable()
-            if jobs_response.get("total_count") != len(jobs):
-                return unavailable()
+                    or any(latest.get(key) != run.get(key) for key in ("status", "conclusion"))
+                    or jobs_response.get("total_count") != len(jobs)):
+                incomplete = True
+                continue
             if run is not candidate:
                 continue
-            if (response.get("total_count") != len(runs)
+            if (incomplete or response.get("total_count") != len(runs)
                     or any(not all(order(r)) for r in matching)
-                    or jobs_response.get("total_count") != len(jobs)
                     or not positive_integer(attempt)):
                 return unavailable()
             by_name = {}
@@ -129,7 +138,7 @@ def github_evidence(repo, commit, get):
                 by_name[job["name"]] = job
             full = by_name.get(FULL_TEST_JOB)
             if (not full or full.get("conclusion") != "success"
-                    or not any(job["run_attempt"] == attempt for job in jobs)):
+                    or full["run_attempt"] != attempt):
                 return unavailable()
             steps = full.get("steps")
             if not isinstance(steps, list):
@@ -141,8 +150,8 @@ def github_evidence(repo, commit, get):
                 return unavailable()
             return evidence(commit, "github", CI_PROFILE, reused=True, repository=repo,
                             run_id=run_id, run_attempt=attempt, job_id=full["id"])
-    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
-        return unavailable()
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+            incomplete = True
     return unavailable()
 
 
