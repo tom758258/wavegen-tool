@@ -8,8 +8,7 @@ const { version } = require("./package.json");
 
 const title = "Wavegen Tool";
 const WINDOW_STARTUP_MS = 12000;
-const iconFolder = app.isPackaged ? path.join(__dirname, "assets")
-  : path.resolve(__dirname, "../src/wavegen_tool_webui/static");
+const iconFolder = path.join(__dirname, "assets");
 const icon = path.join(iconFolder, process.platform === "win32" ? "wavegen-icon.ico" : "wavegen-icon.png");
 let host;
 let mainWindow;

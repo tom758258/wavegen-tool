@@ -259,7 +259,10 @@ def host_http_smoke(port, identity):
                      "supported-models.zh-TW.html", "help.css", "help.js"):
             client.get(f"/static/help/{page}").raise_for_status()
         for icon in ("wavegen-icon.ico", "wavegen-icon.png"):
-            client.get(f"/static/{icon}").raise_for_status()
+            response = client.get(f"/static/{icon}")
+            response.raise_for_status()
+            source = Path(__file__).resolve().parents[1] / "desktop" / "assets" / icon
+            require(response.content == source.read_bytes(), f"Served {icon} differs from source")
 
         def select(mode, **changes):
             result = client.get("/api/context").json()

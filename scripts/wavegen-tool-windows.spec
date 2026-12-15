@@ -11,7 +11,7 @@ from PyInstaller.utils.win32.versioninfo import (
 )
 
 root = Path(SPECPATH).parent.resolve()
-icon = root / "src/wavegen_tool_webui/static/wavegen-icon.ico"
+icon = root / "desktop/assets/wavegen-icon.ico"
 project_version = version("wavegen-tool")
 version_fields = tuple(map(int, project_version.split("."))) + (0,)
 
@@ -46,7 +46,12 @@ if python_license is None:
     raise SystemExit("Missing license from the installed Python runtime.")
 metadata.append((str(python_license), "third_party/Python"))
 
-static = collect_data_files("wavegen_tool_webui", includes=["static/*", "static/help/*"])
+static = collect_data_files(
+    "wavegen_tool_webui", includes=["static/*", "static/help/*"],
+    excludes=["static/wavegen-icon.ico", "static/wavegen-icon.png"],
+)
+static.extend((str(icon.with_suffix(suffix)), "wavegen_tool_webui/static")
+              for suffix in (".ico", ".png"))
 cli_help = collect_data_files("wavegen_tool_cli", includes=["help/**"])
 
 

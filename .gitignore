@@ -57,7 +57,6 @@ data/
 # Local/private project notes
 Local/
 
-# Desktop dependencies and staged icon assets
+# Desktop dependencies
 /node_modules/
 /desktop/node_modules/
-/desktop/assets/

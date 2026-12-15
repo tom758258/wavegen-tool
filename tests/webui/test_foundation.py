@@ -4,6 +4,7 @@ import asyncio
 import json
 import socket
 from contextlib import asynccontextmanager
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -83,6 +84,25 @@ async def run(client, action, **args):
 
 def never_open(_backend):
     raise AssertionError("This request must make no Live VISA calls")
+
+
+def test_application_icons_match_desktop_assets():
+    async def scenario():
+        assets = Path(__file__).resolve().parents[2] / "desktop" / "assets"
+        async with browser(never_open) as (client, _app):
+            page = await client.get("/")
+            assert 'href="/static/wavegen-icon.ico"' in page.text
+            for name in ("wavegen-icon.ico", "wavegen-icon.png"):
+                url = f"/static/{name}"
+                response = await client.get(url)
+                assert response.status_code == 200
+                assert response.content == (assets / name).read_bytes()
+                assert response.headers["content-type"].startswith("image/")
+                head = await client.head(url)
+                assert head.status_code == 200
+                assert not head.content
+
+    asyncio.run(scenario())
 
 
 def test_session_and_sse_snapshot_after_fast_completion():
