@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
+import configparser
+import email
+import tarfile
+import time
 from importlib.metadata import version
 import json
 import os
@@ -18,6 +21,10 @@ import zipfile
 import uuid
 import xml.etree.ElementTree as ET
 
+from release_artifacts import (
+    create_windows_zip, extract_windows_zip, linked, release_names, safe_output,
+    sha256_file, verify_assets, write_checksums,
+)
 from release_test_evidence import (
     clean_source, invalidate_local_evidence, select_evidence, validate_attempt, validate_evidence,
     verify_node_report,
@@ -33,6 +40,11 @@ RELEASE_ROOT = ROOT / "release"
 ACCEPTANCE_ROOT = WORK / "release_acceptance"
 PYTHON = sys.executable
 SOURCE_ICON = ROOT / "desktop/assets/wavegen-icon.ico"
+ACCEPTANCE_CHECKS = (
+    "clean_commit", "locked_tools", "versions", "tests", "build", "hashes",
+    "isolated_python_install", "extracted_windows_apps", "preflight_plan_only",
+    "same_revision_and_hashes",
+)
 
 
 def run(*command, cwd=ROOT, capture=False, env=None, timeout=1800):
@@ -40,6 +52,8 @@ def run(*command, cwd=ROOT, capture=False, env=None, timeout=1800):
     invoked = command
     if os.name == "nt" and command[0] == "npm":
         invoked = [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", "npm.cmd", *command[1:]]
+    env = dict(os.environ if env is None else env)
+    env.pop("WAVEGEN_RELEASE_CI_TOKEN", None)
     result = subprocess.run(invoked, cwd=cwd, check=True, text=True, encoding="utf-8",
                             stdout=subprocess.PIPE if capture else None, timeout=timeout, env=env)
     return result.stdout.strip() if capture else None
@@ -52,15 +66,18 @@ def clean_head():
 
 
 def hash_file(file):
-    with file.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    return sha256_file(file)
 
 
-def version_info():
+def version_info(source=ROOT):
+    import tomllib
+
     app_version = version("wavegen-tool")
-    package = json.loads((ROOT / "desktop/package.json").read_text(encoding="utf-8"))
-    lock = json.loads((ROOT / "desktop/package-lock.json").read_text(encoding="utf-8"))
-    require(app_version == package["version"] == lock["version"] == lock["packages"][""]["version"],
+    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    package = json.loads((source / "desktop/package.json").read_text(encoding="utf-8"))
+    lock = json.loads((source / "desktop/package-lock.json").read_text(encoding="utf-8"))
+    require(app_version == project["version"] == package["version"] == lock["version"]
+            == lock["packages"][""]["version"],
             "Python and Desktop package versions differ")
     return app_version
 
@@ -69,7 +86,27 @@ def need_windows():
     require(sys.platform == "win32" and sys.version_info[:2] == (3, 13)
             and struct.calcsize("P") == 8 and os.environ.get("PROCESSOR_ARCHITECTURE") == "AMD64",
             "Use Windows x64 with 64-bit Python 3.13")
-    WORK.mkdir(exist_ok=True)
+    safe_output(WORK, ROOT, allow_root=False).mkdir(exist_ok=True)
+
+
+def locked_tools():
+    require(Path(sys.prefix).resolve() == (ROOT / ".venv").resolve(),
+            "Run acceptance using the project .venv Python")
+    require(not sys.flags.optimize and os.environ.get("PYTHONOPTIMIZE") in (None, "", "0")
+            and not os.environ.get("PYTHONPATH"), "Disable optimization and external import paths")
+    for command in (("git", "--version"), ("uv", "--version"), ("node", "--version"),
+                    ("npm", "--version"), ("powershell.exe", "-NoProfile", "-Command",
+                    "$PSVersionTable.PSVersion.ToString()"),
+                    ("pwsh", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"),
+                    (PYTHON, "-m", "PyInstaller", "--version"),
+                    (PYTHON, "-c", "import tkinter")):
+        run(*command, capture=True)
+    try:
+        run("uv", "sync", "--check", "--locked", "--all-extras", "--python", PYTHON)
+    except subprocess.CalledProcessError:
+        print("Synchronize the project environment: uv sync --python 3.13 --all-extras "
+              "--locked --link-mode=copy", file=sys.stderr)
+        raise
 
 
 def bundle_files():
@@ -153,46 +190,116 @@ def verify_bundle(folder, app_version, *, desktop=False):
     require(required <= present, "Windows desktop files or license notices are missing")
 
 
-def build_bundle():
+def build_bundle(source=ROOT):
     need_windows()
-    app_version = version_info()
-    verify_icons(SOURCE_ICON)
+    app_version = version_info(source)
+    verify_icons(source / "desktop/assets/wavegen-icon.ico")
+    dist = safe_output(source / "dist", source)
+    work = safe_output(source / ".tmp_tests/pyinstaller", source)
+    bundle = safe_output(dist / "wavegen-tool", source)
     require(version("zeroconf") == "0.154.1", "Review the zeroconf notices for the installed version")
     import tkinter
     root = tkinter.Tk()
     root.withdraw()
     tcl_version = str(root.tk.call("info", "patchlevel"))
     root.destroy()
-    run(PYTHON, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", DIST,
-        "--workpath", WORK / "pyinstaller", ROOT / "scripts/wavegen-tool-windows.spec")
-    shutil.copy2(ROOT / "LICENSE", BUNDLE)
-    shutil.copy2(ROOT / "THIRD_PARTY_NOTICES.txt", BUNDLE)
-    tcl_license = BUNDLE / "_internal/_tcl_data/license.terms"
+    run(PYTHON, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", dist,
+        "--workpath", work, source / "scripts/wavegen-tool-windows.spec", cwd=source,
+        env={**os.environ, "PYTHONPATH": str(source / "src")})
+    shutil.copy2(source / "LICENSE", bundle)
+    shutil.copy2(source / "THIRD_PARTY_NOTICES.txt", bundle)
+    tcl_license = bundle / "_internal/_tcl_data/license.terms"
     if not tcl_license.is_file():
         require(re.fullmatch(r"8\.6\.(12|13|14|15|16|17)", tcl_version),
                 f"Supply the verified upstream Tcl license for Tcl {tcl_version}")
-        shutil.copy2(ROOT / "scripts/licenses/tcl-8.6.license.terms", tcl_license)
-    verify_bundle(BUNDLE, app_version)
+        shutil.copy2(source / "scripts/licenses/tcl-8.6.license.terms", tcl_license)
+    verify_bundle(bundle, app_version)
 
 
-def build_desktop():
-    build_bundle()
-    run("npm", "ci", "--no-audit", "--no-fund", cwd=ROOT / "desktop")
+def build_desktop(source=ROOT):
+    build_bundle(source)
+    desktop = safe_output(source / "dist/desktop/win-unpacked", source)
+    safe_output(source / "desktop/node_modules", source)
+    run("npm", "ci", "--no-audit", "--no-fund", cwd=source / "desktop")
     env = {**os.environ, "CSC_IDENTITY_AUTO_DISCOVERY": "false"}
-    run("npm", "run", "dist:win", cwd=ROOT / "desktop", env=env)
-    for child in BUNDLE.iterdir():
-        destination = DESKTOP / child.name
+    run("npm", "run", "dist:win", cwd=source / "desktop", env=env)
+    for child in (source / "dist/wavegen-tool").iterdir():
+        destination = desktop / child.name
         if child.is_dir():
             shutil.copytree(child, destination)
         else:
             shutil.copy2(child, destination)
-    verify_bundle(DESKTOP, version_info(), desktop=True)
+    verify_bundle(desktop, version_info(source), desktop=True)
+    return desktop
 
 
-def build_distributions(destination):
-    run("uv", "lock", "--check")
+def build_distributions(destination, source=ROOT):
+    run("uv", "lock", "--check", cwd=source)
     run("uv", "build", "--no-sources", "--no-create-gitignore",
-        "--build-constraints", ROOT / "scripts/build-constraints.txt", "--out-dir", destination)
+        "--build-constraints", source / "scripts/build-constraints.txt", "--out-dir", destination,
+        cwd=source)
+
+
+def snapshot(destination):
+    # Copy only committed source paths, not ignored build outputs or developer files.
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+    for name in filter(None, raw.decode("utf-8").split("\0")):
+        source = ROOT / name
+        require(source.resolve().is_relative_to(ROOT) and not any(
+            linked(p) for p in (source, *source.parents)), "Unsafe tracked source path")
+        require(source.is_file(), "Missing tracked source file")
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def check_distribution_metadata(directory, app_version):
+    import tomllib
+    from packaging.markers import Marker
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extras = project.get("optional-dependencies", {})
+    expected = {Requirement(raw) for raw in project.get("dependencies", [])}
+    for extra, dependencies in extras.items():
+        for raw in dependencies:
+            requirement = Requirement(raw)
+            marker = f'extra == "{canonicalize_name(extra)}"'
+            if requirement.marker:
+                marker = f"({requirement.marker}) and {marker}"
+            requirement.marker = Marker(marker)
+            expected.add(requirement)
+    _, wheel, sdist, _ = release_names(app_version)
+    with zipfile.ZipFile(directory / wheel) as archive:
+        prefix = f"wavegen_tool-{app_version}.dist-info/"
+        wheel_metadata = email.message_from_bytes(archive.read(prefix + "METADATA"))
+        entries = configparser.ConfigParser(interpolation=None)
+        entries.read_string(archive.read(prefix + "entry_points.txt").decode("utf-8"))
+        require(dict(entries["console_scripts"]) == project["scripts"], "Wheel entry points mismatch")
+        names = set(archive.namelist())
+        require(all(any(name.startswith(package + "/") for name in names)
+                    for package in ("wavegen_tool_core", "wavegen_tool_cli", "wavegen_tool_webui")),
+                "Wheel import packages missing")
+        require(all(name in names for name in (
+            "wavegen_tool_cli/help/cli.html", "wavegen_tool_cli/help/cli.zh-TW.html",
+            "wavegen_tool_webui/static/help/webui.html",
+            "wavegen_tool_webui/static/help/webui.zh-TW.html",
+            "wavegen_tool_webui/static/wavegen-icon.ico",
+            "wavegen_tool_webui/static/wavegen-icon.png",
+        )), "Wheel package data missing")
+    with tarfile.open(directory / sdist, "r:gz") as archive:
+        member = archive.getmember(f"wavegen_tool-{app_version}/PKG-INFO")
+        require(member.isfile(), "Invalid sdist metadata member")
+        with archive.extractfile(member) as stream:
+            sdist_metadata = email.message_from_binary_file(stream)
+    for info in (wheel_metadata, sdist_metadata):
+        require(info["Name"] == project["name"] and info["Version"] == app_version
+                and info["Requires-Python"] == project["requires-python"], "Distribution metadata mismatch")
+        require({Requirement(raw) for raw in info.get_all("Requires-Dist", [])} == expected,
+                "Distribution dependency metadata mismatch")
+        require({canonicalize_name(extra) for extra in info.get_all("Provides-Extra", [])}
+                == {canonicalize_name(extra) for extra in extras}, "Distribution extras mismatch")
 
 
 def release_folder(app_version):
@@ -200,43 +307,36 @@ def release_folder(app_version):
 
 
 def windows_zip(folder, archive, app_version=None):
-    root_name = f"wavegen-tool-{app_version}" if app_version is not None else "wavegen-tool"
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as package:
-        for file in sorted(folder.rglob("*")):
-            if file.is_file():
-                package.write(file, Path(root_name) / file.relative_to(folder))
+    create_windows_zip(folder, archive, app_version)
 
 
-def files_for_release(folder, app_version):
-    names = set()
-    patterns = (
-        f"wavegen-tool-{app_version}-windows-x64.zip",
-        f"wavegen_tool-{app_version}-*.whl",
-        f"wavegen_tool-{app_version}.tar.gz",
-    )
-    for pattern in patterns:
-        found = sorted(folder.glob(pattern))
-        require(len(found) == 1, f"Release staging must contain one {pattern}")
-        names.add(found[0].name)
-    return sorted(names)
-
-
-def build_release(folder=None):
+def build_release(folder=None, *, use_snapshot=False):
+    need_windows()
     app_version = version_info()
-    folder = folder if folder is not None else release_folder(app_version)
+    formal = folder is not None
+    folder = safe_output(folder if formal else release_folder(app_version),
+                         WORK if formal else RELEASE_ROOT)
     require(not folder.exists(), "Move the existing versioned release directory before rebuilding")
     folder.mkdir(parents=True)
-    build_desktop()
-    build_distributions(folder)
-    windows_zip(DESKTOP, folder / f"wavegen-tool-{app_version}-windows-x64.zip", app_version)
-    files = files_for_release(folder, app_version)
-    (folder / "checksums.txt").write_text(
-        "".join(f"{hash_file(folder / name)}  {name}\n" for name in files),
-        encoding="ascii", newline="\n",
-    )
+    if formal or use_snapshot:
+        with tempfile.TemporaryDirectory(prefix="source-", dir=WORK) as temporary:
+            source = Path(temporary)
+            revision = clean_head()
+            snapshot(source)
+            require(clean_head() == revision, "Source changed while preparing snapshot")
+            build_distributions(folder, source)
+            desktop = build_desktop(source)
+            windows_zip(desktop, folder / release_names(app_version)[0], app_version)
+            require(clean_head() == revision, "Source changed during snapshot build")
+    else:
+        desktop = build_desktop()
+        build_distributions(folder)
+        windows_zip(desktop, folder / release_names(app_version)[0], app_version)
+    check_distribution_metadata(folder, app_version)
+    write_checksums(folder, app_version)
 
 
-def install_distributions(folder, work):
+def install_distributions(folder, work, checks=None):
     dependency_lock = work / "requirements.txt"
     run("uv", "export", "--locked", "--no-dev", "--no-default-groups", "--extra", "webui",
         "--no-emit-project", "--format", "requirements-txt", "--output-file", dependency_lock,
@@ -248,43 +348,34 @@ def install_distributions(folder, work):
         run("uv", "pip", "sync", "--require-hashes", "--python", env_python, dependency_lock, cwd=work)
         run("uv", "pip", "install", "--no-deps", "--build-constraints",
             ROOT / "scripts/build-constraints.txt", "--python", env_python, artifact, cwd=work)
-        installed_smoke(venv, version_info(), work)
+        kind = "wheel" if artifact.suffix == ".whl" else "sdist"
+        installed_smoke(venv, version_info(), work, None if checks is None else checks[kind])
 
 
 def verify_release(folder, app_version):
-    names = files_for_release(folder, app_version)
-    hashes = {name: hash_file(folder / name) for name in names}
-    require({entry.name for entry in folder.iterdir()} == set(names) | {"checksums.txt"},
-            "Release bundle has unexpected files")
-    require((folder / "checksums.txt").read_text(encoding="ascii") == "".join(
-        f"{hashes[name]}  {name}\n" for name in names
-    ), "Release checksums did not match")
-    hashes["checksums.txt"] = hash_file(folder / "checksums.txt")
-    return hashes
+    try:
+        return verify_assets(folder, app_version)
+    except (OSError, ValueError) as error:
+        raise RuntimeError("Release checksums did not match or artifact layout is invalid") from error
 
 
 def smoke_folder(folder, *, desktop=False):
     need_windows()
     app_version = version_info()
     verify_bundle(folder, app_version, desktop=desktop)
-    download = DIST / "download"
+    download = safe_output(DIST / "download", ROOT)
     download.mkdir(exist_ok=True)
     mode = "desktop" if desktop else "bundle"
     archive = download / f"wavegen-tool-{mode}-windows-x64.zip"
+    safe_output(archive, download)
+    archive.unlink(missing_ok=True)
     windows_zip(folder, archive)
     with tempfile.TemporaryDirectory(prefix="Windows 測試 ", dir=WORK) as path:
-        extract_smoke(archive, app_version, Path(path), desktop=desktop, versioned=False)
+        extract_smoke(archive, app_version, Path(path), desktop=desktop, versioned=False, basic=True)
 
 
-def extract_smoke(archive, app_version, work, *, desktop=True, versioned=True):
-    root_name = f"wavegen-tool-{app_version}" if versioned else "wavegen-tool"
-    with zipfile.ZipFile(archive) as packaged:
-        for entry in packaged.infolist():
-            name = Path(entry.filename)
-            require(not name.is_absolute() and bool(name.parts) and name.parts[0] == root_name
-                    and ".." not in name.parts, "Unexpected archive path")
-        packaged.extractall(work)
-    extracted = work / root_name
+def extract_smoke(archive, app_version, work, checks=None, *, desktop=True, versioned=True, basic=False):
+    extracted = extract_windows_zip(archive, work / "extracted", app_version if versioned else None)
     verify_bundle(extracted, app_version, desktop=desktop)
     executables = [f"{entry}.exe" for entry in (CLI, LAUNCHER, HOST)]
     if desktop:
@@ -303,7 +394,7 @@ def extract_smoke(archive, app_version, work, *, desktop=True, versioned=True):
     for exe, product_version in zip(executables, metadata, strict=True):
         require(product_version in {app_version, app_version + ".0"},
                 f"Unexpected Windows product version for {exe}")
-    frozen_smoke(extracted, app_version, work, desktop=desktop)
+    frozen_smoke(extracted, app_version, work, desktop=desktop, basic=basic, checks=checks)
 
 
 def required_test_env():
@@ -357,18 +448,18 @@ def run_required_tests(run_dir, checks=None):
 
 
 def new_run_directory(output_root):
-    output_root = output_root.absolute()
-    # Release evidence is local, ignored, and must not traverse links.
-    require(output_root.resolve() != WORK.resolve() and output_root.resolve().is_relative_to(WORK.resolve()),
-            "Acceptance output must be below .tmp_tests")
-    for ancestor in (output_root, *output_root.parents):
-        require(not ancestor.is_symlink() and not getattr(ancestor, "is_junction", lambda: False)(),
-                "Acceptance output cannot traverse links")
-        if ancestor == WORK:
-            break
+    output_root = safe_output(output_root, WORK)
     run_dir = output_root / ("run-" + uuid.uuid4().hex)
-    run_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True, exist_ok=False)
     return run_dir
+
+
+def runtime_checks():
+    return {
+        **{kind: dict.fromkeys(("cli", "imports_and_help", "worker", "launcher", "host"), "not_run")
+           for kind in ("wheel", "sdist")},
+        "windows": dict.fromkeys(("cli", "worker", "host", "launcher", "desktop"), "not_run"),
+    }
 
 
 def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
@@ -377,31 +468,46 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
         "status": "failed", "hardware_touched": False,
         "test_mode": test_mode, "test_evidence": None,
         "test_attempt": dict(source="unknown", status="not_run", fallback=False, failure_kind=None),
-        "checks": {name: "not_run" for name in (
-            "clean_commit", "locked_tools", "tests", "build", "hashes",
-            "isolated_python_install", "extracted_windows_apps", "same_revision_and_hashes",
-        )},
+        "checks": dict.fromkeys(ACCEPTANCE_CHECKS, "not_run"),
         "local_test_checks": dict(pytest="not_run", desktop_node="not_run"),
         "manual_native_review": "not_run",
         "real_instrument_validation": "not_run",
         "artifacts": {},
+        "stages": {},
+        "runtime_checks": runtime_checks(),
+        "plan_checks": {"preflight": "not_run", "plan_only": "not_run"},
     }
 
     def check(name, operation):
         report["checks"][name] = "failed"
-        result = operation()
-        report["checks"][name] = "passed"
-        return result
+        stage = report["stages"][name] = {"exit_code": 1}
+        started = time.monotonic()
+        try:
+            result = operation()
+            report["checks"][name] = "passed"
+            stage["exit_code"] = 0
+            return result
+        except Exception as error:
+            stage["failure_kind"] = type(error).__name__
+            if isinstance(error, subprocess.CalledProcessError):
+                stage["exit_code"] = error.returncode
+            raise
+        finally:
+            stage["duration_seconds"] = round(time.monotonic() - started, 3)
 
     try:
-        if test_mode == "Full":
+        if test_mode == "Full" and os.environ.get("GITHUB_ACTIONS") != "true":
             invalidate_local_evidence(run_dir)
-        need_windows()
         revision = check("clean_commit", clean_head)
-        app_version = version_info()
-        report.update({"commit": revision, "version": app_version})
-        check("locked_tools", lambda: run("uv", "sync", "--python", "3.13", "--all-extras",
-                                          "--locked", "--link-mode", "copy"))
+        report["commit"] = revision
+
+        def tools():
+            need_windows()
+            locked_tools()
+
+        check("locked_tools", tools)
+        app_version = check("versions", version_info)
+        report["version"] = app_version
 
         report["test_evidence"] = check(
             "tests", lambda: select_evidence(
@@ -413,25 +519,34 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
         folder = run_dir / "release" / app_version
         check("build", lambda: build_release(folder))
         hashes = check("hashes", lambda: verify_release(folder, app_version))
+        report["artifacts"] = hashes
         with tempfile.TemporaryDirectory(prefix="Acceptance 驗收 ", dir=WORK) as path:
             work = Path(path)
-            check("isolated_python_install", lambda: install_distributions(folder, work))
+            check("isolated_python_install", lambda: install_distributions(
+                folder, work, report["runtime_checks"]))
             archive = next(folder.glob("*.zip"))
-            check("extracted_windows_apps", lambda: extract_smoke(archive, app_version, work))
+            check("extracted_windows_apps", lambda: extract_smoke(
+                archive, app_version, work, report["runtime_checks"]["windows"]))
+
+        check("preflight_plan_only", lambda: preflight_plan_only(
+            run_dir, revision, report["plan_checks"]))
 
         def compare():
             require(clean_head() == revision, "Checkout changed during acceptance")
             require(verify_release(folder, app_version) == hashes, "Artifacts changed during acceptance")
         check("same_revision_and_hashes", compare)
-        report["artifacts"] = hashes
         report["status"] = "passed"
+    except Exception as error:
+        # Exception messages and child logs may contain local paths or tokens.
+        report["failure_kind"] = type(error).__name__
+        raise
     finally:
         (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         summary = [
             "# Wavegen Tool Release Acceptance", "", f"Result: {report['status']}",
             f"Commit: {report.get('commit', 'unavailable')}",
             f"Version: {report.get('version', 'unavailable')}",
-            "Hardware touched: false",
+            "Hardware touched: false", f"Test mode: {test_mode}",
             f"Test evidence: {(report['test_evidence'] or {}).get('source', 'unavailable')}",
             f"Test source: {report['test_attempt']['source']}",
             f"Test result: {report['test_attempt']['status']}",
@@ -441,24 +556,83 @@ def acceptance(test_mode="Auto", output_root=ACCEPTANCE_ROOT):
               if key in report["test_attempt"]),
             "", "| Check | Result |", "| --- | --- |",
             *(f"| {name} | {result} |" for name, result in report["checks"].items()),
+            "", "Stage details: see report.json.",
+            *([f"Failure category: {report['failure_kind']}"] if "failure_kind" in report else []),
             "", "## Local tests in this run", "", "| Check | Result |", "| --- | --- |",
             *(f"| {name} | {result} |" for name, result in report["local_test_checks"].items()),
         ]
+        for kind, checks in {**report["runtime_checks"], "plan": report["plan_checks"]}.items():
+            summary.extend(["", f"## {kind}", "", "| Check | Result |", "| --- | --- |",
+                            *(f"| {name} | {result} |" for name, result in checks.items())])
         (run_dir / "summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
         print(f"Acceptance report: {run_dir / 'report.json'}", flush=True)
 
 
-def verify_accepted(folder, report_path):
+def preflight_plan_only(run_dir, revision, checks):
+    # PlanOnly already invokes Preflight and fails if it does not pass.
+    output = run_dir / "plan-only"
+    checks["preflight"] = "failed"
+    plan = {}
+    try:
+        run("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", ROOT / "scripts/live-cli-check.ps1", "-Target", "keysight-33521b",
+            "-Connection", "usb", "-Resource", "USB0::0x0000::0x0000::RELEASE-PLAN::INSTR",
+            "-Backend", "system", "-Suite", "smoke", "-PlanOnly", "-Python", PYTHON,
+            "-OutputRoot", output)
+    finally:
+        reports = list(output.glob("*/shareable/report.json"))
+        if len(reports) == 1:
+            plan = json.loads(reports[0].read_text(encoding="utf-8-sig"))
+            preflight = [case for case in plan.get("cases", []) if case.get("name") == "preflight"]
+            if len(preflight) == 1 and preflight[0].get("status") == "PASS":
+                checks["preflight"] = "passed"
+                checks["plan_only"] = "failed"
+    require(checks["preflight"] == "passed" and plan.get("status") == "PASS"
+            and plan.get("validation_mode") == "live-plan-only"
+            and plan.get("git_head") == revision
+            and plan.get("target") == "keysight-33521b" and plan.get("suite") == "smoke"
+            and plan.get("hardware_touched") is False and plan.get("visa_io_performed") is False
+            and plan.get("resource_scan_performed") is False
+            and plan.get("resource_guess_performed") is False,
+            "Missing complete hardware-free Preflight/PlanOnly evidence")
+    checks["plan_only"] = "passed"
+
+
+def locate_report(output_root):
+    output_root = safe_output(output_root, WORK)
+    runs = list(output_root.glob("run-*"))
+    require(len(runs) == 1 and runs[0].is_dir() and not linked(runs[0]),
+            "Expected exactly one acceptance run")
+    require(all((runs[0] / name).is_file() and not linked(runs[0] / name)
+                for name in ("report.json", "summary.md")), "Acceptance evidence is incomplete")
+    return runs[0]
+
+
+def verify_accepted(folder, report_path, expected_mode=None):
     app_version = version_info()
+    require(report_path.is_file() and not any(linked(p) for p in (report_path, *report_path.parents)),
+            "Acceptance report must be a regular file")
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    required = {"clean_commit", "locked_tools", "tests", "build", "hashes",
-                "isolated_python_install", "extracted_windows_apps", "same_revision_and_hashes"}
+    required = set(ACCEPTANCE_CHECKS)
     require(report["status"] == "passed" and report["hardware_touched"] is False
+            and report.get("manual_native_review") == report.get("real_instrument_validation") == "not_run"
             and set(report["checks"]) == required
             and all(result == "passed" for result in report["checks"].values()),
             "The complete hardware-free acceptance report is required")
+    stages = report.get("stages", {})
+    require(set(stages) == required and all(stage.get("exit_code") == 0
+                and type(stage.get("duration_seconds")) in (int, float)
+                and stage["duration_seconds"] >= 0 for stage in stages.values()),
+            "Missing complete acceptance stage details")
+    expected_runtime = {kind: dict.fromkeys(checks, "passed")
+                        for kind, checks in runtime_checks().items()}
+    require(report.get("runtime_checks") == expected_runtime
+            and report.get("plan_checks") == {"preflight": "passed", "plan_only": "passed"},
+            "Missing complete runtime or PlanOnly checks")
     require(report["commit"] == clean_head() and report["version"] == app_version,
             "Acceptance revision or version mismatch")
+    require(expected_mode is None or report.get("test_mode") == expected_mode,
+            "Acceptance TestMode mismatch")
     validate_evidence(report.get("test_evidence"), report["commit"], report.get("test_mode"))
     validate_attempt(report.get("test_attempt"), report["test_evidence"], report["test_mode"],
                      fresh_actions=os.environ.get("GITHUB_ACTIONS") == "true")
@@ -468,13 +642,50 @@ def verify_accepted(folder, report_path):
     require(report["artifacts"] == verify_release(folder, app_version), "Acceptance hashes do not match")
 
 
+def stage_artifacts(mode, destination, output_root, expected_mode):
+    destination = safe_output(destination, WORK)
+    require(not destination.exists(), "Artifact staging must be fresh")
+    app_version = version_info()
+    if mode == "release-acceptance":
+        run_dir = locate_report(output_root)
+        report = run_dir / "report.json"
+        source = run_dir / "release" / app_version
+        verify_accepted(source, report, expected_mode)
+        names = release_names(app_version)
+    elif mode == "release":
+        source = release_folder(app_version)
+        verify_release(source, app_version)
+        names = release_names(app_version)
+    else:
+        source = DIST / "download"
+        names = (f"wavegen-tool-{mode}-windows-x64.zip",)
+    destination.mkdir(parents=True)
+    hashes = {}
+    for name in names:
+        file = source / name
+        require(file.is_file() and not any(linked(p) for p in (file, *file.parents))
+                and file.stat().st_size > 0, "Missing or linked staged artifact")
+        hashes[name] = hash_file(file)
+        shutil.copy2(file, destination / name)
+    require({name: hash_file(destination / name) for name in names} == hashes,
+            "Artifact changed during staging")
+    if mode == "release-acceptance":
+        verify_accepted(destination, report, expected_mode)
+    elif mode == "release":
+        verify_release(destination, app_version)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("build-bundle", "build-desktop", "build-release",
                                           "acceptance", "smoke-bundle", "smoke-desktop", "smoke-release",
-                                          "smoke-python", "verify-acceptance", "test-evidence"))
+                                          "smoke-python", "verify-acceptance", "test-evidence", "stage", "locate-report"))
     parser.add_argument("--folder", type=Path)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--expected-mode", choices=("Auto", "Full"))
+    parser.add_argument("--mode", choices=("bundle", "desktop", "release", "release-acceptance"))
+    parser.add_argument("--basic", action="store_true")
+    parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--test-mode", choices=("Auto", "Full"), default="Auto")
     parser.add_argument("--output-root", type=Path, default=ACCEPTANCE_ROOT)
     args = parser.parse_args()
@@ -484,14 +695,17 @@ def main():
         case "build-desktop":
             build_desktop()
         case "build-release":
-            build_release()
+            build_release(use_snapshot=args.snapshot)
         case "acceptance":
             acceptance(args.test_mode, args.output_root)
         case "test-evidence":
             run_dir = new_run_directory(args.output_root)
-            invalidate_local_evidence(run_dir)
+            if os.environ.get("GITHUB_ACTIONS") != "true":
+                invalidate_local_evidence(run_dir)
             need_windows()
-            select_evidence(clean_head(), "Full", run_dir, run_required_tests)
+            revision = clean_head()
+            locked_tools()
+            select_evidence(revision, "Full", run_dir, run_required_tests)
         case "smoke-bundle":
             smoke_folder(BUNDLE)
         case "smoke-desktop":
@@ -503,8 +717,9 @@ def main():
             verify_release(folder, app_version)
             with tempfile.TemporaryDirectory(prefix="Release 驗證 ", dir=WORK) as path:
                 work = Path(path)
-                install_distributions(folder, work)
-                extract_smoke(next(folder.glob("*.zip")), app_version, work)
+                if not args.basic:
+                    install_distributions(folder, work)
+                extract_smoke(next(folder.glob("*.zip")), app_version, work, basic=args.basic)
         case "smoke-python":
             WORK.mkdir(exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="Python 安裝 ", dir=WORK) as path:
@@ -515,7 +730,12 @@ def main():
         case "verify-acceptance":
             require(args.folder is not None and args.report is not None,
                     "Verification requires the exact release folder and report")
-            verify_accepted(args.folder, args.report)
+            verify_accepted(args.folder, args.report, args.expected_mode)
+        case "locate-report":
+            print(locate_report(args.output_root))
+        case "stage":
+            require(args.folder is not None and args.mode is not None, "Stage requires mode and folder")
+            stage_artifacts(args.mode, args.folder, args.output_root, args.expected_mode)
 
 
 if __name__ == "__main__":

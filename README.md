@@ -262,7 +262,8 @@ Use a fresh `release/<version>/` for each release build. The release ZIP extract
 
 - Use a complete, clean committed checkout, without sparse checkout, skip-worktree or assume-unchanged index flags.
 - Local tests require Node, Windows PowerShell and PowerShell 7, with Python optimization disabled and `PYTHONPATH` unset or empty.
-- External import paths are not allowed for local test evidence.
+- Use the project `.venv` with the locked extras on Windows x64 / Python 3.13. Acceptance checks the actual environment without modifying it. If it is out of sync, prepare it with `uv sync --python 3.13 --all-extras --locked --link-mode=copy` before rerunning.
+- External import paths are not allowed for release test evidence.
 
 #### Test modes and evidence
 
@@ -271,20 +272,21 @@ Use a fresh `release/<version>/` for each release build. The release ZIP extract
 | `-TestMode Auto` (default) | Reuses successful full test evidence for the exact commit from a matching local environment or an eligible main-push Tests CI run. If none qualifies, runs all required hardware-free pytest and Node tests, subject to the CI failure rule below. |
 | `-TestMode Full` | Runs the required tests again without reusing evidence. |
 
-- **CI fallback:** Missing, pending, cancelled or unavailable CI evidence falls back to local tests unless a completed CI run or job explicitly failed.
-- **Actions cache:** A fresh Actions acceptance cannot reuse a local test cache.
+- **CI fallback:** Actions Auto reuses only complete evidence from the exact commit's main-push Tests workflow, including its successful `Full release test evidence` step. Missing, pending, cancelled or unavailable evidence falls back to the current runner's full tests. A known failed CI run or job blocks fallback; only newer complete successful evidence can supersede it.
+- **Actions cache:** Actions never reads or writes the local test-evidence cache. Local acceptance does not require a GitHub token or the `gh` CLI.
 - **Full cache invalidation:** After validating the output location, Full invalidates the previous local PASS before preflight checks; a new PASS is saved only after successful tests.
 
 #### Acceptance process
 
 1. Resolve eligible test evidence or run the required tests according to the selected mode.
-2. After tests pass, acceptance builds once in its own run directory.
-3. Install the wheel and source distribution in separate environments.
-4. Test the extracted Windows executables from a path with spaces and non-ASCII characters.
+2. After tests pass, build the release once from a common tracked-source snapshot. Check the exact artifacts, ZIP contents and wheel/sdist metadata.
+3. Install the wheel and source distribution in separate locked environments outside the checkout.
+4. Test the actual Windows executables from a path with spaces and non-ASCII characters, including CLI manifest, Worker, Host and Launcher.
+5. Run the existing representative hardware-free PlanOnly (which includes Preflight), and recheck the source commit and all four original artifact hashes.
 
 #### Reports and release artifacts
 
-- Acceptance reports record the test source, fallback and failure category without uploading raw test logs.
+- Acceptance reports record the selected mode, test source, fallback, failure category, stages, runtime and PlanOnly outcomes, and the original four hashes without uploading raw test logs. Staging and Draft verification use the original report, not freshly generated checksums.
 - The local pytest and Desktop Node check results describe only the current run; reused evidence does not rerun those checks.
 - Node TAP and stderr are retained locally in `release-node.txt` and `release-node.stderr.txt` even on test failure.
 - Keep the notice and license files with the Windows program.
@@ -339,8 +341,11 @@ The **Build Windows** GitHub Actions workflow runs on demand.
 
 | `build_mode` | Download contents |
 | --- | --- |
-| `bundle`, `desktop` | ZIP with a `wavegen-tool/` root |
-| `release` (default), `release-acceptance` | Windows ZIP, wheel, source archive and `checksums.txt` directly, without a version directory |
+| `bundle`, `desktop` | ZIP with a `wavegen-tool/` root and basic smoke |
+| `release` (default) | Windows ZIP, wheel, source archive and `checksums.txt` directly, with integrity checks and basic smoke |
+| `release-acceptance` | The same four artifacts, complete test evidence, isolated installations, full runtime smoke and a separate formal acceptance report |
+
+`test_mode` is Auto by default or Full, and applies only to `release-acceptance`; it matches the local `-TestMode`. Use GitHub's native **Use workflow from** to select a branch. Ordinary builds and Tests CI packaging smoke are not formal release acceptance. Neither implies manual GUI or real-instrument validation.
 
 Downloads are named `wavegen-tool-windows-<build_mode>-<short-sha>` and
 retained for 30 days. Acceptance reports are uploaded separately with an

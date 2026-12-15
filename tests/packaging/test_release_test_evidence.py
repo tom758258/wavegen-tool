@@ -20,135 +20,107 @@ COMMIT = "a" * 40
 REPO = "owner/wavegen-tool"
 
 
-def test_cloud_evidence_uses_exact_successful_push_and_required_jobs(monkeypatch):
+def test_cloud_evidence_uses_exact_successful_push_and_full_step(monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     run = dict(id=42, run_number=7, run_attempt=2, head_sha=COMMIT, event="push",
                head_branch="main", path=".github/workflows/tests.yml",
                repository={"full_name": REPO}, head_repository={"full_name": REPO},
                status="completed", conclusion="success")
-    jobs = [dict(name=name, status="completed", head_sha=COMMIT, conclusion="success",
-                 run_id=42, run_attempt=2,
-                 steps=[dict(name=HELPER["FULL_TEST_STEP"], status="completed", conclusion="success")]
-                 if name == HELPER["FULL_TEST_JOB"] else [])
-            for name in sorted(HELPER["REQUIRED_JOBS"])]
+    full = dict(id=10, name=HELPER["FULL_TEST_JOB"], status="completed",
+                head_sha=COMMIT, conclusion="success", run_id=42, run_attempt=2,
+                steps=[dict(name=HELPER["FULL_TEST_STEP"], status="completed", conclusion="success")])
+    unrelated = dict(id=11, name="Optional compatibility job", status="completed",
+                     head_sha=COMMIT, conclusion="skipped", run_id=42, run_attempt=2)
+    jobs = [full, unrelated]
     requests = []
     refreshed = {}
+    runs = [run]
 
     def get(path):
         requests.append(path)
         if "/workflows/" in path:
-            return {"total_count": 1, "workflow_runs": [run]}
+            return {"total_count": len(runs), "workflow_runs": runs}
         if "/jobs?" in path:
             return {"total_count": len(jobs), "jobs": jobs}
         return dict(run, **refreshed)
 
     result = CI(REPO, COMMIT, get)
     assert result["source"] == "github" and result["commit_sha"] == COMMIT
-    assert result["run_id"] == 42 and result["run_attempt"] == 2
+    assert (result["run_id"], result["run_attempt"], result["job_id"]) == (42, 2, 10)
     HELPER["validate_evidence"](result, COMMIT, "Auto")
-    # A partial rerun can legitimately retain successful jobs from an earlier attempt.
-    jobs[0]["run_attempt"] = 1
-    assert CI(REPO, COMMIT, get)["run_attempt"] == 2
-    jobs[0]["run_attempt"] = 2
-
-    # Jobs from another run or an entirely older attempt cannot prove this run.
-    jobs[0]["run_id"] = 99
-    assert CI(REPO, COMMIT, get) is None
-    jobs[0]["run_id"] = 42
-    for job in jobs:
-        job["run_attempt"] = 1
-    assert CI(REPO, COMMIT, get) is None
-    for job in jobs:
-        job["run_attempt"] = 2
-
-    # A rerun between the run listing and jobs lookup must not reuse stale provenance.
-    refreshed.update(run_attempt=3)
-    for job in jobs:
-        job["run_attempt"] = 3
-    assert CI(REPO, COMMIT, get) is None
-    # A stale run lookup must not accept jobs from a newer attempt either.
-    refreshed.clear()
-    assert CI(REPO, COMMIT, get) is None
-    for job in jobs:
-        job["run_attempt"] = 2
-    refreshed.update(run_attempt=3, status="in_progress", conclusion=None)
-    assert CI(REPO, COMMIT, get) is None
-    refreshed.update(status="completed", conclusion="failure")
-    with pytest.raises(RuntimeError, match="Tests CI run 42 concluded failure"):
-        CI(REPO, COMMIT, get)
-    refreshed.clear()
-    assert CI(REPO, COMMIT, get)["run_attempt"] == 2
-    full_step = next(j for j in jobs if j["name"] == HELPER["FULL_TEST_JOB"])["steps"][0]
-    full_step["conclusion"] = "skipped"
-    assert CI(REPO, COMMIT, get) is None
-    full_step["conclusion"] = "success"
     assert f"head_sha={COMMIT}" in requests[0] and "event=push" in requests[0]
     assert "filter=latest" in requests[1]
-    required = next(j for j in jobs if j["name"] in HELPER["REQUIRED_JOBS"])
-    required["conclusion"] = "skipped"
+
+    # A partial rerun may retain successful jobs from an earlier attempt.
+    unrelated["run_attempt"] = 1
+    assert CI(REPO, COMMIT, get)["run_attempt"] == 2
+    full["run_attempt"] = 1
     assert CI(REPO, COMMIT, get) is None
-    required["conclusion"] = "failure"
-    with pytest.raises(RuntimeError):
-        CI(REPO, COMMIT, get)
-    required["conclusion"] = "success"
-    run["conclusion"] = "cancelled"
+    full["run_attempt"] = unrelated["run_attempt"] = 2
+    full["run_id"] = 99
     assert CI(REPO, COMMIT, get) is None
-    required["conclusion"] = "failure"
-    other = next(j for j in jobs if j is not required)
-    other["conclusion"] = "cancelled"
-    jobs.remove(other)
-    jobs.insert(0, other)
-    with pytest.raises(RuntimeError):
-        CI(REPO, COMMIT, get)
-    run["conclusion"] = "success"
-    with pytest.raises(RuntimeError):
-        CI(REPO, COMMIT, get)
-    required["conclusion"] = "success"
+    full["run_id"] = 42
+    full["id"] = None
     assert CI(REPO, COMMIT, get) is None
-    other["conclusion"] = "success"
-    for status, conclusion in (("in_progress", None), ("completed", "neutral"),
-                               ("completed", "skipped")):
-        run.update(status=status, conclusion=conclusion)
-        assert CI(REPO, COMMIT, get) is None
-        for failure in ("failure", "timed_out"):
-            required["conclusion"] = failure
-            with pytest.raises(RuntimeError, match="Tests CI job"):
-                CI(REPO, COMMIT, get)
-        required["conclusion"] = "success"
-    run.update(status="completed", conclusion="success")
-    # Malformed metadata is not a failed test, but must never mask a known failure.
-    run["conclusion"] = None
+    full["id"] = 10
+    refreshed.update(run_attempt=3)
     assert CI(REPO, COMMIT, get) is None
-    run["conclusion"] = "success"
-    required["conclusion"] = None
-    assert CI(REPO, COMMIT, get) is None
-    required["conclusion"] = "failure"
-    for malformed in ({}, {"head_sha": COMMIT, "status": "in_progress"}):
-        for index in (0, len(jobs)):
-            jobs.insert(index, malformed)
-            with pytest.raises(HELPER["CiFailure"]):
-                CI(REPO, COMMIT, get)
-            jobs.remove(malformed)
-    name = required.pop("name")
+    refreshed.update(status="completed", conclusion="failure")
     with pytest.raises(HELPER["CiFailure"]):
         CI(REPO, COMMIT, get)
-    required["name"] = name
-    required["run_id"] = 99
+    refreshed.clear()
+    full["steps"][0]["conclusion"] = "skipped"
     assert CI(REPO, COMMIT, get) is None
-    required["run_id"] = 42
-    required["conclusion"] = "success"
-    jobs.pop()
+    full["steps"][0]["conclusion"] = "success"
+    full["conclusion"] = "skipped"
     assert CI(REPO, COMMIT, get) is None
-    run["conclusion"] = "failure"
-    with pytest.raises(RuntimeError):
+    full["conclusion"] = "success"
+
+    # A known failed job is not hidden by malformed or incomplete results.
+    for status, conclusion in (("in_progress", None), ("completed", "cancelled"),
+                               ("completed", "skipped"), ("completed", "success")):
+        run.update(status=status, conclusion=conclusion)
+        if conclusion != "success":
+            assert CI(REPO, COMMIT, get) is None
+        for failure in ("failure", "timed_out"):
+            full["conclusion"] = failure
+            jobs.insert(0, {})
+            with pytest.raises(HELPER["CiFailure"]):
+                CI(REPO, COMMIT, get)
+            jobs.pop(0)
+        full["conclusion"] = "success"
+    run.update(status="completed", conclusion="success")
+
+    old_failure = dict(run, id=41, run_number=6, conclusion="failure")
+    runs.append(old_failure)
+    # Only a newer complete success may supersede a known failure.
+    assert CI(REPO, COMMIT, get)["run_id"] == 42
+    for conclusion in ("cancelled", "skipped", None):
+        run["conclusion"] = conclusion
+        with pytest.raises(HELPER["CiFailure"]):
+            CI(REPO, COMMIT, get)
+    run["conclusion"] = "success"
+    full["steps"][0]["conclusion"] = "skipped"
+    with pytest.raises(HELPER["CiFailure"]):
         CI(REPO, COMMIT, get)
-    run["status"] = "in_progress"
-    assert CI(REPO, COMMIT, get) is None
-    run["head_sha"] = "b" * 40
-    assert CI(REPO, COMMIT, get) is None
-    run["head_sha"] = COMMIT
-    run["event"] = "pull_request"
-    assert CI(REPO, COMMIT, get) is None
+    full["steps"][0]["conclusion"] = "success"
+
+    def unavailable(path):
+        if "/jobs?" in path:
+            raise OSError("fixture")
+        return get(path)
+
+    with pytest.raises(HELPER["CiFailure"]):
+        CI(REPO, COMMIT, unavailable)
+    runs.pop()
+    assert CI(REPO, COMMIT, unavailable) is None
+    for field, value in (("head_sha", "b" * 40), ("event", "pull_request"),
+                         ("head_branch", "other"), ("path", "other.yml"),
+                         ("repository", {"full_name": "other/repo"})):
+        original = run[field]
+        run[field] = value
+        assert CI(REPO, COMMIT, get) is None
+        run[field] = original
 
 
 def test_cloud_api_failure_or_local_environment_falls_back(monkeypatch):
@@ -210,6 +182,23 @@ def test_local_evidence_reuse_invalidation_and_failure(monkeypatch, tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         LOCAL("b" * 40, "Full", run_dir, fail)
     assert not cache.exists()
+
+
+def test_actions_fresh_tests_do_not_read_or_write_local_cache(monkeypatch, tmp_path):
+    run_dir = tmp_path / "run-1"
+    run_dir.mkdir()
+    cache = tmp_path / "test-evidence.json"
+    monkeypatch.setitem(LOCAL.__globals__, "clean_source", lambda commit: None)
+    monkeypatch.setitem(LOCAL.__globals__, "environment", lambda: "a" * 64)
+    calls = []
+    LOCAL(COMMIT, "Auto", run_dir, calls.append)
+    prior = cache.read_bytes()
+    for mode in ("Auto", "Full"):
+        assert LOCAL(COMMIT, mode, run_dir, calls.append, cache_enabled=False)["reused"] is False
+        assert cache.read_bytes() == prior
+    cache.unlink()
+    LOCAL(COMMIT, "Auto", run_dir, calls.append, cache_enabled=False)
+    assert not cache.exists() and len(calls) == 4
 
 
 @pytest.mark.parametrize("hidden", ["sparse", "skip-worktree", "assume-unchanged"])
@@ -356,10 +345,11 @@ def test_select_evidence_source(monkeypatch, tmp_path, mode, remote):
         assert token == "fixture-token"
         if remote:
             return HELPER["evidence"](commit, "github", HELPER["CI_PROFILE"],
-                                      reused=True, repository=REPO, run_id=42, run_attempt=1)
+                                      reused=True, repository=REPO, run_id=42, run_attempt=1, job_id=10)
         return None
 
-    def local(commit, requested_mode, directory, run_tests):
+    def local(commit, requested_mode, directory, run_tests, *, cache_enabled=True):
+        assert not cache_enabled
         calls.append("local")
         assert requested_mode == mode and directory == run_dir
         assert "WAVEGEN_RELEASE_CI_TOKEN" not in os.environ
@@ -403,7 +393,8 @@ def test_failed_attempt_keeps_safe_source_and_never_builds_evidence(monkeypatch,
             raise HELPER["CiFailure"]("private diagnostic", 42, "private job")
         return None
 
-    def local(commit, mode, directory, run_tests):
+    def local(commit, mode, directory, run_tests, *, cache_enabled=True):
+        assert not cache_enabled
         run_tests(directory)
         pytest.fail("failed tests must not return evidence")
 

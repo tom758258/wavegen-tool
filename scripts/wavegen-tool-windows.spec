@@ -4,7 +4,7 @@ import sys
 
 from PyInstaller.building.api import COLLECT, EXE, PYZ
 from PyInstaller.building.build_main import Analysis
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo, StringFileInfo, StringStruct, StringTable,
     VarFileInfo, VarStruct, VSVersionInfo,
@@ -46,14 +46,21 @@ if python_license is None:
     raise SystemExit("Missing license from the installed Python runtime.")
 metadata.append((str(python_license), "third_party/Python"))
 
-static = collect_data_files(
-    "wavegen_tool_webui", includes=["static/*", "static/help/*"],
-    excludes=["static/wavegen-icon.ico", "static/wavegen-icon.png"],
-)
+# Read product resources from the same source tree as the entry scripts.
+def source_data(package, directories):
+    base = root / "src" / package
+    data = []
+    for directory in directories:
+        for file in sorted((base / directory).iterdir()):
+            if file.is_file() and file.name not in {"wavegen-icon.ico", "wavegen-icon.png"}:
+                data.append((str(file), f"{package}/{directory}"))
+    return data
+
+
+static = source_data("wavegen_tool_webui", ("static", "static/help"))
 static.extend((str(icon.with_suffix(suffix)), "wavegen_tool_webui/static")
               for suffix in (".ico", ".png"))
-cli_help = collect_data_files("wavegen_tool_cli", includes=["help/**"])
-
+cli_help = source_data("wavegen_tool_cli", ("help",))
 
 def executable(role, name, imports, data, *, hide_console=None):
     analysis = Analysis(

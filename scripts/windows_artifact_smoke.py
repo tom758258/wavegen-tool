@@ -143,8 +143,12 @@ def fake_idn_resource():
             "Fake VXI-11 peer did not complete read-only Identify and link cleanup")
 
 
-def cli_smoke(cli, cwd):
+def cli_smoke(cli, cwd, version, *, basic=False):
     run([cli, "--help"], cwd=cwd)
+    manifest = json.loads(run([cli, "manifest", "--json"], cwd=cwd))
+    require(manifest["tool_id"] == "wavegen" and manifest["tool_version"] == version
+            and manifest["schema_version"] == 2
+            and 3 in manifest["worker_protocol"]["schema_versions"], "CLI manifest mismatch")
     help_text = run([cli, "user-guide", "--help"], cwd=cwd)
     require("--lang" in help_text and "zh-TW" in help_text, "CLI Help command is missing")
     run([cli, "user-guide", "--lang", "invalid"], cwd=cwd, expected=2)
@@ -152,7 +156,11 @@ def cli_smoke(cli, cwd):
         output = run([cli, "configure-sine", f"--{mode}", "--model", MODEL,
                       "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json"], cwd=cwd)
         result = json.loads(output)
-        require(result["success"] and result["mode"] == mode, f"CLI {mode} failed")
+        require(result["success"] and result["mode"] == mode
+                and result["frequency_hz"] == 1000 and result["amplitude_vpp"] == 0.1
+                and result["output_state"] == "off", f"CLI {mode} failed")
+    if basic:
+        return
     with fake_idn_resource() as resource:
         result = json.loads(run([cli, "identify", "--resource", resource, "--backend", "@py",
                                  "--json"], cwd=cwd))
@@ -170,7 +178,6 @@ def cli_smoke(cli, cwd):
                    "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json"],
                   cwd=cwd, expected=None)
     require(not json.loads(invalid)["success"], "CLI domain error did not preserve JSON and exit status")
-    worker_smoke(cli, cwd)
 
 
 def worker_smoke(cli, cwd):
@@ -215,6 +222,7 @@ def worker_smoke(cli, cwd):
         require(process.returncode == 0 and events and events[-1]["event"] == "summary"
                 and events[-1]["ok"] and all(event["run_id"] == ready["run_id"] for event in events),
                 "Worker did not emit its terminal JSONL summary")
+        require(loopback_port_closed(int(port)), "Worker control port did not close")
         finished = [event for event in events if event["event"] == "job_finished"]
         require(len(finished) == 1 and all(finished[0][key] == completed[key] for key in (
             "job_id", "worker_job_id", "command", "state", "ok", "result", "error",
@@ -371,13 +379,28 @@ def private_host_smoke(command, version, cwd):
             process.stdout.close()
 
 
-def installed_smoke(venv, version, cwd):
+def smoke_step(checks, name, operation):
+    if checks is not None:
+        checks[name] = "failed"
+    result = operation()
+    if checks is not None:
+        checks[name] = "passed"
+    return result
+
+
+def installed_smoke(venv, version, cwd, checks=None):
     bindir = venv / ("Scripts" if os.name == "nt" else "bin")
     suffix = ".exe" if os.name == "nt" else ""
-    cli_smoke(bindir / (CLI + suffix), cwd)
+    cli = bindir / (CLI + suffix)
+    smoke_step(checks, "cli", lambda: cli_smoke(cli, cwd, version))
     # Check installed resources and dispatch without launching a real browser.
     probe = (
-        "from pathlib import Path; from wavegen_tool_cli import cli; "
+        "from pathlib import Path; import sys; from importlib.metadata import version; "
+        "import wavegen_tool_core, wavegen_tool_cli, wavegen_tool_webui; "
+        f"assert version('wavegen-tool') == {version!r}; "
+        "assert all(Path(m.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()) "
+        "for m in (wavegen_tool_core, wavegen_tool_cli, wavegen_tool_webui)); "
+        "from wavegen_tool_cli import cli; "
         "from urllib.parse import unquote, urlsplit; "
         "urls = []; cli.webbrowser.open = lambda url: urls.append(url) or True; "
         "assert cli.main(['user-guide']) == 0; "
@@ -389,11 +412,18 @@ def installed_smoke(venv, version, cwd):
         "('cli.html', 'cli.zh-TW.html', 'supported-models.html', "
         "'supported-models.zh-TW.html', 'help.css', 'help.js'))"
     )
-    run([bindir / ("python" + suffix), "-I", "-c", probe], cwd=cwd)
-    run([bindir / ("wavegen-tool-webui" + suffix), "--help"], cwd=cwd)
-    output = run([bindir / (LAUNCHER + suffix), "--version"], cwd=cwd)
-    require(output.strip() == f"{LAUNCHER} {version}", "Installed launcher version mismatch")
-    private_host_smoke([bindir / ("python" + suffix), "-I", "-m", "wavegen_tool_webui.host"], version, cwd)
+    smoke_step(checks, "imports_and_help", lambda: run(
+        [bindir / ("python" + suffix), "-I", "-c", probe], cwd=cwd))
+    smoke_step(checks, "worker", lambda: worker_smoke(cli, cwd))
+
+    def launcher():
+        run([bindir / ("wavegen-tool-webui" + suffix), "--help"], cwd=cwd)
+        output = run([bindir / (LAUNCHER + suffix), "--version"], cwd=cwd)
+        require(output.strip() == f"{LAUNCHER} {version}", "Installed launcher version mismatch")
+
+    smoke_step(checks, "launcher", launcher)
+    smoke_step(checks, "host", lambda: private_host_smoke(
+        [bindir / ("python" + suffix), "-I", "-m", "wavegen_tool_webui.host"], version, cwd))
 
 
 def loopback_port_closed(port):
@@ -485,11 +515,20 @@ def native_window_smoke(executable, version, cwd, *, desktop=False):
                     "Native desktop window could not be resized")
 
 
-def frozen_smoke(bundle, version, cwd, *, desktop=False):
-    cli_smoke(bundle / (CLI + ".exe"), cwd)
-    result = run([bundle / (LAUNCHER + ".exe"), "--version"], cwd=cwd)
-    require(result.strip() == f"{LAUNCHER} {version}", "Frozen launcher version mismatch")
-    private_host_smoke([bundle / (HOST + ".exe")], version, cwd)
-    native_window_smoke(bundle / (LAUNCHER + ".exe"), version, cwd)
+def frozen_smoke(bundle, version, cwd, *, desktop=False, basic=False, checks=None):
+    cli = bundle / (CLI + ".exe")
+    smoke_step(checks, "cli", lambda: cli_smoke(cli, cwd, version, basic=basic))
+    if not basic:
+        smoke_step(checks, "worker", lambda: worker_smoke(cli, cwd))
+        smoke_step(checks, "host", lambda: private_host_smoke(
+            [bundle / (HOST + ".exe")], version, cwd))
+
+    def launcher():
+        result = run([bundle / (LAUNCHER + ".exe"), "--version"], cwd=cwd)
+        require(result.strip() == f"{LAUNCHER} {version}", "Frozen launcher version mismatch")
+        native_window_smoke(bundle / (LAUNCHER + ".exe"), version, cwd)
+
+    smoke_step(checks, "launcher", launcher)
     if desktop:
-        native_window_smoke(bundle / "Wavegen Tool.exe", version, cwd, desktop=True)
+        smoke_step(checks, "desktop", lambda: native_window_smoke(
+            bundle / "Wavegen Tool.exe", version, cwd, desktop=True))

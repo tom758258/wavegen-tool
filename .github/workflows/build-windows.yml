@@ -13,6 +13,14 @@ on:
           - release
           - release-acceptance
         default: release
+      test_mode:
+        description: Test evidence mode (release-acceptance only)
+        type: choice
+        required: true
+        options:
+          - Auto
+          - Full
+        default: Auto
       create_draft:
         description: Create a draft release after complete acceptance
         type: boolean
@@ -34,7 +42,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       artifact_name: ${{ steps.meta.outputs.artifact_name }}
-      acceptance_passed: ${{ steps.acceptance.outputs.passed }}
+      acceptance_passed: ${{ steps.stage.outputs.acceptance_passed }}
     steps:
       - uses: actions/checkout@v6
       - name: Validate requested operation
@@ -58,16 +66,13 @@ jobs:
         run: |
           python -m pip install uv
           uv sync --python 3.13 --all-extras --locked --link-mode=copy
-      - name: Extract build metadata
+      - name: Identify artifact upload
         id: meta
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = & ./.venv/Scripts/python.exe -c 'from importlib.metadata import version; print(version("wavegen-tool"))'
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot determine package version.' }
           $shortSha = git rev-parse --short=7 HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Cannot determine build commit.' }
-          "version=$version" >> $env:GITHUB_OUTPUT
           "artifact_name=wavegen-tool-windows-${{ inputs.build_mode }}-$shortSha" >> $env:GITHUB_OUTPUT
       - name: Build and verify the selected artifacts
         if: inputs.build_mode != 'release-acceptance'
@@ -78,15 +83,18 @@ jobs:
           switch ($env:MODE) {
             bundle {
               ./scripts/build_windows_bundle.ps1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-bundle
             }
             desktop {
               ./scripts/build_desktop.ps1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-desktop
             }
             release {
               ./scripts/build_release.ps1
-              ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-release
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-release --basic
             }
             default { throw 'Unknown Windows build mode.' }
           }
@@ -96,28 +104,21 @@ jobs:
         if: inputs.build_mode == 'release-acceptance'
         env:
           WAVEGEN_RELEASE_CI_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          TEST_MODE: ${{ inputs.test_mode }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           $outputRoot = '.tmp_tests/actions-release-acceptance'
           if (Test-Path -LiteralPath $outputRoot) { throw 'Acceptance output must be fresh.' }
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/release-acceptance.ps1 -OutputRoot $outputRoot
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/release-acceptance.ps1 -OutputRoot $outputRoot -TestMode $env:TEST_MODE
           $code = $LASTEXITCODE
-          $runs = @()
-          if (Test-Path -LiteralPath $outputRoot) {
-            $runs = @(Get-ChildItem -LiteralPath $outputRoot -Directory -Filter 'run-*')
-            if ($runs.Count -eq 1) {
-              "report_dir=$($runs[0].FullName)" >> $env:GITHUB_OUTPUT
-            }
+          $reportDir = & ./.venv/Scripts/python.exe scripts/packaging_acceptance.py locate-report --output-root $outputRoot
+          if ($LASTEXITCODE -eq 0 -and $reportDir) {
+            "report_dir=$reportDir" >> $env:GITHUB_OUTPUT
           }
           if ($code -ne 0) { throw "Release acceptance failed ($code)." }
-          if ($runs.Count -ne 1) { throw 'Expected exactly one acceptance run.' }
-          $folder = Join-Path $runs[0].FullName "release/$env:VERSION"
-          & ./.venv/Scripts/python.exe scripts/packaging_acceptance.py verify-acceptance --folder $folder --report (Join-Path $runs[0].FullName 'report.json')
-          if ($LASTEXITCODE -ne 0) { throw 'Acceptance report verification failed.' }
-          "release_dir=$folder" >> $env:GITHUB_OUTPUT
-          'passed=true' >> $env:GITHUB_OUTPUT
+          if ($LASTEXITCODE -ne 0 -or -not $reportDir) { throw 'Acceptance report unavailable.' }
       - name: Upload acceptance evidence
         if: always() && inputs.build_mode == 'release-acceptance' && steps.acceptance.outputs.report_dir != ''
         uses: actions/upload-artifact@v7
@@ -130,35 +131,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Stage downloadable artifacts
+        id: stage
         env:
           MODE: ${{ inputs.build_mode }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          ACCEPTED_RELEASE: ${{ steps.acceptance.outputs.release_dir }}
+          TEST_MODE: ${{ inputs.test_mode }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $destination = '.tmp_tests/actions-artifacts'
-          if (Test-Path -LiteralPath $destination) { throw 'Artifact staging must be fresh.' }
-          New-Item -ItemType Directory -Path $destination | Out-Null
-          if ($env:MODE -in @('bundle', 'desktop')) {
-            $source = 'dist/download'
-            $expected = @("wavegen-tool-${env:MODE}-windows-x64.zip")
-          } else {
-            $source = if ($env:MODE -eq 'release-acceptance') { $env:ACCEPTED_RELEASE } else { "release/$env:VERSION" }
-            $expected = @(
-              "wavegen-tool-${env:VERSION}-windows-x64.zip",
-              "wavegen_tool-${env:VERSION}-py3-none-any.whl",
-              "wavegen_tool-${env:VERSION}.tar.gz",
-              'checksums.txt'
-            )
-          }
-          foreach ($name in $expected) {
-            $artifact = Join-Path $source $name
-            if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or (Get-Item -LiteralPath $artifact).Length -eq 0) {
-              throw "Missing or empty artifact: $name"
-            }
-            Copy-Item -LiteralPath $artifact -Destination $destination
-          }
+          & ./.venv/Scripts/python.exe scripts/packaging_acceptance.py stage --mode $env:MODE --expected-mode $env:TEST_MODE --output-root .tmp_tests/actions-release-acceptance --folder .tmp_tests/actions-artifacts
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact staging failed.' }
+          if ($env:MODE -eq 'release-acceptance') { 'acceptance_passed=true' >> $env:GITHUB_OUTPUT }
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -197,11 +179,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TEST_MODE: ${{ inputs.test_mode }}
         run: |
           set -euo pipefail
           version=$(.venv/bin/python -c 'from importlib.metadata import version; print(version("wavegen-tool"))')
           release_folder=".tmp_tests/release"
-          .venv/bin/python scripts/packaging_acceptance.py verify-acceptance --folder "$release_folder" --report .tmp_tests/acceptance/report.json
+          .venv/bin/python scripts/packaging_acceptance.py verify-acceptance --folder "$release_folder" --report .tmp_tests/acceptance/report.json --expected-mode "$TEST_MODE"
           remote_main=$(git ls-remote origin refs/heads/main | cut -f1)
           if [[ "$remote_main" != "$GITHUB_SHA" ]]; then
             echo "::error::Main advanced after acceptance."

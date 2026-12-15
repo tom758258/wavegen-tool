@@ -231,7 +231,8 @@ npm --prefix desktop start
 
 - 使用完整、乾淨且已提交的工作副本，不可使用稀疏簽出（Sparse Checkout）、skip-worktree 或 assume-unchanged 索引標記。
 - 本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化；`PYTHONPATH` 必須未設定或為空值。
-- 本機測試證據不允許外部匯入路徑。
+- 使用 Windows x64 / Python 3.13 的專案 `.venv` 與鎖定的 extras。正式驗收僅確認實際環境，不自動修改；若環境不符，先執行 `uv sync --python 3.13 --all-extras --locked --link-mode=copy` 再重試。
+- 發行測試證據不允許外部匯入路徑。
 
 #### 測試模式與證據
 
@@ -240,20 +241,21 @@ npm --prefix desktop start
 | `-TestMode Auto`（預設） | 重用同一提交且本機環境相符的完整測試成功證據，或符合條件的 main push Tests CI 完整測試證據；沒有合格證據時，依下方 CI 失敗規則執行所有必要的無硬體 pytest 與 Node 測試。 |
 | `-TestMode Full` | 重新執行必要測試，不重用證據。 |
 
-- **CI 補測：** CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job 明確失敗則阻擋驗收。
-- **Actions 快取：** 全新的 Actions 驗收不得重用本機測試快取。
+- **CI 補測：** Actions Auto 僅重用同一提交的 main push Tests workflow 完整證據，包含成功的 `Full release test evidence` 步驟。缺少、尚未完成、取消或無法查詢時，在當次 Runner 執行完整測試。已知 CI Run 或 Job 失敗則阻擋補測，只有較新的完整成功證據可取代。
+- **Actions 快取：** Actions 不讀寫本機測試證據快取。本機驗收不需要 GitHub Token 或 `gh` CLI。
 - **Full 快取失效：** 確認輸出位置安全後，Full 會在前置檢查前使原有本機 PASS 證據失效，僅在測試通過後儲存新 PASS。
 
 #### 驗收流程
 
 1. 依選定模式取得合格的測試證據或執行必要測試。
-2. 測試通過後才在獨立的驗收目錄內一次完成建置。
-3. 在各自隔離的環境中安裝 wheel 與原始碼套件。
-4. 從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
+2. 測試通過後，使用同一份已追蹤來源快照一次建置發行成品，核對成品、ZIP 內容及 wheel/sdist metadata。
+3. 從原始碼目錄以外的各自鎖定隔離環境安裝 wheel 與原始碼套件。
+4. 從含空格與非 ASCII 字元的路徑測試實際 Windows 執行檔，包含 CLI manifest、Worker、Host 與 Launcher。
+5. 執行既有的代表性無硬體 PlanOnly（內含 Preflight），再確認來源提交與四個原始成品雜湊未變更。
 
 #### 報告與發行產物
 
-- 驗收報告記錄測試來源、是否補測及失敗分類，不上傳原始測試日誌。
+- 驗收報告記錄選定模式、測試來源、是否補測、失敗分類、各階段、Runtime 與 PlanOnly 結果，以及四個原始成品雜湊，不上傳原始測試日誌。成品暫存與草稿驗證均使用原始報告，不以新產生的 checksums 取代。
 - 本機 pytest 與 Desktop Node 檢查結果只描述本次執行；重用證據時不重新執行這些檢查。
 - Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`。
 - 隨 Windows 程式保留聲明與授權檔案。
@@ -305,8 +307,11 @@ GitHub Actions 的 **Build Windows** 可手動執行。
 
 | `build_mode` | 下載產物內容 |
 | --- | --- |
-| `bundle`、`desktop` | 根目錄為 `wavegen-tool/` 的 ZIP |
-| `release`（預設）、`release-acceptance` | 直接包含 Windows ZIP、wheel、原始碼套件及 `checksums.txt`，不再多一層版本目錄 |
+| `bundle`、`desktop` | 根目錄為 `wavegen-tool/` 的 ZIP 與基本 Smoke |
+| `release`（預設） | 直接包含 Windows ZIP、wheel、原始碼套件及 `checksums.txt`，並執行完整性檢查及基本 Smoke |
+| `release-acceptance` | 相同四個成品、完整測試證據、隔離安裝、完整 Runtime Smoke 及獨立正式驗收報告 |
+
+`test_mode` 預設 Auto，亦可選 Full；只適用於 `release-acceptance`，與本機 `-TestMode` 一致。分支使用 GitHub 原生 **Use workflow from** 選擇。普通建置與 Tests CI Packaging Smoke 不等同正式發行驗收，也不代表人工 GUI 或實機驗證。
 
 下載產物命名為 `wavegen-tool-windows-<build_mode>-<short-sha>`，保留 30 天。
 驗收報告另以上傳名稱的 `-evidence` 後綴區分。

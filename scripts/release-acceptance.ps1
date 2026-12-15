@@ -10,7 +10,8 @@ try {
     $Python = Join-Path $Repo '.venv/Scripts/python.exe'
     $TestMode = if ($TestMode -ieq 'Full') { 'Full' } else { 'Auto' }
     & $Python scripts/packaging_acceptance.py acceptance --test-mode $TestMode --output-root $OutputRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Windows artifact acceptance failed.' }
+    $code = $LASTEXITCODE
 } finally {
     Pop-Location
 }
+exit $code

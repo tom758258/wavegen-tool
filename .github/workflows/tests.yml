@@ -27,6 +27,7 @@ jobs:
       packaging: ${{ steps.filter.outputs.packaging }}
       desktop: ${{ steps.filter.outputs.desktop }}
       webui: ${{ steps.filter.outputs.webui }}
+      full_release: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.filter.outputs.release == 'true' }}
     steps:
       - uses: actions/checkout@v6
       - name: Select directly affected tests and integration boundaries
@@ -68,7 +69,12 @@ jobs:
               - 'uv.lock'
               - '.github/workflows/tests.yml'
             validation:
-              - 'scripts/*.ps1'
+              - 'scripts/_artifact_privacy.ps1'
+              - 'scripts/_validation_helpers.ps1'
+              - 'scripts/preflight-cli.ps1'
+              - 'scripts/live-cli-check.ps1'
+              - 'scripts/_check_basic_worker.py'
+              - 'scripts/_check_settings_readback.py'
               - 'scripts/_full_validation_reset.py'
               - 'tests/cli/test_validation_scripts.py'
               - 'tests/cli/test_validation_script_helpers.py'
@@ -102,6 +108,7 @@ jobs:
               - 'scripts/build-constraints.txt'
               - 'scripts/packaging_acceptance.py'
               - 'scripts/release_test_evidence.py'
+              - 'scripts/release_artifacts.py'
               - 'THIRD_PARTY_NOTICES.txt'
               - 'LICENSE'
               - 'scripts/_required_pytest.py'
@@ -116,15 +123,25 @@ jobs:
               - 'desktop/assets/**'
               - 'setup.py'
               - 'MANIFEST.in'
-              - 'scripts/_required_pytest.py'
-              - 'scripts/build-constraints.txt'
-              - 'scripts/packaging_acceptance.py'
-              - 'scripts/release_test_evidence.py'
-              - 'scripts/windows_artifact_smoke.py'
               - 'src/**'
               - 'tests/architecture/**'
               - 'pyproject.toml'
               - 'uv.lock'
+              - '.github/workflows/tests.yml'
+            release:
+              - 'src/**'
+              - 'tests/**'
+              - 'desktop/**'
+              - 'scripts/**'
+              - 'setup.py'
+              - 'MANIFEST.in'
+              - 'LICENSE'
+              - 'THIRD_PARTY_NOTICES.txt'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'README.md'
+              - 'README.zh-TW.md'
+              - '.github/workflows/build-windows.yml'
               - '.github/workflows/tests.yml'
 
   quality:
@@ -172,7 +189,7 @@ jobs:
           EMPTY_TREE=$(git hash-object -t tree /dev/null)
           git diff --check "$EMPTY_TREE" "$HEAD_SHA" --
       - name: Run Ruff
-        run: ./.venv/bin/python -m ruff check src tests
+        run: ./.venv/bin/python -m ruff check src tests scripts/packaging_acceptance.py scripts/release_test_evidence.py scripts/release_artifacts.py scripts/windows_artifact_smoke.py
       - name: Check tracked WebUI JavaScript
         run: |
           set -euo pipefail
@@ -289,7 +306,7 @@ jobs:
     name: Windows Python ${{ matrix.python-version }}
     needs: detect-changes
     env:
-      FULL_RELEASE_TESTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-changes.outputs.core == 'true' && needs.detect-changes.outputs.cli == 'true' && needs.detect-changes.outputs.worker == 'true' && needs.detect-changes.outputs.validation == 'true' && needs.detect-changes.outputs.packaging == 'true' && needs.detect-changes.outputs.desktop == 'true' && needs.detect-changes.outputs.webui == 'true' }}
+      FULL_RELEASE_TESTS: ${{ needs.detect-changes.outputs.full_release }}
     if: >-
       needs.detect-changes.outputs.core == 'true' ||
       needs.detect-changes.outputs.cli == 'true' ||
@@ -367,7 +384,7 @@ jobs:
           --basetemp .tmp_tests/ci-windows-architecture
           tests/architecture/test_import_boundaries.py
       - name: Build distributions and smoke source CLI
-        if: needs.detect-changes.outputs.packaging == 'true'
+        if: needs.detect-changes.outputs.packaging == 'true' && (matrix.python-version != '3.13' || needs.detect-changes.outputs.desktop != 'true')
         run: |
           .\.venv\Scripts\python.exe -m build
           .\.venv\Scripts\python.exe -c "import wavegen_tool_core, wavegen_tool_cli, wavegen_tool_webui"
@@ -377,8 +394,8 @@ jobs:
     name: Windows PowerShell validation scripts (no hardware)
     needs: detect-changes
     env:
-      FULL_RELEASE_TESTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect-changes.outputs.core == 'true' && needs.detect-changes.outputs.cli == 'true' && needs.detect-changes.outputs.worker == 'true' && needs.detect-changes.outputs.validation == 'true' && needs.detect-changes.outputs.packaging == 'true' && needs.detect-changes.outputs.desktop == 'true' && needs.detect-changes.outputs.webui == 'true' }}
-    if: needs.detect-changes.outputs.validation == 'true'
+      FULL_RELEASE_TESTS: ${{ needs.detect-changes.outputs.full_release }}
+    if: needs.detect-changes.outputs.validation == 'true' || needs.detect-changes.outputs.full_release == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -435,7 +452,8 @@ jobs:
       - name: Build and smoke versioned release artifacts without publishing
         shell: powershell
         run: |
-          ./scripts/build_release.ps1
+          ./.venv/Scripts/python.exe scripts/packaging_acceptance.py build-release --snapshot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv/Scripts/python.exe scripts/packaging_acceptance.py smoke-release
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging smoke failed.' }
       - name: Upload checked Windows artifacts
