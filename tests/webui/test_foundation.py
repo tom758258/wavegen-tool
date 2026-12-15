@@ -17,6 +17,7 @@ from wavegen_tool_core.simulator import (  # noqa: E402
     Simulated33521BState,
     SimulatedResourceManagerFactory,
 )
+from wavegen_tool_webui import icons  # noqa: E402
 from wavegen_tool_webui.device import Context, Device, Selection  # noqa: E402
 from wavegen_tool_webui.server import ForegroundServer, create_app  # noqa: E402
 from wavegen_tool_webui.host import ShutdownController  # noqa: E402
@@ -86,9 +87,27 @@ def never_open(_backend):
     raise AssertionError("This request must make no Live VISA calls")
 
 
-def test_application_icons_match_desktop_assets():
+@pytest.mark.parametrize("layout", ["source", "installed-src", "installed-src-with-other-icon"])
+def test_application_icons_match_desktop_assets(layout, tmp_path, monkeypatch):
+    assets = Path(__file__).resolve().parents[2] / "desktop" / "assets"
+    if layout != "source":
+        # A target installation inside another Python project's src directory
+        # must use its own packaged assets, not that project's desktop assets.
+        package = tmp_path / "src" / "wavegen_tool_webui"
+        static = package / "static"
+        static.mkdir(parents=True)
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "other-project"\n', encoding="utf-8",
+        )
+        monkeypatch.setattr(icons, "__file__", str(package / "icons.py"))
+        for name in ("wavegen-icon.ico", "wavegen-icon.png"):
+            (static / name).write_bytes((assets / name).read_bytes())
+            if layout == "installed-src-with-other-icon":
+                other = tmp_path / "desktop" / "assets"
+                other.mkdir(parents=True, exist_ok=True)
+                (other / name).write_bytes(b"unrelated icon")
+
     async def scenario():
-        assets = Path(__file__).resolve().parents[2] / "desktop" / "assets"
         async with browser(never_open) as (client, _app):
             page = await client.get("/")
             assert 'href="/static/wavegen-icon.ico"' in page.text
