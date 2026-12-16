@@ -261,32 +261,63 @@ Use a fresh `release/<version>/` for each release build. The release ZIP extract
 #### Release acceptance prerequisites
 
 - Use a complete, clean committed checkout, without sparse checkout, skip-worktree or assume-unchanged index flags.
-- Local tests require Node, Windows PowerShell and PowerShell 7, with Python optimization disabled and `PYTHONPATH` unset or empty.
-- External import paths are not allowed for local test evidence.
+- Run from the project `.venv` with 64-bit Python 3.13 on Windows x64. The actual environment must match `uv.lock` (`uv sync --check --locked --all-extras`), and the versions in `pyproject.toml`, the installed distribution, the Desktop manifests and `uv.lock` must agree.
+- Node, Windows PowerShell and PowerShell 7 are required, with Python optimization disabled and `PYTHONPATH` unset or empty. External import paths are not allowed.
 
-#### Test modes and evidence
+#### Formal acceptance
 
-| Mode | Behavior |
-| --- | --- |
-| `-TestMode Auto` (default) | Reuses successful full test evidence for the exact commit from a matching local environment or an eligible main-push Tests CI run. If none qualifies, runs all required hardware-free pytest and Node tests, subject to the CI failure rule below. |
-| `-TestMode Full` | Runs the required tests again without reusing evidence. |
+Every formal acceptance run executes the complete hardware-free test suite in
+that run; results from earlier runs, caches or CI are never reused. There is
+no test-mode selection. The fixed pytest command is:
 
-- **CI fallback:** Missing, pending, cancelled or unavailable CI evidence falls back to local tests unless a completed CI run or job explicitly failed.
-- **Actions cache:** A fresh Actions acceptance cannot reuse a local test cache.
-- **Full cache invalidation:** After validating the output location, Full invalidates the previous local PASS before preflight checks; a new PASS is saved only after successful tests.
+```powershell
+.\.venv\Scripts\python.exe -E -s -m pytest tests -q -rs -m "not hardware" `
+  --strict-markers -p no:cacheprovider -p scripts._required_pytest `
+  --basetemp <run>\pytest-no-hardware --junitxml <run>\release-pytest.xml
+```
+
+Only cases explicitly marked `hardware` may be deselected. Unexpected
+deselection, skips, missing or zero cases, and failures block acceptance.
+Desktop Node tests run after pytest. Optional `-OutputRoot` selects the
+acceptance output directory below `.tmp_tests/`.
 
 #### Acceptance process
 
-1. Resolve eligible test evidence or run the required tests according to the selected mode.
-2. After tests pass, acceptance builds once in its own run directory.
-3. Install the wheel and source distribution in separate environments.
-4. Test the extracted Windows executables from a path with spaces and non-ASCII characters.
+1. Verify the clean committed HEAD, Windows x64 tools, the actual locked
+   Python 3.13 environment and version agreement.
+2. Run the fixed full no-hardware pytest once, then the Desktop Node tests.
+3. Build once from a source snapshot bound to the checked HEAD, using the
+   shared builders, `uv build` constraints and locked npm installation.
+4. Verify the ZIP layout, runtime, licenses, wheel/sdist names, versions,
+   distribution metadata and wheel entry points.
+5. Install the wheel and source distribution in two separate clean
+   environments and run the packaged runtime smoke, including
+   `manifest --json`.
+6. Test the extracted Windows executables from a path with spaces and
+   non-ASCII characters.
+7. Run the existing `-PlanOnly` validation with its built-in Preflight using
+   the synthetic test resource, verifying `hardware_touched=false` and
+   `visa_io_performed=false`. No instrument is connected.
+8. Re-verify HEAD, the clean working tree, whitespace and the four original
+   artifacts.
+
+Any required stage failure returns a non-zero exit, marks later stages
+`not_run`, and stops formal handover. Ordinary `bundle`, `desktop` and
+`release` builds do not run the full tests and do not claim acceptance.
 
 #### Reports and release artifacts
 
-- Acceptance reports record the test source, fallback and failure category without uploading raw test logs.
-- The local pytest and Desktop Node check results describe only the current run; reused evidence does not rerun those checks.
-- Node TAP and stderr are retained locally in `release-node.txt` and `release-node.stderr.txt` even on test failure.
+- `report.json` and `summary.md` record the commit, version, test results,
+  each stage's status and duration, and the SHA-256 of the four original
+  artifacts (Windows ZIP, wheel, source distribution and `checksums.txt`).
+- Only artifacts from the same passed acceptance run are staged for upload.
+  Staging copies are re-verified against the report hashes before upload,
+  and the optional Draft path re-verifies the downloaded artifacts and
+  report for the same commit. Wrong-commit, failed, missing or
+  hash-mismatched artifacts are refused.
+- Node TAP and stderr are retained locally in `release-node.txt` and
+  `release-node.stderr.txt` even on test failure; raw test logs are not
+  uploaded.
 - Keep the notice and license files with the Windows program.
 - Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
 
@@ -344,7 +375,7 @@ The **Build Windows** GitHub Actions workflow runs on demand.
 
 Downloads are named `wavegen-tool-windows-<build_mode>-<short-sha>` and
 retained for 30 days. Acceptance reports are uploaded separately with an
-`-evidence` suffix.
+`-report` suffix.
 
 **Draft release and publication**
 
