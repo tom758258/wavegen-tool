@@ -164,14 +164,14 @@ def hash_file(file):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def version_info(source=ROOT, *, strict_lock=True):
+def version_info(source=ROOT, *, strict_lock=False):
     """Require version records to agree, read dynamically from metadata.
 
-    The strict form also parses ``pyproject.toml`` and ``uv.lock`` and is
-    used on the Python 3.13 release paths. Cross-platform smoke runs on the
-    supported Python 3.10 floor, where ``tomllib`` does not exist, so it
-    uses the original installed/Desktop agreement check; the strict check
-    has already run before any formal handover.
+    The default is the original installed/Desktop agreement check used by
+    the shared builder, ordinary modes and daily CI. Formal acceptance and
+    artifact handover explicitly pass ``strict_lock=True`` to also parse
+    ``pyproject.toml`` and ``uv.lock``; that strict check stays out of the
+    daily path so daily CI keeps its original verification depth.
     """
     app_version = version("wavegen-tool")
     package = json.loads((source / "desktop/package.json").read_text(encoding="utf-8"))
@@ -262,7 +262,8 @@ def verify_bundled_metadata(internal, app_version):
             "Bundled distribution metadata name or version mismatch")
 
 
-def verify_bundle(folder, app_version, *, desktop=False, source=ROOT):
+def verify_bundle(folder, app_version, *, desktop=False, source=ROOT,
+                  strict_metadata=False):
     require(not is_link(folder)
             and not any(is_link(entry) for entry in folder.rglob("*")),
             "Windows bundle must not contain links")
@@ -270,7 +271,10 @@ def verify_bundle(folder, app_version, *, desktop=False, source=ROOT):
     require(bundle_files() <= present, "Windows bundle is missing expected executables or notices")
     internal = folder / "_internal"
     require(list(folder.rglob("_internal")) == [internal], "Expected one shared _internal folder")
-    verify_bundled_metadata(internal, app_version)
+    if strict_metadata:
+        # Formal acceptance only: daily/ordinary bundle checks keep the
+        # original structure and required-file depth.
+        verify_bundled_metadata(internal, app_version)
     require(not {".git", ".venv", ".tmp_tests", "private", "node_modules", "artifacts"} &
             {entry.name for entry in folder.rglob("*")}, "Bundle contains development or private data")
     require(all(entry.is_file() for entry in (
@@ -483,7 +487,7 @@ def install_distributions(folder, work):
     """Install this run's wheel and sdist in two clean, separate environments."""
     # Shared with the cross-platform smoke-python entry (Python 3.10 floor);
     # formal paths run the strict locked-version check before this.
-    app_version = version_info(strict_lock=False)
+    app_version = version_info()
     folder, work = Path(folder).absolute(), Path(work).absolute()
     dependency_lock = work / "requirements.txt"
     run("uv", "export", "--locked", "--no-dev", "--no-default-groups", "--extra", "webui",
@@ -533,7 +537,8 @@ def smoke_folder(folder, *, desktop=False, basic=False):
                       versioned=False, basic=basic)
 
 
-def extract_smoke(archive, app_version, work, *, desktop=True, versioned=True, basic=False):
+def extract_smoke(archive, app_version, work, *, desktop=True, versioned=True,
+                  basic=False, strict_metadata=False):
     root_name = f"wavegen-tool-{app_version}" if versioned else "wavegen-tool"
     with zipfile.ZipFile(archive) as packaged:
         for entry in packaged.infolist():
@@ -542,7 +547,8 @@ def extract_smoke(archive, app_version, work, *, desktop=True, versioned=True, b
                     and ".." not in name.parts, "Unexpected archive path")
         packaged.extractall(work)
     extracted = work / root_name
-    verify_bundle(extracted, app_version, desktop=desktop)
+    verify_bundle(extracted, app_version, desktop=desktop,
+                  strict_metadata=strict_metadata)
     executables = [f"{entry}.exe" for entry in (CLI, LAUNCHER, HOST)]
     if desktop:
         executables.append("Wavegen Tool.exe")
@@ -659,7 +665,7 @@ def verify_locked_environment():
     # different, already-synced venv than the one acceptance runs from.
     env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(Path(sys.prefix).resolve())}
     run("uv", "sync", "--check", "--locked", "--all-extras", "--python", PYTHON, env=env)
-    return version_info()
+    return version_info(strict_lock=True)
 
 
 def extract_snapshot_archive(data, destination, expected_files):
@@ -809,7 +815,8 @@ def acceptance(output_root=ACCEPTANCE_ROOT):
             check("isolated_python_install", lambda: install_distributions(folder, work))
             archive = folder / f"wavegen-tool-{app_version}-windows-x64.zip"
             check("extracted_windows_apps",
-                  lambda: extract_smoke(archive, app_version, work))
+                  lambda: extract_smoke(archive, app_version, work,
+                                        strict_metadata=True))
         check("plan_only", lambda: plan_only_smoke(run_dir))
 
         def compare():
@@ -910,7 +917,7 @@ def verify_accepted(folder, report_path, staging=None):
     folder, report_path = Path(folder).absolute(), Path(report_path).absolute()
     require(not is_link(folder) and not is_link(report_path),
             "Accepted artifacts and report must not be links")
-    app_version = version_info()
+    app_version = version_info(strict_lock=True)
     report = json.loads(report_path.read_text(encoding="utf-8"))
     artifacts = validate_report(report, app_version, clean_head())
     for name in artifacts:

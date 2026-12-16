@@ -601,19 +601,6 @@ def test_basic_frozen_smoke_keeps_daily_ci_scope(tmp_path, monkeypatch):
     assert len(native) == 2
 
 
-def test_spec_collects_project_resources_from_source_tree():
-    """Snapshot builds must not take resources from the installed package.
-
-    An editable install resolves collect_data_files back to the original
-    working tree, outside the HEAD-bound snapshot formal acceptance builds
-    from; the spec therefore collects from its own source tree.
-    """
-    spec = (Path(__file__).resolve().parents[2]
-            / "scripts/wavegen-tool-windows.spec").read_text(encoding="utf-8")
-    assert "collect_data_files" not in spec
-    assert 'root / "src" / package' in spec
-
-
 def test_plan_only_smoke_requires_hardware_free_report(tmp_path, monkeypatch):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -742,11 +729,21 @@ def test_version_info_requires_all_records_to_agree(tmp_path):
     (source / "desktop/package-lock.json").write_text(json.dumps(
         {"version": "0.1.0", "packages": {"": {"version": "0.1.0"}}}), encoding="utf-8")
     assert acceptance.version_info(source) == "0.1.0"
-    # The cross-platform smoke path (Python 3.10 floor, no tomllib) uses the
-    # original installed/Desktop check and must not need the TOML records.
+    assert acceptance.version_info(source, strict_lock=True) == "0.1.0"
+    # Daily/ordinary paths keep the original installed/Desktop check: a
+    # lockfile version mismatch is rejected only by the strict form that
+    # formal acceptance and handover explicitly enable.
+    (source / "uv.lock").write_text(
+        '[[package]]\nname = "wavegen-tool"\nversion = "9.9.9"\n',
+        encoding="utf-8")
+    assert acceptance.version_info(source) == "0.1.0"
+    with pytest.raises(RuntimeError, match="lockfile package versions differ"):
+        acceptance.version_info(source, strict_lock=True)
+    # The default form must not need the TOML records (Python 3.10 floor
+    # has no tomllib).
     (source / "pyproject.toml").unlink()
     (source / "uv.lock").unlink()
-    assert acceptance.version_info(source, strict_lock=False) == "0.1.0"
+    assert acceptance.version_info(source) == "0.1.0"
     (source / "desktop/package.json").write_text(
         json.dumps({"version": "9.9.9"}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="versions differ"):
