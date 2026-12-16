@@ -496,6 +496,13 @@ def test_verify_accepted_rejects_wrong_commit_failed_missing_and_tampered(
         lambda r: r["checks"].update(tests="not_run"),
         lambda r: r["local_test_checks"].update(pytest="not_run"),
         lambda r: r["test_results"]["pytest"].update(skipped=1, passed=9),
+        # Malformed types must not pass by equality: bool is an int
+        # subclass, 2.0 == 2, and an infinite duration is not a duration.
+        lambda r: r["test_results"]["pytest"].update(tests=True, passed=True),
+        lambda r: r["test_results"]["pytest"].update(failures=False),
+        lambda r: r["test_results"]["desktop_node"].update(
+            tests=2.0, **{"pass": 2.0}),
+        lambda r: r["stages"][0].update(duration_seconds=float("inf")),
         lambda r: r.update(version="9.9.9"),
     ):
         candidate = json.loads(json.dumps(report))
@@ -567,6 +574,44 @@ def test_manifest_smoke_validates_packaged_cli(tmp_path, monkeypatch):
         "event": "tool_manifest", "tool_id": "wavegen", "tool_version": "9.9.9"}))
     with pytest.raises(RuntimeError, match="manifest"):
         smoke.manifest_smoke("wavegen-tool", "0.1.0", tmp_path)
+
+
+def test_basic_frozen_smoke_keeps_daily_ci_scope(tmp_path, monkeypatch):
+    """Daily smoke keeps the original CLI/help checks, without new gates."""
+    commands, native = [], []
+
+    def fake_run(command, *, cwd, expected=0):
+        commands.append((Path(command[0]).name, *command[1:], expected))
+        if command[1:] == ["user-guide", "--help"]:
+            return "--lang zh-TW"
+        if command[1:] == ["--version"]:
+            return f"{smoke.LAUNCHER} 0.1.0"
+        return ""
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "native_window_smoke",
+                        lambda *args, **kwargs: native.append((args, kwargs)))
+    smoke.basic_frozen_smoke(tmp_path, "0.1.0", tmp_path)
+    assert commands == [
+        (f"{smoke.CLI}.exe", "--help", 0),
+        (f"{smoke.CLI}.exe", "user-guide", "--help", 0),
+        (f"{smoke.CLI}.exe", "user-guide", "--lang", "invalid", 2),
+        (f"{smoke.LAUNCHER}.exe", "--version", 0),
+    ]
+    assert len(native) == 2
+
+
+def test_spec_collects_project_resources_from_source_tree():
+    """Snapshot builds must not take resources from the installed package.
+
+    An editable install resolves collect_data_files back to the original
+    working tree, outside the HEAD-bound snapshot formal acceptance builds
+    from; the spec therefore collects from its own source tree.
+    """
+    spec = (Path(__file__).resolve().parents[2]
+            / "scripts/wavegen-tool-windows.spec").read_text(encoding="utf-8")
+    assert "collect_data_files" not in spec
+    assert 'root / "src" / package' in spec
 
 
 def test_plan_only_smoke_requires_hardware_free_report(tmp_path, monkeypatch):
@@ -697,6 +742,11 @@ def test_version_info_requires_all_records_to_agree(tmp_path):
     (source / "desktop/package-lock.json").write_text(json.dumps(
         {"version": "0.1.0", "packages": {"": {"version": "0.1.0"}}}), encoding="utf-8")
     assert acceptance.version_info(source) == "0.1.0"
+    # The cross-platform smoke path (Python 3.10 floor, no tomllib) uses the
+    # original installed/Desktop check and must not need the TOML records.
+    (source / "pyproject.toml").unlink()
+    (source / "uv.lock").unlink()
+    assert acceptance.version_info(source, strict_lock=False) == "0.1.0"
     (source / "desktop/package.json").write_text(
         json.dumps({"version": "9.9.9"}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="versions differ"):
@@ -707,14 +757,20 @@ def test_locked_environment_checks_actual_environment(tmp_path, monkeypatch):
     commands = []
     monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
+    # An inherited UV_PROJECT_ENVIRONMENT must not redirect the check to a
+    # different venv than the verified sys.prefix.
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", "/elsewhere/.venv")
     monkeypatch.setattr(acceptance.sys, "prefix", str(acceptance.ROOT / ".venv"))
     monkeypatch.setattr(acceptance.shutil, "which", lambda tool: f"/tools/{tool}")
     monkeypatch.setattr(acceptance, "run",
-                        lambda *args, **kwargs: commands.append(args))
+                        lambda *args, **kwargs: commands.append((args, kwargs)))
     assert acceptance.verify_locked_environment() == acceptance.version_info()
-    assert ("uv", "lock", "--check") in commands
-    assert any(args[:3] == ("uv", "sync", "--check") and "--locked" in args
-               for args in commands)
+    assert any(args == ("uv", "lock", "--check") for args, _ in commands)
+    sync = [kwargs for args, kwargs in commands
+            if args[:3] == ("uv", "sync", "--check") and "--locked" in args]
+    assert len(sync) == 1
+    assert sync[0]["env"]["UV_PROJECT_ENVIRONMENT"] == str(
+        (acceptance.ROOT / ".venv").resolve())
     monkeypatch.setenv("PYTHONPATH", "/elsewhere")
     with pytest.raises(RuntimeError, match="PYTHONPATH"):
         acceptance.verify_locked_environment()
@@ -723,9 +779,9 @@ def test_locked_environment_checks_actual_environment(tmp_path, monkeypatch):
 def test_release_entry_boundaries():
     """The formal entry rejects unknown parameters and bad output roots.
 
-    Runs in the Windows desktop CI job (triggered by the entry script, the
-    acceptance tooling and this test file) and in formal acceptance. It
-    never starts a full acceptance run and touches no hardware.
+    Runs in the existing Linux packaging area in daily CI and, on Windows,
+    in formal acceptance's complete suite; daily CI adds no step for it.
+    It never starts a full acceptance run and touches no hardware.
     """
     powershell = (shutil.which("powershell.exe") or shutil.which("powershell")
                   or shutil.which("pwsh"))

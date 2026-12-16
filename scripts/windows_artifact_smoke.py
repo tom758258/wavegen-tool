@@ -151,12 +151,17 @@ def manifest_smoke(cli, version, cwd):
             "Packaged CLI manifest identity or version mismatch")
 
 
-def cli_smoke(cli, cwd, version):
+def help_smoke(cli, cwd):
+    """The lightweight CLI/help checks daily CI has always run."""
     run([cli, "--help"], cwd=cwd)
-    manifest_smoke(cli, version, cwd)
     help_text = run([cli, "user-guide", "--help"], cwd=cwd)
     require("--lang" in help_text and "zh-TW" in help_text, "CLI Help command is missing")
     run([cli, "user-guide", "--lang", "invalid"], cwd=cwd, expected=2)
+
+
+def cli_smoke(cli, cwd, version):
+    help_smoke(cli, cwd)
+    manifest_smoke(cli, version, cwd)
     for mode in ("dry-run", "simulate"):
         output = run([cli, "configure-sine", f"--{mode}", "--model", MODEL,
                       "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json"], cwd=cwd)
@@ -495,10 +500,12 @@ def native_window_smoke(executable, version, cwd, *, desktop=False):
 
 
 def basic_frozen_smoke(bundle, version, cwd):
-    """Daily-CI smoke: CLI/help/manifest and basic native start/stop only."""
-    cli = bundle / (CLI + ".exe")
-    run([cli, "--help"], cwd=cwd)
-    manifest_smoke(cli, version, cwd)
+    """Daily-CI smoke: original CLI/help and basic native start/stop only.
+
+    The packaged manifest and static metadata gates belong to formal
+    acceptance; daily CI must not gain new verification.
+    """
+    help_smoke(bundle / (CLI + ".exe"), cwd)
     result = run([bundle / (LAUNCHER + ".exe"), "--version"], cwd=cwd)
     require(result.strip() == f"{LAUNCHER} {version}", "Frozen launcher version mismatch")
     native_window_smoke(bundle / (LAUNCHER + ".exe"), version, cwd)

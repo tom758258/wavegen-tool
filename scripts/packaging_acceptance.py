@@ -16,6 +16,7 @@ import hashlib
 from importlib.metadata import version
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -163,21 +164,32 @@ def hash_file(file):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def version_info(source=ROOT):
-    """Require every version record to agree, read dynamically from metadata."""
-    import tomllib  # Python 3.11+; formal acceptance runs on Python 3.13.
+def version_info(source=ROOT, *, strict_lock=True):
+    """Require version records to agree, read dynamically from metadata.
 
+    The strict form also parses ``pyproject.toml`` and ``uv.lock`` and is
+    used on the Python 3.13 release paths. Cross-platform smoke runs on the
+    supported Python 3.10 floor, where ``tomllib`` does not exist, so it
+    uses the original installed/Desktop agreement check; the strict check
+    has already run before any formal handover.
+    """
     app_version = version("wavegen-tool")
-    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     package = json.loads((source / "desktop/package.json").read_text(encoding="utf-8"))
     lock = json.loads((source / "desktop/package-lock.json").read_text(encoding="utf-8"))
-    uv_lock = tomllib.loads((source / "uv.lock").read_text(encoding="utf-8"))
-    locked = [entry["version"] for entry in uv_lock.get("package", [])
-              if entry.get("name") == "wavegen-tool"]
-    require(project["name"] == "wavegen-tool" and len(locked) == 1
-            and app_version == project["version"] == locked[0]
-            == package["version"] == lock["version"] == lock["packages"][""]["version"],
-            "Python, Desktop and lockfile package versions differ")
+    require(app_version == package["version"] == lock["version"]
+            == lock["packages"][""]["version"],
+            "Python and Desktop package versions differ")
+    if strict_lock:
+        import tomllib  # Python 3.11+; formal acceptance runs on Python 3.13.
+
+        project = tomllib.loads(
+            (source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        uv_lock = tomllib.loads((source / "uv.lock").read_text(encoding="utf-8"))
+        locked = [entry["version"] for entry in uv_lock.get("package", [])
+                  if entry.get("name") == "wavegen-tool"]
+        require(project["name"] == "wavegen-tool" and len(locked) == 1
+                and app_version == project["version"] == locked[0],
+                "Python, Desktop and lockfile package versions differ")
     return app_version
 
 
@@ -469,7 +481,9 @@ def check_distribution_metadata(folder, app_version):
 
 def install_distributions(folder, work):
     """Install this run's wheel and sdist in two clean, separate environments."""
-    app_version = version_info()
+    # Shared with the cross-platform smoke-python entry (Python 3.10 floor);
+    # formal paths run the strict locked-version check before this.
+    app_version = version_info(strict_lock=False)
     folder, work = Path(folder).absolute(), Path(work).absolute()
     dependency_lock = work / "requirements.txt"
     run("uv", "export", "--locked", "--no-dev", "--no-default-groups", "--extra", "webui",
@@ -640,7 +654,11 @@ def verify_locked_environment():
         # npm is a .cmd shim on Windows; run() routes it through cmd.exe.
         run(tool if tool == "npm" else str(Path(path).resolve()), *args, capture=True)
     run("uv", "lock", "--check")
-    run("uv", "sync", "--check", "--locked", "--all-extras", "--python", PYTHON)
+    # Bind uv to the verified environment: an inherited
+    # UV_PROJECT_ENVIRONMENT could otherwise make the check pass against a
+    # different, already-synced venv than the one acceptance runs from.
+    env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(Path(sys.prefix).resolve())}
+    run("uv", "sync", "--check", "--locked", "--all-extras", "--python", PYTHON, env=env)
     return version_info()
 
 
@@ -842,6 +860,7 @@ def validate_report(report, app_version, commit):
                     and stage.get("status") == "passed"
                     and isinstance(stage.get("duration_seconds"), (int, float))
                     and not isinstance(stage.get("duration_seconds"), bool)
+                    and math.isfinite(stage["duration_seconds"])
                     and stage["duration_seconds"] >= 0
                     for stage, name in zip(stages, ACCEPTANCE_CHECKS, strict=True)),
             "Acceptance stages are incomplete")
@@ -850,18 +869,26 @@ def validate_report(report, app_version, commit):
     results = report.get("test_results")
     require(isinstance(results, dict) and set(results) == {"pytest", "desktop_node"},
             "Acceptance test results are missing")
+    def exact_counts(counts, keys):
+        # bool is an int subclass and 2.0 == 2, so equality alone would
+        # accept malformed counts in a handover report.
+        return (isinstance(counts, dict) and set(counts) == set(keys)
+                and all(type(counts[key]) is int for key in keys))
+
     pytest_counts = results["pytest"]
-    require(isinstance(pytest_counts, dict)
-            and pytest_counts.get("tests", 0) > 0
-            and pytest_counts.get("passed") == pytest_counts.get("tests")
-            and all(pytest_counts.get(key) == 0
+    require(exact_counts(pytest_counts,
+                         ("tests", "passed", "failures", "errors", "skipped"))
+            and pytest_counts["tests"] > 0
+            and pytest_counts["passed"] == pytest_counts["tests"]
+            and all(pytest_counts[key] == 0
                     for key in ("failures", "errors", "skipped")),
             "Acceptance pytest result is not a complete pass")
     node_counts = results["desktop_node"]
-    require(isinstance(node_counts, dict)
-            and node_counts.get("tests", 0) > 0
-            and node_counts.get("pass") == node_counts.get("tests")
-            and all(node_counts.get(key) == 0
+    require(exact_counts(node_counts,
+                         ("tests", "pass", "fail", "cancelled", "skipped", "todo"))
+            and node_counts["tests"] > 0
+            and node_counts["pass"] == node_counts["tests"]
+            and all(node_counts[key] == 0
                     for key in ("fail", "cancelled", "skipped", "todo")),
             "Acceptance Desktop Node result is not a complete pass")
     artifacts = report.get("artifacts")
@@ -955,7 +982,10 @@ def main():
             app_version = version_info()
             folder = release_folder(app_version)
             verify_release(folder, app_version)
-            check_distribution_metadata(folder, app_version)
+            if args.action == "smoke-release":
+                # The static metadata/entry-points gate is formal-acceptance
+                # verification; daily CI keeps its original smoke scope.
+                check_distribution_metadata(folder, app_version)
             with tempfile.TemporaryDirectory(prefix="Release 驗證 ", dir=WORK) as path:
                 work = Path(path)
                 if args.action == "smoke-release":
