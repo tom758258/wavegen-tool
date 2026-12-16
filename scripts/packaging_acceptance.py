@@ -26,7 +26,6 @@ import sys
 import tarfile
 import tempfile
 import time
-import tomllib
 import zipfile
 import uuid
 import xml.etree.ElementTree as ET
@@ -166,6 +165,8 @@ def hash_file(file):
 
 def version_info(source=ROOT):
     """Require every version record to agree, read dynamically from metadata."""
+    import tomllib  # Python 3.11+; formal acceptance runs on Python 3.13.
+
     app_version = version("wavegen-tool")
     project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     package = json.loads((source / "desktop/package.json").read_text(encoding="utf-8"))
@@ -410,6 +411,8 @@ def build_release(folder=None, source=ROOT, work=WORK):
 
 def check_distribution_metadata(folder, app_version):
     """Statically verify wheel/sdist names, metadata and entry points."""
+    import tomllib  # Python 3.11+; formal acceptance runs on Python 3.13.
+
     names = files_for_release(folder, app_version)
     wheel_name = f"wavegen_tool-{app_version}-py3-none-any.whl"
     sdist_name = f"wavegen_tool-{app_version}.tar.gz"
