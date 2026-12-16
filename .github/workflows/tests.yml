@@ -417,10 +417,6 @@ jobs:
         run: |
           python -m pip install uv
           uv sync --python 3.13 --all-extras --locked --link-mode=copy
-      - name: Test release entry and link-deletion boundaries
-        run: |
-          New-Item -ItemType Directory -Force .tmp_tests | Out-Null
-          ./.venv/Scripts/python.exe -m pytest -q -rs --strict-markers -p no:cacheprovider --basetemp .tmp_tests/ci-windows-boundary tests/packaging/test_acceptance.py::test_linked_ancestor_cannot_delete_or_stage_outside tests/packaging/test_acceptance.py::test_build_release_refuses_existing_and_linked_output tests/packaging/test_acceptance.py::test_release_entry_boundaries tests/packaging/test_acceptance.py::test_packaging_env_drops_pythonpath_shadowing tests/packaging/test_acceptance.py::test_bundled_metadata_rejects_egg_info_shadowing
       - name: Build and smoke versioned release artifacts without publishing
         shell: powershell
         run: |

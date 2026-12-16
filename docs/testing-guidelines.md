@@ -153,9 +153,9 @@ directly affected files by job responsibility, so a change triggers the jobs
 that actually test it without expanding into unrelated jobs or omitting a
 direct dependency's tests. The release-acceptance entry boundaries (unknown
 parameters, output-root limits) and the link-deletion boundaries (symbolic
-links and Windows junctions are never descended into) run in the existing
-Windows desktop job, which the entry script, the acceptance tooling and
-their tests already trigger.
+links and Windows junctions are never descended into) are covered by the
+existing Linux packaging area in daily CI and, on Windows, by formal
+acceptance's complete hardware-free suite; daily CI adds no step for them.
 
 ## Validation Suite Contracts
 
