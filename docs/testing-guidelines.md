@@ -126,6 +126,37 @@ Core imports, the installed CLI in dry-run and simulation, a simulated Worker
 job, and the WebUI with its published extra. Use fake VISA for instrument
 control checks. This environment needs only the product's published dependencies.
 
+## Release Acceptance
+
+Formal release acceptance always runs the complete hardware-free suite in the
+current run: the fixed `pytest tests -m "not hardware"` command (only
+explicitly `hardware`-marked cases may be deselected; unexpected deselection,
+skips, missing or zero cases block acceptance), then the Desktop Node tests.
+Results from earlier runs, caches or CI are never reused, and there is no
+test-mode selection. After the tests pass, acceptance builds once from a
+source snapshot bound to the checked clean HEAD, verifies distribution
+metadata and entry points, installs the wheel and sdist in separate clean
+environments with the packaged runtime and `manifest --json` smoke, runs the
+extracted Windows smoke and the hardware-free `-PlanOnly` check with its
+built-in Preflight, and finally re-verifies HEAD, the working tree, whitespace
+and the four original artifact hashes. A failed required stage returns
+non-zero, marks later stages `not_run`, and stops handover; only artifacts
+from the same passed run are staged, with hashes re-verified after copying
+and again after Draft download.
+
+Daily CI remains focused: pull requests and `main` pushes run the existing
+path-filtered areas only, with no full-suite step. The Windows desktop job
+keeps the real build, artifact structure, CLI/help and basic native
+Launcher/Desktop start/stop checks; complete isolated installation and deep
+Worker/Host verification belong to formal acceptance. Path filters cover only
+directly affected files by job responsibility, so a change triggers the jobs
+that actually test it without expanding into unrelated jobs or omitting a
+direct dependency's tests. The release-acceptance entry boundaries (unknown
+parameters, output-root limits) and the link-deletion boundaries (symbolic
+links and Windows junctions are never descended into) are covered by the
+existing Linux packaging area in daily CI and, on Windows, by formal
+acceptance's complete hardware-free suite; daily CI adds no step for them.
+
 ## Validation Suite Contracts
 
 Both CLI runners default to `-Suite smoke`; the only other suite is `full`.

@@ -230,34 +230,44 @@ npm --prefix desktop start
 #### 發行驗收前置需求
 
 - 使用完整、乾淨且已提交的工作副本，不可使用稀疏簽出（Sparse Checkout）、skip-worktree 或 assume-unchanged 索引標記。
-- 本機測試需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化；`PYTHONPATH` 必須未設定或為空值。
-- 本機測試證據不允許外部匯入路徑。
+- 在 Windows x64 以專案 `.venv` 的 64 位元 Python 3.13 執行。實際環境須與 `uv.lock` 相符（`uv sync --check --locked --all-extras`），且 `pyproject.toml`、已安裝 distribution、Desktop manifest 與 `uv.lock` 的版本須一致。
+- 需要 Node、Windows PowerShell 及 PowerShell 7，並停用 Python 最佳化；`PYTHONPATH` 必須未設定或為空值。不允許外部匯入路徑。
 
-#### 測試模式與證據
+#### 正式驗收
 
-| 模式 | 行為 |
-| --- | --- |
-| `-TestMode Auto`（預設） | 重用同一提交且本機環境相符的完整測試成功證據，或符合條件的 main push Tests CI 完整測試證據；沒有合格證據時，依下方 CI 失敗規則執行所有必要的無硬體 pytest 與 Node 測試。 |
-| `-TestMode Full` | 重新執行必要測試，不重用證據。 |
+每次正式驗收都在當次執行完整無硬體測試套件；不重用先前執行、快取或 CI 的
+結果，也沒有測試模式選擇。固定 pytest 指令如下：
 
-- **CI 補測：** CI 證據缺少、尚未完成、取消或無法查詢時改跑本機測試；已完成的 CI Run 或 Job 明確失敗則阻擋驗收。
-- **Actions 快取：** 全新的 Actions 驗收不得重用本機測試快取。
-- **Full 快取失效：** 確認輸出位置安全後，Full 會在前置檢查前使原有本機 PASS 證據失效，僅在測試通過後儲存新 PASS。
+```powershell
+.\.venv\Scripts\python.exe -E -s -m pytest tests -q -rs -m "not hardware" `
+  --strict-markers -p no:cacheprovider -p scripts._required_pytest `
+  --basetemp <run>\pytest-no-hardware --junitxml <run>\release-pytest.xml
+```
+
+只有明確標記 `hardware` 的案例可被排除。意外 deselection、跳過、缺漏、零案例
+或失敗都會阻擋驗收。pytest 之後執行 Desktop Node 測試。可選的 `-OutputRoot`
+可指定 `.tmp_tests/` 之下的驗收輸出目錄。
 
 #### 驗收流程
 
-1. 依選定模式取得合格的測試證據或執行必要測試。
-2. 測試通過後才在獨立的驗收目錄內一次完成建置。
-3. 在各自隔離的環境中安裝 wheel 與原始碼套件。
-4. 從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
+1. 驗證乾淨已提交 HEAD、Windows x64 工具、實際鎖定的 Python 3.13 環境與版本一致性。
+2. 執行一次固定完整無硬體 pytest，再執行 Desktop Node 測試。
+3. 從綁定已查核 HEAD 的來源快照，以共用 Builder 建置一次，保留 `uv build` constraints 與 npm 鎖定安裝。
+4. 驗證 ZIP layout、runtime、授權、wheel／sdist 名稱與版本、發行 metadata 及 wheel entry points。
+5. 在兩個乾淨獨立環境分別安裝 wheel 與原始碼套件，執行封裝 runtime smoke，包含 `manifest --json`。
+6. 從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
+7. 以測試用合成資源執行既有 `-PlanOnly` 及其內建 Preflight，驗證 `hardware_touched=false` 與 `visa_io_performed=false`。不連接儀器。
+8. 最後複驗 HEAD、乾淨工作樹、whitespace 與四件原始成品。
+
+任一必要階段失敗即回傳非零退出，後續階段記為 `not_run`，並停止正式交接。
+普通 `bundle`、`desktop`、`release` 建置不執行完整測試，也不宣稱驗收通過。
 
 #### 報告與發行產物
 
-- 驗收報告記錄測試來源、是否補測及失敗分類，不上傳原始測試日誌。
-- 本機 pytest 與 Desktop Node 檢查結果只描述本次執行；重用證據時不重新執行這些檢查。
-- Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`。
-- 隨 Windows 程式保留聲明與授權檔案。
-- 以 `checksums.txt` 的 SHA-256 核對交付檔案。
+- `report.json` 與 `summary.md` 記錄 commit、版本、測試結果、各階段狀態與耗時，以及四件原始成品（Windows ZIP、wheel、原始碼套件與 `checksums.txt`）的 SHA-256。
+- 只 staging 同一次通過驗收的成品上傳。複製後、上傳前會依報告雜湊複驗 staging 副本；可選 Draft 路徑也會複驗下載成品與同一 commit 的報告。錯誤 commit、未通過、缺件或雜湊不符都會拒絕。
+- Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的 `release-node.txt` 與 `release-node.stderr.txt`；原始測試日誌不上傳。
+- 以 `checksums.txt` 的 SHA-256 核對交付檔案，並隨 Windows 程式保留聲明與授權檔案。
 
 ## 測試
 
@@ -309,7 +319,7 @@ GitHub Actions 的 **Build Windows** 可手動執行。
 | `release`（預設）、`release-acceptance` | 直接包含 Windows ZIP、wheel、原始碼套件及 `checksums.txt`，不再多一層版本目錄 |
 
 下載產物命名為 `wavegen-tool-windows-<build_mode>-<short-sha>`，保留 30 天。
-驗收報告另以上傳名稱的 `-evidence` 後綴區分。
+驗收報告另以上傳名稱的 `-report` 後綴區分。
 
 **發行草稿與正式發布**
 

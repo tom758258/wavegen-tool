@@ -53,7 +53,10 @@ wavegen_tool_webui = ["static/*.html", "static/*.css", "static/*.js", "static/*.
 addopts = "--basetemp=.tmp_pytest"
 pythonpath = ["src"]
 testpaths = ["tests"]
-markers = ["frontend_node: WebUI frontend runtime tests requiring Node.js"]
+markers = [
+    "frontend_node: WebUI frontend runtime tests requiring Node.js",
+    "hardware: tests requiring real instrument hardware (excluded from release acceptance)",
+]
 
 [tool.ruff]
 line-length = 100

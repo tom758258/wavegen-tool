@@ -143,11 +143,25 @@ def fake_idn_resource():
             "Fake VXI-11 peer did not complete read-only Identify and link cleanup")
 
 
-def cli_smoke(cli, cwd):
+def manifest_smoke(cli, version, cwd):
+    manifest = json.loads(run([cli, "manifest", "--json"], cwd=cwd))
+    require(manifest.get("event") == "tool_manifest"
+            and manifest.get("tool_id") == "wavegen"
+            and manifest.get("tool_version") == version,
+            "Packaged CLI manifest identity or version mismatch")
+
+
+def help_smoke(cli, cwd):
+    """The lightweight CLI/help checks daily CI has always run."""
     run([cli, "--help"], cwd=cwd)
     help_text = run([cli, "user-guide", "--help"], cwd=cwd)
     require("--lang" in help_text and "zh-TW" in help_text, "CLI Help command is missing")
     run([cli, "user-guide", "--lang", "invalid"], cwd=cwd, expected=2)
+
+
+def cli_smoke(cli, cwd, version):
+    help_smoke(cli, cwd)
+    manifest_smoke(cli, version, cwd)
     for mode in ("dry-run", "simulate"):
         output = run([cli, "configure-sine", f"--{mode}", "--model", MODEL,
                       "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json"], cwd=cwd)
@@ -374,7 +388,7 @@ def private_host_smoke(command, version, cwd):
 def installed_smoke(venv, version, cwd):
     bindir = venv / ("Scripts" if os.name == "nt" else "bin")
     suffix = ".exe" if os.name == "nt" else ""
-    cli_smoke(bindir / (CLI + suffix), cwd)
+    cli_smoke(bindir / (CLI + suffix), cwd, version)
     # Check installed resources and dispatch without launching a real browser.
     probe = (
         "from pathlib import Path; from wavegen_tool_cli import cli; "
@@ -485,8 +499,21 @@ def native_window_smoke(executable, version, cwd, *, desktop=False):
                     "Native desktop window could not be resized")
 
 
+def basic_frozen_smoke(bundle, version, cwd):
+    """Daily-CI smoke: original CLI/help and basic native start/stop only.
+
+    The packaged manifest and static metadata gates belong to formal
+    acceptance; daily CI must not gain new verification.
+    """
+    help_smoke(bundle / (CLI + ".exe"), cwd)
+    result = run([bundle / (LAUNCHER + ".exe"), "--version"], cwd=cwd)
+    require(result.strip() == f"{LAUNCHER} {version}", "Frozen launcher version mismatch")
+    native_window_smoke(bundle / (LAUNCHER + ".exe"), version, cwd)
+    native_window_smoke(bundle / "Wavegen Tool.exe", version, cwd, desktop=True)
+
+
 def frozen_smoke(bundle, version, cwd, *, desktop=False):
-    cli_smoke(bundle / (CLI + ".exe"), cwd)
+    cli_smoke(bundle / (CLI + ".exe"), cwd, version)
     result = run([bundle / (LAUNCHER + ".exe"), "--version"], cwd=cwd)
     require(result.strip() == f"{LAUNCHER} {version}", "Frozen launcher version mismatch")
     private_host_smoke([bundle / (HOST + ".exe")], version, cwd)

@@ -1,4 +1,6 @@
 #Requires -Version 5.1
+[CmdletBinding()]
+param()
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path $PSScriptRoot
 Push-Location $Repo

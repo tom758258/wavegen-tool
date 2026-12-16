@@ -21,7 +21,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: windows-build-${{ github.ref }}
@@ -95,7 +94,6 @@ jobs:
         id: acceptance
         if: inputs.build_mode == 'release-acceptance'
         env:
-          WAVEGEN_RELEASE_CI_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.meta.outputs.version }}
         shell: pwsh
         run: |
@@ -118,11 +116,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Acceptance report verification failed.' }
           "release_dir=$folder" >> $env:GITHUB_OUTPUT
           'passed=true' >> $env:GITHUB_OUTPUT
-      - name: Upload acceptance evidence
+      - name: Upload acceptance report
         if: always() && inputs.build_mode == 'release-acceptance' && steps.acceptance.outputs.report_dir != ''
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.meta.outputs.artifact_name }}-evidence
+          name: ${{ steps.meta.outputs.artifact_name }}-report
           path: |
             ${{ steps.acceptance.outputs.report_dir }}/report.json
             ${{ steps.acceptance.outputs.report_dir }}/summary.md
@@ -134,17 +132,26 @@ jobs:
           MODE: ${{ inputs.build_mode }}
           VERSION: ${{ steps.meta.outputs.version }}
           ACCEPTED_RELEASE: ${{ steps.acceptance.outputs.release_dir }}
+          ACCEPTANCE_REPORT_DIR: ${{ steps.acceptance.outputs.report_dir }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $destination = '.tmp_tests/actions-artifacts'
           if (Test-Path -LiteralPath $destination) { throw 'Artifact staging must be fresh.' }
+          if ($env:MODE -eq 'release-acceptance') {
+            # Stage only this run's accepted artifacts and re-verify the copy
+            # against the report hashes before upload.
+            $report = Join-Path $env:ACCEPTANCE_REPORT_DIR 'report.json'
+            & ./.venv/Scripts/python.exe scripts/packaging_acceptance.py stage-acceptance --folder $env:ACCEPTED_RELEASE --report $report --staging $destination
+            if ($LASTEXITCODE -ne 0) { throw 'Accepted artifact staging failed.' }
+            return
+          }
           New-Item -ItemType Directory -Path $destination | Out-Null
           if ($env:MODE -in @('bundle', 'desktop')) {
             $source = 'dist/download'
             $expected = @("wavegen-tool-${env:MODE}-windows-x64.zip")
           } else {
-            $source = if ($env:MODE -eq 'release-acceptance') { $env:ACCEPTED_RELEASE } else { "release/$env:VERSION" }
+            $source = "release/$env:VERSION"
             $expected = @(
               "wavegen-tool-${env:VERSION}-windows-x64.zip",
               "wavegen_tool-${env:VERSION}-py3-none-any.whl",
@@ -191,7 +198,7 @@ jobs:
           path: .tmp_tests/release
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build.outputs.artifact_name }}-evidence
+          name: ${{ needs.build.outputs.artifact_name }}-report
           path: .tmp_tests/acceptance
       - name: Recheck the report and create the draft
         shell: bash

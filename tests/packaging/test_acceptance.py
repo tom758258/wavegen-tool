@@ -1,10 +1,15 @@
 """Focused hardware-free acceptance gate and versioned archive contracts."""
 
 from contextlib import nullcontext
+import io
 import json
+import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import tarfile
 from pathlib import Path
 from unittest.mock import Mock
 import zipfile
@@ -13,7 +18,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import packaging_acceptance as acceptance  # noqa: E402
-import release_test_evidence as test_evidence  # noqa: E402
 from packaging_acceptance import (  # noqa: E402
     required_test_env, verify_node_report, verify_pytest_report, windows_zip,
 )
@@ -97,7 +101,13 @@ def test_required_desktop_node_suite(tmp_path, monkeypatch, outcome):
 
     def run(*args, **kwargs):
         assert args[0] == acceptance.PYTHON
+        assert args[1:13] == ("-E", "-s", "-m", "pytest", "tests", "-q", "-rs",
+                              "-m", "not hardware", "--strict-markers",
+                              "-p", "no:cacheprovider")
+        assert args[13:15] == ("-p", "scripts._required_pytest")
+        assert Path(args[args.index("--basetemp") + 1]).name == "pytest-no-hardware"
         report = Path(args[args.index("--junitxml") + 1])
+        assert report.name == "release-pytest.xml"
         if outcome == "pytest_fail":
             raise subprocess.CalledProcessError(1, args)
         if outcome != "pytest_missing":
@@ -121,17 +131,21 @@ def test_required_desktop_node_suite(tmp_path, monkeypatch, outcome):
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
         monkeypatch.setattr(acceptance.subprocess, "run", timeout)
 
-    checks = {}
+    checks, results = {}, {}
     errors = {
         "fail": subprocess.CalledProcessError, "pytest_fail": subprocess.CalledProcessError,
         "pytest_missing": FileNotFoundError, "timeout": subprocess.TimeoutExpired,
     }
     if outcome == "pass":
-        acceptance.run_required_tests(tmp_path, checks)
+        acceptance.run_required_tests(tmp_path, checks, results)
     else:
         with pytest.raises(errors.get(outcome, RuntimeError)):
-            acceptance.run_required_tests(tmp_path, checks)
+            acceptance.run_required_tests(tmp_path, checks, results)
     pytest_failed = outcome.startswith("pytest_")
+    if not pytest_failed:
+        assert results["pytest"] == dict(tests=1, failures=0, errors=0, skipped=0, passed=1)
+    if outcome == "pass":
+        assert results["desktop_node"]["tests"] == results["desktop_node"]["pass"] == 2
     assert checks == {
         "pytest": "failed" if pytest_failed else "passed",
         "desktop_node": "not_run" if pytest_failed else "passed" if outcome == "pass" else "failed",
@@ -167,11 +181,17 @@ def test_required_collection_cannot_be_filtered(tmp_path, monkeypatch):
     env = required_test_env()
     assert all(key not in env for key in keys)
     cases = tmp_path / "test_required.py"
-    cases.write_text("def test_selected(): pass\ndef test_other(): pass\n", encoding="utf-8")
+    cases.write_text(
+        "import pytest\n"
+        "def test_selected(): pass\n"
+        "def test_other(): pass\n"
+        "@pytest.mark.hardware\ndef test_hardware(): pass\n",
+        encoding="utf-8")
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                "-p", "scripts._required_pytest", "--basetemp", str(tmp_path / "nested"),
                str(cases)]
-    for extra, expected in (([], 0), (["-k", "selected"], 4)):
+    for extra, expected in ((["-m", "not hardware"], 0), (["-k", "selected"], 4),
+                            (["-m", "not hardware", "-k", "selected"], 4)):
         result = subprocess.run(command + extra, cwd=Path(__file__).resolve().parents[2],
                                 env=env, capture_output=True, text=True, timeout=30)
         assert result.returncode == expected, result.stdout + result.stderr
@@ -263,12 +283,89 @@ def test_native_smoke_distinguishes_main_window_from_same_title_dialog(
         user.SetWindowPos.assert_not_called()
 
 
-@pytest.mark.parametrize(("source", "test_passed"), [
-    ("local", True), ("local", False), ("fallback", True), ("fallback", False),
-    ("github", True), ("github", False), ("full", True), ("full", False),
-    ("reused", True), ("preflight", False),
+
+def make_link(link, target):
+    """Create a directory link, forcing a junction on Windows.
+
+    Junctions are the Windows reparse-point case that link handling must
+    not descend into, so Windows runs must exercise them even where
+    creating a symbolic link would also succeed.
+    """
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                       check=True, capture_output=True, text=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def make_release(folder, version="0.1.0", *, entry_points=None, wheel_version=None,
+                 sdist_version=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"wavegen-tool-{version}-windows-x64.zip").write_bytes(b"fixture-zip")
+    scripts = entry_points or {
+        "wavegen-tool": "wavegen_tool_cli.cli:main",
+        "wavegen-tool-webui": "wavegen_tool_webui.server:main",
+        "wavegen-tool-webui-launcher": "wavegen_tool_webui.launcher:main",
+    }
+    dist_info = f"wavegen_tool-{version}.dist-info"
+    with zipfile.ZipFile(folder / f"wavegen_tool-{version}-py3-none-any.whl", "w") as wheel:
+        wheel.writestr(f"{dist_info}/METADATA",
+                       f"Metadata-Version: 2.1\nName: wavegen-tool\n"
+                       f"Version: {wheel_version or version}\n")
+        wheel.writestr(f"{dist_info}/entry_points.txt",
+                       "[console_scripts]\n" + "".join(
+                           f"{name} = {target}\n" for name, target in scripts.items()))
+        wheel.writestr(f"{dist_info}/WHEEL",
+                       "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        wheel.writestr(f"{dist_info}/RECORD", "")
+        wheel.writestr("wavegen_tool_cli/cli.py", "")
+    root = f"wavegen_tool-{version}"
+    members = {
+        f"{root}/PKG-INFO": (f"Metadata-Version: 2.1\nName: wavegen-tool\n"
+                             f"Version: {sdist_version or version}\n").encode(),
+        f"{root}/pyproject.toml": b"", f"{root}/README.md": b"",
+        f"{root}/LICENSE": b"", f"{root}/setup.py": b"", f"{root}/MANIFEST.in": b"",
+        f"{root}/desktop/assets/wavegen-icon.ico": b"",
+        f"{root}/desktop/assets/wavegen-icon.png": b"",
+        f"{root}/src/wavegen_tool_core/__init__.py": b"",
+        f"{root}/src/wavegen_tool_cli/cli.py": b"",
+        f"{root}/src/wavegen_tool_webui/__init__.py": b"",
+    }
+    with tarfile.open(folder / f"wavegen_tool-{version}.tar.gz", "w:gz") as sdist:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            sdist.addfile(info, io.BytesIO(data))
+    names = sorted((f"wavegen-tool-{version}-windows-x64.zip",
+                    f"wavegen_tool-{version}-py3-none-any.whl",
+                    f"wavegen_tool-{version}.tar.gz"))
+    (folder / "checksums.txt").write_text(
+        "".join(f"{acceptance.hash_file(folder / name)}  {name}\n" for name in names),
+        encoding="ascii")
+    return folder
+
+
+def passed_report(commit="a" * 40, version="0.1.0", artifacts=None):
+    return {
+        "status": "passed", "hardware_touched": False, "visa_io_performed": False,
+        "commit": commit, "version": version,
+        "checks": {name: "passed" for name in acceptance.ACCEPTANCE_CHECKS},
+        "stages": [{"name": name, "status": "passed", "duration_seconds": 0.1}
+                   for name in acceptance.ACCEPTANCE_CHECKS],
+        "local_test_checks": dict(pytest="passed", desktop_node="passed"),
+        "test_results": {
+            "pytest": dict(tests=10, passed=10, failures=0, errors=0, skipped=0),
+            "desktop_node": dict(tests=2, fail=0, cancelled=0, skipped=0, todo=0, **{"pass": 2}),
+        },
+        "artifacts": artifacts or {},
+    }
+
+
+@pytest.mark.parametrize("outcome", [
+    "pass", "pytest_fail", "node_fail", "build_fail", "install_fail",
+    "extract_fail", "plan_fail", "final_mismatch",
 ])
-def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, test_passed):
+def test_acceptance_runs_tests_once_before_single_build(tmp_path, monkeypatch, outcome):
     work = tmp_path / ".tmp_tests"
     work.mkdir()
     output = work / "acceptance"
@@ -277,194 +374,483 @@ def test_acceptance_requires_tests_before_build(tmp_path, monkeypatch, source, t
     monkeypatch.setattr(acceptance, "WORK", work)
     monkeypatch.setattr(acceptance, "need_windows", lambda: None)
     monkeypatch.setattr(acceptance, "clean_head", lambda: commit)
-    monkeypatch.setattr(acceptance, "version_info", lambda: "0.1.0")
+    monkeypatch.setattr(acceptance, "verify_locked_environment", lambda: "0.1.0")
     monkeypatch.setattr(acceptance, "run", lambda *args, **kwargs: None)
-    monkeypatch.setattr(test_evidence, "clean_source", lambda revision: None)
-    monkeypatch.setattr(test_evidence, "environment", lambda: "b" * 64)
-    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/wavegen-tool")
-    mode = "Full" if source == "full" else "Auto"
-    if source in {"reused", "full"}:
-        output.mkdir()
-        (output / "test-evidence.json").write_text(json.dumps(test_evidence.evidence(
-            commit, "local", test_evidence.LOCAL_PROFILE, environment="b" * 64,
-        )), encoding="utf-8")
-    if source == "preflight":
-        def reject_environment():
-            raise RuntimeError("private diagnostic")
-        monkeypatch.setattr(test_evidence, "environment", reject_environment)
-    if source not in {"fallback", "github"}:
-        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    else:
-        monkeypatch.setenv("GITHUB_ACTIONS", "true")
 
-    def cloud(revision, token):
-        if source != "github":
-            return None
-        calls.append("ci")
-        if not test_passed:
-            raise test_evidence.CiFailure("private diagnostic", 42, "Code quality")
-        return test_evidence.evidence(
-            revision, "github", test_evidence.CI_PROFILE, reused=True,
-            repository="owner/wavegen-tool", run_id=42, run_attempt=1,
-        )
-
-    def tests(directory, checks):
+    def tests(directory, checks, results):
         calls.append("tests")
-        checks["pytest"] = "passed" if test_passed or source == "full" else "failed"
-        if checks["pytest"] == "passed":
-            checks["desktop_node"] = "passed" if test_passed else "failed"
-        if not test_passed:
-            raise RuntimeError("private diagnostic")
+        checks["pytest"] = "failed" if outcome == "pytest_fail" else "passed"
+        if outcome == "pytest_fail":
+            raise RuntimeError("fixture pytest failure")
+        results["pytest"] = dict(tests=10, passed=10, failures=0, errors=0, skipped=0)
+        checks["desktop_node"] = "failed" if outcome == "node_fail" else "passed"
+        if outcome == "node_fail":
+            raise RuntimeError("fixture node failure")
+        results["desktop_node"] = dict(tests=2, **{"pass": 2}, fail=0,
+                                       cancelled=0, skipped=0, todo=0)
 
-    def build(folder):
+    def snapshot(revision, destination):
+        calls.append("snapshot")
+        assert revision == commit
+        destination.mkdir(parents=True)
+        return destination
+
+    def build(folder, source=None, work=None):
         calls.append("build")
-        folder.mkdir(parents=True)
-        names = sorted(("wavegen-tool-0.1.0-windows-x64.zip",
-                        "wavegen_tool-0.1.0-py3-none-any.whl", "wavegen_tool-0.1.0.tar.gz"))
-        for name in names:
-            (folder / name).write_bytes(b"fixture")
-        (folder / "checksums.txt").write_text(
-            "".join(f"{acceptance.hash_file(folder / name)}  {name}\n" for name in names),
-            encoding="ascii",
-        )
+        assert source.name == "source" and work.name == "build-work"
+        if outcome == "build_fail":
+            raise RuntimeError("fixture build failure")
+        make_release(folder)
 
-    monkeypatch.setattr(test_evidence, "cloud_evidence", cloud)
+    def stage(name):
+        def operation(*args, **kwargs):
+            calls.append(name)
+            if outcome == f"{name}_fail":
+                raise RuntimeError(f"fixture {name} failure")
+        return operation
+
     monkeypatch.setattr(acceptance, "run_required_tests", tests)
+    monkeypatch.setattr(acceptance, "source_snapshot", snapshot)
     monkeypatch.setattr(acceptance, "build_release", build)
-    monkeypatch.setattr(acceptance, "install_distributions", lambda *_: calls.append("install"))
-    monkeypatch.setattr(acceptance, "extract_smoke", lambda *_: calls.append("smoke"))
-    expected = [] if source in {"reused", "preflight"} else ["ci" if source == "github" else "tests"]
-    if test_passed:
-        acceptance.acceptance(mode, output)
-        assert calls == expected + ["build", "install", "smoke"]
+    monkeypatch.setattr(acceptance, "install_distributions", stage("install"))
+    monkeypatch.setattr(acceptance, "extract_smoke", stage("extract"))
+    monkeypatch.setattr(acceptance, "plan_only_smoke", stage("plan"))
+    if outcome == "final_mismatch":
+        heads = iter([commit, commit, "b" * 40])
+        monkeypatch.setattr(acceptance, "clean_head", lambda: next(heads))
+
+    expected = ["tests"]
+    if outcome not in {"pytest_fail", "node_fail"}:
+        expected += ["snapshot", "build"]
+    if outcome not in {"pytest_fail", "node_fail", "build_fail"}:
+        expected += ["install"]
+    if outcome in {"pass", "extract_fail", "plan_fail", "final_mismatch"}:
+        expected += ["extract"]
+    if outcome in {"pass", "plan_fail", "final_mismatch"}:
+        expected += ["plan"]
+    if outcome == "pass":
+        acceptance.acceptance(output)
     else:
-        with pytest.raises(RuntimeError, match="private diagnostic"):
-            acceptance.acceptance(mode, output)
-        assert calls == expected
+        with pytest.raises(RuntimeError, match="fixture|Checkout changed"):
+            acceptance.acceptance(output)
+    assert calls == expected
     run_dir, = output.glob("run-*")
-    report_path = run_dir / "report.json"
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["status"] == ("passed" if test_passed else "failed")
-    assert report["test_attempt"]["source"] == ("github" if source == "github" else "local")
-    assert report["test_attempt"]["status"] == report["status"]
-    assert report["test_attempt"]["fallback"] is (source == "fallback")
-    assert report["test_attempt"]["failure_kind"] == (
-        None if test_passed else "ci_failure" if source == "github" else
-        "environment_failure" if source == "preflight" else "test_failure"
-    )
-    assert report["checks"]["build"] == ("passed" if test_passed else "not_run")
-    assert (output / "test-evidence.json").exists() is (test_passed and source != "github")
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    assert report["status"] == ("passed" if outcome == "pass" else "failed")
+    assert report["commit"] == commit and report["version"] == "0.1.0"
+    assert report["hardware_touched"] is False and report["visa_io_performed"] is False
+    assert "test_evidence" not in report and "test_mode" not in report
+    stages = {stage["name"]: stage for stage in report["stages"]}
+    assert [stage["name"] for stage in report["stages"]] == list(acceptance.ACCEPTANCE_CHECKS)
+    failed_at = {"pytest_fail": "tests", "node_fail": "tests", "build_fail": "build",
+                 "install_fail": "isolated_python_install",
+                 "extract_fail": "extracted_windows_apps", "plan_fail": "plan_only",
+                 "final_mismatch": "same_revision_and_hashes"}.get(outcome)
+    for name in acceptance.ACCEPTANCE_CHECKS:
+        if outcome == "pass" or acceptance.ACCEPTANCE_CHECKS.index(name) < (
+                acceptance.ACCEPTANCE_CHECKS.index(failed_at) if failed_at else 99):
+            assert stages[name]["status"] == "passed"
+            assert stages[name]["duration_seconds"] >= 0
+        elif name == failed_at:
+            assert stages[name]["status"] == "failed"
+        else:
+            assert stages[name]["status"] == "not_run"
+            assert stages[name]["duration_seconds"] is None
     summary = (run_dir / "summary.md").read_text(encoding="utf-8")
-    assert "private diagnostic" not in summary + report_path.read_text(encoding="utf-8")
-    if source in {"github", "reused", "preflight"}:
-        expected_checks = dict(pytest="not_run", desktop_node="not_run")
-    elif test_passed:
-        expected_checks = dict(pytest="passed", desktop_node="passed")
-    elif source == "full":
-        expected_checks = dict(pytest="passed", desktop_node="failed")
-    else:
-        expected_checks = dict(pytest="failed", desktop_node="not_run")
-    assert report["local_test_checks"] == expected_checks
-    for name, result in expected_checks.items():
-        assert f"| {name} | {result} |" in summary
-    if test_passed:
-        assert report["test_evidence"]["reused"] is (source in {"github", "reused"})
-    if not test_passed:
-        assert report["test_evidence"] is None
-        assert all(report["checks"][name] == "not_run" for name in (
-            "build", "hashes", "isolated_python_install", "extracted_windows_apps",
-            "same_revision_and_hashes",
-        ))
-        if source == "github":
-            assert report["test_attempt"]["run_id"] == 42
-            assert report["test_attempt"]["job"] == "Code quality"
-        return
-
-    folder = run_dir / "release" / "0.1.0"
-    acceptance.verify_accepted(folder, report_path)
-    # The same report verifier protects both artifact upload and Draft Release.
-    opposite = "passed" if expected_checks["pytest"] == "not_run" else "not_run"
-    for invalid in (
-        dict(expected_checks, pytest="failed"), dict(expected_checks, desktop_node="failed"),
-        dict(pytest=opposite, desktop_node=opposite), {"pytest": expected_checks["pytest"]},
-        dict(expected_checks, unexpected="passed"), None, [],
-    ):
-        report["local_test_checks"] = invalid
-        report_path.write_text(json.dumps(report), encoding="utf-8")
-        with pytest.raises(RuntimeError, match="inconsistent local test checks"):
-            acceptance.verify_accepted(folder, report_path)
-    del report["local_test_checks"]
-    report_path.write_text(json.dumps(report), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="inconsistent local test checks"):
-        acceptance.verify_accepted(folder, report_path)
-    report["local_test_checks"] = expected_checks
-    if source == "fallback":
-        report["test_evidence"]["reused"] = True
-        report_path.write_text(json.dumps(report), encoding="utf-8")
-        with pytest.raises(RuntimeError, match="Fresh Actions"):
-            acceptance.verify_accepted(folder, report_path)
-        report["test_evidence"]["reused"] = False
-    report["test_attempt"]["status"] = "failed"
-    report_path.write_text(json.dumps(report), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="inconsistent"):
-        acceptance.verify_accepted(folder, report_path)
-    report["test_attempt"]["status"] = "passed"
-    report["test_evidence"]["commit_sha"] = "c" * 40
-    report_path.write_text(json.dumps(report), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="matching no-hardware test evidence"):
-        acceptance.verify_accepted(folder, report_path)
-    report["test_evidence"]["commit_sha"] = commit
-    report_path.write_text(json.dumps(report), encoding="utf-8")
-    (folder / "wavegen-tool-0.1.0-windows-x64.zip").write_bytes(b"changed")
-    with pytest.raises(RuntimeError, match="checksums did not match"):
-        acceptance.verify_accepted(folder, report_path)
-    assert acceptance.new_run_directory(output) != run_dir
+    assert commit in summary and "0.1.0" in summary
+    if outcome == "pass":
+        folder = run_dir / "release" / "0.1.0"
+        assert set(report["artifacts"]) == {
+            "wavegen-tool-0.1.0-windows-x64.zip",
+            "wavegen_tool-0.1.0-py3-none-any.whl",
+            "wavegen_tool-0.1.0.tar.gz", "checksums.txt",
+        }
+        for name, digest in report["artifacts"].items():
+            assert digest == acceptance.hash_file(folder / name)
+            assert digest in summary
+        acceptance.verify_accepted(folder, run_dir / "report.json")
+        staging = work / "staging"
+        acceptance.stage_accepted(folder, run_dir / "report.json", staging)
+        assert {entry.name for entry in staging.iterdir()} == set(report["artifacts"])
+        acceptance.verify_accepted(folder, run_dir / "report.json", staging=staging)
 
 
-@pytest.mark.parametrize(("entry", "step"), [
-    ("acceptance", "need_windows"), ("acceptance", "clean_head"),
-    ("acceptance", "version_info"), ("acceptance", "run"),
-    ("test-evidence", "need_windows"), ("test-evidence", "clean_head"),
-])
-def test_full_preflight_failure_invalidates_cache(tmp_path, monkeypatch, entry, step):
+def test_verify_accepted_rejects_wrong_commit_failed_missing_and_tampered(
+        tmp_path, monkeypatch):
     work = tmp_path / ".tmp_tests"
-    output = work / "acceptance"
-    output.mkdir(parents=True)
-    cache = output / "test-evidence.json"
-    commit = "a" * 40
-    fingerprint = "b" * 64
-    cache.write_text(json.dumps(test_evidence.evidence(
-        commit, "local", test_evidence.LOCAL_PROFILE, environment=fingerprint,
-    )), encoding="utf-8")
+    work.mkdir()
+    folder = make_release(tmp_path / "release")
     monkeypatch.setattr(acceptance, "WORK", work)
-    monkeypatch.setattr(acceptance, "need_windows", lambda: None)
-    monkeypatch.setattr(acceptance, "clean_head", lambda: commit)
-    monkeypatch.setattr(acceptance, "version_info", lambda: "0.1.0")
-    monkeypatch.setattr(acceptance, "run", lambda *args, **kwargs: None)
-    monkeypatch.setattr(test_evidence, "clean_source", lambda revision: None)
-    monkeypatch.setattr(test_evidence, "environment", lambda: fingerprint)
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    calls = []
-    monkeypatch.setattr(acceptance, "run_required_tests", lambda *_: calls.append("tests"))
-    monkeypatch.setattr(acceptance, "build_release", lambda *_: calls.append("build"))
+    monkeypatch.setattr(acceptance, "clean_head", lambda: "a" * 40)
+    artifacts = acceptance.verify_release(folder, "0.1.0")
+    report = passed_report(artifacts=artifacts)
+    report["test_results"]["desktop_node"] = dict(
+        tests=2, fail=0, cancelled=0, skipped=0, todo=0, **{"pass": 2})
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    acceptance.verify_accepted(folder, report_path)
 
-    def fail(*args, **kwargs):
-        raise RuntimeError("fixture preflight failure")
+    for mutate in (
+        lambda r: r.update(commit="b" * 40),
+        lambda r: r.update(status="failed"),
+        lambda r: r["checks"].update(tests="not_run"),
+        lambda r: r["local_test_checks"].update(pytest="not_run"),
+        lambda r: r["test_results"]["pytest"].update(skipped=1, passed=9),
+        # Malformed types must not pass by equality: bool is an int
+        # subclass, 2.0 == 2, and an infinite duration is not a duration.
+        lambda r: r["test_results"]["pytest"].update(tests=True, passed=True),
+        lambda r: r["test_results"]["pytest"].update(failures=False),
+        lambda r: r["test_results"]["desktop_node"].update(
+            tests=2.0, **{"pass": 2.0}),
+        lambda r: r["stages"][0].update(duration_seconds=float("inf")),
+        lambda r: r.update(version="9.9.9"),
+    ):
+        candidate = json.loads(json.dumps(report))
+        mutate(candidate)
+        report_path.write_text(json.dumps(candidate), encoding="utf-8")
+        with pytest.raises(RuntimeError):
+            acceptance.verify_accepted(folder, report_path)
+        with pytest.raises(RuntimeError):
+            acceptance.stage_accepted(folder, report_path, work / "staging-x")
+        assert not (work / "staging-x").exists()
+    report_path.write_text(json.dumps(report), encoding="utf-8")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(acceptance, step, fail)
-        patch.setattr(sys, "argv", ["packaging_acceptance.py", entry, "--output-root",
-                                    str(output), "--test-mode", "Full"])
-        with pytest.raises(RuntimeError, match="fixture preflight failure"):
-            acceptance.main()
-    assert not cache.exists() and not calls
-    if entry == "acceptance":
-        run_dir, = output.glob("run-*")
-        report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
-        assert report["status"] == "failed" and report["test_evidence"] is None
-        assert report["local_test_checks"] == dict(pytest="not_run", desktop_node="not_run")
-        assert report["checks"]["build"] == "not_run"
-    run_dir = acceptance.new_run_directory(output)
-    result = test_evidence.select_evidence(commit, "Auto", run_dir, calls.append)
-    assert result["reused"] is False and calls == [run_dir]
-    assert cache.exists()
+    wheel = folder / "wavegen_tool-0.1.0-py3-none-any.whl"
+    original = wheel.read_bytes()
+    wheel.write_bytes(b"tampered")
+    with pytest.raises(RuntimeError):
+        acceptance.verify_accepted(folder, report_path)
+    wheel.write_bytes(original)
+    checksums = (folder / "checksums.txt").read_bytes()
+    (folder / "checksums.txt").unlink()
+    with pytest.raises(RuntimeError):
+        acceptance.verify_accepted(folder, report_path)
+    (folder / "checksums.txt").write_bytes(checksums)
+    staging = work / "staging"
+    acceptance.stage_accepted(folder, report_path, staging)
+    (staging / "checksums.txt").write_text("tampered\n", encoding="ascii")
+    with pytest.raises(RuntimeError):
+        acceptance.verify_accepted(folder, report_path, staging=staging)
+    with pytest.raises(RuntimeError, match="fresh"):
+        acceptance.stage_accepted(folder, report_path, staging)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {}, {"wheel_version": "9.9.9"}, {"sdist_version": "9.9.9"},
+    {"entry_points": {"wavegen-tool": "wavegen_tool_cli.cli:main"}},
+])
+def test_distribution_metadata(tmp_path, kwargs):
+    folder = make_release(tmp_path / "release", **kwargs)
+    if kwargs:
+        with pytest.raises((RuntimeError, KeyError)):
+            acceptance.check_distribution_metadata(folder, "0.1.0")
+    else:
+        acceptance.check_distribution_metadata(folder, "0.1.0")
+
+
+def test_install_distributions_uses_two_fresh_environments(tmp_path, monkeypatch):
+    folder = make_release(tmp_path / "release")
+    work = tmp_path / "work"
+    work.mkdir()
+    commands, smokes = [], []
+    monkeypatch.setattr(acceptance, "run",
+                        lambda *args, **kwargs: commands.append(args))
+    monkeypatch.setattr(acceptance, "installed_smoke",
+                        lambda venv, version, cwd: smokes.append((venv.name, version)))
+    acceptance.install_distributions(folder, work)
+    installs = [args for args in commands if args[:3] == ("uv", "pip", "install")]
+    assert [Path(args[-1]).name for args in installs] == [
+        "wavegen_tool-0.1.0-py3-none-any.whl", "wavegen_tool-0.1.0.tar.gz"]
+    venvs = [args[-1] for args in commands if args[:2] == ("uv", "venv")]
+    assert len(set(venvs)) == 2
+    assert smokes == [("installed 1", "0.1.0"), ("installed 2", "0.1.0")]
+
+
+def test_manifest_smoke_validates_packaged_cli(tmp_path, monkeypatch):
+    monkeypatch.setattr(smoke, "run", lambda command, cwd: json.dumps({
+        "event": "tool_manifest", "tool_id": "wavegen", "tool_version": "0.1.0"}))
+    smoke.manifest_smoke("wavegen-tool", "0.1.0", tmp_path)
+    monkeypatch.setattr(smoke, "run", lambda command, cwd: json.dumps({
+        "event": "tool_manifest", "tool_id": "wavegen", "tool_version": "9.9.9"}))
+    with pytest.raises(RuntimeError, match="manifest"):
+        smoke.manifest_smoke("wavegen-tool", "0.1.0", tmp_path)
+
+
+def test_basic_frozen_smoke_keeps_daily_ci_scope(tmp_path, monkeypatch):
+    """Daily smoke keeps the original CLI/help checks, without new gates."""
+    commands, native = [], []
+
+    def fake_run(command, *, cwd, expected=0):
+        commands.append((Path(command[0]).name, *command[1:], expected))
+        if command[1:] == ["user-guide", "--help"]:
+            return "--lang zh-TW"
+        if command[1:] == ["--version"]:
+            return f"{smoke.LAUNCHER} 0.1.0"
+        return ""
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "native_window_smoke",
+                        lambda *args, **kwargs: native.append((args, kwargs)))
+    smoke.basic_frozen_smoke(tmp_path, "0.1.0", tmp_path)
+    assert commands == [
+        (f"{smoke.CLI}.exe", "--help", 0),
+        (f"{smoke.CLI}.exe", "user-guide", "--help", 0),
+        (f"{smoke.CLI}.exe", "user-guide", "--lang", "invalid", 2),
+        (f"{smoke.LAUNCHER}.exe", "--version", 0),
+    ]
+    assert len(native) == 2
+
+
+def test_plan_only_smoke_requires_hardware_free_report(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        output = Path(command[command.index("-OutputRoot") + 1])
+        shareable = output / "run_fixture" / "shareable"
+        shareable.mkdir(parents=True)
+        (shareable / "report.json").write_text(json.dumps({
+            "status": "PASS", "validation_mode": "live-plan-only",
+            "hardware_touched": False, "visa_io_performed": False,
+        }), encoding="utf-8")
+        (shareable / "summary.md").write_text("planned\n", encoding="utf-8")
+        return subprocess.CompletedProcess(
+            command, 0, stdout="hardware_touched=false\nvisa_io_performed=false\n",
+            stderr="")
+
+    monkeypatch.setattr(acceptance.shutil, "which", lambda _: "powershell.exe")
+    monkeypatch.setattr(acceptance.subprocess, "run", fake_run)
+    acceptance.plan_only_smoke(run_dir)
+    command = commands[0]
+    assert "-PlanOnly" in command
+    assert command[command.index("-Resource") + 1] == acceptance.PLAN_ONLY_RESOURCE
+    assert command[command.index("-Target") + 1] == acceptance.PLAN_ONLY_TARGET
+
+
+def test_snapshot_extraction_rejects_links_traversal_and_mismatch(tmp_path):
+    def archive(members):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            for name, kind, data in members:
+                info = tarfile.TarInfo(name)
+                info.type = kind
+                info.size = len(data)
+                if kind == tarfile.SYMTYPE:
+                    info.linkname = "../outside"
+                tar.addfile(info, io.BytesIO(data))
+        return buffer.getvalue()
+
+    good = archive([("a.txt", tarfile.REGTYPE, b"a"), ("dir/b.txt", tarfile.REGTYPE, b"b")])
+    destination = acceptance.extract_snapshot_archive(
+        good, tmp_path / "snapshot", ["a.txt", "dir/b.txt"])
+    assert (destination / "dir/b.txt").read_bytes() == b"b"
+    for members, expected in (
+        ([("../evil.txt", tarfile.REGTYPE, b"x")], ["../evil.txt"]),
+        ([("link", tarfile.SYMTYPE, b"")], ["link"]),
+        ([("a.txt", tarfile.REGTYPE, b"a")], ["a.txt", "missing.txt"]),
+    ):
+        with pytest.raises(RuntimeError):
+            acceptance.extract_snapshot_archive(
+                archive(members), tmp_path / f"bad-{len(list(tmp_path.iterdir()))}", expected)
+
+
+def test_linked_ancestor_cannot_delete_or_stage_outside(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "sentinel.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    work = tmp_path / ".tmp_tests"
+    work.mkdir()
+    link = work / "linked"
+    make_link(link, outside)
+    monkeypatch.setattr(acceptance, "WORK", work)
+
+    with pytest.raises(RuntimeError):
+        acceptance.remove_owned_tree(link / "sentinel.txt", work)
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+    tree = work / "tree"
+    (tree / "nested").mkdir(parents=True)
+    (tree / "nested" / "owned.txt").write_text("owned", encoding="utf-8")
+    make_link(tree / "escape", outside)
+    make_link(tree / "nested" / "escape", outside)
+    acceptance.remove_owned_tree(tree, work)
+    assert not tree.exists()
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+    folder = make_release(tmp_path / "release")
+    artifacts = acceptance.verify_release(folder, "0.1.0")
+    report = passed_report(artifacts=artifacts)
+    report["test_results"]["desktop_node"] = dict(
+        tests=2, fail=0, cancelled=0, skipped=0, todo=0, **{"pass": 2})
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(acceptance, "clean_head", lambda: "a" * 40)
+    with pytest.raises(RuntimeError):
+        acceptance.stage_accepted(folder, report_path, link / "staging")
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert not (outside / "staging").exists()
+
+
+def test_build_release_refuses_existing_and_linked_output(tmp_path, monkeypatch):
+    existing = tmp_path / "release" / "0.1.0"
+    existing.mkdir(parents=True)
+    marker = existing / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(acceptance, "build_desktop",
+                        lambda *args, **kwargs: pytest.fail("builder must not run"))
+    with pytest.raises(RuntimeError, match="existing versioned"):
+        acceptance.build_release(existing)
+    assert marker.read_text(encoding="utf-8") == "keep"
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "sentinel.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    linked_parent = tmp_path / "linked-release"
+    make_link(linked_parent, outside)
+    with pytest.raises(RuntimeError):
+        acceptance.build_release(linked_parent / "0.1.0")
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert not (outside / "0.1.0").exists()
+
+
+def test_version_info_requires_all_records_to_agree(tmp_path):
+    source = tmp_path / "source"
+    (source / "desktop").mkdir(parents=True)
+    (source / "pyproject.toml").write_text(
+        '[project]\nname = "wavegen-tool"\nversion = "0.1.0"\n', encoding="utf-8")
+    (source / "uv.lock").write_text(
+        '[[package]]\nname = "wavegen-tool"\nversion = "0.1.0"\n', encoding="utf-8")
+    (source / "desktop/package.json").write_text(
+        json.dumps({"version": "0.1.0"}), encoding="utf-8")
+    (source / "desktop/package-lock.json").write_text(json.dumps(
+        {"version": "0.1.0", "packages": {"": {"version": "0.1.0"}}}), encoding="utf-8")
+    assert acceptance.version_info(source) == "0.1.0"
+    assert acceptance.version_info(source, strict_lock=True) == "0.1.0"
+    # Daily/ordinary paths keep the original installed/Desktop check: a
+    # lockfile version mismatch is rejected only by the strict form that
+    # formal acceptance and handover explicitly enable.
+    (source / "uv.lock").write_text(
+        '[[package]]\nname = "wavegen-tool"\nversion = "9.9.9"\n',
+        encoding="utf-8")
+    assert acceptance.version_info(source) == "0.1.0"
+    with pytest.raises(RuntimeError, match="lockfile package versions differ"):
+        acceptance.version_info(source, strict_lock=True)
+    # The default form must not need the TOML records (Python 3.10 floor
+    # has no tomllib).
+    (source / "pyproject.toml").unlink()
+    (source / "uv.lock").unlink()
+    assert acceptance.version_info(source) == "0.1.0"
+    (source / "desktop/package.json").write_text(
+        json.dumps({"version": "9.9.9"}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="versions differ"):
+        acceptance.version_info(source)
+
+
+def test_locked_environment_checks_actual_environment(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
+    # An inherited UV_PROJECT_ENVIRONMENT must not redirect the check to a
+    # different venv than the verified sys.prefix.
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", "/elsewhere/.venv")
+    monkeypatch.setattr(acceptance.sys, "prefix", str(acceptance.ROOT / ".venv"))
+    monkeypatch.setattr(acceptance.shutil, "which", lambda tool: f"/tools/{tool}")
+    monkeypatch.setattr(acceptance, "run",
+                        lambda *args, **kwargs: commands.append((args, kwargs)))
+    assert acceptance.verify_locked_environment() == acceptance.version_info()
+    assert any(args == ("uv", "lock", "--check") for args, _ in commands)
+    sync = [kwargs for args, kwargs in commands
+            if args[:3] == ("uv", "sync", "--check") and "--locked" in args]
+    assert len(sync) == 1
+    assert sync[0]["env"]["UV_PROJECT_ENVIRONMENT"] == str(
+        (acceptance.ROOT / ".venv").resolve())
+    monkeypatch.setenv("PYTHONPATH", "/elsewhere")
+    with pytest.raises(RuntimeError, match="PYTHONPATH"):
+        acceptance.verify_locked_environment()
+
+
+def test_release_entry_boundaries():
+    """The formal entry rejects unknown parameters and bad output roots.
+
+    Runs in the existing Linux packaging area in daily CI and, on Windows,
+    in formal acceptance's complete suite; daily CI adds no step for it.
+    It never starts a full acceptance run and touches no hardware.
+    """
+    powershell = (shutil.which("powershell.exe") or shutil.which("powershell")
+                  or shutil.which("pwsh"))
+    if powershell is None:
+        pytest.skip("PowerShell is required for release entry tests")
+    script = Path(__file__).resolve().parents[2] / "scripts/release-acceptance.ps1"
+
+    def invoke(*arguments):
+        return subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+             "Bypass", "-File", str(script), *arguments],
+            cwd=script.parents[1], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120)
+
+    # Every entry must reject unknown parameters before any build or
+    # acceptance work starts; without [CmdletBinding()] they would be
+    # collected into $args and execution would continue.
+    for entry in ("build_windows_bundle.ps1", "build_desktop.ps1",
+                  "build_release.ps1", "release-acceptance.ps1"):
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+             "Bypass", "-File", str(script.parent / entry), "-BogusParameter"],
+            cwd=script.parents[1], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60)
+        assert result.returncode != 0, entry
+        assert "BogusParameter" in result.stdout + result.stderr, entry
+    unknown = invoke("-TestMode", "Full")
+    assert unknown.returncode != 0
+    assert "TestMode" in unknown.stdout + unknown.stderr
+    # The output-root boundary is enforced by the Python acceptance tool;
+    # it is reachable where the project Windows Python entry exists.
+    if (script.parents[1] / ".venv/Scripts/python.exe").exists():
+        with tempfile.TemporaryDirectory() as outside_root:
+            outside = invoke("-OutputRoot", outside_root)
+            assert outside.returncode != 0
+            assert "Acceptance output must be below .tmp_tests" in (
+                outside.stdout + outside.stderr)
+
+
+def test_packaging_env_drops_pythonpath_shadowing(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "/snapshot/src")
+    monkeypatch.setenv("PYTHONSTARTUP", "/snapshot/startup.py")
+    env = acceptance.packaging_env()
+    assert "PYTHONPATH" not in env and "PYTHONSTARTUP" not in env
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "duplicate", "wrong_version",
+                                  "egg_info"])
+def test_bundled_metadata_rejects_egg_info_shadowing(tmp_path, case):
+    internal = tmp_path / "_internal"
+    internal.mkdir()
+    if case != "missing":
+        dist_info = internal / "wavegen_tool-0.1.0.dist-info"
+        dist_info.mkdir()
+        version = "0+unknown" if case == "wrong_version" else "0.1.0"
+        (dist_info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: wavegen-tool\nVersion: {version}\n",
+            encoding="utf-8")
+    if case == "duplicate":
+        other = internal / "wavegen_tool-9.9.9.dist-info"
+        other.mkdir()
+        (other / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: wavegen-tool\nVersion: 9.9.9\n",
+            encoding="utf-8")
+    if case == "egg_info":
+        egg_info = internal / "wavegen_tool.egg-info"
+        egg_info.mkdir()
+        (egg_info / "PKG-INFO").write_text(
+            "Metadata-Version: 2.1\nName: wavegen-tool\nVersion: 0.1.0\n",
+            encoding="utf-8")
+    if case == "valid":
+        acceptance.verify_bundled_metadata(internal, "0.1.0")
+    else:
+        with pytest.raises(RuntimeError):
+            acceptance.verify_bundled_metadata(internal, "0.1.0")

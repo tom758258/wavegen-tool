@@ -4,7 +4,7 @@ import sys
 
 from PyInstaller.building.api import COLLECT, EXE, PYZ
 from PyInstaller.building.build_main import Analysis
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo, StringFileInfo, StringStruct, StringTable,
     VarFileInfo, VarStruct, VSVersionInfo,
@@ -46,13 +46,34 @@ if python_license is None:
     raise SystemExit("Missing license from the installed Python runtime.")
 metadata.append((str(python_license), "third_party/Python"))
 
-static = collect_data_files(
-    "wavegen_tool_webui", includes=["static/*", "static/help/*"],
-    excludes=["static/wavegen-icon.ico", "static/wavegen-icon.png"],
+def project_data(package, patterns, excludes=()):
+    """Collect project resources from this spec's source tree.
+
+    Formal acceptance builds from a snapshot bound to the checked HEAD, so
+    resources must come from ``root`` (the snapshot), never from the
+    installed package: an editable install resolves back to the original
+    working tree, which the snapshot is meant to exclude.
+    """
+    base = root / "src" / package
+    rows = []
+    for pattern in patterns:
+        for file in sorted(base.glob(pattern)):
+            relative = file.relative_to(base)
+            if file.is_file() and relative.as_posix() not in excludes:
+                destination = (Path(package) / relative.parent).as_posix()
+                rows.append((str(file), destination))
+    if not rows:
+        raise SystemExit(f"Missing project resources for {package}: {patterns}")
+    return rows
+
+
+static = project_data(
+    "wavegen_tool_webui", ["static/*", "static/help/*"],
+    excludes={"static/wavegen-icon.ico", "static/wavegen-icon.png"},
 )
 static.extend((str(icon.with_suffix(suffix)), "wavegen_tool_webui/static")
               for suffix in (".ico", ".png"))
-cli_help = collect_data_files("wavegen_tool_cli", includes=["help/**"])
+cli_help = project_data("wavegen_tool_cli", ["help/**/*"])
 
 
 def executable(role, name, imports, data, *, hide_console=None):
