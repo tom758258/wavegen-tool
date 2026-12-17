@@ -63,6 +63,24 @@ def test_launcher_preferences_round_trip_and_fall_back(monkeypatch, tmp_path):
     assert set(directory.iterdir()) == before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows uses APPDATA")
+def test_launcher_preferences_ignore_relative_xdg_config_home(monkeypatch, tmp_path):
+    home, first, second = (tmp_path / name for name in ("home", "first", "second"))
+    for directory in (home, first, second):
+        directory.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative-config")
+
+    monkeypatch.chdir(first)
+    launcher._save_preference("theme", "dark")
+    monkeypatch.chdir(second)
+
+    assert launcher._read_preferences() == ("en", "dark")
+    assert (home / ".config" / "wavegen-tool" / "launcher-theme.txt").is_file()
+    assert not (first / "relative-config").exists()
+    assert not (second / "relative-config").exists()
+
+
 def test_owned_host_port_conflict_identity_and_clean_exit():
     with socket.create_server(("127.0.0.1", 0)) as occupied:
         port = occupied.getsockname()[1]

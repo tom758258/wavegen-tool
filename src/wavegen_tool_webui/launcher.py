@@ -37,9 +37,11 @@ THEMES = ("system", "light", "dark")
 def _preferences_directory() -> Path:
     if sys.platform == "win32":
         directory = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
-    else:
-        directory = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(directory) / "wavegen-tool"
+        return Path(directory) / "wavegen-tool"
+    directory = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not directory.is_absolute():
+        directory = Path.home() / ".config"
+    return directory / "wavegen-tool"
 
 
 def _read_preference(path: Path, choices: tuple[str, ...], previous: object) -> str:

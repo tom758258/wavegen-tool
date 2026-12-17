@@ -501,6 +501,23 @@ test("appearance restores from the Browser origin or the Desktop profile", () =>
   selectAppearance(browser({ desktop: true, cookies: blockedCookies, originStorage: fallbackStorage }));
   assert.deepEqual(appearance(browser({ desktop: true, cookies: blockedCookies, originStorage: fallbackStorage })),
     ["zh-TW", "dark"]);
+
+  for (const writeCookie of [unavailable, () => {}]) {
+    const savedCookies = new Map([
+      ["wavegen-tool.webui.language", "wavegen-tool.webui.language=en"],
+      ["wavegen-tool.webui.theme", "wavegen-tool.webui.theme=light"],
+    ]);
+    const readOnlyCookies = { values: () => savedCookies.values(), set: writeCookie };
+    const originStorage = new Map();
+    const options = { desktop: true, cookies: readOnlyCookies, originStorage };
+    const ui = browser(options);
+    assert.deepEqual(appearance(ui), ["en", "light"]);
+    ui.get("language").listeners.get("click")();
+    ui.get("theme").listeners.get("click")();
+    assert.deepEqual(appearance(browser(options)), ["zh-TW", "dark"]);
+    assert.deepEqual(appearance(browser({ desktop: true, cookies: savedCookies })), ["en", "light"]);
+  }
+
   const ui = browser({ originStorage: { get: unavailable, set: unavailable } });
   assert.deepEqual(appearance(ui), ["en", "system"]);
   selectAppearance(ui);
