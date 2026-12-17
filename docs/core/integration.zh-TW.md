@@ -109,4 +109,3 @@ Live 須明確提供精確 Resource；Core 在建立 Resource Manager 前分類�
 - 實機狀態變更僅設定所選通道；波形及輸出設定開始時關閉該輸出並維持 OFF。僅明確 Output ON 開啟輸出。
 - Identify、Status、錯誤讀取及設定不隱含開啟輸出，Core 不使用 `*RST`。
 - System VISA USB Session 清理會在關閉 Resource 與 Resource Manager 前嘗試 Return-to-local；清理失敗維持結構化 Core 錯誤，Adapter 不得隱藏。
-

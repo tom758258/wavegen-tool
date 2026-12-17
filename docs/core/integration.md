@@ -215,4 +215,3 @@ not use `*RST`.
 For system VISA USB sessions, cleanup also attempts return-to-local before
 closing the resource and resource manager. Cleanup failures remain structured
 Core errors and must not be hidden by an adapter.
-
