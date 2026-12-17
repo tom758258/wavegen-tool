@@ -234,7 +234,7 @@ Windows 貢獻者亦可執行無硬體 CLI Preflight：
 
 另行啟動的 Real Live Full Suite **不是**預設測試；實機驗證需要操作人員
 明確提供 Resource，並遵循
-[測試指引（Testing Guidelines）](docs/testing-guidelines.md#real-instrument-validation-workflow)
+[參與貢獻（Contributing Guide）](docs/CONTRIBUTING.md#real-instrument-validation-workflow)
 的程序。正式發布前請完成 Windows 原生複核與正式發行驗收，詳見
 [測試指引（Testing Guidelines）](docs/testing-guidelines.md#release-acceptance)；
 GitHub Actions 的 **Build Windows** 可手動執行。
@@ -243,6 +243,7 @@ GitHub Actions 的 **Build Windows** 可手動執行。
 
 - [變更紀錄（Changelog）](CHANGELOG.md)
 - [Core 技術文件](docs/core/README.zh-TW.md)
+- [Core 整合介面](docs/core/integration.zh-TW.md)
 - [支援型號](docs/core/supported-models.zh-TW.md)
 - [CLI 使用指南](docs/cli/USER_GUIDE.zh-TW.md)
 - [CLI 技術文件](docs/cli/README.zh-TW.md)
@@ -261,11 +262,12 @@ GitHub Actions 的 **Build Windows** 可手動執行。
 - [Common 串流擴充（Common Streaming Extension）](docs/contracts/common-streaming-extension.md)
 - [Help 維護（Help Maintenance）](docs/help/README.md)
 - [測試指引（Testing Guidelines）](docs/testing-guidelines.md)
+- [參與貢獻（Contributing Guide）](docs/CONTRIBUTING.md)
 - [Agent 指示（AGENTS.md）](AGENTS.md)
 
 ## 參與貢獻
 
-請先閱讀 [測試指引（Testing Guidelines）](docs/testing-guidelines.md#contributor-workflow)。
+請先閱讀 [參與貢獻（Contributing Guide）](docs/CONTRIBUTING.md)。
 一般變更採用重點無硬體檢查。涉及實機的變更需另行明確同意驗證，並依規定
 處理私人驗證證據。
 

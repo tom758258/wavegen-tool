@@ -1,8 +1,11 @@
 # Wavegen Tool WebUI / Desktop
 
-## 文件分工
+## 文件集
 
-操作及安全說明請見[使用指南](USER_GUIDE.zh-TW.md)。
+- [專案 README](../../README.zh-TW.md) — 安裝、建置與專案概覽。
+- [Core 技術文件](../core/README.zh-TW.md) — Core 權責與公開介面。
+- [支援型號](../core/supported-models.zh-TW.md) — 型號與 Backend 精確範圍。
+- [WebUI / Desktop 使用指南](USER_GUIDE.zh-TW.md) — 操作與安全。
 
 ## 安裝與啟動
 
@@ -24,7 +27,7 @@ uv run --locked --extra webui wavegen-tool-webui-launcher
 解壓縮後的程式可直接在 Windows 執行，無需另裝 Python 或 Node.js。
 建置及驗收請見[專案 README](../../README.zh-TW.md#建置)。
 
-#### 隨附程式
+### 隨附程式
 
 | 執行檔 | 用途 |
 | --- | --- |
@@ -36,20 +39,20 @@ uv run --locked --extra webui wavegen-tool-webui-launcher
 請將 `wavegen-tool-webui-host.exe` 和共用的 `_internal` 資料夾與其他執行檔留在一起。
 每個桌面程式或啟動器工作階段各自管理自己的本機 WebUI Host。
 
-#### 連接埠設定
+### 連接埠設定
 
 桌面版優先嘗試連接埠 8030，再依序嘗試至 8129。
 若要指定固定連接埠，請在 PowerShell 執行 `& './Wavegen Tool.exe' --port 8031`。
 瀏覽器啟動器也可在視窗內選擇連接埠。
 
-#### 工作階段與關閉
+### 工作階段與關閉
 
 - 桌面版的 Wavegen Tool 選單可以重新開啟視窗、在離開時中斷後返回操作，或重試關閉。
 - 在 Windows 上，若顯示程序意外關閉，可用 Wavegen 系統匣圖示執行這些動作。
 - 離開儀器前請先確認所有輸出警告。
 - 若啟動時未能驗證 Host 身分，請重試安全關閉後重新啟動；未驗證的 Host 不允許返回操作。
 
-#### 實機操作與說明
+### 實機操作與說明
 
 Dry-run 和 Sim 可在無儀器時使用。若要操作實體儀器，請明確選取資源並遵循
 [WebUI 使用指南](USER_GUIDE.zh-TW.md)。

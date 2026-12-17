@@ -1,6 +1,14 @@
-# Offline Help
+# Help Maintenance
 
-- The canonical sources are the bilingual CLI and WebUI / Desktop `USER_GUIDE` files and `docs/core/supported-models*.md`.
+The bundled offline Help is generated from the canonical bilingual guides and
+Supported Models documents. Do not edit generated HTML by hand.
+
+## Canonical Sources
+
+- [CLI User Guide](../cli/USER_GUIDE.md) and [CLI 使用指南](../cli/USER_GUIDE.zh-TW.md)
+- [WebUI / Desktop User Guide](../webui/USER_GUIDE.md) and [WebUI / Desktop 使用指南](../webui/USER_GUIDE.zh-TW.md)
+- [Supported Models](../core/supported-models.md) and [支援型號](../core/supported-models.zh-TW.md)
+
 - Keep the Markdown operator-facing.
 - The shared HTML template and CSS live here; the theme script is maintained in `src/wavegen_tool_webui/static/help/help.js` and copied to the CLI bundle.
 - No additional dependencies are required.
@@ -10,13 +18,13 @@
 - Keep guide-to-Supported Models navigation and the return link in the same language.
 - In Traditional Chinese guides, use the existing Chinese UI labels followed by their English counterparts where useful; leave literal commands, options and machine identifiers unchanged.
 
-## Generate and check
+## Generate And Check
 
 From the repository root:
 
 ```powershell
-python scripts/generate_help.py --write
-python scripts/generate_help.py --check
+uv run python scripts/generate_help.py --write
+uv run python scripts/generate_help.py --check
 ```
 
 - Use `--output-dir .tmp_tests/generated_help` to inspect separate `cli/` and `webui/` bundles without changing tracked assets.
@@ -29,4 +37,4 @@ python scripts/generate_help.py --check
 
 ## Verification
 
-Run `python -m pytest tests/webui/test_help.py` and the affected CLI and Desktop tests from the root. Verify both language variants and Supported Models in the installed distribution. See [Testing Guidelines](../testing-guidelines.md).
+Run `uv run python -m pytest tests/webui/test_help.py` and the affected CLI and Desktop tests from the root. Verify both language variants and Supported Models in the installed distribution. See [Testing Guidelines](../testing-guidelines.md).

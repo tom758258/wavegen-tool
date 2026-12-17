@@ -1,7 +1,5 @@
 # Monorepo Layout
 
-## Repository layout
-
 ```text
 wavegen-tool/
   .github/workflows/       Daily CI and Windows build workflows
@@ -22,7 +20,7 @@ wavegen-tool/
   uv.lock                  Locked dependencies
 ```
 
-## Distribution and ownership
+## Distribution And Ownership
 
 The single distribution is `wavegen-tool`.
 
@@ -41,7 +39,7 @@ The single distribution is `wavegen-tool`.
 - One root `pyproject.toml` owns the distribution.
 - Optional contributor scripts are not product dependencies.
 
-## Documentation ownership
+## Documentation Ownership
 
 - Root README covers install, build, testing and licensing.
 - Component READMEs describe development; USER_GUIDE files describe normal
@@ -54,4 +52,4 @@ The single distribution is `wavegen-tool`.
   documentation.
 
 See [AGENTS](../../AGENTS.md), [Testing Guidelines](../testing-guidelines.md)
-and [Help maintenance](../help/README.md).
+and [Help Maintenance](../help/README.md).

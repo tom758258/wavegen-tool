@@ -1,10 +1,16 @@
 # Wavegen Tool CLI
 
-[User Guide](USER_GUIDE.md)
-
 ## Documentation Set
 
-This README covers development, command reference and validation; use the User Guide for normal operation.
+This README covers development, command reference and validation; use the
+User Guide for normal operation.
+
+- [CLI User Guide](USER_GUIDE.md) — normal operation and safety.
+- [Project README](../../README.md) — installation, build and project overview.
+- [Core README](../core/README.md) — Core ownership and public surface.
+- [Supported Models](../core/supported-models.md) — exact model and backend scope.
+- [Wavegen CLI JSON / JSONL Contract](../contracts/wavegen-cli-jsonl-contract.md) — machine-readable CLI contract.
+- [Wavegen Worker Contract](../contracts/wavegen-worker-contract.md) — Worker protocol contract.
 
 ## Purpose and Current Scope
 
@@ -373,7 +379,7 @@ errors, so automation must inspect `has_errors`. `limit_reached=true` means the
 command did not confirm an empty queue. The command does not send `*CLS`,
 `*RST`, or waveform/output writes.
 
-## Independent settings readback
+## Independent Settings Readback
 
 | Command | Reads | `--channel` |
 | --- | --- | --- |
@@ -1048,7 +1054,7 @@ reports connector state and settings. Carrier timing depends on the active
 waveform and operating mode.
 
 Product Live supports explicit Sync OFF. For live Sync configuration or Sync ON,
-use the Direct CLI [contributor validation workflow](../testing-guidelines.md#real-live).
+use the Direct CLI [contributor validation workflow](../CONTRIBUTING.md#real-live).
 
 ### `trigger`
 
@@ -1083,7 +1089,7 @@ deliberate action; always issue `output --state off` when finished. For a Bus
 List Sweep or Bus Burst/Sweep, `trigger` is also a separate action and may
 affect **every armed channel**, not only Channel 1.
 
-## Dual-channel operations
+## Dual-Channel Operations
 
 These operations are supported in dry-run and simulation for 33510B/33512B;
 `phase-sync` is also supported for 33521B. Contributor validation requires the
@@ -1105,7 +1111,7 @@ dependent operations.
 | `configure-combine` | `--channel 1 --source ch2\|none` or `--channel 2 --source ch1\|none` |
 | `dual-channel-status` | No channel argument; both channel states and coupling, tracking and Combine settings |
 
-### Group output and joint checks
+### Group Output And Joint Checks
 
 - Set both waveforms and their relative `--phase-deg` before `phase-sync`.
 - The existing `trigger` sends one instrument-wide Bus trigger.
@@ -1120,7 +1126,7 @@ dependent operations.
 - Coupled frequency changes still reject these external modulation sources.
 - Active Burst checks validate the applicable programmed start phase, delay, trigger slope or gate polarity alongside count and timing; angle readback uses the current degree/radian unit.
 - These checks do not change trigger configuration.
-### Topology: coupling, tracking, and Combine
+### Topology: Coupling, Tracking, And Combine
 
 - Conflicting settings are rejected rather than implicitly released.
 - Joint configuration readback checks the requested topology change and preserves other coupling, tracking and Combine states, including the active frequency coupling relation when it is not being changed.
@@ -1138,7 +1144,7 @@ dependent operations.
 - Two DC channels may use voltage coupling for their offset settings.
 - Combine adds the source signal to the receiver; the source's DC offset is not added.
 
-### Other-channel modulation
+### Other-Channel Modulation
 
 - For AM, FM, PM, PWM and Sum, use `--am-source`, `--fm-source`, `--pm-source`, `--pwm-source` or `--sum-source` with `ch1` or `ch2`.
 - Select the other channel, supply the usual depth/deviation/amplitude, and omit the internal modulation frequency and shape.
@@ -1429,8 +1435,8 @@ These contributor scripts are separate from normal Product Live and require
 operator authorization before physical VISA. They reuse one Full case
 inventory. This section keeps the mode and parameter tables and representative
 examples; the full case inventory, admission and evidence rules are in
-[Testing Guidelines](../testing-guidelines.md#real-live) and
-[Contributing](../testing-guidelines.md#contributor-workflow).
+[Contributing Guide](../CONTRIBUTING.md#real-live) and
+[Contributing](../CONTRIBUTING.md).
 
 | Script | Purpose | Physical VISA |
 | --- | --- | --- |
@@ -1438,7 +1444,7 @@ examples; the full case inventory, admission and evidence rules are in
 | `scripts/live-cli-check.ps1 -PlanOnly` | Review selected cases, exact intended connection and risks | Never |
 | `scripts/live-cli-check.ps1` | Interactive bounded physical validation | Only after separate approval |
 
-### Full validation modes
+### Full Validation Modes
 
 `-Modes` is valid only with `-Suite full`. A Full run without `-Modes`
 selects every applicable family in canonical order. Use a single mode,
@@ -1480,9 +1486,9 @@ Preflight and PlanOnly before an authorized Real Live run.
 - Real Full alone can reset between independent cases, explicitly enable output for authorized observed trials, and must independently confirm safe OFF.
 - The selected-channel volatile Clear erases ALL segments and sequences: PlanOnly identifies it, and Real Live requires the operator to type `CLEAR` separately at that exact step.
 
-### Script parameters
+### Script Parameters
 
-#### Preflight runner parameters
+#### Preflight Runner Parameters
 
 | Parameter | Required / default | Purpose |
 | --- | --- | --- |
@@ -1493,7 +1499,7 @@ Preflight and PlanOnly before an authorized Real Live run.
 | `-OutputRoot` | `.tmp_tests\cli_preflight` | Validation artifact directory |
 | `-DebugArtifacts` | Off | Off; additional private diagnostics, sanitized public evidence |
 
-#### Live runner parameters
+#### Live Runner Parameters
 
 | Parameter | Required / default | Purpose |
 | --- | --- | --- |
@@ -1592,7 +1598,7 @@ hardware, or send live SCPI. Console and shareable output redact the resource;
 
 Both scripts normally retain `shareable/report.json` and
 `shareable/summary.md`. Use `-DebugArtifacts` for detailed diagnostics.
-Keep any `private/` artifacts local. See [Contributing](../testing-guidelines.md#contributor-workflow)
+Keep any `private/` artifacts local. See [Contributing](../CONTRIBUTING.md)
 for artifact handling, evidence acceptance, and Product Live decisions.
 
 **Real Live Full is an opt-in hardware operation**, not a normal documentation

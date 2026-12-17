@@ -2,9 +2,12 @@
 
 ## Documentation Set
 
-See the [User Guide](USER_GUIDE.md) for operation and safety.
+- [Project README](../../README.md) — installation, build and project overview.
+- [Core README](../core/README.md) — Core ownership and public surface.
+- [Supported Models](../core/supported-models.md) — exact model and backend scope.
+- [WebUI / Desktop User Guide](USER_GUIDE.md) — operation and safety.
 
-## Install and start
+## Install And Start
 
 The WebUI requires Python 3.10 or later, with Tk available for the Launcher.
 From a checkout:
@@ -26,7 +29,7 @@ Extract the whole Windows x64 ZIP to one folder and open **Wavegen Tool.exe**.
 Windows needs neither Python nor Node.js to run the extracted application.
 See the [project README](../../README.md#build) for build and acceptance.
 
-#### Included applications
+### Included Applications
 
 | Executable | Purpose |
 | --- | --- |
@@ -38,21 +41,21 @@ See the [project README](../../README.md#build) for build and acceptance.
 Keep `wavegen-tool-webui-host.exe` and the shared `_internal` folder next to
 the other executables. Each desktop or launcher session owns its local WebUI Host.
 
-#### Port configuration
+### Port Configuration
 
 The desktop tries port 8030 first and may use an available port through 8129.
 To select a fixed port, run the desktop from PowerShell with
 `& './Wavegen Tool.exe' --port 8031`. The browser launcher also offers port
 selection in its window.
 
-#### Session and shutdown
+### Session And Shutdown
 
 - The Wavegen Tool menu lets you reopen the window, return to controls after an interrupted quit, or retry shutdown.
 - If the display process closes unexpectedly on Windows, those actions are available from the Wavegen tray icon.
 - Review any output warning before leaving an instrument unattended.
 - If startup identity verification fails, retry safe shutdown and restart; returning to controls is not permitted for an unverified Host.
 
-#### Live instrument access and Help
+### Live Instrument Access And Help
 
 Dry-run and Sim work without an instrument. For live work, explicitly select
 the hardware resource and follow the [WebUI user guide](USER_GUIDE.md).
