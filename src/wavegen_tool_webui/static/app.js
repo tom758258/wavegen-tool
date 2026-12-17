@@ -2,6 +2,58 @@ import {SettingsEditor} from "./editor.js";
 import {WavegenPreview} from "./preview.js";
 import {WorkflowEditor} from "./workflows.js";
 
+const themes = ["system", "light", "dark"];
+const languages = ["en", "zh-TW"];
+
+function readLocalAppearance(name) {
+  try { return localStorage.getItem(`wavegen-${name}`); } catch (_) { return null; }
+}
+
+function parseDesktopAppearance(stored, choices) {
+  if (!stored) return null;
+  const [value, timestamp = "0", extra] = stored.split(":");
+  const savedAt = Number(timestamp);
+  if (!choices.includes(value) || extra !== undefined || !/^\d+$/.test(timestamp)
+      || !Number.isSafeInteger(savedAt)) return null;
+  return { value, savedAt };
+}
+
+function readDesktopAppearance(name, choices) {
+  const local = parseDesktopAppearance(readLocalAppearance(name), choices);
+  try {
+    // The host-wide cookie works across ports. A newer local value can survive a failed cookie write.
+    const prefix = `wavegen-tool.webui.${name}=`;
+    const entry = document.cookie.split(";").map(cookie => cookie.trim())
+      .find(cookie => cookie.startsWith(prefix));
+    const cookie = parseDesktopAppearance(entry?.slice(prefix.length), choices);
+    if (cookie && (!local || cookie.savedAt >= local.savedAt)) return cookie;
+  } catch (_) {}
+  return local;
+}
+
+function readAppearancePreference(name, choices) {
+  if (window.wavegenDesktop === true) {
+    return readDesktopAppearance(name, choices)?.value ?? choices[0];
+  }
+  const local = readLocalAppearance(name);
+  return choices.includes(local) ? local : choices[0];
+}
+
+function saveAppearancePreference(name, value, choices) {
+  const desktop = window.wavegenDesktop === true;
+  let stored = value;
+  if (desktop) {
+    const previous = readDesktopAppearance(name, choices)?.savedAt ?? 0;
+    stored = `${value}:${Math.max(Date.now(), previous + 1)}`;
+  }
+  try { localStorage.setItem(`wavegen-${name}`, stored); } catch (_) {}
+  if (desktop) {
+    try {
+      document.cookie = `wavegen-tool.webui.${name}=${stored}; Path=/; Max-Age=31536000; SameSite=Strict`;
+    } catch (_) {}
+  }
+}
+
 const en = {
   theme: "Theme", systemTheme: "System", light: "Light", dark: "Dark", language: "Language",
   help: "Help", device: "Device / Resource", supported: "Supported devices",
@@ -612,7 +664,7 @@ const expandedStateMenus = new Map();
 let latestRequest = 0;
 let latestPending = null;
 
-let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
+let language = readAppearancePreference("language", languages);
 let context;
 let initialized = false;
 let hostId;
@@ -5591,19 +5643,17 @@ async function startJob(action, args, onComplete = null) {
   return job;
 }
 
-$("theme").value = localStorage.getItem("wavegen-theme") ?? "system";
-if (!["system", "light", "dark"].includes($("theme").value)) $("theme").value = "system";
+$("theme").value = readAppearancePreference("theme", themes);
 $("language").value = language;
 $("theme").addEventListener("click", () => {
-  const themes = ["system", "light", "dark"];
   $("theme").value = themes[(themes.indexOf($("theme").value) + 1) % themes.length];
-  localStorage.setItem("wavegen-theme", $("theme").value);
+  saveAppearancePreference("theme", $("theme").value, themes);
   renderPreferences();
 });
 $("language").addEventListener("click", () => {
   language = language === "en" ? "zh-TW" : "en";
   $("language").value = language;
-  localStorage.setItem("wavegen-language", language);
+  saveAppearancePreference("language", language, languages);
   renderPreferences();
 });
 function setSupported(expanded) {

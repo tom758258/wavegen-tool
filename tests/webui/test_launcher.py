@@ -15,7 +15,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("tkinter")
 
-from wavegen_tool_webui import host  # noqa: E402
+from wavegen_tool_webui import host, launcher  # noqa: E402
 from wavegen_tool_webui.launcher import (  # noqa: E402
     LauncherApp, OwnedHost, candidate_ports, source_host_command, verify_health,
 )
@@ -30,6 +30,55 @@ def receive(events, expected):
         assert payload["event"] not in {"protocol_error", "identity_error"}, payload
         assert payload["event"] != "exited", payload
     pytest.fail(f"Missing {expected}")
+
+
+def test_launcher_preferences_round_trip_and_fall_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert launcher._read_preferences() == ("en", "system")
+
+    directory = tmp_path / "wavegen-tool"
+    directory.mkdir()
+    previous = directory / "launcher-preferences.json"
+    previous.write_text('{"language": "zh-TW", "theme": "light"}', encoding="utf-8")
+    assert launcher._read_preferences() == ("zh-TW", "light")
+
+    launcher._save_preference("theme", "dark")
+    assert launcher._read_preferences() == ("zh-TW", "dark")
+    launcher._save_preference("language", "en")
+    assert launcher._read_preferences() == ("en", "dark")
+
+    previous.write_text("{", encoding="utf-8")
+    assert launcher._read_preferences() == ("en", "dark")
+    theme = directory / "launcher-theme.txt"
+    theme.write_text("invalid", encoding="utf-8")
+    assert launcher._read_preferences() == ("en", "system")
+
+    # The directory is an unsuitable destination for the atomic replacement.
+    theme.unlink()
+    theme.mkdir()
+    before = set(directory.iterdir())
+    launcher._save_preference("theme", "dark")
+    assert launcher._read_preferences() == ("en", "system")
+    assert set(directory.iterdir()) == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows uses APPDATA")
+def test_launcher_preferences_ignore_relative_xdg_config_home(monkeypatch, tmp_path):
+    home, first, second = (tmp_path / name for name in ("home", "first", "second"))
+    for directory in (home, first, second):
+        directory.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative-config")
+
+    monkeypatch.chdir(first)
+    launcher._save_preference("theme", "dark")
+    monkeypatch.chdir(second)
+
+    assert launcher._read_preferences() == ("en", "dark")
+    assert (home / ".config" / "wavegen-tool" / "launcher-theme.txt").is_file()
+    assert not (first / "relative-config").exists()
+    assert not (second / "relative-config").exists()
 
 
 def test_owned_host_port_conflict_identity_and_clean_exit():

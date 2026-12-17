@@ -99,7 +99,8 @@ function newWindow(options) {
   return new BrowserWindow({
     title, icon, show: false, ...options,
     webPreferences: {
-      session: browserSession, nodeIntegration: false, contextIsolation: true,
+      session: browserSession, preload: path.join(__dirname, "preload.cjs"),
+      nodeIntegration: false, contextIsolation: true,
       sandbox: true, webSecurity: true, devTools: !app.isPackaged,
     },
   });
@@ -398,7 +399,12 @@ async function startup() {
   await host.startup();
   if (closing || startupQuit) return;
   verified = true;
-  browserSession = session.fromPartition("wavegen-desktop");
+  browserSession = session.fromPartition("persist:wavegen-desktop", { cache: false });
+  browserSession.cookies.on("changed", (_event, cookie) => {
+    if (cookie.name === "wavegen-tool.webui.language" || cookie.name === "wavegen-tool.webui.theme") {
+      void browserSession.cookies.flushStore().catch(() => {});
+    }
+  });
   browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   browserSession.setPermissionCheckHandler(() => false);
   browserSession.on("will-download", (event, item, contents) => {
