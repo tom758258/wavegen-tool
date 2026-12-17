@@ -175,41 +175,9 @@ uv run wavegen-tool list-resources --backend system
 
 將 Windows x64 ZIP 完整解壓縮至同一個資料夾，再開啟 **Wavegen Tool.exe**。
 解壓縮後的程式可直接在 Windows 執行，無需另裝 Python 或 Node.js。
-
-#### 隨附程式
-
-| 執行檔 | 用途 |
-| --- | --- |
-| `Wavegen Tool.exe` | 桌面程式 |
-| `wavegen-tool.exe` | Direct CLI |
-| `wavegen-tool-webui-launcher.exe` | 使用系統瀏覽器開啟 WebUI 的啟動器 |
-| `wavegen-tool-webui-host.exe` | 本機 WebUI Host |
-
-請將 `wavegen-tool-webui-host.exe` 和共用的 `_internal` 資料夾與其他執行檔留在一起。
-每個桌面程式或啟動器工作階段各自管理自己的本機 WebUI Host。
-
-#### 連接埠設定
-
-桌面版優先嘗試連接埠 8030，再依序嘗試至 8129。
-若要指定固定連接埠，請在 PowerShell 執行 `& './Wavegen Tool.exe' --port 8031`。
-瀏覽器啟動器也可在視窗內選擇連接埠。
-
-#### 工作階段與關閉
-
-- 桌面版的 Wavegen Tool 選單可以重新開啟視窗、在離開時中斷後返回操作，或重試關閉。
-- 在 Windows 上，若顯示程序意外關閉，可用 Wavegen 系統匣圖示執行這些動作。
-- 離開儀器前請先確認所有輸出警告。
-- 若啟動時未能驗證 Host 身分，請重試安全關閉後重新啟動；未驗證的 Host 不允許返回操作。
-
-#### 實機操作與說明
-
-Dry-run 和 Sim 可在無儀器時使用。若要操作實體儀器，請明確選取資源並遵循
-[WebUI 使用指南](docs/webui/USER_GUIDE.zh-TW.md)。
-
-使用系統 VISA 時，需另行安裝供應商的執行環境。隨附的 `@py` 後端支援已開放的
-TCPIP/LAN 連線，實機 USB 操作須使用系統 VISA。
-
-英文與繁體中文說明可離線閱讀。
+隨附程式、連接埠設定與工作階段行為請見
+[WebUI / Desktop 技術文件](docs/webui/README.zh-TW.md#windows-desktop)，
+操作說明請見 [WebUI / Desktop 使用指南](docs/webui/USER_GUIDE.zh-TW.md)。
 
 ## 建置
 
@@ -225,22 +193,13 @@ Backend，不另行定義元件套件。
 
 ### 版本化 Windows 發行
 
-#### 建置前置需求與原始碼桌面版
-
-在 Windows x64 安裝含 Tcl/Tk 的 64 位元 Python 3.13、Node.js 22.12 或更新的 22.x
-版本，以及 uv。從儲存庫根目錄執行：
-
-```powershell
-uv sync --python 3.13 --all-extras --locked --link-mode=copy
-npm --prefix desktop ci
-npm --prefix desktop start
-```
-
-從原始碼啟動桌面版時預設使用 `.venv` 的 Python。若要使用已安裝此工作副本及
-`webui` 選用依賴的其他直譯器，請將 `WAVEGEN_DESKTOP_PYTHON` 設為該直譯器的
-完整路徑。若要指定連接埠，請執行 `npm --prefix desktop start -- --port 8031`。
-
-#### 建置指令
+在 Windows x64 安裝含 Tcl/Tk 的 64 位元 Python 3.13、Node.js 22.12 或更新的
+22.x 版本，以及 uv。從儲存庫根目錄執行
+`uv sync --python 3.13 --all-extras --locked --link-mode=copy` 與
+`npm --prefix desktop ci` 準備環境；`npm --prefix desktop start` 從原始碼
+啟動桌面版（預設使用 `.venv` 的 Python，或將 `WAVEGEN_DESKTOP_PYTHON` 設為
+已安裝此工作副本及 `webui` 選用依賴的其他直譯器完整路徑；指定連接埠時
+加上 `-- --port 8031`）。
 
 | 從儲存庫根目錄執行 | 輸出 |
 | --- | --- |
@@ -249,66 +208,11 @@ npm --prefix desktop start
 | `./scripts/build_release.ps1` | `release/<version>/`，包含 Windows x64 ZIP、wheel、原始碼套件及 `checksums.txt` |
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/`，內含 `release/<version>/`、`report.json` 及 `summary.md` |
 
-每次建置發行檔案都使用新的 `release/<version>/` 目錄，發行 ZIP 解壓縮後的根目錄為
-`wavegen-tool-<version>/`。
-
-#### 發行驗收前置需求
-
-- 使用完整、乾淨且已提交的工作副本，不可使用稀疏簽出（Sparse Checkout）、
-  skip-worktree 或 assume-unchanged 索引標記。
-- 在 Windows x64 以專案 `.venv` 的含 Tcl/Tk 64 位元 Python 3.13 執行。
-  實際環境須與 `uv.lock` 相符（`uv sync --check --locked --all-extras`），
-  且 `pyproject.toml`、已安裝 distribution、Desktop manifest 與 `uv.lock`
-  的版本須一致。
-- 需要 git、uv、npm、Windows PowerShell 及 PowerShell 7。Node.js 22.12 或
-  更新的 22.x 版本為文件明定的操作要求。須停用 Python 最佳化；
-  `PYTHONPATH` 必須未設定或為空值。不允許外部匯入路徑。
-
-#### 正式驗收
-
-每次正式驗收都在當次執行完整無硬體測試套件；不重用先前執行、快取或 CI 的
-結果，也沒有測試模式選擇。固定 pytest 指令如下：
-
-```powershell
-.\.venv\Scripts\python.exe -E -s -m pytest tests -q -rs -m "not hardware" `
-  --strict-markers -p no:cacheprovider -p scripts._required_pytest `
-  --basetemp <run>\pytest-no-hardware --junitxml <run>\release-pytest.xml
-```
-
-只有明確標記 `hardware` 的案例可被排除。意外 deselection、跳過、缺漏、零案例
-或失敗都會阻擋驗收。pytest 之後執行 Desktop Node 測試。可選的 `-OutputRoot`
-可指定 `.tmp_tests/` 之下的驗收輸出目錄。
-
-#### 驗收流程
-
-1. 驗證乾淨已提交 HEAD、Windows x64 工具、實際鎖定的 Python 3.13 環境與
-   版本一致性。
-2. 執行一次固定完整無硬體 pytest，再執行 Desktop Node 測試。
-3. 從綁定已查核 HEAD 的來源快照，以共用 Builder 建置一次，保留
-   `uv build` constraints 與 npm 鎖定安裝。
-4. 驗證 ZIP layout、runtime、授權、wheel／sdist 名稱與版本、發行
-   metadata 及 wheel entry points。
-5. 在兩個乾淨獨立環境分別安裝 wheel 與原始碼套件，執行封裝 runtime
-   smoke，包含 `manifest --json`。
-6. 從含空格與非 ASCII 字元的路徑測試解壓縮的 Windows 執行檔。
-7. 以測試用合成資源執行既有 `-PlanOnly` 及其內建 Preflight，驗證
-   `hardware_touched=false` 與 `visa_io_performed=false`。不連接儀器。
-8. 最後複驗 HEAD、乾淨工作樹、whitespace 與四件原始成品。
-
-任一必要階段失敗即回傳非零退出，後續階段記為 `not_run`，並停止正式交接。
-普通 `bundle`、`desktop`、`release` 建置不執行完整測試，也不宣稱驗收通過。
-
-#### 報告與發行產物
-
-- `report.json` 與 `summary.md` 記錄 commit、版本、測試結果、各階段狀態
-  與耗時，以及四件原始成品（Windows ZIP、wheel、原始碼套件與
-  `checksums.txt`）的 SHA-256。
-- 只 staging 同一次通過驗收的成品上傳。複製後、上傳前會依報告雜湊複驗
-  staging 副本；可選 Draft 路徑也會複驗下載成品與同一 commit 的報告。
-  錯誤 commit、未通過、缺件或雜湊不符都會拒絕。
-- Node 的 TAP 與 stderr 即使在測試失敗時也保留在本機的
-  `release-node.txt` 與 `release-node.stderr.txt`；原始測試日誌不上傳。
-- 以 `checksums.txt` 的 SHA-256 核對交付檔案，並隨 Windows 程式保留聲明與授權檔案。
+每次建置發行檔案都使用新的 `release/<version>/` 目錄，發行 ZIP 解壓縮後的
+根目錄為 `wavegen-tool-<version>/`。正式驗收每次都在當次執行完整無硬體
+測試套件，並從綁定已查核乾淨 HEAD 的來源快照建置一次；前置需求、驗收
+流程、報告、手動 Build Windows workflow 與草稿條件請見
+[測試指引（Testing Guidelines）](docs/testing-guidelines.md#release-acceptance)。
 
 ## 測試
 
@@ -328,94 +232,36 @@ Windows 貢獻者亦可執行無硬體 CLI Preflight：
 .\scripts\preflight-cli.ps1 -Target all
 ```
 
-### Real Live Full 驗證
-
-另行啟動的 Real Live Full Suite **不是**預設測試。
-
-- 作為特定的驗證例外，它僅在確認所有輸出 OFF 後，於每個獨立案例前執行
-  有界限的 `*RST`，接著檢查完成狀態與安全 OFF 狀態。
-- 一般 CLI、Worker、dry-run、模擬器及 Preflight 途徑不執行此重設。
-- 實機驗證需要操作人員明確提供 Resource，並遵循 [參與貢獻](docs/testing-guidelines.md#contributor-workflow) 的程序。
-
-### Windows 原生複核
-
-使用同一提交的套件執行以下檢查。請選擇 Sim 或 Dry-run 模式，並保持實體儀器未連線。
-
-**外觀檢查**
-
-1. 開啟解壓縮的 Electron 桌面版和瀏覽器啟動器。
-2. 檢查視窗與工作列圖示在一般和較高顯示縮放下的效果。
-3. 調整視窗大小，切換外觀與語言，並開啟兩種語言的離線說明。
-
-**功能檢查**
-
-1. 執行一次 Dry-run 和一次 Sim 操作。
-2. 開啟模擬輸出以檢查離開警告，返回操作後再關閉模擬輸出並離開。
-3. 確認自有 Host 的連接埠已關閉。
-4. 以已被佔用的固定連接埠啟動，確認程式顯示失敗。
-
-### GitHub Actions：Build Windows
-
+另行啟動的 Real Live Full Suite **不是**預設測試；實機驗證需要操作人員
+明確提供 Resource，並遵循
+[測試指引（Testing Guidelines）](docs/testing-guidelines.md#real-instrument-validation-workflow)
+的程序。正式發布前請完成 Windows 原生複核與正式發行驗收，詳見
+[測試指引（Testing Guidelines）](docs/testing-guidelines.md#release-acceptance)；
 GitHub Actions 的 **Build Windows** 可手動執行。
-
-| `build_mode` | 下載產物內容 |
-| --- | --- |
-| `bundle`、`desktop` | 下載 ZIP 內含一個 ZIP，其根目錄為 `wavegen-tool/` |
-| `release`（預設）、`release-acceptance` | 直接包含 Windows ZIP、wheel、原始碼套件及 `checksums.txt`，不再多一層版本目錄 |
-
-下載產物命名為 `wavegen-tool-windows-<build_mode>-<short-sha>`，保留 30 天。
-驗收報告另以上傳名稱的 `-report` 後綴區分。
-
-**發行草稿與正式發布**
-
-`create_draft` 預設關閉。建立草稿須符合以下條件：
-
-- 在 `main` 上明確選擇。
-- 使用 `release-acceptance` 模式。
-- 同一提交與相同檔案雜湊的完整驗收報告均通過。
-- 遠端 `main` 仍停留在已通過驗收的提交；若 `main` 已前進，將拒絕建立
-  草稿。
-- 該版本尚無既有 Release 或 tag；草稿 tag 名稱為 `v<version>`，若
-  `v<version>` 的 Release 或 tag 已存在，將拒絕建立、不會覆寫。
-
-正式發布前請完成 Windows 原生複核；正式發布需另外執行。
 
 ## 文件
 
-Core：
-
-- [Core 概覽](docs/core/README.zh-TW.md)
+- [變更紀錄（Changelog）](CHANGELOG.md)
+- [Core 技術文件](docs/core/README.zh-TW.md)
 - [支援型號](docs/core/supported-models.zh-TW.md)
-
-CLI：
-
-- [CLI 指南與範例](docs/cli/README.zh-TW.md)
 - [CLI 使用指南](docs/cli/USER_GUIDE.zh-TW.md)
-
-WebUI / Desktop：
-
+- [CLI 技術文件](docs/cli/README.zh-TW.md)
 - [WebUI / Desktop 技術文件](docs/webui/README.zh-TW.md)
 - [WebUI / Desktop 使用指南](docs/webui/USER_GUIDE.zh-TW.md)
 - [WebUI 變更規則（Web UI Change Rules）](docs/webui/web-ui-change-rules.md)
-
-合約：
-
+- [專案架構（Monorepo Layout）](docs/architecture/monorepo-layout.md)
+- [公開合約（Public Contracts）](docs/contracts/)
 - [Wavegen CLI JSON / JSONL 合約](docs/contracts/wavegen-cli-jsonl-contract.md)
 - [Wavegen Worker 合約](docs/contracts/wavegen-worker-contract.md)
 - [Wavegen Orchestrator 工作流程](docs/contracts/wavegen-orchestrator-workflows.md)
 - [Wavegen WebUI API 合約](docs/contracts/wavegen-webui-api-contract.md)
-- [Common CLI JSONL 合約](docs/contracts/common-cli-jsonl-contract.md)
+- [Common CLI JSON / JSONL 合約](docs/contracts/common-cli-jsonl-contract.md)
 - [Common Worker Protocol](docs/contracts/common-worker-protocol.md)
 - [Common Orchestrator 工作流程](docs/contracts/common-orchestrator-workflows.md)
 - [Common 串流擴充（Common Streaming Extension）](docs/contracts/common-streaming-extension.md)
-
-其他：
-
-- [專案架構（Monorepo Layout）](docs/architecture/monorepo-layout.md)
-- [測試指引（Testing Guidelines）](docs/testing-guidelines.md)
 - [Help 維護（Help Maintenance）](docs/help/README.md)
+- [測試指引（Testing Guidelines）](docs/testing-guidelines.md)
 - [Agent 指示（AGENTS.md）](AGENTS.md)
-- [變更紀錄（Changelog）](CHANGELOG.md)
 
 ## 參與貢獻
 

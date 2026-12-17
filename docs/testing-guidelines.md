@@ -110,7 +110,9 @@ control and validation must never infer, guess, scan, or auto-select a resource.
 Resource enumeration is allowed only when a user explicitly invokes the
 dedicated discovery diagnostic; it is not unattended live admission.
 
-Keep output off unless a separately approved test explicitly requires it. Do
+The separately initiated Real Live Full suite is not a default test.
+Normal CLI, Worker, dry-run, simulator, and preflight paths do not perform
+its reset. Keep output off unless a separately approved test explicitly requires it. Do
 not use `*RST` in hardware-free tests or normal operation. Real Live Full
 resets before each independent case after checking all outputs are off and
 verifies `*OPC?` and safe-off state before proceeding. Do not make tests depend
@@ -159,6 +161,118 @@ parameters, output-root limits) and the link-deletion boundaries (symbolic
 links and Windows junctions are never descended into) are covered by the
 existing Linux packaging area in daily CI and, on Windows, by formal
 acceptance's complete hardware-free suite; daily CI adds no step for them.
+
+### Release acceptance prerequisites
+
+- Use a complete, clean committed checkout, without sparse checkout, skip-worktree or assume-unchanged index flags.
+- Run from the project `.venv` with 64-bit Python 3.13 including Tcl/Tk on Windows x64. The actual environment must match `uv.lock` (`uv sync --check --locked --all-extras`), and the versions in `pyproject.toml`, the installed distribution, the Desktop manifests and `uv.lock` must agree.
+- Git, uv, npm, Windows PowerShell and PowerShell 7 are required. Node.js
+  22.12 or later in the 22 series is the documented operating requirement.
+  Python optimization must be disabled and `PYTHONPATH` unset or empty.
+  External import paths are not allowed.
+
+### Formal acceptance
+
+Every formal acceptance run executes the complete hardware-free test suite in
+that run; results from earlier runs, caches or CI are never reused. There is
+no test-mode selection. The fixed pytest command is:
+
+```powershell
+.\.venv\Scripts\python.exe -E -s -m pytest tests -q -rs -m "not hardware" `
+  --strict-markers -p no:cacheprovider -p scripts._required_pytest `
+  --basetemp <run>\pytest-no-hardware --junitxml <run>\release-pytest.xml
+```
+
+Only cases explicitly marked `hardware` may be deselected. Unexpected
+deselection, skips, missing or zero cases, and failures block acceptance.
+Desktop Node tests run after pytest. Optional `-OutputRoot` selects the
+acceptance output directory below `.tmp_tests/`.
+
+### Acceptance process
+
+1. Verify the clean committed HEAD, Windows x64 tools, the actual locked
+   Python 3.13 environment and version agreement.
+2. Run the fixed full no-hardware pytest once, then the Desktop Node tests.
+3. Build once from a source snapshot bound to the checked HEAD, using the
+   shared builders, `uv build` constraints and locked npm installation.
+4. Verify the ZIP layout, runtime, licenses, wheel/sdist names, versions,
+   distribution metadata and wheel entry points.
+5. Install the wheel and source distribution in two separate clean
+   environments and run the packaged runtime smoke, including
+   `manifest --json`.
+6. Test the extracted Windows executables from a path with spaces and
+   non-ASCII characters.
+7. Run the existing `-PlanOnly` validation with its built-in Preflight using
+   the synthetic test resource, verifying `hardware_touched=false` and
+   `visa_io_performed=false`. No instrument is connected.
+8. Re-verify HEAD, the clean working tree, whitespace and the four original
+   artifacts.
+
+Any required stage failure returns a non-zero exit, marks later stages
+`not_run`, and stops formal handover. Ordinary `bundle`, `desktop` and
+`release` builds do not run the full tests and do not claim acceptance.
+
+### Reports and release artifacts
+
+- `report.json` and `summary.md` record the commit, version, test results,
+  each stage's status and duration, and the SHA-256 of the four original
+  artifacts (Windows ZIP, wheel, source distribution and `checksums.txt`).
+- Only artifacts from the same passed acceptance run are staged for upload.
+  Staging copies are re-verified against the report hashes before upload,
+  and the optional Draft path re-verifies the downloaded artifacts and
+  report for the same commit. Wrong-commit, failed, missing or
+  hash-mismatched artifacts are refused.
+- Node TAP and stderr are retained locally in `release-node.txt` and
+  `release-node.stderr.txt` even on test failure; raw test logs are not
+  uploaded.
+- Keep the notice and license files with the Windows program.
+- Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
+
+### Native Windows review
+
+Perform these checks on the same revision, with simulation or dry-run selected
+and without a connected instrument.
+
+**Visual checks**
+
+1. Open the extracted Electron and browser launchers.
+2. Check the window and taskbar icons at normal and higher display scaling.
+3. Resize the window, switch themes and languages, and open both offline Help pages.
+
+**Functional checks**
+
+1. Run a Dry-run and a Sim operation.
+2. Toggle simulated output on to exercise the quit warning, return to controls, then turn simulated output off and quit.
+3. Confirm the owned Host port closes.
+4. Try an occupied fixed port and verify that the app reports the startup failure.
+
+### GitHub Actions: Build Windows
+
+The **Build Windows** GitHub Actions workflow runs on demand.
+
+| `build_mode` | Download contents |
+| --- | --- |
+| `bundle`, `desktop` | Download ZIP containing a ZIP whose root is `wavegen-tool/` |
+| `release` (default), `release-acceptance` | Windows ZIP, wheel, source archive and `checksums.txt` directly, without a version directory |
+
+Downloads are named `wavegen-tool-windows-<build_mode>-<short-sha>` and
+retained for 30 days. Acceptance reports are uploaded separately with an
+`-report` suffix.
+
+**Draft release and publication**
+
+The `create_draft` option defaults to off. Creating a draft requires:
+
+- An explicit request on `main`.
+- `release-acceptance` mode.
+- A passing acceptance report for the same commit and artifact hashes.
+- Remote `main` still at the accepted commit; if `main` has advanced, the
+  draft is refused.
+- No existing release or tag for the version; the draft tag is named
+  `v<version>`, and an existing `v<version>` release or tag is refused
+  rather than overwritten.
+
+Complete the native Windows review before publishing, which remains a separate action.
 
 ## Validation Suite Contracts
 
