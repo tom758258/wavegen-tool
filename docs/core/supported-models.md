@@ -23,7 +23,7 @@ The 33510B has a contributor-only validation route for its exact registered
 profile. It is available only through the explicit contributor workflow and
 does not alter the default Product policy or make the model Product Live.
 Evidence handling and support decisions are documented in
-[Contributing](../testing-guidelines.md#contributor-workflow).
+[Contributing](../CONTRIBUTING.md).
 
 ## Exact Live Identity
 
@@ -42,7 +42,7 @@ The manufacturer reported by a supported live instrument is preserved in the
 identity result while the model is normalized to its canonical registered
 form.
 
-## Hardware-free Support
+## Hardware-Free Support
 
 All three registered profiles can be selected explicitly for supported dry-run
 and standalone simulator configuration paths. The two-channel 33510B and
@@ -142,7 +142,7 @@ and Worker Live remain unchanged. Existing Bus trigger and phase parameters
 retain their prior admission. Hardware-free validation is not evidence of
 physical timing, polarity, modulation or coupling performance.
 
-## Selected-channel Safety
+## Selected-Channel Safety
 
 - On two-channel live instruments, Core requires frequency coupling, voltage coupling, Channel 1 tracking, and Channel 2 tracking to be reported off before an independent state-changing operation.
 - In Core's contributor validation mode, Arbitrary waveform and sequence playback configuration also require Arbitrary sample rate coupling to be reported off on a two-channel instrument.

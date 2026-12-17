@@ -242,7 +242,7 @@ also perform a hardware-free CLI preflight:
 
 The separately initiated Real Live Full suite is **not** a default test; real
 hardware validation requires an explicit operator resource and the procedures
-in [Testing Guidelines](docs/testing-guidelines.md#real-instrument-validation-workflow).
+in [Contributing Guide](docs/CONTRIBUTING.md#real-instrument-validation-workflow).
 Before publishing a release, complete the native Windows review and the formal
 release acceptance described in
 [Testing Guidelines](docs/testing-guidelines.md#release-acceptance); the
@@ -252,6 +252,7 @@ release acceptance described in
 
 - [Changelog](CHANGELOG.md)
 - [Core README](docs/core/README.md)
+- [Core Integration](docs/core/integration.md)
 - [Supported Models](docs/core/supported-models.md)
 - [CLI User Guide](docs/cli/USER_GUIDE.md)
 - [CLI README](docs/cli/README.md)
@@ -270,11 +271,12 @@ release acceptance described in
 - [Common Streaming Extension](docs/contracts/common-streaming-extension.md)
 - [Help Maintenance](docs/help/README.md)
 - [Testing Guidelines](docs/testing-guidelines.md)
+- [Contributing Guide](docs/CONTRIBUTING.md)
 - [Agent Instructions](AGENTS.md)
 
 ## Contributing
 
-Start with [Testing Guidelines](docs/testing-guidelines.md#contributor-workflow). Ordinary changes use
+Start with the [Contributing Guide](docs/CONTRIBUTING.md). Ordinary changes use
 focused, hardware-free checks. Changes involving real instruments require
 separate opt-in validation and private evidence handling.
 

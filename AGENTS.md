@@ -140,7 +140,7 @@ planning, simple and surgical changes, and text-file hygiene.
   check mode. Generated Help HTML must not be manually maintained as a
   second documentation source.
 - English-only exceptions with no Traditional Chinese counterpart are
-  `AGENTS.md`, `docs/testing-guidelines.md`,
+  `AGENTS.md`, `docs/testing-guidelines.md`, `docs/CONTRIBUTING.md`,
   `docs/architecture/monorepo-layout.md`, `docs/contracts/`,
   `docs/help/README.md`, and `docs/webui/web-ui-change-rules.md`.
 - Do not place personal filesystem paths, real VISA resources, instrument

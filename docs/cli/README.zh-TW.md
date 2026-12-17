@@ -1,10 +1,15 @@
 # Wavegen Tool CLI
 
-[使用指南](USER_GUIDE.zh-TW.md)
-
-## 文件分工
+## 文件集
 
 本 README 為開發、指令參考與驗證文件；日常操作請參閱使用指南。
+
+- [CLI 使用指南](USER_GUIDE.zh-TW.md) — 日常操作與安全。
+- [專案 README](../../README.zh-TW.md) — 安裝、建置與專案概覽。
+- [Core 技術文件](../core/README.zh-TW.md) — Core 權責與公開介面。
+- [支援型號](../core/supported-models.zh-TW.md) — 型號與 Backend 精確範圍。
+- [Wavegen CLI JSON / JSONL 合約](../contracts/wavegen-cli-jsonl-contract.md) — 機器可讀 CLI 合約。
+- [Wavegen Worker 合約](../contracts/wavegen-worker-contract.md) — Worker 協定合約。
 
 ## 用途與目前範圍
 
@@ -871,7 +876,7 @@ uv run wavegen-tool sync-output --simulate --state on --json
 
 兩者都支援 `--simulate`、`--json`，以及模擬時的 `--model`（預設 `keysight-33521b`）。僅設定命令支援 `--dry-run`；`sync-output` 沒有 dry-run。每次 Direct CLI 模擬都從全新狀態開始。使用模擬 Worker 可跨命令保留 Sync 設定。儀器讀回會回報接頭狀態及設定。Carrier 時序取決於啟用中的波形及操作模式。
 
-Product Live 支援明確 Sync OFF。實機 Sync 設定或 Sync ON 請使用 Direct CLI [貢獻者驗證工作流程](../testing-guidelines.md#real-live)。
+Product Live 支援明確 Sync OFF。實機 Sync 設定或 Sync ON 請使用 Direct CLI [貢獻者驗證工作流程](../CONTRIBUTING.md#real-live)。
 
 ### `trigger`
 
@@ -1153,7 +1158,7 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 
 ## CLI 驗證腳本
 
-這些貢獻者腳本獨立於一般 Product Live，且在實體 VISA I/O 前需要操作人員授權。它們共用一份 Full 案例清單。本節保留模式表、參數表與代表性範例；完整案例清單、接收與證據規則請參閱 [Testing Guidelines](../testing-guidelines.md#real-live) 與 [Contributing](../testing-guidelines.md#contributor-workflow)。
+這些貢獻者腳本獨立於一般 Product Live，且在實體 VISA I/O 前需要操作人員授權。它們共用一份 Full 案例清單。本節保留模式表、參數表與代表性範例；完整案例清單、接收與證據規則請參閱 [Contributing](../CONTRIBUTING.md#real-live) 與 [Contributing](../CONTRIBUTING.md)。
 
 | 腳本 | 用途 | 實體 VISA |
 | --- | --- | --- |
@@ -1277,7 +1282,7 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - 兩個腳本一般保留 `shareable/report.json` 與 `shareable/summary.md`。
 - 使用 `-DebugArtifacts` 取得詳細診斷。
 - 所有 `private/` 產物應保留在本機。
-- 產物處理、證據接收及 Product Live 決策請參閱 [Contributing](../testing-guidelines.md#contributor-workflow)。
+- 產物處理、證據接收及 Product Live 決策請參閱 [Contributing](../CONTRIBUTING.md)。
 
 **Real Live Full 是需主動同意的硬體操作**，不是一般文件或 CI 檢查。僅在準備實體儀器、示波器、獨立外部 Trigger/Gate 來源、乾淨的 Git 工作樹及操作人員確認後，才可不帶 `-PlanOnly` 呼叫同一 Runner：
 

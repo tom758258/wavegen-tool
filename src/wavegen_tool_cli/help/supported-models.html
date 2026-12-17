@@ -14,11 +14,11 @@
       <a href="cli.html">User Guide</a>
       <a href="#support-matrix">Support Matrix</a>
       <a href="#exact-live-identity">Exact Live Identity</a>
-      <a href="#hardware-free-support">Hardware-free Support</a>
+      <a href="#hardware-free-support">Hardware-Free Support</a>
       <a href="#product-live-connection-scope">Product Live Connection Scope</a>
       <a href="#product-live-feature-scope">Product Live Feature Scope</a>
       <a href="#dual-channel-operations">Dual-Channel Operations</a>
-      <a href="#selected-channel-safety">Selected-channel Safety</a>
+      <a href="#selected-channel-safety">Selected-Channel Safety</a>
       <a href="#software-sequence-scope">Software Sequence Scope</a>
       <a href="#adapter-exposure">Adapter Exposure</a>
       <a href="#independent-settings-inspection">Independent Settings Inspection</a>
@@ -34,14 +34,14 @@
 <tr><td>33512B</td><td><code>keysight-33512b</code></td><td>2</td><td>20 MHz</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><td>33521B</td><td><code>keysight-33521b</code></td><td>1</td><td>30 MHz</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr></tbody></table>
 <p>The frequency value is the Core registry's shared maximum for sine, square, pulse, and noise operations. Each waveform, modulation, burst, and sweep path also applies its own request-specific limits. See the <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.md">CLI guide</a> for command details.</p>
-<p>The 33510B has a contributor-only validation route for its exact registered profile. It is available only through the explicit contributor workflow and does not alter the default Product policy or make the model Product Live. Evidence handling and support decisions are documented in <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/testing-guidelines.md#contributor-workflow">Contributing</a>.</p>
+<p>The 33510B has a contributor-only validation route for its exact registered profile. It is available only through the explicit contributor workflow and does not alter the default Product policy or make the model Product Live. Evidence handling and support decisions are documented in <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/CONTRIBUTING.md">Contributing</a>.</p>
 <h2 id="exact-live-identity">Exact Live Identity</h2>
 <p>Core recognizes these manufacturer fields:</p>
 <ul><li><code>Keysight Technologies</code></li>
 <li><code>Agilent Technologies</code></li></ul>
 <p>The model must resolve exactly to 33510B, 33512B, or 33521B. Manufacturer matching ignores case and collapses ordinary whitespace; model matching ignores case and surrounding whitespace. Neither uses prefix, substring, fuzzy, alias, resource-name, or guessed matching. Normal Product Live admission then limits the detected model to 33512B or 33521B.</p>
 <p>The manufacturer reported by a supported live instrument is preserved in the identity result while the model is normalized to its canonical registered form.</p>
-<h2 id="hardware-free-support">Hardware-free Support</h2>
+<h2 id="hardware-free-support">Hardware-Free Support</h2>
 <p>All three registered profiles can be selected explicitly for supported dry-run and standalone simulator configuration paths. The two-channel 33510B and 33512B profiles maintain independent simulated channel state. Channel 2 is rejected for the one-channel 33521B in dry-run, simulator, and live paths.</p>
 <p>Dry-run does not execute VISA I/O. Simulator results are deterministic test behavior, not evidence that a physical model, backend, connection, or command family has been validated.</p>
 <p>AM, FM, PM, PWM, and Sum support sine, square, up-ramp, triangle, and down-ramp modulation shapes in dry-run and simulation on all three registered models. The carrier limits for each mode apply.</p>
@@ -69,7 +69,7 @@
 <h2 id="dual-channel-operations">Dual-Channel Operations</h2>
 <p>The 33510B and 33512B support explicit phase synchronization, relative phase configuration through the existing waveform commands, instrument-wide Bus trigger, joint main output, frequency ratio/offset coupling, voltage coupling, tracking (including inverted tracking), other-channel AM/FM/PM/PWM/Sum, Combine, and dual-channel status. The 33521B supports phase synchronization, but rejects two-channel-only commands.</p>
 <p>Phase synchronization, joint main output, coupling, tracking, Combine, dual-channel status and other-channel modulation are available in dry-run, simulation, and Direct CLI contributor validation only. Ordinary Product Live and Worker Live remain unchanged. Existing Bus trigger and phase parameters retain their prior admission. Hardware-free validation is not evidence of physical timing, polarity, modulation or coupling performance.</p>
-<h2 id="selected-channel-safety">Selected-channel Safety</h2>
+<h2 id="selected-channel-safety">Selected-Channel Safety</h2>
 <ul><li>On two-channel live instruments, Core requires frequency coupling, voltage coupling, Channel 1 tracking, and Channel 2 tracking to be reported off before an independent state-changing operation.</li>
 <li>In Core's contributor validation mode, Arbitrary waveform and sequence playback configuration also require Arbitrary sample rate coupling to be reported off on a two-channel instrument.</li>
 <li>Core does not disable coupling or tracking automatically.</li>
