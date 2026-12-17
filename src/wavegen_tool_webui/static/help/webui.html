@@ -13,49 +13,45 @@
     <nav id="toc" aria-labelledby="toc-title">
       <a href="supported-models.html">Supported Models</a>
       <a href="#choose-your-interface">Choose Your Interface</a>
-      <a href="#what-you-can-do">What you can do</a>
-      <a href="#start-desktop-or-browser-webui">Start Desktop or Browser WebUI</a>
-      <a href="#quick-start-in-simulate">Quick start in Simulate</a>
+      <a href="#what-the-webui-desktop-interface-does">What the WebUI / Desktop Interface Does</a>
+      <a href="#start-desktop-or-browser-webui">Start Desktop Or Browser WebUI</a>
       <a href="#screen-overview">Screen Overview</a>
       <a href="#interface-and-help">Interface and Help</a>
-      <a href="#connect-a-device-and-select-a-mode">Connect a device and select a mode</a>
+      <a href="#connect-a-device-and-select-a-mode">Connect a Device and Select a Mode</a>
       <a href="#supported-devices">Supported Devices</a>
+      <a href="#quick-start-in-simulate">Quick Start in Simulate</a>
       <a href="#live-data">Live Data</a>
-      <a href="#set-a-waveform-or-change-output">Set a waveform or change output</a>
+      <a href="#set-a-waveform-or-change-output">Set a Waveform or Change Output</a>
       <a href="#command-workbench">Command Workbench</a>
       <a href="#modulation-burst-sweep-sync-and-system-information" class="level-3">Modulation, Burst, Sweep, Sync and System Information</a>
-      <a href="#dual-channel-operations-and-phase-sync" class="level-3">Dual-channel operations and Phase Sync</a>
-      <a href="#arbitrary-waveforms-and-native-sequences" class="level-3">Arbitrary waveforms and native sequences</a>
+      <a href="#dual-channel-operations-and-phase-sync" class="level-3">Dual-Channel Operations and Phase Sync</a>
+      <a href="#arbitrary-waveforms-and-native-sequences" class="level-3">Arbitrary Waveforms and Native Sequences</a>
       <a href="#workflows" class="level-3">Workflows</a>
-      <a href="#operating-example-simulated-timed-output" class="level-3">Operating example: simulated Timed Output</a>
-      <a href="#preview-review-and-run">Preview, review and run</a>
+      <a href="#operating-example-simulated-timed-output" class="level-3">Operating Example: Simulated Timed Output</a>
+      <a href="#preview-review-and-run">Preview, Review and Run</a>
       <a href="#job-history-result-detail-and-stop">Job History, Result Detail and Stop</a>
-      <a href="#shutdown-and-safety">Shutdown and safety</a>
+      <a href="#shutdown-and-safety">Shutdown and Safety</a>
       <a href="#desktop-recovery" class="level-3">Desktop Recovery</a>
       <a href="#browser-launcher-recovery" class="level-3">Browser Launcher Recovery</a>
-      <a href="#common-questions">Common questions</a>
+      <a href="#common-questions">Common Questions</a>
     </nav>
   </aside>
   <main class="help-content" id="help-content">
 <h1 id="wavegen-tool-webui-desktop-user-guide">Wavegen Tool WebUI / Desktop User Guide</h1>
-<p><a href="supported-models.html">Supported Models</a></p>
+<p>This guide is for operators who use either <code>Wavegen Tool.exe</code> or <code>wavegen-tool-webui-launcher.exe</code> to configure a supported waveform generator. Both provide the same local graphical interface and normal control workflow. Check <a href="supported-models.html">Supported Models</a> for the exact supported model, backend and operation scope.</p>
 <h2 id="choose-your-interface">Choose Your Interface</h2>
-<ul><li>Desktop: extract the entire Windows ZIP and open Wavegen Tool.exe.</li>
-<li>Browser WebUI: open wavegen-tool-webui-launcher.exe or the installed <code>wavegen-tool-webui-launcher</code>.</li>
-<li>CLI: run <code>wavegen-tool user-guide --lang en</code> for the command-line guide.</li></ul>
-<h2 id="what-you-can-do">What you can do</h2>
+<p>The Windows release offers three operator-facing executables. All share the same waveform-generator Core; Browser WebUI and Desktop present the same graphical workflow.</p>
+<table><thead><tr><th>Executable</th><th>Interface</th><th>Best for</th></tr></thead><tbody><tr><td><code>wavegen-tool.exe</code></td><td>CLI commands</td><td>Terminal use, scripts, and automation</td></tr>
+<tr><td><code>wavegen-tool-webui-launcher.exe</code></td><td>Browser WebUI</td><td>Graphical operation in a local browser</td></tr>
+<tr><td><code>Wavegen Tool.exe</code></td><td>Desktop</td><td>Graphical operation in an application window</td></tr></tbody></table>
+<p>This guide covers Browser WebUI and Desktop. For CLI instructions, open PowerShell in the extracted release folder and run <code>.\wavegen-tool.exe user-guide --lang en</code> to open the bundled offline CLI guide; an installed Python distribution provides <code>wavegen-tool user-guide --lang en</code> and the installed <code>wavegen-tool-webui-launcher</code>. The private <code>wavegen-tool-webui-host.exe</code> is managed by Desktop and the Launcher, not a fourth operator entry point; keep it and the shared <code>_internal</code> folder next to the other executables.</p>
+<h2 id="what-the-webui-desktop-interface-does">What the WebUI / Desktop Interface Does</h2>
 <p>Use Wavegen Tool WebUI to configure a supported waveform generator, read channel settings and run timed operations. Start with Simulate to try the same controls without connecting an instrument. Use Dry-run to inspect a command plan and Live when you are ready to control an identified device.</p>
-<h2 id="start-desktop-or-browser-webui">Start Desktop or Browser WebUI</h2>
-<ul><li>Desktop: extract the entire Windows ZIP and open <code>Wavegen Tool.exe</code>. It starts and verifies its own local Host, then displays the controls directly; no separate Launcher Start is needed.</li>
+<h2 id="start-desktop-or-browser-webui">Start Desktop Or Browser WebUI</h2>
+<p>Extract the entire Windows ZIP to one folder first. Then:</p>
+<ul><li>Desktop: open <code>Wavegen Tool.exe</code>. It starts and verifies its own local Host, then displays the controls directly; no separate Launcher Start is needed.</li>
 <li>Browser: open the Launcher and select Start. The default browser opens when WebUI is ready. If its tab closes, select the Launcher URL to reopen the same WebUI.</li>
 <li>The default port is 8030; automatic selection tries at most 100 consecutive ports. An occupied fixed port is not reused. Desktop accepts <code>&amp; './Wavegen Tool.exe' --port 8031</code>; Browser Launcher provides port selection in its control window.</li></ul>
-<h2 id="quick-start-in-simulate">Quick start in Simulate</h2>
-<p>Open Desktop or Browser WebUI as described above.</p>
-<ul><li>Open Device / Resource and select the gear for Device options. Set Execution mode to Simulate and choose a Planning model, such as Keysight 33512B.</li>
-<li>Under Basic Controls, choose Waveform Setup for CH1. In the workspace, select Continuous and Sine.</li>
-<li>Enter 1000 Hz, 0.1 Vpp and 0 V offset. Select High Z for load. Apply saves these settings in the simulator with the output OFF.</li>
-<li>Select Read settings to load back compatible values, or Read live data to refresh the channel cards. Compare the observed settings with your draft in Latest Successful Result.</li>
-<li>To see the simulated output state change, choose Turn on and confirm. Refresh the readback, then explicitly choose Turn off and verify the state.</li></ul>
 <h2 id="screen-overview">Screen Overview</h2>
 <ul><li>Device / Resource shows the execution mode and the selected or identified device. Use its gear to change mode, model and connection settings.</li>
 <li>Live Data shows the latest observed waveform, operating mode, trigger source, output state and channel relationships when available. Refresh it explicitly with Read live data.</li>
@@ -69,7 +65,7 @@
 <li>To read Help in another language, change the UI language and open Help again.</li>
 <li>Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages.</li>
 <li>Optional online references need an internet connection.</li></ul>
-<h2 id="connect-a-device-and-select-a-mode">Connect a device and select a mode</h2>
+<h2 id="connect-a-device-and-select-a-mode">Connect a Device and Select a Mode</h2>
 <ul><li>Dry-run uses a selected planning model and generates command plans without device or simulator I/O.</li>
 <li>Simulate uses a selected planning model and an in-memory device. Its readings describe the simulator.</li>
 <li>Live requires an exact VISA resource, successful identification, and support for the detected model and requested operation. Configuration, Output ON and Bus Trigger require write authorization for the current selection.</li></ul>
@@ -86,11 +82,17 @@
 <li>Keysight 33521B: one channel, up to 30 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 250 MSa/s.</li></ul>
 <p>Applicable frequencies and other limits depend on waveform and settings.</p>
 <p>See <a href="supported-models.html">Supported Models</a> for the complete model, backend and operation boundaries.</p>
+<h2 id="quick-start-in-simulate">Quick Start in Simulate</h2>
+<ul><li>Open Device / Resource and select the gear for Device options. Set Execution mode to Simulate and choose a Planning model, such as Keysight 33512B.</li>
+<li>Under Basic Controls, choose Waveform Setup for CH1. In the workspace, select Continuous and Sine.</li>
+<li>Enter 1000 Hz, 0.1 Vpp and 0 V offset. Select High Z for load. Apply saves these settings in the simulator with the output OFF.</li>
+<li>Select Read settings to load back compatible values, or Read live data to refresh the channel cards. Compare the observed settings with your draft in Latest Successful Result.</li>
+<li>To see the simulated output state change, choose Turn on and confirm. Refresh the readback, then explicitly choose Turn off and verify the state.</li></ul>
 <h2 id="live-data">Live Data</h2>
 <ul><li>Select Read live data to refresh explicitly; there is no background monitoring. Until a model is selected or identified, two channel placeholders show unknown state and disabled controls; confirmed models show applicable channels only.</li>
 <li>Check source, time and validity. Unknown, stale or failed reads are not safe-off; never substitute draft settings for readback. Dual-channel topology is observed only in Simulate.</li>
 <li>After changing or re-identifying a device, old results remain in Job History only; viewing them does not change the draft or device.</li></ul>
-<h2 id="set-a-waveform-or-change-output">Set a waveform or change output</h2>
+<h2 id="set-a-waveform-or-change-output">Set a Waveform or Change Output</h2>
 <ul><li>In Waveform Setup, choose the channel, operating mode and waveform. Enter frequency, amplitude, offset and load where applicable. Use the units and limits beside each field.</li>
 <li>Read settings reads the applicable settings without writing to the instrument. Simulate supports full waveform, output and Sync settings readback; Live uses admitted Basic and Advanced readback.</li>
 <li>Only fresh, compatible values from the read are filled in, including partial results. Confirm before replacing unapplied edits. Declining the confirmation, a failed read or a cancelled read leaves the settings unchanged.</li>
@@ -110,14 +112,14 @@
 <li>Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. In supported modes, the same button appears beside a BUS trigger source in Tracking Counted Burst and Native Arbitrary Sequence. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.</li>
 <li>System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status shows available channel observations. To read advanced-mode settings in Simulate or Live, use Read settings in Waveform Setup and inspect the available readback in Latest Successful Result or Result Detail. Advanced Mode Readback is not a separate workspace.</li></ul>
 <p>Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, PM, PWM and Sum, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps. The workspace explains unavailable actions.</p>
-<h3 id="dual-channel-operations-and-phase-sync">Dual-channel operations and Phase Sync</h3>
+<h3 id="dual-channel-operations-and-phase-sync">Dual-Channel Operations and Phase Sync</h3>
 <ul><li>Frequency Coupling and Voltage Coupling link settings across CH1 and CH2. Read Dual Channel Status before changing a coupled value if the relationship is unknown or stale.</li>
 <li>Enabling Voltage Coupling alone does not specify the resulting voltage. Read settings to confirm it. The coupled voltage update preview requires confirmed enabled coupling and compatible current settings for both channels.</li>
 <li>Tracking copies the reference channel's configuration and can invert it. Combine adds a selected source to the receiving channel. Release conflicting relationships explicitly before applying an independent change.</li>
 <li>Group Output controls both channels. Confirm Group ON explicitly. Switching may occur at different times on each channel.</li>
 <li>Phase Sync establishes a common phase reference. With the main outputs OFF, set the desired phases, synchronize, and enable output separately if needed. On a single-channel model, Phase Sync can synchronize the main waveform with an internal Sum signal. Read settings to check programmed phases.</li></ul>
 <p>Joint coupling, tracking, combine, group output, Phase Sync and Dual Channel Status are available in supported Simulate and Dry-run contexts. Dual-channel topology is observed only in Simulate; in Dry-run, Dual Channel Status is a plan, not an observed state.</p>
-<h3 id="arbitrary-waveforms-and-native-sequences">Arbitrary waveforms and native sequences</h3>
+<h3 id="arbitrary-waveforms-and-native-sequences">Arbitrary Waveforms and Native Sequences</h3>
 <ul><li>In Arbitrary Waveform, select a CSV and inspect it before choosing Upload. Upload places the named segment in memory. To select it for playback, choose the source and name, set sample rate and output parameters, and Apply. Use Output ON only when you are ready.</li>
 <li>Use Arbitrary Memory to read the selected channel's catalog, including names and free points. For Clear All, expand Clear memory and confirm the destructive action.</li>
 <li>In Native Arbitrary Sequence, choose a name, Bus or External trigger, and add segments in playback order. Choose the playback control for each step, such as Once or Repeat. Use the step actions to move, duplicate or remove an entry. You can load or save version-one JSON without running it.</li>
@@ -133,12 +135,12 @@
 <li>Software Sequence combines up to 250 ordered operations and waits. Use Category to choose an operation, then configure its channel and parameters on the card.</li>
 <li>Enable loop to edit Loop count. Turning it off keeps the entered value for later use and runs the sequence once. The limits are 10,000 loops and 1,000,000 total step executions. Creating Arbitrary segments or native sequences requires one loop.</li></ul>
 <p>Timed Output, Waveform Sequence and Software Sequence support portable JSON. Load JSON replaces the draft after confirmation; Save JSON stores the current settings. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.</p>
-<h3 id="operating-example-simulated-timed-output">Operating example: simulated Timed Output</h3>
+<h3 id="operating-example-simulated-timed-output">Operating Example: Simulated Timed Output</h3>
 <ul><li>Confirm Simulate and a planning model, with CH1 confirmed OFF.</li>
 <li>Open Timed Output in Workflows. Choose Sine, 1000 Hz, 0.1 Vpp, 0 V offset, High Z, and two seconds.</li>
 <li>Review first; confirm the plan configures the waveform, enables output, waits and turns OFF. Then Run and confirm output enabling.</li>
 <li>Check Job History and cleanup at completion, confirm CH1 OFF, and refresh Live Data if needed. Simulation is not evidence of physical timing or measurement.</li></ul>
-<h2 id="preview-review-and-run">Preview, review and run</h2>
+<h2 id="preview-review-and-run">Preview, Review and Run</h2>
 <ul><li>In a waveform editor, Preview is theoretical. Use Settings or Readback when both are offered. Changing the source, view or range is local.</li>
 <li>For workflows, select Review to check the current draft offline. In Latest Result, the review plan and the latest successful execution appear separately. Review again after changing a setting.</li>
 <li>For reviewed workflows with a Preview panel, expand it to inspect the schedule:</li>
@@ -159,7 +161,7 @@
 <li>Open a job or a readback source in Result Detail to inspect the original JSON. The summary shows the most relevant settings and errors. Long lists may be shortened in the summary.</li>
 <li>If a request times out, do not assume it was rejected. Wait for the current state to be reconciled and check the job result before explicitly retrying.</li>
 <li>After a stop or failure, wait for the final result. For workflows, check which channels were confirmed OFF in the cleanup result. If OFF could not be confirmed, verify the affected outputs directly before proceeding.</li></ul>
-<h2 id="shutdown-and-safety">Shutdown and safety</h2>
+<h2 id="shutdown-and-safety">Shutdown and Safety</h2>
 <p>Stop active work and confirm output state first. In Desktop use <code>Quit / Retry shutdown</code> from the Wavegen Tool menu; in Browser use the Launcher Quit. The following safety principles apply to both.</p>
 <ul><li>Quit stops new work, requests cancellation where available, and waits for existing work and cleanup. It does not send an extra Output OFF command and is not an emergency stop.</li>
 <li>If output is ON or cannot be confirmed OFF, including output from earlier Live contexts, the application warns you. Verify the physical instrument before acknowledging the warning.</li>
@@ -174,7 +176,7 @@
 <ul><li>Closing a browser tab does not close the Launcher or stop work. Select its URL to return to the same Host.</li>
 <li>If shutdown fails, keep the Launcher open and retry as instructed, or use its context menu (right-click / F10) to return to controls.</li></ul>
 <p>To begin a new session, reopen Desktop, or open the Browser Launcher and choose Start. After Host replacement, reload and reselect the device; authorization and results belong to the original session only.</p>
-<h2 id="common-questions">Common questions</h2>
+<h2 id="common-questions">Common Questions</h2>
 <ul><li>Why is an action unavailable? Read the reason in the workspace header and check the selected mode, model, channel and confirmed relationships. Use a supported planning model in Simulate to explore capabilities safely.</li>
 <li>Why will Live commands not start? Submit the exact resource, confirm the detected model and backend, and use Authorize Live writes in Device options if the operation requires it. Check whether another tab has an active job.</li>
 <li>How do I know the output is OFF? Refresh Live Data for the intended device or check the instrument. An unknown, stale or failed reading, a planned state, and an attempted OFF do not establish confirmed OFF.</li></ul>

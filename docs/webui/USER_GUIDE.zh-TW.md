@@ -1,32 +1,30 @@
 # Wavegen Tool WebUI / Desktop 使用指南
 
-[支援型號](../core/supported-models.zh-TW.md)
+本指南適用於使用 `Wavegen Tool.exe` 或 `wavegen-tool-webui-launcher.exe` 設定支援波形產生器的操作人員。兩者提供相同的本機圖形介面與一般控制流程。支援的型號、Backend 與操作範圍見[支援型號](../core/supported-models.zh-TW.md)。
 
 ## 選擇介面（Choose Your Interface）
 
-- Desktop：完整解壓縮 Windows ZIP 後開啟 Wavegen Tool.exe。
-- Browser WebUI：開啟 wavegen-tool-webui-launcher.exe 或已安裝的 `wavegen-tool-webui-launcher`。
-- CLI：使用 `wavegen-tool user-guide --lang zh-TW` 開啟命令列指南。
+Windows 發行包提供三種操作入口，皆共用相同的波形產生器 Core；瀏覽器 WebUI 與 Desktop 使用相同的圖形操作流程。
 
-## 工具用途（What you can do）
+| 執行檔 | 操作介面 | 適用情境 |
+| --- | --- | --- |
+| `wavegen-tool.exe` | CLI 命令列 | 終端機操作、腳本與自動化 |
+| `wavegen-tool-webui-launcher.exe` | 瀏覽器 WebUI | 在本機瀏覽器中操作圖形介面 |
+| `Wavegen Tool.exe` | Desktop | 在獨立應用程式視窗中操作圖形介面 |
+
+本指南說明瀏覽器 WebUI 與 Desktop。若要查閱 CLI 操作說明，請在解壓後的發行包資料夾中開啟 PowerShell，執行 `.\wavegen-tool.exe user-guide --lang zh-TW`，即可開啟隨附的離線 CLI 指南；已安裝的 Python 發行版提供 `wavegen-tool user-guide --lang zh-TW` 與 `wavegen-tool-webui-launcher`。私有的 `wavegen-tool-webui-host.exe` 由 Desktop 與 Launcher 管理，不是第四個操作入口；請將其與共用的 `_internal` 資料夾保留在其他執行檔旁。
+
+## 工具用途（What the WebUI / Desktop Interface Does）
 
 Wavegen Tool WebUI 可設定支援的波形產生器、讀取通道設定和執行定時操作。第一次使用可從「模擬」開始，不必連接儀器。「僅規劃」可查看指令計畫，「實機」則用來操作已識別的裝置。
 
-## 啟動 Desktop 或 Browser WebUI（Start Desktop or Browser WebUI）
+## 啟動 Desktop 或 Browser WebUI（Start Desktop Or Browser WebUI）
 
-- Desktop：完整解壓縮 Windows ZIP 後開啟 `Wavegen Tool.exe`。程式會啟動並驗證自己的本機 Host，成功後直接顯示操作視窗，不需另外按 Launcher 的「啟動」（Start）。
+先將 Windows ZIP 完整解壓縮至同一個資料夾，然後：
+
+- Desktop：開啟 `Wavegen Tool.exe`。程式會啟動並驗證自己的本機 Host，成功後直接顯示操作視窗，不需另外按 Launcher 的「啟動」（Start）。
 - Browser：開啟 Launcher 並按「啟動」。WebUI 就緒後自動開啟預設瀏覽器；若關閉分頁，可選取 Launcher URL 重新開啟同一個 WebUI。
 - 預設 Port 為 8030，自動選擇最多嘗試 100 個連續 Port；固定 Port 被占用時不會接管其他服務。Desktop 可用 `& './Wavegen Tool.exe' --port 8031` 指定固定 Port，Browser Launcher 於控制視窗選擇 Port。
-
-## 快速開始：在模擬模式設定波形（Quick start in Simulate）
-
-先依上節開啟 Desktop 或 Browser WebUI。
-
-- 在「裝置／資源」（Device / Resource）開啟齒輪圖示的「裝置設定」（Device options）。將「執行模式」（Execution mode）切換至「模擬」（Simulate），並選擇「規劃型號」（Planning model），例如 Keysight 33512B。
-- 在「基本控制」（Basic Controls）開啟 CH1 的「波形設定」（Waveform Setup），將「運作模式」（Operating Mode）設為「連續」（Continuous），並選擇「正弦波」（Sine）。
-- 輸入頻率（Frequency）1000 Hz、振幅（Amplitude）0.1 Vpp 和偏移（Offset）0 V，負載（Load）選擇高阻抗（High Z）。按「套用」（Apply）後，模擬器會儲存這些設定，輸出保持 OFF。
-- 按「讀取設定」（Read settings）載入相容的值，或按「讀取即時資料」（Read live data）更新通道卡片。可在「最新成功結果」（Latest Successful Result）將讀回值與目前編輯的設定比對。
-- 如要觀察模擬的輸出狀態，請選擇「開啟輸出」（Turn on）並確認。更新讀回後，再明確選擇「關閉輸出」（Turn off）並確認狀態。
 
 ## 畫面概覽（Screen Overview）
 
@@ -46,7 +44,7 @@ Wavegen Tool WebUI 可設定支援的波形產生器、讀取通道設定和執�
 - Desktop 以系統預設瀏覽器開啟內建說明並沿用目前主題；閱讀本機頁面時請保持 Desktop 執行。
 - 選用的線上參考需要網路連線。
 
-## 裝置連線與執行模式（Connect a device and select a mode）
+## 裝置連線與執行模式（Connect a Device and Select a Mode）
 
 - 僅規劃（Dry-run）依所選型號產生指令計畫，儀器和模擬器都不會執行指令。
 - 模擬（Simulate）依所選型號使用記憶體中的模擬裝置。讀回值反映模擬器的狀態。
@@ -72,13 +70,21 @@ WebUI 初次開啟時處於實機模式，尚未選擇資源。可在「支援�
 
 完整型號、Backend 及功能範圍見[支援型號](../core/supported-models.zh-TW.md)。
 
+## 快速開始：在模擬模式設定波形（Quick Start in Simulate）
+
+- 在「裝置／資源」（Device / Resource）開啟齒輪圖示的「裝置設定」（Device options）。將「執行模式」（Execution mode）切換至「模擬」（Simulate），並選擇「規劃型號」（Planning model），例如 Keysight 33512B。
+- 在「基本控制」（Basic Controls）開啟 CH1 的「波形設定」（Waveform Setup），將「運作模式」（Operating Mode）設為「連續」（Continuous），並選擇「正弦波」（Sine）。
+- 輸入頻率（Frequency）1000 Hz、振幅（Amplitude）0.1 Vpp 和偏移（Offset）0 V，負載（Load）選擇高阻抗（High Z）。按「套用」（Apply）後，模擬器會儲存這些設定，輸出保持 OFF。
+- 按「讀取設定」（Read settings）載入相容的值，或按「讀取即時資料」（Read live data）更新通道卡片。可在「最新成功結果」（Latest Successful Result）將讀回值與目前編輯的設定比對。
+- 如要觀察模擬的輸出狀態，請選擇「開啟輸出」（Turn on）並確認。更新讀回後，再明確選擇「關閉輸出」（Turn off）並確認狀態。
+
 ## 即時資料（Live Data）
 
 - 按「讀取即時資料」（Read live data）明確刷新；沒有背景監控。未選取或識別型號時，兩張通道卡片顯示未知且控制停用；確認後只顯示適用通道。
 - 比較資料來源、時間及有效性。未知、過期或讀取失敗不代表安全 OFF；不要以草稿代替讀回。雙通道拓樸只在模擬模式觀察。
 - 變更裝置或重新識別後，舊結果只留於工作紀錄；查看舊結果不會修改目前草稿或裝置。
 
-## 設定波形與控制輸出（Set a waveform or change output）
+## 設定波形與控制輸出（Set a Waveform or Change Output）
 
 - 在「波形設定」（Waveform Setup）選擇通道（Channel）、運作模式（Operating Mode）和波形（Waveform），再視需要輸入頻率（Frequency）、振幅（Amplitude）、偏移（Offset）和負載（Load）。請依欄位旁的單位和限制設定。
 - 「讀取設定」（Read settings）會讀取適用的設定，不寫入儀器。模擬模式支援完整的波形、輸出及同步設定讀回；實機模式僅使用已支援的基本（Basic）與進階（Advanced）讀回。
@@ -106,7 +112,7 @@ WebUI 初次開啟時處於實機模式，尚未選擇資源。可在「支援�
 
 實機模式限制跨通道調變、AM／FM／PM／PWM／Sum 的非正弦調變形狀、非零突發起始相位（Burst start phase）、明確設定觸發延遲（Set trigger delay explicitly），以及一般掃頻的外部觸發。工作區會說明操作不可用的原因。
 
-### 雙通道與相位同步（Dual-channel operations and Phase Sync）
+### 雙通道與相位同步（Dual-Channel Operations and Phase Sync）
 
 - 「頻率耦合」（Frequency Coupling）和「電壓耦合」（Voltage Coupling）使 CH1 和 CH2 的設定連動。關係未知或過期時，請先讀取「雙通道狀態」（Dual Channel Status），再更新耦合值。
 - 僅啟用電壓耦合並未指定連動後的電壓，請讀回設定確認。耦合電壓更新的預覽須先確認耦合已啟用，且兩個通道目前的設定相容。
@@ -116,7 +122,7 @@ WebUI 初次開啟時處於實機模式，尚未選擇資源。可在「支援�
 
 耦合、追蹤、合併、群組輸出、相位同步（Phase Sync）和雙通道狀態（Dual Channel Status）適用於支援的模擬與僅規劃情境。雙通道拓樸只在模擬模式觀察；僅規劃時，雙通道狀態是計畫，不是觀察到的狀態。
 
-### 任意波形與原生序列（Arbitrary waveforms and native sequences）
+### 任意波形與原生序列（Arbitrary Waveforms and Native Sequences）
 
 - 在「任意波形」（Arbitrary Waveform）選取並檢查 CSV 後再按「上傳 CSV」（Upload CSV）。上傳會將命名的片段放入記憶體。若要選取播放，請設定來源（Source）、名稱（Name）、取樣率（Sample rate）與輸出參數，再按「套用」（Apply）。準備妥當後才另外開啟輸出。
 - 在「任意波形記憶體」（Arbitrary Memory）讀取所選通道的目錄、名稱和可用點數。若要全部清除，須先展開「清除記憶體」（Clear memory）區，再按「全部清除」（Clear all）並確認。
@@ -138,14 +144,14 @@ WebUI 初次開啟時處於實機模式，尚未選擇資源。可在「支援�
 
 定時輸出、波形序列和自訂軟體序列支援可攜式 JSON。使用「載入 JSON」（Load JSON）後須確認才會取代草稿；「儲存 JSON」（Save JSON）可儲存目前設定。自訂軟體序列載入循環次數大於一的文件時，會啟用循環。檢查前須重新選取每個要上傳的 CSV，JSON 中的檔案路徑沒有讀取權限。
 
-### 代表性操作：模擬定時輸出（Operating example: simulated Timed Output）
+### 代表性操作：模擬定時輸出（Operating Example: Simulated Timed Output）
 
 - 確認目前是模擬（Simulate）且選定規劃型號，CH1 輸出已確認 OFF。
 - 開啟工作流程（Workflows）的定時輸出（Timed Output），選正弦波（Sine）、1000 Hz、0.1 Vpp、0 V 偏移（Offset）、高阻抗（High Z），持續 2 秒。
 - 先按「檢查」（Review），確認計畫為設定波形、ON、等待、OFF。再按「執行」（Run）並確認啟用輸出。
 - 完成後查看工作紀錄（Job History）及清理結果，確認 CH1 OFF，必要時刷新即時資料。模擬結果不是實體時序或量測證據。
 
-## 預覽、檢查與執行（Preview, review and run）
+## 預覽、檢查與執行（Preview, Review and Run）
 
 - 波形編輯器中的波形預覽（Waveform preview）是理論示意。當「設定值」（Settings）和「讀回」（Readback）都可用時，可從兩者切換。切換來源（Source）、檢視（View）或顯示範圍只改變畫面。
 - 在工作流程按「檢查」（Review）可離線檢查目前草稿。「最新結果」（Latest Result）會分別顯示檢查計畫和最近一次成功執行的結果。修改設定後須重新檢查。
@@ -171,7 +177,7 @@ WebUI 初次開啟時處於實機模式，尚未選擇資源。可在「支援�
 - 若請求逾時，不代表操作已被拒絕。請等待目前狀態同步完成並查看工作結果，再明確決定是否重試。
 - 停止或失敗後請等待最終結果。工作流程的清理結果會標示哪些通道已確認 OFF。若無法確認關閉，請先直接檢查受影響的輸出。
 
-## 關閉與安全復原（Shutdown and safety）
+## 關閉與安全復原（Shutdown and Safety）
 
 先停止工作並確認輸出。Desktop 使用 Wavegen Tool 選單的結束／重試關閉（`Quit / Retry shutdown`），Browser 使用 Launcher 的「關閉」（Quit）。下列安全原則適用兩種介面。
 
@@ -194,7 +200,7 @@ WebUI 初次開啟時處於實機模式，尚未選擇資源。可在「支援�
 
 要開始新 Session，Desktop 重新開啟程式；Browser 重新開啟 Launcher 並按「啟動」（Start）。Host 被替換後重新載入及選擇裝置；授權與結果只存在原 Session。
 
-## 常見問題（Common questions）
+## 常見問題（Common Questions）
 
 - 為什麼操作不可用？查看工作區頂部的原因，確認模式、型號、通道和已確認的通道關係。想先熟悉功能，可選支援的型號使用模擬模式。
 - 為什麼實機指令無法開始？提交確切的資源，確認偵測型號和後端，如操作需要寫入授權，請使用「裝置設定」（Device options）的「授權寫入實機」（Authorize Live writes）。也請查看其他分頁是否有工作進行中。
