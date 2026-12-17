@@ -6,30 +6,30 @@ const themes = ["system", "light", "dark"];
 const languages = ["en", "zh-TW"];
 
 function readAppearancePreference(name, choices) {
-  try {
-    let value;
-    if (navigator.userAgent?.includes("Electron/")) {
+  if (window.wavegenDesktop === true) {
+    try {
       // The Desktop Host can change ports. Its profile cookies are scoped to the host.
       const prefix = `wavegen-tool.webui.${name}=`;
       const entry = document.cookie.split(";").map(cookie => cookie.trim())
         .find(cookie => cookie.startsWith(prefix));
-      value = entry?.slice(prefix.length);
-    } else {
-      value = localStorage.getItem(`wavegen-${name}`);
-    }
+      const value = entry?.slice(prefix.length);
+      if (choices.includes(value)) return value;
+    } catch (_) {}
+  }
+  try {
+    const value = localStorage.getItem(`wavegen-${name}`);
     if (choices.includes(value)) return value;
   } catch (_) {}
   return choices[0];
 }
 
 function saveAppearancePreference(name, value) {
-  try {
-    if (navigator.userAgent?.includes("Electron/")) {
+  try { localStorage.setItem(`wavegen-${name}`, value); } catch (_) {}
+  if (window.wavegenDesktop === true) {
+    try {
       document.cookie = `wavegen-tool.webui.${name}=${value}; Path=/; Max-Age=31536000; SameSite=Strict`;
-    } else {
-      localStorage.setItem(`wavegen-${name}`, value);
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
 }
 
 const en = {

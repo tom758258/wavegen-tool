@@ -99,7 +99,8 @@ function newWindow(options) {
   return new BrowserWindow({
     title, icon, show: false, ...options,
     webPreferences: {
-      session: browserSession, nodeIntegration: false, contextIsolation: true,
+      session: browserSession, preload: path.join(__dirname, "preload.cjs"),
+      nodeIntegration: false, contextIsolation: true,
       sandbox: true, webSecurity: true, devTools: !app.isPackaged,
     },
   });

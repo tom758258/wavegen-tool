@@ -35,22 +35,32 @@ def receive(events, expected):
 def test_launcher_preferences_round_trip_and_fall_back(monkeypatch, tmp_path):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    path = launcher._preferences_path()
     assert launcher._read_preferences() == ("en", "system")
 
-    launcher._save_preferences("zh-TW", "dark")
+    directory = tmp_path / "wavegen-tool"
+    directory.mkdir()
+    previous = directory / "launcher-preferences.json"
+    previous.write_text('{"language": "zh-TW", "theme": "light"}', encoding="utf-8")
+    assert launcher._read_preferences() == ("zh-TW", "light")
+
+    launcher._save_preference("theme", "dark")
     assert launcher._read_preferences() == ("zh-TW", "dark")
-    path.write_text('{"language": "zh-TW", "theme": "invalid"}', encoding="utf-8")
-    assert launcher._read_preferences() == ("zh-TW", "system")
-    path.write_text("{", encoding="utf-8")
+    launcher._save_preference("language", "en")
+    assert launcher._read_preferences() == ("en", "dark")
+
+    previous.write_text("{", encoding="utf-8")
+    assert launcher._read_preferences() == ("en", "dark")
+    theme = directory / "launcher-theme.txt"
+    theme.write_text("invalid", encoding="utf-8")
     assert launcher._read_preferences() == ("en", "system")
 
     # The directory is an unsuitable destination for the atomic replacement.
-    path.unlink()
-    path.mkdir()
-    launcher._save_preferences("zh-TW", "dark")
+    theme.unlink()
+    theme.mkdir()
+    before = set(directory.iterdir())
+    launcher._save_preference("theme", "dark")
     assert launcher._read_preferences() == ("en", "system")
-    assert list(path.parent.iterdir()) == [path]
+    assert set(directory.iterdir()) == before
 
 
 def test_owned_host_port_conflict_identity_and_clean_exit():

@@ -23,7 +23,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, nativeDisabledFocus = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
   invalidDiscardTokens = [], initialRead = null, acceptReads = false,
-  originStorage = new Map(), desktopCookies = null } = {}) {
+  originStorage = new Map(), cookies = new Map(), desktop = false, userAgent = "Chromium" } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -36,7 +36,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     }
   }
   const URL = {createObjectURL: blob => {downloads.push(blob.text);return "blob:fixture";}, revokeObjectURL() {}};
-  const navigator = { userAgent: desktopCookies ? "Electron/43" : "Chromium", clipboard: { async writeText(value) {
+  const navigator = { userAgent, clipboard: { async writeText(value) {
     if (clipboardError) throw new Error("Fixture clipboard unavailable");
     clipboardWrites.push(value);
   } } };
@@ -107,10 +107,10 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   }
   const document = {
     listeners: new Map(),
-    get cookie() { return desktopCookies ? [...desktopCookies.values()].join("; ") : ""; },
+    get cookie() { return [...cookies.values()].join("; "); },
     set cookie(value) {
       const entry = value.split(";", 1)[0];
-      desktopCookies?.set(entry.split("=", 1)[0], entry);
+      cookies.set(entry.split("=", 1)[0], entry);
     },
     addEventListener(name, callback) { this.listeners.set(name, callback); },
     body: {},
@@ -148,7 +148,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   const openedPages = [];
   let admissionTick;
   const readTimeouts = new Map();
-  const window = { addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
+  const window = { wavegenDesktop: desktop || undefined,
+    addEventListener: (name, fn) => peer.set(name, fn), confirm: confirmGroupOn,
     open: (...args) => openedPages.push(args), setInterval: callback => { admissionTick = callback; },
     AbortController: class {
       constructor() { this.signal = {aborted: false}; }
@@ -469,7 +470,8 @@ test("active job subscription, terminal snapshot and duplicate delivery", async 
 
 test("appearance restores from the Browser origin or the Desktop profile", () => {
   const originStorage = new Map();
-  const desktopCookies = new Map();
+  const cookies = new Map();
+  const userAgent = "Chromium Electron/43";
   const selectAppearance = ui => {
     ui.get("language").listeners.get("click")();
     ui.get("theme").listeners.get("click")();
@@ -478,14 +480,27 @@ test("appearance restores from the Browser origin or the Desktop profile", () =>
   const appearance = ui => [ui.document.documentElement.lang, ui.document.documentElement.dataset.theme];
 
   selectAppearance(browser({ originStorage }));
-  assert.deepEqual(appearance(browser({ originStorage })), ["zh-TW", "dark"]);
-  assert.deepEqual(appearance(browser()), ["en", "system"]);
+  assert.deepEqual(appearance(browser({ originStorage, userAgent })), ["zh-TW", "dark"]);
+  selectAppearance(browser({ cookies, userAgent }));
+  assert.equal(cookies.size, 0);
+  assert.deepEqual(appearance(browser({ cookies, userAgent })), ["en", "system"]);
 
-  selectAppearance(browser({ desktopCookies }));
-  assert.deepEqual(appearance(browser({ desktopCookies })), ["zh-TW", "dark"]);
-  assert.deepEqual(appearance(browser({ desktopCookies: new Map(), originStorage })), ["en", "system"]);
+  const desktopStorage = new Map();
+  selectAppearance(browser({ desktop: true, cookies, originStorage: desktopStorage }));
+  const otherOrigin = new Map([["wavegen-language", "en"], ["wavegen-theme", "light"]]);
+  assert.deepEqual(appearance(browser({ desktop: true, cookies, originStorage: otherOrigin })), ["zh-TW", "dark"]);
+  assert.deepEqual(appearance(browser({ cookies, userAgent })), ["en", "system"]);
+  assert.deepEqual(appearance(browser({ desktop: true, originStorage: desktopStorage })), ["zh-TW", "dark"]);
+  const invalidCookies = new Map([["wavegen-tool.webui.theme", "wavegen-tool.webui.theme=invalid"]]);
+  assert.deepEqual(appearance(browser({ desktop: true, cookies: invalidCookies, originStorage: desktopStorage })),
+    ["zh-TW", "dark"]);
 
   const unavailable = () => { throw new Error("Storage unavailable"); };
+  const blockedCookies = { values: unavailable, set: unavailable };
+  const fallbackStorage = new Map();
+  selectAppearance(browser({ desktop: true, cookies: blockedCookies, originStorage: fallbackStorage }));
+  assert.deepEqual(appearance(browser({ desktop: true, cookies: blockedCookies, originStorage: fallbackStorage })),
+    ["zh-TW", "dark"]);
   const ui = browser({ originStorage: { get: unavailable, set: unavailable } });
   assert.deepEqual(appearance(ui), ["en", "system"]);
   selectAppearance(ui);

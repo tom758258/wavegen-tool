@@ -34,35 +34,50 @@ MAX_EVENT_BYTES = 8192
 THEMES = ("system", "light", "dark")
 
 
-def _preferences_path() -> Path:
+def _preferences_directory() -> Path:
     if sys.platform == "win32":
         directory = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
     else:
         directory = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(directory) / "wavegen-tool" / "launcher-preferences.json"
+    return Path(directory) / "wavegen-tool"
+
+
+def _read_preference(path: Path, choices: tuple[str, ...], previous: object) -> str:
+    try:
+        value = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        value = previous
+    except (OSError, ValueError):
+        return choices[0]
+    return value if isinstance(value, str) and value in choices else choices[0]
 
 
 def _read_preferences() -> tuple[str, str]:
     try:
-        preferences = json.loads(_preferences_path().read_text(encoding="utf-8"))
+        directory = _preferences_directory()
+    except RuntimeError:
+        return "en", "system"
+    try:
+        previous = json.loads((directory / "launcher-preferences.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RuntimeError):
-        return "en", "system"
-    if not isinstance(preferences, dict):
-        return "en", "system"
-    language = preferences.get("language")
-    theme = preferences.get("theme")
-    return (language if language in ("en", "zh-TW") else "en",
-            theme if theme in THEMES else "system")
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
+    return (
+        _read_preference(directory / "launcher-language.txt", ("en", "zh-TW"), previous.get("language")),
+        _read_preference(directory / "launcher-theme.txt", THEMES, previous.get("theme")),
+    )
 
 
-def _save_preferences(language: str, theme: str) -> None:
+def _save_preference(name: str, value: str) -> None:
     temporary = None
     try:
-        path = _preferences_path()
+        # Independent files let simultaneous windows update different preferences.
+        path = _preferences_directory() / f"launcher-{name}.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({"language": language, "theme": theme}, stream)
+            stream.write(value)
         temporary.replace(path)
     except (OSError, RuntimeError):
         if temporary is not None:
@@ -467,7 +482,7 @@ class LauncherApp:
             self.theme_menu.add_command(label=self.t(theme), command=lambda value=theme: self.set_theme(value))
         self.menu.add_cascade(label=self.t("theme"), menu=self.theme_menu)
         if save:
-            _save_preferences(self.language, self.theme)
+            _save_preference("language", language)
 
     @staticmethod
     def _widgets(widget):
@@ -500,7 +515,7 @@ class LauncherApp:
             if widget.winfo_exists():
                 widget.configure(**(original if theme == "system" else {k: palettes[theme][k] for k in original}))
         if save:
-            _save_preferences(self.language, self.theme)
+            _save_preference("theme", theme)
 
     def sync_port(self) -> None:
         if self.phase != "idle":
