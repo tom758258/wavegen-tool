@@ -7,11 +7,13 @@ from http.client import HTTPConnection, HTTPException
 from http.cookies import CookieError, SimpleCookie
 from importlib.metadata import version
 import json
+import os
 from pathlib import Path
 from queue import Empty, Queue
 import socket
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 import threading
 import time
 import tkinter as tk
@@ -29,6 +31,45 @@ STARTUP_HEALTH_ATTEMPTS = 3
 HEALTH_TIMEOUT_S = 1.0
 CONTROL_TIMEOUT_MS = 15000
 MAX_EVENT_BYTES = 8192
+THEMES = ("system", "light", "dark")
+
+
+def _preferences_path() -> Path:
+    if sys.platform == "win32":
+        directory = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
+    else:
+        directory = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(directory) / "wavegen-tool" / "launcher-preferences.json"
+
+
+def _read_preferences() -> tuple[str, str]:
+    try:
+        preferences = json.loads(_preferences_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError):
+        return "en", "system"
+    if not isinstance(preferences, dict):
+        return "en", "system"
+    language = preferences.get("language")
+    theme = preferences.get("theme")
+    return (language if language in ("en", "zh-TW") else "en",
+            theme if theme in THEMES else "system")
+
+
+def _save_preferences(language: str, theme: str) -> None:
+    temporary = None
+    try:
+        path = _preferences_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump({"language": language, "theme": theme}, stream)
+        temporary.replace(path)
+    except (OSError, RuntimeError):
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def parse_port(value: str) -> int:
@@ -311,8 +352,7 @@ class LauncherApp:
         self.browser_open = browser_open
         self.events: Queue = Queue()
         self.host: OwnedHost | None = None
-        self.language = "en"
-        self.theme = "system"
+        self.language, self.theme = _read_preferences()
         self.phase = "idle"
         self.exit_code = 0
         self.request_id = 0
@@ -375,7 +415,8 @@ class LauncherApp:
         self.port.trace_add("write", lambda *_args: self.update_url())
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self._system_palette = {widget: self._colors(widget) for widget in self._widgets(root)}
-        self.set_language("en")
+        self.set_language(self.language, save=False)
+        self.set_theme(self.theme, save=False)
         self.sync_port()
         self._poll_alarm = self.root.after(50, self.drain)
 
@@ -403,7 +444,7 @@ class LauncherApp:
         self.root.update_idletasks()
         self.root.minsize(self.frame.winfo_reqwidth(), self.frame.winfo_reqheight())
 
-    def set_language(self, language: str) -> None:
+    def set_language(self, language: str, *, save: bool = True) -> None:
         if language not in _STRINGS:
             raise ValueError("Unsupported language")
         self.language = language
@@ -422,9 +463,11 @@ class LauncherApp:
             self.locale_menu.add_command(label=title, command=lambda value=locale: self.set_language(value))
         self.menu.add_cascade(label=self.t("language"), menu=self.locale_menu)
         self.theme_menu.delete(0, "end")
-        for theme in ("system", "light", "dark"):
+        for theme in THEMES:
             self.theme_menu.add_command(label=self.t(theme), command=lambda value=theme: self.set_theme(value))
         self.menu.add_cascade(label=self.t("theme"), menu=self.theme_menu)
+        if save:
+            _save_preferences(self.language, self.theme)
 
     @staticmethod
     def _widgets(widget):
@@ -439,8 +482,8 @@ class LauncherApp:
                    "disabledbackground", "highlightbackground", "highlightcolor")
         return {key: widget.cget(key) for key in options if key in widget.keys()}
 
-    def set_theme(self, theme: str) -> None:
-        if theme not in {"system", "light", "dark"}:
+    def set_theme(self, theme: str, *, save: bool = True) -> None:
+        if theme not in THEMES:
             raise ValueError("Unsupported theme")
         self.theme = theme
         palettes = {
@@ -456,6 +499,8 @@ class LauncherApp:
         for widget, original in self._system_palette.items():
             if widget.winfo_exists():
                 widget.configure(**(original if theme == "system" else {k: palettes[theme][k] for k in original}))
+        if save:
+            _save_preferences(self.language, self.theme)
 
     def sync_port(self) -> None:
         if self.phase != "idle":

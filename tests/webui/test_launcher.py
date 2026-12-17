@@ -15,7 +15,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("tkinter")
 
-from wavegen_tool_webui import host  # noqa: E402
+from wavegen_tool_webui import host, launcher  # noqa: E402
 from wavegen_tool_webui.launcher import (  # noqa: E402
     LauncherApp, OwnedHost, candidate_ports, source_host_command, verify_health,
 )
@@ -30,6 +30,27 @@ def receive(events, expected):
         assert payload["event"] not in {"protocol_error", "identity_error"}, payload
         assert payload["event"] != "exited", payload
     pytest.fail(f"Missing {expected}")
+
+
+def test_launcher_preferences_round_trip_and_fall_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = launcher._preferences_path()
+    assert launcher._read_preferences() == ("en", "system")
+
+    launcher._save_preferences("zh-TW", "dark")
+    assert launcher._read_preferences() == ("zh-TW", "dark")
+    path.write_text('{"language": "zh-TW", "theme": "invalid"}', encoding="utf-8")
+    assert launcher._read_preferences() == ("zh-TW", "system")
+    path.write_text("{", encoding="utf-8")
+    assert launcher._read_preferences() == ("en", "system")
+
+    # The directory is an unsuitable destination for the atomic replacement.
+    path.unlink()
+    path.mkdir()
+    launcher._save_preferences("zh-TW", "dark")
+    assert launcher._read_preferences() == ("en", "system")
+    assert list(path.parent.iterdir()) == [path]
 
 
 def test_owned_host_port_conflict_identity_and_clean_exit():

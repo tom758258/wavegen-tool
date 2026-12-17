@@ -2,6 +2,36 @@ import {SettingsEditor} from "./editor.js";
 import {WavegenPreview} from "./preview.js";
 import {WorkflowEditor} from "./workflows.js";
 
+const themes = ["system", "light", "dark"];
+const languages = ["en", "zh-TW"];
+
+function readAppearancePreference(name, choices) {
+  try {
+    let value;
+    if (navigator.userAgent?.includes("Electron/")) {
+      // The Desktop Host can change ports. Its profile cookies are scoped to the host.
+      const prefix = `wavegen-tool.webui.${name}=`;
+      const entry = document.cookie.split(";").map(cookie => cookie.trim())
+        .find(cookie => cookie.startsWith(prefix));
+      value = entry?.slice(prefix.length);
+    } else {
+      value = localStorage.getItem(`wavegen-${name}`);
+    }
+    if (choices.includes(value)) return value;
+  } catch (_) {}
+  return choices[0];
+}
+
+function saveAppearancePreference(name, value) {
+  try {
+    if (navigator.userAgent?.includes("Electron/")) {
+      document.cookie = `wavegen-tool.webui.${name}=${value}; Path=/; Max-Age=31536000; SameSite=Strict`;
+    } else {
+      localStorage.setItem(`wavegen-${name}`, value);
+    }
+  } catch (_) {}
+}
+
 const en = {
   theme: "Theme", systemTheme: "System", light: "Light", dark: "Dark", language: "Language",
   help: "Help", device: "Device / Resource", supported: "Supported devices",
@@ -612,7 +642,7 @@ const expandedStateMenus = new Map();
 let latestRequest = 0;
 let latestPending = null;
 
-let language = localStorage.getItem("wavegen-language") === "zh-TW" ? "zh-TW" : "en";
+let language = readAppearancePreference("language", languages);
 let context;
 let initialized = false;
 let hostId;
@@ -5591,19 +5621,17 @@ async function startJob(action, args, onComplete = null) {
   return job;
 }
 
-$("theme").value = localStorage.getItem("wavegen-theme") ?? "system";
-if (!["system", "light", "dark"].includes($("theme").value)) $("theme").value = "system";
+$("theme").value = readAppearancePreference("theme", themes);
 $("language").value = language;
 $("theme").addEventListener("click", () => {
-  const themes = ["system", "light", "dark"];
   $("theme").value = themes[(themes.indexOf($("theme").value) + 1) % themes.length];
-  localStorage.setItem("wavegen-theme", $("theme").value);
+  saveAppearancePreference("theme", $("theme").value);
   renderPreferences();
 });
 $("language").addEventListener("click", () => {
   language = language === "en" ? "zh-TW" : "en";
   $("language").value = language;
-  localStorage.setItem("wavegen-language", language);
+  saveAppearancePreference("language", language);
   renderPreferences();
 });
 function setSupported(expanded) {

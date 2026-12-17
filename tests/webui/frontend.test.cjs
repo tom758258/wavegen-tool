@@ -22,7 +22,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   rejectCode = "invalid_request", dualModelMetadata = {}, confirmGroupOn = () => false,
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, nativeDisabledFocus = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
-  invalidDiscardTokens = [], initialRead = null, acceptReads = false } = {}) {
+  invalidDiscardTokens = [], initialRead = null, acceptReads = false,
+  originStorage = new Map(), desktopCookies = null } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -35,7 +36,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     }
   }
   const URL = {createObjectURL: blob => {downloads.push(blob.text);return "blob:fixture";}, revokeObjectURL() {}};
-  const navigator = { clipboard: { async writeText(value) {
+  const navigator = { userAgent: desktopCookies ? "Electron/43" : "Chromium", clipboard: { async writeText(value) {
     if (clipboardError) throw new Error("Fixture clipboard unavailable");
     clipboardWrites.push(value);
   } } };
@@ -106,6 +107,11 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   }
   const document = {
     listeners: new Map(),
+    get cookie() { return desktopCookies ? [...desktopCookies.values()].join("; ") : ""; },
+    set cookie(value) {
+      const entry = value.split(";", 1)[0];
+      desktopCookies?.set(entry.split("=", 1)[0], entry);
+    },
     addEventListener(name, callback) { this.listeners.set(name, callback); },
     body: {},
     getElementById(id) {
@@ -137,7 +143,8 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     close() { this.closed = true; this.readyState = EventSource.CLOSED; }
     emit(name, data) { this.listeners.get(name)({ data: JSON.stringify(data) }); }
   }
-  const localStorage = { getItem: () => null, setItem() {} };
+  const localStorage = { getItem: key => originStorage.get(key),
+    setItem: (key, value) => originStorage.set(key, value) };
   const openedPages = [];
   let admissionTick;
   const readTimeouts = new Map();
@@ -458,6 +465,31 @@ test("active job subscription, terminal snapshot and duplicate delivery", async 
   assert.equal(ui.get("apply").disabled, false);
   assert.equal(ui.requests.filter(r => r.url === "/api/jobs/fixture-job").length, 1);
   assert.ok(ui.requests.every(r => r.method === "GET"));
+});
+
+test("appearance restores from the Browser origin or the Desktop profile", () => {
+  const originStorage = new Map();
+  const desktopCookies = new Map();
+  const selectAppearance = ui => {
+    ui.get("language").listeners.get("click")();
+    ui.get("theme").listeners.get("click")();
+    ui.get("theme").listeners.get("click")();
+  };
+  const appearance = ui => [ui.document.documentElement.lang, ui.document.documentElement.dataset.theme];
+
+  selectAppearance(browser({ originStorage }));
+  assert.deepEqual(appearance(browser({ originStorage })), ["zh-TW", "dark"]);
+  assert.deepEqual(appearance(browser()), ["en", "system"]);
+
+  selectAppearance(browser({ desktopCookies }));
+  assert.deepEqual(appearance(browser({ desktopCookies })), ["zh-TW", "dark"]);
+  assert.deepEqual(appearance(browser({ desktopCookies: new Map(), originStorage })), ["en", "system"]);
+
+  const unavailable = () => { throw new Error("Storage unavailable"); };
+  const ui = browser({ originStorage: { get: unavailable, set: unavailable } });
+  assert.deepEqual(appearance(ui), ["en", "system"]);
+  selectAppearance(ui);
+  assert.deepEqual(appearance(ui), ["zh-TW", "dark"]);
 });
 
 test("language, theme and device options do not submit jobs or reopen SSE", async () => {
