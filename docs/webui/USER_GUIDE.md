@@ -25,23 +25,26 @@ Open Desktop or Browser WebUI as described above.
 - Open Device / Resource and select the gear for Device options. Set Execution mode to Simulate and choose a Planning model, such as Keysight 33512B.
 - Under Basic Controls, choose Waveform Setup for CH1. In the workspace, select Continuous and Sine.
 - Enter 1000 Hz, 0.1 Vpp and 0 V offset. Select High Z for load. Apply saves these settings in the simulator with the output OFF.
-- Select Read Settings to load back compatible values, or Read Live Data to refresh the channel cards. Compare the observed settings with your draft in Latest Successful Result.
+- Select Read settings to load back compatible values, or Read live data to refresh the channel cards. Compare the observed settings with your draft in Latest Successful Result.
 - To see the simulated output state change, choose Turn on and confirm. Refresh the readback, then explicitly choose Turn off and verify the state.
 
 ## Screen Overview
 
 - Device / Resource shows the execution mode and the selected or identified device. Use its gear to change mode, model and connection settings.
-- Live Data shows the latest observed waveform, operating mode, trigger source, output state and channel relationships when available. Refresh it explicitly with Read Live Data.
+- Live Data shows the latest observed waveform, operating mode, trigger source, output state and channel relationships when available. Refresh it explicitly with Read live data.
 - Basic Controls provides Waveform Setup, Output Setup and output controls for each applicable channel. Before a device is selected, the display-only channel cards show unknown information.
 - Show more commands opens the Command Workbench. Select a category, search the current category with Filter commands, then open a command. The search stays in effect when you change categories. Hide more commands preserves drafts and running jobs.
 - The workspace header holds the actions for the selected command. Latest Successful Result displays results and current readback with separate labels. Job History and Result Detail let you inspect earlier jobs.
-- The indicators track WebUI availability, command progress and device data. Read the label alongside the color. Green signals ready or available, amber signals activity or attention, red signals an error, and gray signals idle or unread.
+- The WebUI State, Command State and Device State indicators track WebUI availability, command progress and device data. Read the label alongside the color. Green signals ready or available, amber signals activity or attention, red signals an error, and gray signals idle or unread.
 
 ## Interface and Help
 
 Appearance cycles through System, Light and Dark. Language switches between English and Traditional Chinese. Help opens the bundled guide with the current preferences. The Launcher has its own appearance and language controls.
 
-Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and local navigation retains the theme. To read Help in another language, change the UI language and open Help again. Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages. Optional online references need an internet connection.
+- Help bundles the guide and Supported Models for offline reading. The contents links navigate sections; the model link opens a local page, and local navigation retains the theme.
+- To read Help in another language, change the UI language and open Help again.
+- Desktop opens the bundled Help in the system default browser with the current theme; keep Desktop running while reading its local pages.
+- Optional online references need an internet connection.
 
 ## Connect a device and select a mode
 
@@ -51,7 +54,11 @@ Help bundles the guide and Supported Models for offline reading. The contents li
 
 The WebUI starts in Live with no selected resource. Use Supported Devices to check model and connection support.
 
-For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. Scan Device lists resources for explicit selection. You can also enter the exact address and press Enter to identify it. An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection. Clear Resource in Device options clears the selection.
+- For Live, select System VISA for USB or LAN, or PyVISA-py for LAN.
+- Scan device lists resources for explicit selection. A listed ASRL resource cannot be used for Live control; discovery does not grant identify or control support for it.
+- You can also enter the exact address and press Enter to identify it.
+- An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection.
+- Clear resource in Device options clears the selection.
 
 - Selecting a nonempty Live resource enables write authorization by default. Changing the backend requires reauthorization; use Authorize Live writes in Device options to check or change authorization.
 
@@ -67,19 +74,22 @@ See [Supported Models](../core/supported-models.md) for the complete model, back
 
 ## Live Data
 
-- Select Read Live Data to refresh explicitly; there is no background monitoring. Until a model is selected or identified, two channel placeholders show unknown state and disabled controls; confirmed models show applicable channels only.
+- Select Read live data to refresh explicitly; there is no background monitoring. Until a model is selected or identified, two channel placeholders show unknown state and disabled controls; confirmed models show applicable channels only.
 - Check source, time and validity. Unknown, stale or failed reads are not safe-off; never substitute draft settings for readback. Dual-channel topology is observed only in Simulate.
 - After changing or re-identifying a device, old results remain in Job History only; viewing them does not change the draft or device.
 
 ## Set a waveform or change output
 
 - In Waveform Setup, choose the channel, operating mode and waveform. Enter frequency, amplitude, offset and load where applicable. Use the units and limits beside each field.
-- Read Settings reads the applicable settings without writing to the instrument. Simulate supports full waveform, output and Sync settings readback; Live uses admitted Basic and Advanced readback.
+- Read settings reads the applicable settings without writing to the instrument. Simulate supports full waveform, output and Sync settings readback; Live uses admitted Basic and Advanced readback.
 - Only fresh, compatible values from the read are filled in, including partial results. Confirm before replacing unapplied edits. Declining the confirmation, a failed read or a cancelled read leaves the settings unchanged.
 - Apply sends the draft settings and leaves the affected outputs OFF. Output Setup changes selected groups independently, including load, polarity, voltage bounds and autorange. Check each group you intend to change. Enabling voltage limits requires both bounds. When changing load and bounds together, set the limit state explicitly.
-- Output ON is a separate action and requires confirmation. Check the channel, load, levels and physical connections before enabling real output. For OFF, use the available channel or group control and check the result. Independent Output OFF does not require write authorization, but still requires identification and obeys the busy and Core safety checks. A busy job still holds the instrument. Use the instrument's physical safety controls if immediate action is required.
+- Output ON is a separate action and requires confirmation. Check the channel, load, levels and physical connections before enabling real output.
+- For OFF, use the available channel or group control and check the result.
+- Independent Output OFF does not require write authorization, but still requires identification and obeys the busy and Core safety checks.
+- A busy job still holds the instrument. Use the instrument's physical safety controls if immediate action is required.
 
-State controls show the available action based on confirmed readings. When state is unknown, choose an explicit allowed action. With mixed group output, use Turn All OFF.
+State controls show the available action based on confirmed readings. When state is unknown, choose an explicit allowed action. With mixed group output in Simulate or Dry-run, use Turn All OFF.
 
 ## Command Workbench
 
@@ -89,7 +99,7 @@ Open operations by category; entries without an executable editor show the reaso
 
 - Modulation in Waveform Setup offers AM, AM-DSSC, FM, PM, FSK, BPSK, PWM and Sum where supported. Choose a carrier, source and modulation parameters such as depth or deviation.
 - In Operating Mode, choose Burst, then select Counted or Gated from Type. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
-- Sweep offers Linear, Logarithmic and List. Use start, stop and sweep time for a range, or enter the frequencies and dwell for a list.
+- Sweep offers Linear, Logarithmic and List. Use start, stop and sweep time for a range, or enter the frequencies and dwell (Immediate trigger only) for a list.
 - Sync contains Sync Output and Phase Sync. Sync configuration and Sync ON are available in Simulate, with configuration planning in Dry-run. Supported Live contexts allow explicit Sync OFF.
 - Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. In supported modes, the same button appears beside a BUS trigger source in Tracking Counted Burst and Native Arbitrary Sequence. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.
 - System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status shows available channel observations. To read advanced-mode settings in Simulate or Live, use Read settings in Waveform Setup and inspect the available readback in Latest Successful Result or Result Detail. Advanced Mode Readback is not a separate workspace.
@@ -104,7 +114,7 @@ Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, 
 - Group Output controls both channels. Confirm Group ON explicitly. Switching may occur at different times on each channel.
 - Phase Sync establishes a common phase reference. With the main outputs OFF, set the desired phases, synchronize, and enable output separately if needed. On a single-channel model, Phase Sync can synchronize the main waveform with an internal Sum signal. Read settings to check programmed phases.
 
-Joint coupling, tracking, combine and group output are available in supported Simulate and Dry-run contexts.
+Joint coupling, tracking, combine, group output, Phase Sync and Dual Channel Status are available in supported Simulate and Dry-run contexts. Dual-channel topology is observed only in Simulate; in Dry-run, Dual Channel Status is a plan, not an observed state.
 
 ### Arbitrary waveforms and native sequences
 
@@ -123,7 +133,8 @@ Open the Workflows category in the Command Workbench and select the operation yo
 - Amplitude Ramp steps the amplitude of a sine while output stays ON. Set start, stop, step, carrier frequency and dwell. Available in Simulate and Dry-run.
 - Frequency Step runs a single native sine frequency list from start to stop, with the chosen step and dwell, including a dwell at the last point. It turns output OFF and returns to continuous frequency.
 - Waveform Sequence runs up to 62 timed waveform entries in order. For example, add Sine for 1 s, Square for 2 s and Triangle for 1 s. Expand a card to change its duration or waveform parameters.
-- Software Sequence combines up to 250 ordered operations and waits. Use Category to choose an operation, then configure its channel and parameters on the card. Enable loop to edit Loop count. Turning it off keeps the entered value for later use and runs the sequence once. The limits are 10,000 loops and 1,000,000 total step executions. Creating Arbitrary segments or native sequences requires one loop.
+- Software Sequence combines up to 250 ordered operations and waits. Use Category to choose an operation, then configure its channel and parameters on the card.
+- Enable loop to edit Loop count. Turning it off keeps the entered value for later use and runs the sequence once. The limits are 10,000 loops and 1,000,000 total step executions. Creating Arbitrary segments or native sequences requires one loop.
 
 Timed Output, Waveform Sequence and Software Sequence support portable JSON. Load JSON replaces the draft after confirmation; Save JSON stores the current settings. For Software Sequence, a file with a loop count greater than one enables looping. Select each required upload CSV again before Review. Paths inside JSON do not grant file access.
 
@@ -138,9 +149,18 @@ Timed Output, Waveform Sequence and Software Sequence support portable JSON. Loa
 
 - In a waveform editor, Preview is theoretical. Use Settings or Readback when both are offered. Changing the source, view or range is local.
 - For workflows, select Review to check the current draft offline. In Latest Result, the review plan and the latest successful execution appear separately. Review again after changing a setting.
-- For reviewed workflows with a Preview panel, expand it to inspect the schedule. Output Cycle shows ON and OFF, up to the first three cycles. Amplitude Ramp and Frequency Step show values over scheduled time. Waveform Sequence shows each waveform in order with its duration. Software Sequence shows one loop with per-channel planned output states, scheduled waits and operations with unknown duration. Quick Output Preset and Timed Output show their plan in the review result.
+- For reviewed workflows with a Preview panel, expand it to inspect the schedule:
+- Output Cycle shows ON and OFF, up to the first three cycles.
+- Amplitude Ramp and Frequency Step show values over scheduled time.
+- Waveform Sequence shows each waveform in order with its duration.
+- Software Sequence shows one loop with per-channel planned output states, scheduled waits and operations with unknown duration.
+- Quick Output Preset and Timed Output show their plan in the review result.
 - Scheduled time covers known waits and dwell, not guaranteed playback duration. Waveform and Software Sequence previews label known operating modes and trigger conditions. A BUS trigger is required for BUS-triggered waveforms; even a planned trigger does not confirm playback start or completion. Communication, unknown trigger waits and physical output timing are outside this estimate. Offline Review also cannot verify arbitrary memory or waveform references.
-- Select Run, or Apply preset for Quick Output Preset, once Review passes. Confirm any workflow that enables output. Controlled outputs must already be OFF. If a channel is confirmed ON, turn it OFF explicitly first. Live writes require authorization, including sequences that only write OFF. Workflow settings are not automatically restored.
+- Select Run, or Apply preset for Quick Output Preset, once Review passes.
+- Confirm any workflow that enables output.
+- Controlled outputs must already be OFF. If a channel is confirmed ON, turn it OFF explicitly first.
+- Live writes require authorization, including sequences that only write OFF.
+- Workflow settings are not automatically restored.
 
 ## Job History, Result Detail and Stop
 

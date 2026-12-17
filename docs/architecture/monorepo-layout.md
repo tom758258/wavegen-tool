@@ -4,6 +4,7 @@
 
 ```text
 wavegen-tool/
+  .github/workflows/       Daily CI and Windows build workflows
   desktop/                 Electron shell and owned Host integration
   docs/                    Public documentation and contracts
   scripts/                 Optional validation, Help and packaging tools
@@ -16,24 +17,41 @@ wavegen-tool/
   tests/webui/             HTTP, frontend and Launcher tests
   tests/packaging/         Packaging acceptance tests
   pyproject.toml           Single distribution and entry points
+  setup.py                 Copies desktop icons into Python builds
+  MANIFEST.in              Includes desktop icons in the source distribution
   uv.lock                  Locked dependencies
 ```
 
 ## Distribution and ownership
 
-| Item | Name / responsibility |
-| --- | --- |
-| Distribution | `wavegen-tool` |
-| Core | `wavegen_tool_core` |
-| CLI and Worker | `wavegen_tool_cli`, `wavegen-tool` |
-| WebUI | `wavegen_tool_webui`, `wavegen-tool-webui` |
-| Launcher | `wavegen-tool-webui-launcher` |
-| Desktop | Electron owns a private loopback Host; Core owns instrument operations |
+The single distribution is `wavegen-tool`.
 
-Core never imports CLI or WebUI. The adapters depend on Core, not each other. One root `pyproject.toml` owns the distribution; optional contributor scripts are not product dependencies.
+| Item | Package | Entry point |
+| --- | --- | --- |
+| Core | `wavegen_tool_core` | — |
+| CLI and Worker | `wavegen_tool_cli` | `wavegen-tool` console script |
+| WebUI | `wavegen_tool_webui` | `wavegen-tool-webui` console script |
+| Launcher | `wavegen_tool_webui` | `wavegen-tool-webui-launcher` console script |
+| WebUI Host | `wavegen_tool_webui` | `wavegen-tool-webui-host.exe` packaged executable, not a console script |
+| Desktop | `desktop/` (Electron) | `Wavegen Tool.exe`; Electron owns a private loopback Host |
+
+- Core never imports CLI or WebUI.
+- The adapters depend on Core, not each other.
+- Core owns instrument operations.
+- One root `pyproject.toml` owns the distribution.
+- Optional contributor scripts are not product dependencies.
 
 ## Documentation ownership
 
-Root README covers install, build, testing and licensing. Component READMEs describe development; USER_GUIDE files describe normal operation. Contracts define integration interfaces; common contracts are shared verbatim with companion repositories. Help is generated from the canonical bilingual guides and supported-models documents. Keep private validation evidence and local planning outside tracked documentation.
+- Root README covers install, build, testing and licensing.
+- Component READMEs describe development; USER_GUIDE files describe normal
+  operation.
+- Contracts define integration interfaces; common contracts are shared
+  verbatim with companion repositories.
+- Help is generated from the canonical bilingual guides and supported-models
+  documents.
+- Keep private validation evidence and local planning outside tracked
+  documentation.
 
-See [AGENTS](../../AGENTS.md), [Testing Guidelines](../testing-guidelines.md) and [Help maintenance](../help/README.md).
+See [AGENTS](../../AGENTS.md), [Testing Guidelines](../testing-guidelines.md)
+and [Help maintenance](../help/README.md).

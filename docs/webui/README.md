@@ -16,9 +16,15 @@ uv sync --locked --extra webui
 uv run --locked --extra webui wavegen-tool-webui-launcher
 ```
 
+For a pip installation, run `python -m pip install ".[webui]"` and use
+`wavegen-tool-webui-launcher`. For direct server use without Tk, run
+`wavegen-tool-webui --port 8030` (or `python -m wavegen_tool_webui.server`).
+The direct server binds only to loopback (`127.0.0.1`) and is not managed by
+the Launcher.
+
 ## Windows Desktop
 
-Extract the Windows x64 ZIP and run `Wavegen Tool.exe`; the Browser Launcher is `wavegen-tool-webui-launcher.exe`. Keep the shared `_internal` and Host executable. See the [project README](../../README.md#build) for build and acceptance.
+Extract the Windows x64 ZIP and run `Wavegen Tool.exe`; the Browser Launcher is `wavegen-tool-webui-launcher.exe`. Keep the shared `_internal` and the Host executable `wavegen-tool-webui-host.exe`. See the [project README](../../README.md#build) for build and acceptance.
 
 ## Private Desktop Host and Lifecycle
 
@@ -34,11 +40,6 @@ Extract the Windows x64 ZIP and run `Wavegen Tool.exe`; the Browser Launcher is 
 - A known output-only cleanup failure retains the failed job and output warnings; it does not establish a session closure failure.
 - An unconfirmed earlier Core session cleanup blocks normal closure because the completed session cannot safely be retried.
 - A later successful job does not clear it.
-
-For a pip installation, run `python -m pip install ".[webui]"` and use
-`wavegen-tool-webui-launcher`. For direct server use without Tk, run
-`wavegen-tool-webui --port 8030` (or `python -m wavegen_tool_webui.server`).
-The direct server is not managed by the Launcher.
 
 ## API and Maintenance
 
@@ -61,13 +62,34 @@ dependency. Help uses the current WebUI language and theme.
 For operating steps, workspaces and feature recipes, use the [User Guide](USER_GUIDE.md). Maintainers must follow the [WebUI Change Rules](web-ui-change-rules.md) and [WebUI HTTP contract](../contracts/wavegen-webui-api-contract.md).
 
 - WebUI depends on Core, not CLI; do not duplicate SCPI, VISA, model or safety validation.
-- Initial Live has no resource. Until model selection or identification, two disabled unknown channel placeholders are shown; confirmed models show applicable channels only. Live Data is explicitly refreshed, not background monitoring; dual-channel topology is observed only in Simulate.
-- Settings are retained per context, channel, command and carrier. Read Settings copies only fresh compatible values; declining overwrite, failure or cancellation preserves drafts. Latest Successful Result distinguishes observed readback and job results by source, time and validity. Live results belong to current successful identification; older results remain only in bounded session history.
-- Output Setup uses five write-selection checkboxes; unchecked fields remain disabled. Bounds are paired, enabling requires both, and changing load with bounds requires explicit limit state. Waveform Setup sets load with voltage; Output Setup can change load alone.
-- Preview, zoom, pan, range and auto-fit are local theoretical display, never instrument commands; unknown readback is not replaced by draft values. Fixed field units and engineering-unit result formatting follow existing conventions.
-- Bus Trigger is explicit and instrument-wide, does not wait for playback, and edited trigger source is not confirmed state. Its result is distinct from channel settings. Diagnostics explicitly drains bounded error codes, not arbitrary raw instrument text.
-- Dual-channel and Arbitrary follow Core admission. A confirmed Arbitrary channel shortcut opens playback. Group ON requires confirmation and is not simultaneous switching; Group OFF needs no confirmation. Phase Sync preserves programmed phases, not measured alignment. The catalog reports names and free points, not total memory usage or downloaded samples.
-- Workflow Review is an offline Core plan; Run holds one foreground job slot. No automatic restore or topology release. JSON loading never runs or authorizes a job, and CSV paths grant no filesystem access. Progress is the latest Core checkpoint, not elapsed-time estimation; terminal results distinguish completion, cancellation, failure and per-channel attempted/confirmed OFF.
+- State and readback:
+  - Initial Live has no resource. Until model selection or identification, two disabled unknown channel placeholders are shown; confirmed models show applicable channels only.
+  - Live Data is explicitly refreshed, not background monitoring; dual-channel topology is observed only in Simulate.
+  - Settings are retained per context, channel, command and carrier.
+  - Read settings copies only fresh compatible values; declining overwrite, failure or cancellation preserves drafts.
+  - Latest Successful Result distinguishes observed readback and job results by source, time and validity.
+  - Live results belong to current successful identification; older results remain only in bounded session history.
+- Output setup and preview:
+  - Output Setup uses five write-selection checkboxes; unchecked fields remain disabled.
+  - Bounds are paired, enabling requires both, and changing load with bounds requires explicit limit state.
+  - Waveform Setup sets load with voltage; Output Setup can change load alone.
+  - Preview, zoom, pan, range and auto-fit are local theoretical display, never instrument commands; unknown readback is not replaced by draft values.
+  - Fixed field units and engineering-unit result formatting follow existing conventions.
+- Trigger and diagnostics:
+  - Bus Trigger is explicit and instrument-wide, does not wait for playback, and edited trigger source is not confirmed state.
+  - Its result is distinct from channel settings.
+  - Diagnostics explicitly drains bounded error codes, not arbitrary raw instrument text.
+- Dual-channel and Arbitrary:
+  - Dual-channel and Arbitrary follow Core admission.
+  - A confirmed Arbitrary channel shortcut opens playback.
+  - Group ON requires confirmation and is not simultaneous switching; Group OFF needs no confirmation.
+  - Phase Sync preserves programmed phases, not measured alignment.
+  - The catalog reports names and free points, not total memory usage or downloaded samples.
+- Workflows:
+  - Workflow Review is an offline Core plan; Run holds one foreground job slot.
+  - No automatic restore or topology release.
+  - JSON loading never runs or authorizes a job, and CSV paths grant no filesystem access.
+  - Progress is the latest Core checkpoint, not elapsed-time estimation; terminal results distinguish completion, cancellation, failure and per-channel attempted/confirmed OFF.
 - Live writes retain identity, authorization, busy and Core safeguards; OFF retains safety checks. Unknown, stale or unconfirmed OFF is not safe-off.
 
 ## HTTP and SSE

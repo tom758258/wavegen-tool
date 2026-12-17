@@ -4,7 +4,9 @@
 
 ## Choose Your Interface
 
-Use the CLI for command-line operation and automation, or Desktop / Browser WebUI for graphical operation. Extract the entire Windows ZIP and use `wavegen-tool.exe`; an installed Python distribution provides `wavegen-tool`. From a checkout, prefix commands with `uv run`.
+- Use the CLI for command-line operation and automation, or Desktop / Browser WebUI for graphical operation.
+- Extract the entire Windows ZIP and use `wavegen-tool.exe`; an installed Python distribution provides `wavegen-tool`.
+- From a checkout, prefix commands with `uv run`.
 
 ## Start the CLI and Open Help
 
@@ -25,7 +27,7 @@ wavegen-tool configure-sine --help
 | `--simulate` | In-memory simulator without connection |
 | Live | Explicit resource, subject to model and operation admission |
 
-Dry-run and Simulate use a registered `--model`. Live uses detected IDN, not a model override. Offline results are not physical validation.
+Dry-run and Simulate use a registered `--model` (default `keysight-33521b` when `--model` is omitted). Live uses detected IDN, not a model override. Offline results are not physical validation.
 
 ## First Simulated Run
 
@@ -44,7 +46,10 @@ wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 100
 | `@py` | No | Yes |
 | `@bt` | No | No |
 
-Explicitly list resources, then set `WAVEGEN_TOOL_RESOURCE` to the exact selected instrument resource. Choose the corresponding backend: `system` selects IVI (`@ivi`), and `@py` selects PyVISA-py. There is no automatic backend fallback. `--live-only` opens resources and queries IDN; normal listing does not open instruments. 33510B is not Product Live.
+- Explicitly list resources, then set `WAVEGEN_TOOL_RESOURCE` to the exact selected instrument resource.
+- Choose the corresponding backend: `system` selects IVI (`@ivi`), and `@py` selects PyVISA-py. There is no automatic backend fallback.
+- `--live-only` opens resources and queries IDN; normal listing does not open instruments.
+- 33510B is not Product Live.
 
 ```powershell
 wavegen-tool list-resources --backend system
@@ -64,7 +69,9 @@ Choose one of the two identify examples; `@py` is TCPIP only.
 
 ### Explicitly authorized Live sine example
 
-Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test. Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.
+Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test.
+
+Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.
 
 ```powershell
 $env:WAVEGEN_TOOL_RESOURCE = "<your exact VISA resource>"
@@ -156,7 +163,9 @@ wavegen-tool output --model keysight-33512b --simulate --channel all --state off
 
 ## Arbitrary and Sequences
 
-33512B and 33521B support applicable offline Arbitrary operations. CSV upload is not playback; configuration and output enabling are separate. Native Sequence differs from Software Sequence, which executes host-side JSON steps.
+33512B and 33521B support applicable offline Arbitrary operations. CSV upload is not playback; configuration and output enabling are separate.
+
+Native Sequence differs from Software Sequence, which executes host-side JSON steps.
 
 ```powershell
 wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
@@ -215,7 +224,12 @@ Inspect the plan with Dry-run; use `--simulate` for offline execution. Affected 
 | `run-frequency-step` | `--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run` |
 | `apply-quick-output-preset` | `--preset square --dry-run` |
 
-Save the following Timed Output JSON as `waveform.json`. Waveform Sequence uses up to 62 entries containing `waveform` and positive `duration_s`. Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell; Frequency Step up to 128 points. Presets do not enable output.
+Save the following Timed Output JSON as `waveform.json`.
+
+- Waveform Sequence uses up to 62 entries containing `waveform` and positive `duration_s`.
+- Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell.
+- Frequency Step allows up to 128 points.
+- Presets do not enable output.
 
 ```json
 {"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}
@@ -255,11 +269,17 @@ wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
 
 ## Worker Automation
 
-Start the simulated Worker in the first terminal, then use a second terminal for commands. Worker command exposure differs from Direct CLI. Check job results and output safety before shutdown.
+Worker command exposure differs from Direct CLI. Check job results and output safety before shutdown.
+
+Terminal 1: start the simulated Worker and leave it running.
 
 ```powershell
 wavegen-tool worker --mode simulate --control-port 8765
-# In another terminal:
+```
+
+Terminal 2: wait for readiness, submit a command, check status, then stop the Worker.
+
+```powershell
 wavegen-tool wait-ready --port 8765 --json
 wavegen-tool send-command --port 8765 --command status --context-json '{"mode":"simulate","planning_model_id":"keysight-33521b"}' --json
 wavegen-tool worker-status --port 8765 --json

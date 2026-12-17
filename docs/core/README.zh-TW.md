@@ -19,8 +19,11 @@ Core 是支援範圍、能力、實機接收與儀器安全的最終權威。Ada
 
 ## 套件內容
 
+下表並非全集；私有模組省略。
+
 | 模組 | 責任 |
 | --- | --- |
+| `__init__.py` | 公開套件介面（`__all__`） |
 | `identity.py`、`capabilities.py` | 精確識別、已註冊型號及功能能力 |
 | `backends.py`、`transport.py`、`visa.py` | VISA、SCPI、連線接收與安全 |
 | `simulator.py` | 無硬體模擬 |
@@ -78,14 +81,14 @@ dry-run 或模擬器可明確選擇已註冊的規劃用型號，但該選擇不
 
 ## 明確的雙通道操作
 
-`run_dual_channel(action, arguments, model=...)` 規劃命令；`run_dual_channel(action, arguments, resource=..., backend=...)` 對已允許的模擬器或精確符合貢獻者驗證範圍的型號執行。
+`run_dual_channel(action, arguments, model=...)` 規劃命令。模擬執行使用 `run_dual_channel(action, arguments, resource=..., backend=..., resource_manager_factory=...)` 搭配模擬器 Factory；貢獻者實機驗證使用 `run_dual_channel(action, arguments, resource=..., backend=..., support_policy_mode="validation", expected_model_id=...)`，對精確符合貢獻者驗證範圍的型號執行。
 [CLI 指南](../cli/README.zh-TW.md#雙通道操作) 說明命令，[Worker 合約](../contracts/wavegen-worker-contract.md#dual-channel-arguments) 定義結構化引數。獨立寫入不會繞過一般的獨立通道防護。耦合更新要求兩個輸出皆為 OFF。Group OFF 確認兩個輸出皆為 OFF，不改變拓樸。Software Sequence 使用相同操作，並在清理時確認受影響的輸出皆為 OFF，不會擅自停用耦合、追蹤或 Combine。
 
 ## Workflow 進度觀測與 CSV 檢查
 
-- 公開的 `run_software_sequence` 與 `run_basic_workflow` API 接受選填的`progress_callback`，於實際 preflight、步驟及 cleanup 檢查點回報不可變的`WorkflowProgress` 快照。
+- 公開的 `run_software_sequence` 與 `run_basic_workflow` API 接受選填的 `progress_callback`，於實際 preflight、步驟及 cleanup 檢查點回報不可變的 `WorkflowProgress` 快照。
 - 這僅供觀測；既有結果、例外及取消 Event 仍為權威。
-- `inspect_arbitrary_csv` 重用既有上傳 Parser，在不存取 VISA 的情況下回傳不可變的`ArbitraryCsvInspection` 統計及有界索引樣本。
+- `inspect_arbitrary_csv` 重用既有上傳 Parser，在不存取 VISA 的情況下回傳不可變的 `ArbitraryCsvInspection` 統計及有界索引樣本。
 - Callback 與 Preview 合約請參閱 [Core Integration](#core-整合介面)。
 
 ## Dry-run、模擬器與實機模式
@@ -105,11 +108,11 @@ dry-run 驗證已註冊的規劃用型號、所選通道、請求的組態及安
 
 | 選擇器 | Core Backend 身分 | 實機傳輸範圍 |
 | --- | --- | --- |
-| 省略或 `system` | `system_visa` | USB 與 TCPIP/LAN |
+| 省略、空字串或 `system`（大小寫不敏感） | `system_visa` | USB 與 TCPIP/LAN |
 | `@py` | `pyvisa_py` | 僅 TCPIP/LAN |
 | `@bt` | `pyvisa_bt` | 無 Product Live 或實機驗證開放範圍 |
 
-安裝 VISA 執行環境並不授予型號或連線支援。資源探索是獨立且明確的診斷操作，不會擴大識別／控制的邊界。
+安裝 VISA 執行環境並不授予型號或連線支援。資源探索是獨立且明確的診斷操作，不會擴大識別／控制的邊界。僅實機探索（live-only discovery）在 `system` Backend 檢查 USB、TCPIP 與 ASRL 候選，在 `@py` 僅檢查 TCPIP 候選；探索到 ASRL 資源不授予其識別或控制支援。
 
 ## 輸出安全與 Fail-closed 行為
 
@@ -119,7 +122,7 @@ Core 拒絕缺少 metadata、不支援的傳輸方式或 Backend 組合、格式
 
 ## 公開套件介面
 
-受支援的頂層 import 邊界為 `wavegen_tool_core`，提供組態與結果型別、結構化錯誤、身分及 Backend 輔助功能、模擬器基本元件，以及識別、資源列出、狀態、錯誤佇列讀取、波形設定、掃頻、輸出及 Bus 觸發的 Core 操作。
+受支援的頂層 import 邊界為 `wavegen_tool_core`，提供組態與結果型別、結構化錯誤、身分及 Backend 輔助功能、模擬器基本元件，以及識別、資源列出、狀態、錯誤佇列讀取、波形設定、掃頻、輸出、Bus 觸發、Sync 設定與輸出、Arbitrary 操作與 CSV 檢查、雙通道操作、Software Sequence、Basic Workflows、進階模式與設定讀回及正弦波振幅更新的 Core 操作，包含 `plan_*` 規劃匯出（`plan_dual_channel`、`plan_software_sequence`、`plan_basic_workflow`）與對應的 `run_*` 操作。完整匯出清單以 `wavegen_tool_core/__init__.py` 的 `__all__` 為準。本 README 為公開 API 概覽，僅給最小呼叫形狀；完整簽名以程式碼與合約為準。
 
 部分型號 Registry、能力及多 Profile 模擬器的輔助功能保留在各自的 Core 子模組。下游 Adapter 應優先使用套件根目錄已匯出的操作，不得匯入底線開頭的實作輔助功能或直接組合 SCPI。
 
@@ -135,10 +138,8 @@ Core 測試預設不使用硬體。使用 dry-run、模擬器或 fake VISA 工�
 - 基本波形僅回傳目前波形及適用設定；振幅保留儀器回報單位，高低電位以伏特表示，相位正規化為度。
 - Advanced Mode 維持僅回報啟用中模式的合約，Burst 相位以度表示。
 - 當 `internal_function` 為 `prbs` 時，既有 `internal_frequency_hz` 欄位表示 bit/s 的位元率；合法 AM 深度可讀至 120%，不擴大設定接收範圍。
-- 新讀回操作支援模擬與明確的貢獻者實機驗證，不屬於 Product Live。
+- 這些設定讀回操作支援模擬與明確的貢獻者實機驗證，不屬於 Product Live。模擬時傳入 `resource=...` 與使用模擬器 Factory 的 `resource_manager_factory=...`；貢獻者實機驗證時傳入 `resource=...` 與 `support_policy_mode="validation"`。
 - 既有 status、任意波形目錄及雙通道檢查維持原有合約。
-
-
 
 ## Core 整合介面
 
@@ -147,7 +148,7 @@ Core 測試預設不使用硬體。使用 dry-run、模擬器或 fake VISA 工�
 ### 公開 Import 邊界
 
 - 單一根目錄 distribution `wavegen-tool` 安裝 Core，使用 `wavegen_tool_core` 匯入；Core 不得匯入 CLI 或 WebUI。
-- 優先使用套件根目錄匯出的組態／結果型別、結構化錯誤、識別與 Backend Helper、模擬及操作介面。
+- 優先使用套件根目錄匯出的組態／結果型別、結構化錯誤、識別與 Backend Helper、模擬及操作介面，包含 Arbitrary、雙通道、Software Sequence、Basic Workflows、Sync、進階模式與設定讀回操作及 `plan_*` 規劃匯出。完整匯出清單以 `wavegen_tool_core/__init__.py` 的 `__all__` 為準；本概覽僅給最小呼叫形狀，完整簽名以程式碼與合約為準。
 - 完整型號／能力 Registry、多 Profile 模擬器 Factory 等未匯出的特定 Helper 保留於 Core 子模組。底線開頭的 Helper 及內部 SCPI Builder 不屬於 Adapter API。
 - Adapter 不得重作型號比對、能力決策、SCPI、VISA Session、通道防護或輸出安全。
 
@@ -179,7 +180,7 @@ Dry-run 驗證規劃型號並回傳有序、結構化且 `executed` 為 false �
 
 ### Arbitrary 操作
 
-- `run_arbitrary(command, arguments, model=...)` 進行無 VISA 規劃；以 `resource=...` 搭配模擬器 Factory 執行模擬。實體執行限於明確 Contributor Validation。
+- `run_arbitrary(command, arguments, model=...)` 進行無 VISA 規劃；以 `run_arbitrary(command, arguments, resource=..., backend=..., resource_manager_factory=...)` 搭配模擬器 Factory 執行模擬。實體執行限於明確 Contributor Validation：傳入 `resource=...` 與 `support_policy_mode="validation"`。
 - 命令及引數依 [Worker Arbitrary 合約](../contracts/wavegen-worker-contract.md#command-arguments)；CSV 由 Core 開啟。從本機 JSON 載入序列可使用 `read_arbitrary_sequence_file(path)`。
 
 使用 `inspect_arbitrary_csv(path, preview_max_points=2000)` 檢查檔案，與上傳共用 CSV Parser。不可變的 `ArbitraryCsvInspection` 包含：
@@ -203,8 +204,8 @@ Dry-run 驗證規劃型號並回傳有序、結構化且 `executed` 為 false �
 
 | API | 規劃／執行 |
 | --- | --- |
-| `run_software_sequence(document, model=...)` | 無硬體規劃；提供 `resource=...` 與選用模擬器 Factory 執行。見[文件格式](../contracts/wavegen-worker-contract.md#software-sequences)。 |
-| `run_basic_workflow(action, arguments, model=...)` | 規劃指定工作流程；提供 Resource 及一般 Core 選項進行模擬或已開放 Live。見 [Worker 工作流程欄位](../contracts/wavegen-worker-contract.md#basic-workflows)；輸出確認由 Adapter 處理。 |
+| `run_software_sequence(document, model=...)` | 無硬體規劃；模擬執行提供 `resource=...` 與使用模擬器 Factory 的 `resource_manager_factory=...`，貢獻者實機驗證提供 `resource=...`、`support_policy_mode="validation"` 與 `expected_model_id=...`。見[文件格式](../contracts/wavegen-worker-contract.md#software-sequences)。 |
+| `run_basic_workflow(action, arguments, model=...)` | 規劃指定工作流程；模擬提供 `resource=...` 與 `resource_manager_factory=...`，已開放 Live 使用一般 Core 選項，貢獻者實機驗證提供 `support_policy_mode="validation"` 與 `expected_model_id=...`。見 [Worker 工作流程欄位](../contracts/wavegen-worker-contract.md#basic-workflows)；輸出確認由 Adapter 處理。 |
 
 兩個 API 接受 `threading.Event` 作為 `cancel_event`，於操作間檢查並喚醒等待。選用 `progress_callback` 接收不可變的 `WorkflowProgress`：
 
@@ -236,13 +237,13 @@ Live 須明確提供精確 Resource；Core 在建立 Resource Manager 前分類�
 
 | 選擇 | 正規化 Backend | Direct Live 傳輸 |
 | --- | --- | --- |
-| 省略或 `system` | `system_visa` | USB、TCPIP/LAN |
+| 省略、空字串或 `system`（大小寫不敏感） | `system_visa` | USB、TCPIP/LAN |
 | `@py` | `pyvisa_py` | 僅 TCPIP/LAN |
 | `@bt` | `pyvisa_bt` | 無 |
 
 `system` 明確選用 IVI（`@ivi`）；`@py` 明確選用 PyVISA-py。`PYVISA_LIBRARY` 無法覆寫 Wavegen 選用的 wrapper 或指定自訂 VISA 程式庫。Backend 載入失敗時不會自動切換。Direct Identify／Control 拒絕 GPIB、ASRL、PXI、VXI、未知 Transport 與未支援的 Backend／Transport 組合。
 
-一般實機不掃描、猜測、推斷或自動選取 Resource；僅明確資源列出診斷會探索。列出不代表允許控制。
+一般實機不掃描、猜測、推斷或自動選取 Resource；僅明確資源列出診斷會探索。僅實機探索在 `system` Backend 檢查 USB、TCPIP 與 ASRL 候選，在 `@py` 僅檢查 TCPIP 候選；探索到 ASRL 資源不授予其識別或控制支援。列出不代表允許控制。
 
 ### SCPI 規劃與執行
 

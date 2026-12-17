@@ -4,7 +4,9 @@
 
 ## 選擇介面（Choose Your Interface）
 
-CLI 適合命令列與自動化。Desktop 或 Browser WebUI 適合圖形操作。完整解壓縮 Windows ZIP 後使用 `wavegen-tool.exe`；Python 安裝版使用 `wavegen-tool`；從 checkout 可加上 `uv run`。
+- CLI 適合命令列與自動化。Desktop 或 Browser WebUI 適合圖形操作。
+- 完整解壓縮 Windows ZIP 後使用 `wavegen-tool.exe`；Python 安裝版使用 `wavegen-tool`。
+- 從 checkout 可加上 `uv run`。
 
 ## 啟動 CLI 與開啟指南（Start the CLI and Open Help）
 
@@ -25,7 +27,7 @@ wavegen-tool configure-sine --help
 | `--simulate` | 記憶體模擬器，不連線 |
 | 實機（Live） | 明確選取 Resource，依型號及功能支援範圍操作 |
 
-僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 `--model`。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。
+僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 `--model`（省略 `--model` 時預設 `keysight-33521b`）。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。
 
 ## 第一次模擬操作（First Simulated Run）
 
@@ -44,7 +46,10 @@ wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 100
 | `@py` | 否 | 是 |
 | `@bt` | 否 | 否 |
 
-先明確列出資源，再由操作人員設定 `WAVEGEN_TOOL_RESOURCE` 為所選儀器的精確 VISA Resource；選擇對應 Backend：`system` 選用 IVI（`@ivi`），`@py` 選用 PyVISA-py，不會自動切換 Backend。`--live-only` 會開啟資源並查詢 IDN；一般列出不開啟儀器。33510B 不支援 Product Live。
+- 先明確列出資源，再由操作人員設定 `WAVEGEN_TOOL_RESOURCE` 為所選儀器的精確 VISA Resource。
+- 選擇對應 Backend：`system` 選用 IVI（`@ivi`），`@py` 選用 PyVISA-py，不會自動切換 Backend。
+- `--live-only` 會開啟資源並查詢 IDN；一般列出不開啟儀器。
+- 33510B 不支援 Product Live。
 
 ```powershell
 wavegen-tool list-resources --backend system
@@ -64,7 +69,9 @@ wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend '@py' --
 
 ### 明確授權的實機正弦波操作範例（Explicitly authorized Live sine example）
 
-此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。
+此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。
+
+先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。
 
 ```powershell
 $env:WAVEGEN_TOOL_RESOURCE = "<your exact VISA resource>"
@@ -156,7 +163,9 @@ wavegen-tool output --model keysight-33512b --simulate --channel all --state off
 
 ## 任意波形與序列（Arbitrary and Sequences）
 
-33512B 與 33521B 支援適用的任意波形（Arbitrary）離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行。
+33512B 與 33521B 支援適用的任意波形（Arbitrary）離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。
+
+原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行。
 
 ```powershell
 wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
@@ -215,7 +224,12 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 | `run-frequency-step` | `--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run` |
 | `apply-quick-output-preset` | `--preset square --dry-run` |
 
-將以下定時輸出（Timed Output）JSON 儲存為 `waveform.json`。波形序列（Waveform Sequence）使用最多 62 個含 `waveform` 與正數 `duration_s` 的項目。振幅漸變（Amplitude Ramp）最多 124 點、排程停留時間（Dwell time）最多 600 秒；頻率階梯（Frequency Step）最多 128 點。快速輸出預設（Quick Output Preset）不開啟輸出。
+將以下定時輸出（Timed Output）JSON 儲存為 `waveform.json`。
+
+- 波形序列（Waveform Sequence）使用最多 62 個含 `waveform` 與正數 `duration_s` 的項目。
+- 振幅漸變（Amplitude Ramp）最多 124 點、排程停留時間（Dwell time）最多 600 秒。
+- 頻率階梯（Frequency Step）最多 128 點。
+- 快速輸出預設（Quick Output Preset）不開啟輸出。
 
 ```json
 {"action":"configure-sine","arguments":{"frequency_hz":1000,"amplitude_vpp":0.1}}
@@ -255,11 +269,17 @@ wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
 
 ## Worker 自動化（Worker Automation）
 
-以第一個終端機啟動模擬 Worker，再使用另一個終端機傳送指令。Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。
+Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。
+
+終端機 1：啟動模擬 Worker，讓它持續執行。
 
 ```powershell
 wavegen-tool worker --mode simulate --control-port 8765
-# In another terminal:
+```
+
+終端機 2：等待就緒、傳送指令、確認狀態，再停止 Worker。
+
+```powershell
 wavegen-tool wait-ready --port 8765 --json
 wavegen-tool send-command --port 8765 --command status --context-json '{"mode":"simulate","planning_model_id":"keysight-33521b"}' --json
 wavegen-tool worker-status --port 8765 --json

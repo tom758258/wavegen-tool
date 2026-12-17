@@ -45,7 +45,9 @@ uv run wavegen-tool <command> --help
 ```
 
 Python 3.10 or newer is required. The installed console entry point is also
-named `wavegen-tool`.
+named `wavegen-tool`. Examples in this README use `uv run wavegen-tool` from a
+repository checkout in PowerShell; with an installed distribution, omit the
+`uv run` prefix.
 
 Normal installation includes `pyvisa`, `pyvisa-py`, `psutil`, and `zeroconf`.
 The locked environment supports `--backend @py` TCPIP/LAN use without a
@@ -137,11 +139,15 @@ an explicit resource argument.
 
 ### Dry-run
 
-Waveform, sweep, List Sweep, output-configuration, and Arbitrary commands accept
-`--dry-run`. Dry-run uses an exact registered `--model`, runs Core validation,
-and returns the ordered SCPI plan with `executed` false. It does not create a
-VISA resource manager, open a resource, query identity, send SCPI, or change
-hardware.
+`--dry-run` is accepted by every `configure-*` command (static waveforms,
+Sweeps, List Sweeps, `configure-output`, and `configure-sync`), the Arbitrary
+commands, the dual-channel commands including group `output --channel all`,
+`run-software-sequence`, and the Basic Workflows. Single-channel `output`,
+`sync-output`, and `trigger` do not accept `--dry-run`. Dry-run uses an exact
+registered `--model` (default `keysight-33521b` when omitted), runs Core
+validation, and returns the ordered SCPI plan with `executed` false. It does
+not create a VISA resource manager, open a resource, query identity, send
+SCPI, or change hardware.
 
 The planning model choices are:
 
@@ -166,13 +172,20 @@ Options appear only on commands that support them:
 
 | Option | Meaning |
 | --- | --- |
-| `--channel {1,2}` | Selected channel; default `1` |
+| `--channel {1,2}` | Selected channel; default `1`. `output` also accepts `all` for group output |
 | `--resource RESOURCE` | Explicit USB or TCPIP/LAN VISA resource; overrides `WAVEGEN_TOOL_RESOURCE` in Direct CLI live use |
 | `--backend BACKEND` | Core-validated VISA backend; default `system` |
 | `--simulate` | Use the in-memory simulator |
 | `--dry-run` | Preview validated SCPI without VISA I/O |
-| `--model MODEL_ID` | Registered dry-run/simulator planning model |
+| `--model MODEL_ID` | Registered dry-run/simulator planning model; default `keysight-33521b` where optional (see exceptions below) |
 | `--json` | Emit one JSON result object |
+
+`--model` exceptions: `capabilities` requires an explicit `--model` (and
+`--json`); simulated `identify` and `read-errors` do not accept `--model`.
+Other commands that accept `--model` for dry-run or simulation use
+`keysight-33521b` when it is omitted, including simulated `status`,
+`readback-advanced`, the settings readbacks, `output`, `sync-output`, and
+`trigger`. `--model` never overrides detected live identity.
 
 The 33510B and 33512B profiles have two channels. The 33521B has one; Core
 rejects Channel 2 in live, dry-run, and simulation.
@@ -189,14 +202,16 @@ those states automatically. Read-only `status` does not require this guard.
 Open the local guide in the default browser; English by default, without VISA or a WebUI server.
 
 ```powershell
-wavegen-tool user-guide --lang en
-wavegen-tool user-guide --lang zh-TW
+uv run wavegen-tool user-guide --lang en
+uv run wavegen-tool user-guide --lang zh-TW
 ```
 
 ### `manifest`
 
 Print static tool identity and Worker protocol compatibility without starting a
-Worker or performing VISA I/O:
+Worker or performing VISA I/O. The JSON form uses schema version 2; without
+`--json` it prints a short text summary (tool name/version and Worker protocol
+schema versions) instead:
 
 ```powershell
 uv run wavegen-tool manifest --json
@@ -212,7 +227,10 @@ uv run wavegen-tool capabilities `
   --json
 ```
 
-Both `--model` and `--json` are required. See
+Both `--model` and `--json` are required, and the JSON form uses schema
+version 2. These summaries are not the full schema; see the
+[CLI JSON / JSONL contract](../contracts/wavegen-cli-jsonl-contract.md) for the
+complete fields and each command's `--help` for its options. See
 [Supported Models](../core/supported-models.md) for the authoritative support
 matrix.
 
@@ -264,6 +282,10 @@ not open instrument sessions or send SCPI. Options are:
 - `--serial-write-termination {CR,LF,CRLF,NONE}`
 - `--json`
 
+The three `--serial-*` options apply only to system-backend ASRL candidates
+during `--live-only` verification; they have no effect on raw listing or on
+USB/TCPIP candidates.
+
 `--live-only` is an explicit, opt-in discovery diagnostic. It opens eligible
 candidates and sends at most one bounded `*IDN?` query to each. System VISA
 checks USB, TCPIP/LAN, and configured ASRL candidates; `@py` checks TCPIP/LAN;
@@ -294,8 +316,8 @@ uv run wavegen-tool identify `
   --json
 ```
 
-Options are `--simulate`, `--resource`, `--backend`, and `--json`.
-Identification does not reset the instrument, change settings, or enable
+Options are `--simulate`, `--resource`, `--backend`, and `--json`. Simulated
+`identify` does not accept `--model`. Identification does not reset the instrument, change settings, or enable
 output.
 
 ### `status`
@@ -310,7 +332,9 @@ uv run wavegen-tool status `
   --json
 ```
 
-Options are `--simulate`, `--channel`, `--resource`, `--backend`, and `--json`.
+Options are `--simulate`, `--channel`, `--resource`, `--backend`, `--json`, and
+`--model` when simulating (default `keysight-33521b`; use a two-channel model
+for Channel 2).
 
 ### `readback-advanced`
 
@@ -342,17 +366,48 @@ uv run wavegen-tool read-errors `
   --json
 ```
 
-`--max-reads` defaults to 20 and accepts 1 through 100. Returned entries are
+Simulated `read-errors` does not accept `--model`. `--max-reads` defaults to
+20 and accepts 1 through 100. Returned entries are
 removed from the instrument. A successful command may still report instrument
 errors, so automation must inspect `has_errors`. `limit_reached=true` means the
 command did not confirm an empty queue. The command does not send `*CLS`,
 `*RST`, or waveform/output writes.
 
+## Independent settings readback
+
+| Command | Reads | `--channel` |
+| --- | --- | --- |
+| `readback-waveform` | Active basic waveform and its applicable settings | Yes |
+| `readback-output` | Load, polarity, voltage limits (including disabled limits), autorange and output state | Yes |
+| `readback-sync` | Instrument-wide Sync state, source channel, mode and polarity | No |
+
+```powershell
+uv run wavegen-tool readback-waveform --simulate --model keysight-33512b --channel 2 --json
+uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel 1 --json
+uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
+```
+
+- Each command is read-only, has no dry-run result, and is restricted to simulation or explicit contributor live validation. Simulated use accepts `--model` (default `keysight-33521b`).
+- For the latter use the explicit model, validation-policy flag, and operator-selected resource.
+- Worker simulation retains state between jobs; separate Direct CLI simulator processes do not.
+- The offline `capabilities` response includes additive `settings_metadata` for editor operations, parameters, units, choices, nominal limits and support scope.
+- Use `modulation_sources.configurable_by_channel` for actual source tokens; `readable_only_values` identifies states not accepted by configuration.
+- Core validation remains authoritative.
+- For internal PRBS modulation, `internal_frequency_hz` means bit/s, not Hz; use `internal_function` and `readback_units` to interpret it.
+- Valid instrument AM depth up to 120% can be read, but configuration remains limited to 0–100%.
+- Gated Noise has no effective Burst start phase, so that field is omitted.
+- Full validation uses independent reads after selected configuration cases; Preflight retains simulator state for those reads.
+- Smoke remains unchanged.
+- See the [JSON contract](../contracts/wavegen-cli-jsonl-contract.md).
+
 ## Static Waveform Configuration
 
-Every configuration command validates the complete request before live writes,
-turns off only the selected output, and leaves it off. Only `output --state on`
-enables output.
+Static waveform configuration validates the complete request before live
+writes, turns off only the selected output, and leaves it off; it never
+enables output. Enabling output requires a separate explicit action:
+`output --state on`, group output (`output --channel all --state on`), Sync ON
+(`sync-output --state on`, for the Sync connector), or explicit execution of a
+workflow or Software Sequence that enables output.
 
 Voltage-bearing waveform commands accept exactly one voltage form:
 
@@ -637,8 +692,10 @@ Required sweep options are:
 - `--stop-frequency-hz`
 - `--spacing {linear,logarithmic}`
 - `--sweep-time-s`
+- one voltage form: `--amplitude-vpp` (with optional `--offset-v`), or
+  `--high-level-v` together with `--low-level-v`
 
-- Optional common options include `--hold-time-s`, `--return-time-s`, `--trigger-source {immediate,bus,timer,external}`, `--trigger-timer-s`, `--trigger-slope {positive,negative}`, `--trigger-delay-s`, one voltage form, `--phase-deg`, and `--load`.
+- Optional common options include `--hold-time-s`, `--return-time-s`, `--trigger-source {immediate,bus,timer,external}`, `--trigger-timer-s`, `--trigger-slope {positive,negative}`, `--trigger-delay-s`, `--phase-deg`, and `--load`.
 - Hold and return default to zero.
 - The trigger source defaults to Immediate.
 - A Timer interval must be 0.000001 through 8000 seconds and at least the complete sweep, hold, and return duration.
@@ -706,10 +763,10 @@ starts with an ASCII letter and contains at most 12 letters, digits, or
 underscores. A CSV may contain at most 16,000,000 samples. Upload with the
 selected output off, then configure playback using the loaded name.
 
-```console
-wavegen-tool upload-arbitrary --name WAVE_A --file wave-a.csv --dry-run
-wavegen-tool list-arbitrary-memory --simulate
-wavegen-tool configure-arbitrary --name WAVE_A --sample-rate-hz 1000000 --amplitude-vpp 1 --dry-run
+```powershell
+uv run wavegen-tool upload-arbitrary --name WAVE_A --file wave-a.csv --dry-run
+uv run wavegen-tool list-arbitrary-memory --simulate
+uv run wavegen-tool configure-arbitrary --name WAVE_A --sample-rate-hz 1000000 --amplitude-vpp 1 --dry-run
 ```
 
 - Upload only stores the segment.
@@ -717,15 +774,15 @@ wavegen-tool configure-arbitrary --name WAVE_A --sample-rate-hz 1000000 --amplit
 - Arb playback uses Sa/s and the instrument's current filter settings.
 - Core checks the instrument's free points and accounts for 128-point allocation.
 - A duplicate name is rejected.
-- To remove **all** volatile segments and sequences on the selected channel, use `wavegen-tool clear-arbitrary-memory --simulate --confirm-clear`.
+- To remove **all** volatile segments and sequences on the selected channel, use `uv run wavegen-tool clear-arbitrary-memory --simulate --confirm-clear`.
 - Clear turns off the selected output and reloads the default Arbitrary waveform.
 - For a loaded file shown as a path in the catalog, use its base name without the extension in playback or Sequence steps.
 - Matching is case-insensitive, and an ambiguous base name is rejected.
 
 To select a Keysight built-in waveform without a CSV, add `--load-builtin`:
 
-```console
-wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
+```powershell
+uv run wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 ```
 
 - Built-in names are case-insensitive: `CARDIAC`, `EXP_RISE`, `EXP_FALL`, `GAUSSIAN`, `HAVERSINE`, `LORENTZ`, `D_LORENTZ`, `NEG_RAMP`, and `SINC`.
@@ -735,9 +792,14 @@ wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 100
 - Configuration leaves the selected output off and preserves existing memory.
 - A dry-run shows the load-if-absent path.
 
-Use `configure-arbitrary-sequence --file sequence.json` with a version 1
-document. For example, upload each named segment before applying this
-configuration.
+Use `configure-arbitrary-sequence --file native-sequence.json` with a version
+1 document. Save the example below as `native-sequence.json` (a different file
+and format from the Software Sequence `sequence.json` later in this README).
+Each named segment must already be loaded before the sequence is applied
+against a device or simulator: separate Direct CLI `--simulate` invocations do
+not share state, so simulated upload-then-apply needs a simulated Worker (or a
+single Software Sequence); `--dry-run` only validates the local document and
+shows the plan without checking loaded references.
 
 ```json
 {
@@ -761,8 +823,14 @@ configuration.
 - Use `once` for one playback, `repeat` with `repeat_count` from 1 to 1,000,000, `onceWaitTrig` to wait after playing, or `repeatTilTrig` to repeat until triggered.
 - The marker is fixed to `lowAtStart`.
 - For external triggering, set `trigger_source` to `"external"` and optionally set `trigger_slope` to `"negative"` or `"positive"` (default).
-- With Bus, an explicit `wavegen-tool trigger` sends the instrument-wide trigger.
+- With Bus, an explicit `trigger` command sends the instrument-wide trigger.
 - Turn the output on only through the separate `output` command.
+
+Validate the document locally and inspect the plan without VISA:
+
+```powershell
+uv run wavegen-tool configure-arbitrary-sequence --file native-sequence.json --dry-run --model keysight-33512b --json
+```
 
 - Use `--dry-run` to validate local input and inspect the plan without VISA.
 - Memory availability and loaded references are checked when executing against a device or simulator.
@@ -788,10 +856,13 @@ instrument. Save a version 1 document such as:
 ```
 
 ```powershell
-wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
-wavegen-tool run-software-sequence --file sequence.json --simulate --model keysight-33512b --json
+uv run wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
+uv run wavegen-tool run-software-sequence --file sequence.json --simulate --model keysight-33512b --json
 ```
 
+- A document holds 1-250 steps with `loop_count` 1-10,000, and steps x
+  `loop_count` must not exceed 1,000,000 total step executions. This list is
+  not the full schema; see the contract below for allowed actions and fields.
 - Dry-run shows the reviewable step order and total scheduled wait once, even when the document repeats.
 - Simulation shares waveform memory across steps.
 - The [Software Sequence contract](../contracts/wavegen-worker-contract.md#software-sequences) defines the allowed actions and their arguments.
@@ -808,7 +879,9 @@ wavegen-tool run-software-sequence --file sequence.json --simulate --model keysi
 
 - The following examples plan each workflow without opening VISA.
 - Use `--simulate` in place of `--dry-run` to execute against a simulator.
-- Each command accepts `--channel` (default 1) and `--json`.
+- Each command accepts `--channel` (default 1), `--json`, and `--model` for
+  dry-run/simulation (default `keysight-33521b` when omitted, as in the
+  examples below).
 - Execution requires the selected channel to be OFF at entry and confirms OFF after execution.
 - Inspect `cleanup` on success or failure before relying on the final output state.
 
@@ -873,6 +946,9 @@ The Direct CLI provides:
 `--frequencies-hz` is a comma-separated list of 1 through 128 frequencies.
 Input order is preserved and duplicates are allowed. Trigger defaults to
 Immediate and can be changed with `--trigger-source bus`.
+
+One voltage form is also required: `--amplitude-vpp` (with optional
+`--offset-v`), or `--high-level-v` together with `--low-level-v`.
 
 Immediate requires one shared `--dwell-s` from 0.000001 through 1000 seconds.
 Bus trigger requires dwell to be omitted; each later instrument-wide bus
@@ -944,6 +1020,9 @@ uv run wavegen-tool output `
 
 `--state {on,off}` is required. Output-on is never implicit; review the
 configured signal and physical load before explicitly selecting `on`.
+Simulated single-channel `output` accepts `--model` (default
+`keysight-33521b`); it has no `--dry-run` (group output below is the
+exception).
 
 ### `configure-sync` and `sync-output`
 
@@ -961,8 +1040,9 @@ Configuration verifies Sync OFF before applying the settings and again during
 readback. `sync-output --state on|off` sets and verifies Sync independently
 of its configuration. Neither command takes `--channel`.
 
-Both commands support `--simulate` and `--json`. Only configuration supports
-`--dry-run`. Each Direct CLI simulation starts with fresh state. Use a
+Both commands support `--simulate`, `--json`, and `--model` when simulating
+(default `keysight-33521b`). Only configuration supports `--dry-run`;
+`sync-output` has no dry-run. Each Direct CLI simulation starts with fresh state. Use a
 simulated Worker to retain Sync settings across commands. Instrument readback
 reports connector state and settings. Carrier timing depends on the active
 waveform and operating mode.
@@ -979,8 +1059,8 @@ uv run wavegen-tool trigger --resource "$env:WAVEGEN_TOOL_RESOURCE"
 ```
 
 There is no channel option. Every armed channel using Bus trigger may respond.
-The command does not change output state. In simulation only, `--model` selects
-the registered profile.
+The command does not change output state and has no `--dry-run`. In simulation
+only, `--model` selects the registered profile (default `keysight-33521b`).
 
 ### Explicit Live Output Sequence
 
@@ -1025,6 +1105,8 @@ dependent operations.
 | `configure-combine` | `--channel 1 --source ch2\|none` or `--channel 2 --source ch1\|none` |
 | `dual-channel-status` | No channel argument; both channel states and coupling, tracking and Combine settings |
 
+### Group output and joint checks
+
 - Set both waveforms and their relative `--phase-deg` before `phase-sync`.
 - The existing `trigger` sends one instrument-wide Bus trigger.
 - Group ON is explicit and sequential at the command level; it does not guarantee simultaneous hardware output edges.
@@ -1038,6 +1120,8 @@ dependent operations.
 - Coupled frequency changes still reject these external modulation sources.
 - Active Burst checks validate the applicable programmed start phase, delay, trigger slope or gate polarity alongside count and timing; angle readback uses the current degree/radian unit.
 - These checks do not change trigger configuration.
+### Topology: coupling, tracking, and Combine
+
 - Conflicting settings are rejected rather than implicitly released.
 - Joint configuration readback checks the requested topology change and preserves other coupling, tracking and Combine states, including the active frequency coupling relation when it is not being changed.
 - Non-release configuration also checks any active voltage coupling relation.
@@ -1054,6 +1138,8 @@ dependent operations.
 - Two DC channels may use voltage coupling for their offset settings.
 - Combine adds the source signal to the receiver; the source's DC offset is not added.
 
+### Other-channel modulation
+
 - For AM, FM, PM, PWM and Sum, use `--am-source`, `--fm-source`, `--pm-source`, `--pwm-source` or `--sum-source` with `ch1` or `ch2`.
 - Select the other channel, supply the usual depth/deviation/amplitude, and omit the internal modulation frequency and shape.
 - Internal modulation remains the default.
@@ -1064,9 +1150,9 @@ dependent operations.
 - FSK and BPSK are unchanged.
 
 ```powershell
-wavegen-tool configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
-wavegen-tool configure-sine --model keysight-33512b --dry-run --channel 2 --frequency-hz 10000 --amplitude-vpp 0.1 --am-source ch1 --am-depth 40 --json
-wavegen-tool output --model keysight-33512b --simulate --channel all --state off --json
+uv run wavegen-tool configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
+uv run wavegen-tool configure-sine --model keysight-33512b --dry-run --channel 2 --frequency-hz 10000 --amplitude-vpp 0.1 --am-source ch1 --am-depth 40 --json
+uv run wavegen-tool output --model keysight-33512b --simulate --channel all --state off --json
 ```
 
 Sequence and Worker arguments are defined in the
@@ -1113,6 +1199,36 @@ with `--verify-readback`, returns the normal offline plan and does not claim a
 readback was performed. Programmed-settings verification does not prove analog
 waveform accuracy or actual external trigger/gate behavior.
 
+## Optional Waveform Setting Readback
+
+Six commands accept `--verify-waveform-readback`, which queries the programmed
+waveform setting in the same session after configuration, with output
+remaining OFF, and compares it with the request:
+
+| Command | Verified setting |
+| --- | --- |
+| `configure-square`, `configure-ramp`, `configure-triangle` | Programmed phase (`--phase-deg`) |
+| `configure-prbs` | PRBS pattern and edge time |
+| `configure-square-sweep` | Sweep carrier duty cycle |
+| `configure-ramp-sweep` | Sweep carrier symmetry |
+
+Hardware-free simulator example:
+
+```powershell
+uv run wavegen-tool configure-square --simulate --frequency-hz 1000 `
+  --amplitude-vpp 0.1 --phase-deg 90 --verify-waveform-readback --json
+```
+
+A successful executed verification adds `waveform_readback_verified: true` to
+Direct CLI JSON and `Waveform setting readback: PASS` to text output. This is
+separate from `--verify-readback` above, which reports `readback_verified`.
+A mismatch, malformed response, or failed query returns a waveform
+verification error (exit code 29). The `--simulate` path checks an in-memory
+model only; the `--dry-run` path returns the normal offline plan and does not
+claim a readback was performed (no `waveform_readback_verified` field or PASS
+line). Programmed-settings verification does not prove analog waveform
+accuracy.
+
 ## JSON and Errors
 
 Use `--json` for one JSON object from a Direct CLI command. Do not parse
@@ -1120,7 +1236,10 @@ human-readable output as a stable machine API. Argument parsing errors retain
 standard argparse stderr/usage behavior; after successful parsing, JSON mode
 keeps the result on stdout.
 
-Direct CLI exit categories are:
+Direct CLI exit categories are (this table covers Direct CLI commands,
+including `user-guide`, whose failure to open the guide returns 70; Worker
+lifecycle clients and the Worker process itself use the separate codes noted
+after the table):
 
 | Code | Meaning |
 | ---: | --- |
@@ -1140,6 +1259,12 @@ Direct CLI exit categories are:
 | 29 | Waveform verification error |
 | 30 | Error-queue query error |
 | 70 | Internal error |
+| 130 | Interrupted (Ctrl+C), for example during a Software Sequence |
+
+Worker lifecycle clients (`send-command`, `wait-ready`, `worker-status`,
+`worker-stop`) return 0 on success, 2 for CLI usage errors, and 3 for runtime
+errors such as an unreachable Worker. The `worker` process returns 3 after a
+fatal Worker error.
 
 ## Worker CLI
 
@@ -1158,29 +1283,41 @@ Worker startup options are:
 
 - `--mode {live,simulate}` (required)
 - `--resource` (required for live, forbidden for simulate; Worker does not read `WAVEGEN_TOOL_RESOURCE`)
-- `--backend` (default `system`)
-- `--control-port` (default `0`; zero selects an available loopback port)
+- `--backend` (default `system`; `--mode simulate` requires the `system`
+  backend)
+- `--control-port` (default `0`; zero selects an available loopback port;
+  must be 0-65535)
 - `--allow-output-writes` (off by default)
 
 Worker startup validates admission but does not open a live resource or
 identify an instrument. A `ready` lifecycle event means the loopback HTTP plane
 is serving; it does not mean that physical hardware is connected or identified.
 
-See the [Worker contract](../contracts/wavegen-worker-contract.md) for the 31
+See the [Worker contract](../contracts/wavegen-worker-contract.md) for the 49
 domain commands and their request fields. Worker command names use kebab-case
 and request argument fields use snake_case. Selected-channel results retain
 Core's integer `channel`, defaulting to 1. A Bus `trigger` applies instrument-wide.
 
-Live waveform configuration, Sync configuration, and trigger require Worker
-startup with `--allow-output-writes`. Simulated Arbitrary clear requires `confirm_clear: true`
-in the request. Main output ON and Sync ON require both
-`--allow-output-writes` and `confirm_output: true`. Read-only commands and
-explicit main output OFF and Sync OFF are available without the startup flag.
+In a `live` context, Worker startup with `--allow-output-writes` is required
+for every live write command: all `configure-*` commands (including Sync
+configuration), the Arbitrary commands except `list-arbitrary-memory`, the
+dual-channel commands except `dual-channel-status`, and `trigger`. A live Software Sequence or Basic Workflow with write steps
+also requires `--allow-output-writes`, and one that enables output
+additionally requires `confirm_output: true` in the request. Main output ON
+(single-channel or group) and Sync ON require both `--allow-output-writes`
+and `confirm_output: true`. Arbitrary clear (`clear-arbitrary-memory`)
+requires `confirm_clear: true` in every mode (`live`, `simulate`, and
+`dry_run`), not only in simulation. Read-only commands and explicit main
+output OFF and Sync OFF are available without the startup flag. The
+[Worker contract](../contracts/wavegen-worker-contract.md) remains the
+authority for the exact command list and request fields.
 
 The Worker has one active job slot. A second request is rejected as `busy`, or
 as `stopping` after a cooperative stop request.
 
-Every `POST /command` supplies a request context. `simulate` and `dry_run`
+Every `POST /command` supplies a request context. A live Worker accepts only
+`live` and `dry_run` request contexts; a simulate Worker accepts only
+`simulate` and `dry_run`. `simulate` and `dry_run`
 contexts require an exact registered `planning_model_id` and must omit
 `expected_model_id`. Dry-run never binds simulator state. The first admitted
 simulate job binds the Worker to its planning model for the process lifetime;
@@ -1289,7 +1426,11 @@ Choose necessary integration and safety checks using the [Testing Guidelines](..
 ## CLI Validation Scripts
 
 These contributor scripts are separate from normal Product Live and require
-operator authorization before physical VISA. They reuse one Full case inventory.
+operator authorization before physical VISA. They reuse one Full case
+inventory. This section keeps the mode and parameter tables and representative
+examples; the full case inventory, admission and evidence rules are in
+[Testing Guidelines](../testing-guidelines.md#real-live) and
+[Contributing](../testing-guidelines.md#contributor-workflow).
 
 | Script | Purpose | Physical VISA |
 | --- | --- | --- |
@@ -1397,71 +1538,45 @@ Examples from the repository root:
 
 Remove `-PlanOnly` only during a separately authorized, interactive physical
 session. Do not treat Preflight, PlanOnly, simulation, selected-mode Real Live,
-or contributor-only Arbitrary cases as automatic Product Live admission.
+or contributor-only Arbitrary cases as automatic Product Live admission. These
+scripts are contributor tools, not normal requirements for every pull request.
 
-These scripts are contributor tools, not normal requirements for every pull
-request. See [Contributing](../testing-guidelines.md#contributor-workflow) for evidence acceptance and
-privacy policy.
-
-`smoke` preserves the representative per-channel Sine sanity check;
-**smoke PASS != all implemented features validated**. `full` uses the shared
-canonical inventory to validate the currently implemented Direct CLI Live
-feature families, with primary CH1 coverage and only necessary CH2 parity.
-
-Full requires a readable Git HEAD and a clean working tree before artifacts
-are created, and records `git_head` and `git_clean=true`. Smoke has no clean-tree
-requirement. Full preflight also requires Windows PowerShell Desktop on Windows
-and the project Python environment.
-
-- Full requires Windows PowerShell and the project `.venv/Scripts/python.exe`.
-- Use `-Connection usb -Backend system` for an explicit `USB...` resource, or `-Connection tcpip` with `-Backend system` or `-Backend '@py'` for an explicit `TCPIP...` (LAN) resource.
-- Other backend/transport combinations are rejected.
-- For LAN PlanOnly, select the intended backend and use the same backend for Real Full; evidence applies only to the exercised backend and transport.
-- Product Live, Smoke and Real Full use the same explicit Core wrapper selection: `system` requires IVI (`@ivi`) and `@py` requires PyVISA-py.
-- Real Full also pins the corresponding `PYVISA_LIBRARY` value in each live child process, without changing the parent environment. Custom IVI library paths from that variable are not retained.
-- A backend load failure does not trigger fallback.
-- PlanOnly records the required wrapper without loading it.
+- `smoke` is the representative per-channel Sine sanity check; **smoke PASS !=
+  all implemented features validated**. `full` validates the implemented
+  Direct CLI Live feature families from the shared canonical inventory, with
+  primary CH1 coverage and only necessary CH2 parity.
+- Full records `git_head` and `git_clean=true`; Smoke has no clean-tree
+  requirement.
+- Connection/backend pairs: `-Connection usb -Backend system` for an explicit
+  `USB...` resource, or `-Connection tcpip` with `-Backend system` or
+  `-Backend '@py'` for an explicit `TCPIP...` resource. Other combinations are
+  rejected, and a backend load failure does not trigger fallback. For LAN
+  PlanOnly, use the same backend as the intended Real Full; evidence applies
+  only to the exercised backend and transport.
+- `system` requires IVI (`@ivi`) and `@py` requires PyVISA-py. Real Full pins
+  the corresponding `PYVISA_LIBRARY` in each live child process without
+  changing the parent environment; PlanOnly records the required wrapper
+  without loading it.
 - The identity detected during Real Live must exactly match `-Target`.
-- Add `-Suite full` to each command below for Full admission.
-- Preflight Full, PlanOnly Full, and Real Full must all pass, with all required cases PASS, successful cleanup, outputs confirmed safe OFF, a clean final error queue, and successfully generated shareable evidence.
-- For currently admitted Product Live families this is eligible evidence for a separate model/revision review, not automatic promotion.
-- Contributor-only Arbitrary/Sequence results do not open Product Live; 33510B remains validation-pending.
-- See [the full inventory and acceptance rules](../testing-guidelines.md#real-live).
+- Preflight Full, PlanOnly Full, and Real Full must all pass, with all
+  required cases PASS, successful cleanup, outputs confirmed safe OFF, a clean
+  final error queue, and successfully generated shareable evidence. For
+  currently admitted Product Live families this is eligible evidence for a
+  separate model/revision review, not automatic promotion; contributor-only
+  Arbitrary/Sequence results do not open Product Live, and 33510B remains
+  validation-pending.
 
-### Hardware-free Preflight
-
-```powershell
-.\scripts\preflight-cli.ps1 -Target all
-```
-
-`-Suite` accepts `smoke` (default) or `full`. `-Target` accepts `all` or one registered model ID. `-Python` and `-OutputRoot`
-are optional: Python defaults to `.\.venv\Scripts\python.exe` and the output
-root defaults to `.tmp_tests\cli_preflight`. Preflight runs capability,
-dry-run, and simulator checks without a resource or hardware I/O.
-
-### PlanOnly
-
-Hardware-free LAN plan using PyVISA-py (the supplied resource must be an explicit TCPIP VISA resource):
+Hardware-free LAN plan using PyVISA-py (the supplied resource must be an
+explicit TCPIP VISA resource; it is not opened):
 
 ```powershell
 .\scripts\live-cli-check.ps1 -Target keysight-33512b -Connection tcpip `
   -Backend '@py' -Resource "$env:WAVEGEN_TOOL_RESOURCE" -Suite full -PlanOnly
 ```
 
-```powershell
-.\scripts\live-cli-check.ps1 `
-  -Target keysight-33512b `
-  -Connection usb `
-  -Backend system `
-  -Resource "$env:WAVEGEN_TOOL_RESOURCE" `
-  -PlanOnly
-```
-
 PlanOnly requires the exact intended resource but does not open VISA, touch
 hardware, or send live SCPI. Console and shareable output redact the resource;
 `-DebugArtifacts` retains it in local private evidence.
-
-See the Live runner parameters table above.
 
 ### Real Live
 
@@ -1479,27 +1594,6 @@ Both scripts normally retain `shareable/report.json` and
 `shareable/summary.md`. Use `-DebugArtifacts` for detailed diagnostics.
 Keep any `private/` artifacts local. See [Contributing](../testing-guidelines.md#contributor-workflow)
 for artifact handling, evidence acceptance, and Product Live decisions.
-
-### Full and Debug Examples
-
-The following **hardware-free** Full checks require a clean Git working tree
-and the documented Windows PowerShell/project-Python reference environment:
-
-```powershell
-.\scripts\preflight-cli.ps1 -Target all -Suite full -DebugArtifacts
-
-.\scripts\live-cli-check.ps1 `
-  -Target keysight-33512b `
-  -Connection usb `
-  -Backend system `
-  -Resource "$env:WAVEGEN_TOOL_RESOURCE" `
-  -Suite full `
-  -PlanOnly
-```
-
-`-DebugArtifacts` is optional and can also be used on the live runner to
-retain detailed private diagnostics. PlanOnly requires an intended resource
-but does not open it.
 
 **Real Live Full is an opt-in hardware operation**, not a normal documentation
 or CI check. Only after preparing the physical instrument, oscilloscope,
@@ -1520,29 +1614,6 @@ the same runner can be invoked without `-PlanOnly`:
 - Real Full can explicitly turn main output on for permitted observation cases, which require a scope observation and safe-off cleanup.
 - The dedicated Sync control case checks Sync ON then OFF by instrument readback.
 - Only Real Live Full performs this reset.
-
-## Independent settings readback
-
-Use `readback-waveform` to inspect the active basic waveform and its applicable settings, `readback-output` for load, polarity, voltage limits (including disabled limits), autorange and output state, and `readback-sync` for instrument-wide Sync state, source channel, mode and polarity. Waveform and Output accept `--channel`; Sync does not.
-
-```powershell
-uv run wavegen-tool readback-waveform --simulate --model keysight-33512b --channel 2 --json
-uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel 1 --json
-uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
-```
-
-- Each command is read-only, has no dry-run result, and is restricted to simulation or explicit contributor live validation.
-- For the latter use the explicit model, validation-policy flag, and operator-selected resource.
-- Worker simulation retains state between jobs; separate Direct CLI simulator processes do not.
-- The offline `capabilities` response includes additive `settings_metadata` for editor operations, parameters, units, choices, nominal limits and support scope.
-- Use `modulation_sources.configurable_by_channel` for actual source tokens; `readable_only_values` identifies states not accepted by configuration.
-- Core validation remains authoritative.
-- For internal PRBS modulation, `internal_frequency_hz` means bit/s, not Hz; use `internal_function` and `readback_units` to interpret it.
-- Valid instrument AM depth up to 120% can be read, but configuration remains limited to 0–100%.
-- Gated Noise has no effective Burst start phase, so that field is omitted.
-- Full validation uses independent reads after selected configuration cases; Preflight retains simulator state for those reads.
-- Smoke remains unchanged.
-- See the [JSON contract](../contracts/wavegen-cli-jsonl-contract.md).
 
 ## Troubleshooting
 

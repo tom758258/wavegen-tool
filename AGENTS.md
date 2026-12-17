@@ -128,15 +128,21 @@ planning, simple and surgical changes, and text-file hygiene.
 - English documentation is the default. Keep English and Traditional Chinese
   documentation semantically aligned and update both together. Only the root
   README language pair provides cross-language navigation; localized component
-  READMEs and User Guides link to the corresponding language when available.
+  READMEs and User Guides link only to same-language counterparts.
   WebUI/Desktop Help follows the UI language; CLI Help follows `--lang`.
   Traditional Chinese User Guides use Chinese-first UI labels with the exact
   English labels in parentheses at headings, key steps or first use; preserve
-  machine identifiers and avoid repeated annotations in ordinary prose. If bundled
-  offline Help is introduced, follow its documented generation workflow, use
-  the existing generator, and synchronize only the generated assets owned by
-  the affected runtime surface(s). Generated Help HTML must not be manually
-  maintained as a second documentation source.
+  machine identifiers and avoid repeated annotations in ordinary prose. The
+  bundled offline Help is generated from the canonical bilingual guides and
+  supported-models documents: follow the generation workflow in
+  `docs/help/README.md` and use the existing generator, which rewrites both
+  the CLI and WebUI/Desktop Help bundles together, then verify with its
+  check mode. Generated Help HTML must not be manually maintained as a
+  second documentation source.
+- English-only exceptions with no Traditional Chinese counterpart are
+  `AGENTS.md`, `docs/testing-guidelines.md`,
+  `docs/architecture/monorepo-layout.md`, `docs/contracts/`,
+  `docs/help/README.md`, and `docs/webui/web-ui-change-rules.md`.
 - Do not place personal filesystem paths, real VISA resources, instrument
   serial numbers, private lab addresses, or link-local/private network
   addresses in tracked public documentation.

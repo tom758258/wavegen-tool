@@ -33,7 +33,7 @@ Core 識別以下製造商欄位：
 
 dry-run 不執行 VISA I/O。模擬器結果是具確定性的測試行為，並非實體型號、Backend、連線或命令系列已驗證的證據。
 
-三種已註冊型號的 dry-run 與模擬均支援 AM、FM、PM、PWM 和 Sum 的 sine、square、rising ramp、triangle 及 falling ramp 調變波形，並套用各模式的載波限制。
+三種已註冊型號的 dry-run 與模擬均支援 AM、FM、PM、PWM 和 Sum 的 sine、square、上升斜坡（up-ramp）、triangle 及下降斜坡（down-ramp）調變波形，並套用各模式的載波限制。
 
 Arbitrary 命令在 dry-run 與模擬支援 33512B 的 Channel 1 和 2（160 MSa/s），以及 33521B 的 Channel 1（250 MSa/s）。標準 33510B Profile 拒絕 Arbitrary。
 
@@ -55,7 +55,7 @@ Arbitrary 命令在 dry-run 與模擬支援 33512B 的 Channel 1 和 2（160 MSa
 - `PYVISA_LIBRARY` 無法覆寫 Wavegen 選用的 wrapper 或指定自訂 VISA 程式庫。
 - 所選 Backend 無法載入時，操作會失敗，不會自動切換 Backend。
 
-一般實機控制不會掃描、推斷、猜測或自動選擇 Resource。資源探索僅由明確的 `list-resources` 診斷命令進行，並不授予直接控制支援。
+一般實機控制不會掃描、推斷、猜測或自動選擇 Resource。資源探索僅由明確的 `list-resources` 診斷命令進行，並不授予直接控制支援。僅實機探索（live-only discovery）在 `system` Backend 檢查 USB、TCPIP 與 ASRL 候選，在 `@py` 僅檢查 TCPIP 候選；探索到 ASRL 資源不授予其識別或控制支援。
 
 ## Product Live 功能範圍
 
@@ -81,7 +81,7 @@ Direct CLI 與 Worker 在 dry-run 及模擬中提供 Arbitrary 操作。Core 在
 
 33510B 與 33512B 支援明確的相位同步、透過既有波形命令設定相對相位、整台儀器的 Bus 觸發、聯合主輸出、頻率比例／偏移耦合、電壓耦合、追蹤（包含反相追蹤）、以另一通道為來源的 AM/FM/PM/PWM/Sum、Combine 及雙通道狀態。33521B 支援相位同步，但拒絕僅限雙通道的命令。
 
-新操作及另一通道調變僅可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。一般 Product Live 與 Worker Live 維持不變。既有的 Bus 觸發與相位參數保留先前的接收範圍。無硬體驗證不是實體時序、極性、調變或耦合效能的證據。
+相位同步、聯合主輸出、耦合、追蹤、Combine、雙通道狀態及另一通道調變僅可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。一般 Product Live 與 Worker Live 維持不變。既有的 Bus 觸發與相位參數保留先前的接收範圍。無硬體驗證不是實體時序、極性、調變或耦合效能的證據。
 
 ## 所選通道安全
 
