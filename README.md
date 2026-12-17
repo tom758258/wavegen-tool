@@ -181,43 +181,9 @@ Product Live control. See [resource listing](docs/cli/README.md#visa-resource-li
 
 Extract the whole Windows x64 ZIP to one folder and open **Wavegen Tool.exe**.
 Windows needs neither Python nor Node.js to run the extracted application.
-
-#### Included applications
-
-| Executable | Purpose |
-| --- | --- |
-| `Wavegen Tool.exe` | Desktop application |
-| `wavegen-tool.exe` | Direct CLI |
-| `wavegen-tool-webui-launcher.exe` | Launcher for opening the WebUI in your browser |
-| `wavegen-tool-webui-host.exe` | Local WebUI Host |
-
-Keep `wavegen-tool-webui-host.exe` and the shared `_internal` folder next to
-the other executables. Each desktop or launcher session owns its local WebUI Host.
-
-#### Port configuration
-
-The desktop tries port 8030 first and may use an available port through 8129.
-To select a fixed port, run the desktop from PowerShell with
-`& './Wavegen Tool.exe' --port 8031`. The browser launcher also offers port
-selection in its window.
-
-#### Session and shutdown
-
-- The Wavegen Tool menu lets you reopen the window, return to controls after an interrupted quit, or retry shutdown.
-- If the display process closes unexpectedly on Windows, those actions are available from the Wavegen tray icon.
-- Review any output warning before leaving an instrument unattended.
-- If startup identity verification fails, retry safe shutdown and restart; returning to controls is not permitted for an unverified Host.
-
-#### Live instrument access and Help
-
-Dry-run and Sim work without an instrument. For live work, explicitly select
-the hardware resource and follow the [WebUI user guide](docs/webui/USER_GUIDE.md).
-
-System VISA requires a separately installed vendor runtime when that backend
-is used. The bundled `@py` backend supports admitted TCPIP/LAN connections.
-Product Live USB requires system VISA.
-
-Help is available offline in English and Traditional Chinese.
+See the [WebUI / Desktop README](docs/webui/README.md#windows-desktop) for the
+included applications, port configuration, and session behavior, and the
+[WebUI / Desktop User Guide](docs/webui/USER_GUIDE.md) for operation.
 
 ## Build
 
@@ -233,23 +199,13 @@ Artifacts are written to `dist/`. This uses the root `pyproject.toml` and its
 
 ### Versioned Windows release
 
-#### Build prerequisites and source desktop
-
 On Windows x64, install 64-bit Python 3.13 with Tcl/Tk, Node.js 22.12 or later
-in the 22 series, and uv. From the repository root:
-
-```powershell
-uv sync --python 3.13 --all-extras --locked --link-mode=copy
-npm --prefix desktop ci
-npm --prefix desktop start
-```
-
-Source desktop resolves Python from `.venv`. Set `WAVEGEN_DESKTOP_PYTHON`
-to the full path of another interpreter that has this checkout and the
-`webui` extra installed. For a specific source port, use
-`npm --prefix desktop start -- --port 8031`.
-
-#### Build commands
+in the 22 series, and uv. From the repository root,
+`uv sync --python 3.13 --all-extras --locked --link-mode=copy` and
+`npm --prefix desktop ci` prepare the environment; `npm --prefix desktop start`
+runs the source desktop (Python resolves from `.venv`, or set
+`WAVEGEN_DESKTOP_PYTHON` to another interpreter with this checkout and the
+`webui` extra installed; append `-- --port 8031` for a specific source port).
 
 | Command from the repository root | Output |
 | --- | --- |
@@ -259,73 +215,11 @@ to the full path of another interpreter that has this checkout and the
 | `./scripts/release-acceptance.ps1` | `.tmp_tests/release_acceptance/run-*/` with `release/<version>/`, `report.json` and `summary.md` |
 
 Use a fresh `release/<version>/` for each release build. The release ZIP extracts to
-`wavegen-tool-<version>/`.
-
-#### Release acceptance prerequisites
-
-- Use a complete, clean committed checkout, without sparse checkout, skip-worktree or assume-unchanged index flags.
-- Run from the project `.venv` with 64-bit Python 3.13 including Tcl/Tk on Windows x64. The actual environment must match `uv.lock` (`uv sync --check --locked --all-extras`), and the versions in `pyproject.toml`, the installed distribution, the Desktop manifests and `uv.lock` must agree.
-- Git, uv, npm, Windows PowerShell and PowerShell 7 are required. Node.js
-  22.12 or later in the 22 series is the documented operating requirement.
-  Python optimization must be disabled and `PYTHONPATH` unset or empty.
-  External import paths are not allowed.
-
-#### Formal acceptance
-
-Every formal acceptance run executes the complete hardware-free test suite in
-that run; results from earlier runs, caches or CI are never reused. There is
-no test-mode selection. The fixed pytest command is:
-
-```powershell
-.\.venv\Scripts\python.exe -E -s -m pytest tests -q -rs -m "not hardware" `
-  --strict-markers -p no:cacheprovider -p scripts._required_pytest `
-  --basetemp <run>\pytest-no-hardware --junitxml <run>\release-pytest.xml
-```
-
-Only cases explicitly marked `hardware` may be deselected. Unexpected
-deselection, skips, missing or zero cases, and failures block acceptance.
-Desktop Node tests run after pytest. Optional `-OutputRoot` selects the
-acceptance output directory below `.tmp_tests/`.
-
-#### Acceptance process
-
-1. Verify the clean committed HEAD, Windows x64 tools, the actual locked
-   Python 3.13 environment and version agreement.
-2. Run the fixed full no-hardware pytest once, then the Desktop Node tests.
-3. Build once from a source snapshot bound to the checked HEAD, using the
-   shared builders, `uv build` constraints and locked npm installation.
-4. Verify the ZIP layout, runtime, licenses, wheel/sdist names, versions,
-   distribution metadata and wheel entry points.
-5. Install the wheel and source distribution in two separate clean
-   environments and run the packaged runtime smoke, including
-   `manifest --json`.
-6. Test the extracted Windows executables from a path with spaces and
-   non-ASCII characters.
-7. Run the existing `-PlanOnly` validation with its built-in Preflight using
-   the synthetic test resource, verifying `hardware_touched=false` and
-   `visa_io_performed=false`. No instrument is connected.
-8. Re-verify HEAD, the clean working tree, whitespace and the four original
-   artifacts.
-
-Any required stage failure returns a non-zero exit, marks later stages
-`not_run`, and stops formal handover. Ordinary `bundle`, `desktop` and
-`release` builds do not run the full tests and do not claim acceptance.
-
-#### Reports and release artifacts
-
-- `report.json` and `summary.md` record the commit, version, test results,
-  each stage's status and duration, and the SHA-256 of the four original
-  artifacts (Windows ZIP, wheel, source distribution and `checksums.txt`).
-- Only artifacts from the same passed acceptance run are staged for upload.
-  Staging copies are re-verified against the report hashes before upload,
-  and the optional Draft path re-verifies the downloaded artifacts and
-  report for the same commit. Wrong-commit, failed, missing or
-  hash-mismatched artifacts are refused.
-- Node TAP and stderr are retained locally in `release-node.txt` and
-  `release-node.stderr.txt` even on test failure; raw test logs are not
-  uploaded.
-- Keep the notice and license files with the Windows program.
-- Verify the SHA-256 hashes in `checksums.txt` against the delivered files.
+`wavegen-tool-<version>/`. Formal acceptance always runs the complete
+hardware-free test suite in that run and builds once from a source snapshot
+bound to the checked clean HEAD; prerequisites, the acceptance process,
+reports, the on-demand Build Windows workflow, and Draft conditions are in
+[Testing Guidelines](docs/testing-guidelines.md#release-acceptance).
 
 ## Test
 
@@ -346,96 +240,37 @@ also perform a hardware-free CLI preflight:
 .\scripts\preflight-cli.ps1 -Target all
 ```
 
-### Real Live Full validation
-
-The separately initiated Real Live Full suite is **not** a default test.
-
-- As a specific validation exception, it performs a bounded `*RST` before each independent case, only after verifying all outputs OFF, then checks completion and the safe-off state.
-- Normal CLI, Worker, dry-run, simulator, and preflight paths do not perform this reset.
-- Real hardware validation requires an explicit operator resource and the procedures in [Contributing](docs/testing-guidelines.md#contributor-workflow).
-
-### Native Windows review
-
-Perform these checks on the same revision, with simulation or dry-run selected
-and without a connected instrument.
-
-**Visual checks**
-
-1. Open the extracted Electron and browser launchers.
-2. Check the window and taskbar icons at normal and higher display scaling.
-3. Resize the window, switch themes and languages, and open both offline Help pages.
-
-**Functional checks**
-
-1. Run a Dry-run and a Sim operation.
-2. Toggle simulated output on to exercise the quit warning, return to controls, then turn simulated output off and quit.
-3. Confirm the owned Host port closes.
-4. Try an occupied fixed port and verify that the app reports the startup failure.
-
-### GitHub Actions: Build Windows
-
-The **Build Windows** GitHub Actions workflow runs on demand.
-
-| `build_mode` | Download contents |
-| --- | --- |
-| `bundle`, `desktop` | Download ZIP containing a ZIP whose root is `wavegen-tool/` |
-| `release` (default), `release-acceptance` | Windows ZIP, wheel, source archive and `checksums.txt` directly, without a version directory |
-
-Downloads are named `wavegen-tool-windows-<build_mode>-<short-sha>` and
-retained for 30 days. Acceptance reports are uploaded separately with an
-`-report` suffix.
-
-**Draft release and publication**
-
-The `create_draft` option defaults to off. Creating a draft requires:
-
-- An explicit request on `main`.
-- `release-acceptance` mode.
-- A passing acceptance report for the same commit and artifact hashes.
-- Remote `main` still at the accepted commit; if `main` has advanced, the
-  draft is refused.
-- No existing release or tag for the version; the draft tag is named
-  `v<version>`, and an existing `v<version>` release or tag is refused
-  rather than overwritten.
-
-Complete the native Windows review before publishing, which remains a separate action.
+The separately initiated Real Live Full suite is **not** a default test; real
+hardware validation requires an explicit operator resource and the procedures
+in [Testing Guidelines](docs/testing-guidelines.md#real-instrument-validation-workflow).
+Before publishing a release, complete the native Windows review and the formal
+release acceptance described in
+[Testing Guidelines](docs/testing-guidelines.md#release-acceptance); the
+**Build Windows** GitHub Actions workflow runs on demand.
 
 ## Documentation
 
-Core:
-
-- [Core overview](docs/core/README.md)
-- [Supported models](docs/core/supported-models.md)
-
-CLI:
-
-- [CLI guide and examples](docs/cli/README.md)
+- [Changelog](CHANGELOG.md)
+- [Core README](docs/core/README.md)
+- [Supported Models](docs/core/supported-models.md)
 - [CLI User Guide](docs/cli/USER_GUIDE.md)
-
-WebUI / Desktop:
-
+- [CLI README](docs/cli/README.md)
 - [WebUI / Desktop README](docs/webui/README.md)
 - [WebUI / Desktop User Guide](docs/webui/USER_GUIDE.md)
-- [Web UI change rules](docs/webui/web-ui-change-rules.md)
-
-Contracts:
-
-- [Wavegen CLI JSON / JSONL contract](docs/contracts/wavegen-cli-jsonl-contract.md)
-- [Wavegen Worker contract](docs/contracts/wavegen-worker-contract.md)
-- [Wavegen orchestrator workflows](docs/contracts/wavegen-orchestrator-workflows.md)
-- [Wavegen WebUI API contract](docs/contracts/wavegen-webui-api-contract.md)
-- [Common CLI JSONL contract](docs/contracts/common-cli-jsonl-contract.md)
-- [Common Worker protocol](docs/contracts/common-worker-protocol.md)
-- [Common orchestrator workflows](docs/contracts/common-orchestrator-workflows.md)
-- [Common streaming extension](docs/contracts/common-streaming-extension.md)
-
-Other:
-
-- [Monorepo layout](docs/architecture/monorepo-layout.md)
-- [Testing guidelines](docs/testing-guidelines.md)
-- [Help maintenance](docs/help/README.md)
-- [Agent instructions](AGENTS.md)
-- [Changelog](CHANGELOG.md)
+- [WebUI Change Rules](docs/webui/web-ui-change-rules.md)
+- [Monorepo Layout](docs/architecture/monorepo-layout.md)
+- [Public Contracts](docs/contracts/)
+- [Wavegen CLI JSON / JSONL Contract](docs/contracts/wavegen-cli-jsonl-contract.md)
+- [Wavegen Worker Contract](docs/contracts/wavegen-worker-contract.md)
+- [Wavegen Orchestrator Workflows](docs/contracts/wavegen-orchestrator-workflows.md)
+- [Wavegen WebUI API Contract](docs/contracts/wavegen-webui-api-contract.md)
+- [Common CLI JSON / JSONL Contract](docs/contracts/common-cli-jsonl-contract.md)
+- [Common Worker Protocol](docs/contracts/common-worker-protocol.md)
+- [Common Orchestrator Workflows](docs/contracts/common-orchestrator-workflows.md)
+- [Common Streaming Extension](docs/contracts/common-streaming-extension.md)
+- [Help Maintenance](docs/help/README.md)
+- [Testing Guidelines](docs/testing-guidelines.md)
+- [Agent Instructions](AGENTS.md)
 
 ## Contributing
 

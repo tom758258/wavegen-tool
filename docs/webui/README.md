@@ -1,7 +1,5 @@
 # Wavegen Tool WebUI / Desktop
 
-For the Windows desktop app and portable ZIP, see the [Windows desktop and packaging guide](../../README.md#windows-desktop).
-
 ## Documentation Set
 
 See the [User Guide](USER_GUIDE.md) for operation and safety.
@@ -24,7 +22,46 @@ the Launcher.
 
 ## Windows Desktop
 
-Extract the Windows x64 ZIP and run `Wavegen Tool.exe`; the Browser Launcher is `wavegen-tool-webui-launcher.exe`. Keep the shared `_internal` and the Host executable `wavegen-tool-webui-host.exe`. See the [project README](../../README.md#build) for build and acceptance.
+Extract the whole Windows x64 ZIP to one folder and open **Wavegen Tool.exe**.
+Windows needs neither Python nor Node.js to run the extracted application.
+See the [project README](../../README.md#build) for build and acceptance.
+
+#### Included applications
+
+| Executable | Purpose |
+| --- | --- |
+| `Wavegen Tool.exe` | Desktop application |
+| `wavegen-tool.exe` | Direct CLI |
+| `wavegen-tool-webui-launcher.exe` | Launcher for opening the WebUI in your browser |
+| `wavegen-tool-webui-host.exe` | Local WebUI Host |
+
+Keep `wavegen-tool-webui-host.exe` and the shared `_internal` folder next to
+the other executables. Each desktop or launcher session owns its local WebUI Host.
+
+#### Port configuration
+
+The desktop tries port 8030 first and may use an available port through 8129.
+To select a fixed port, run the desktop from PowerShell with
+`& './Wavegen Tool.exe' --port 8031`. The browser launcher also offers port
+selection in its window.
+
+#### Session and shutdown
+
+- The Wavegen Tool menu lets you reopen the window, return to controls after an interrupted quit, or retry shutdown.
+- If the display process closes unexpectedly on Windows, those actions are available from the Wavegen tray icon.
+- Review any output warning before leaving an instrument unattended.
+- If startup identity verification fails, retry safe shutdown and restart; returning to controls is not permitted for an unverified Host.
+
+#### Live instrument access and Help
+
+Dry-run and Sim work without an instrument. For live work, explicitly select
+the hardware resource and follow the [WebUI user guide](USER_GUIDE.md).
+
+System VISA requires a separately installed vendor runtime when that backend
+is used. The bundled `@py` backend supports admitted TCPIP/LAN connections.
+Product Live USB requires system VISA.
+
+Help is available offline in English and Traditional Chinese.
 
 ## Private Desktop Host and Lifecycle
 

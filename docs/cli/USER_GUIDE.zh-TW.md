@@ -1,31 +1,48 @@
 # Wavegen Tool CLI 使用指南
 
-[支援型號](../core/supported-models.zh-TW.md)
+本指南適用於使用隨附 CLI 執行檔或已安裝 `wavegen-tool` 指令設定支援波形產生器的操作人員，重點為一般命令列操作、執行模式與輸出安全。支援的型號、Backend 與操作範圍見[支援型號](../core/supported-models.zh-TW.md)。
 
 ## 選擇介面（Choose Your Interface）
 
-- CLI 適合命令列與自動化。Desktop 或 Browser WebUI 適合圖形操作。
-- 完整解壓縮 Windows ZIP 後使用 `wavegen-tool.exe`；Python 安裝版使用 `wavegen-tool`。
-- 從 checkout 可加上 `uv run`。
+Windows 發行包提供三種操作入口，皆共用相同的波形產生器 Core；瀏覽器 WebUI 與 Desktop 使用相同的圖形操作流程。
 
-## 啟動 CLI 與開啟指南（Start the CLI and Open Help）
+| 執行檔 | 操作介面 | 適用情境 |
+| --- | --- | --- |
+| `wavegen-tool.exe` | CLI 命令列 | 終端機操作、腳本與自動化 |
+| `wavegen-tool-webui-launcher.exe` | 瀏覽器 WebUI | 在本機瀏覽器中操作圖形介面 |
+| `Wavegen Tool.exe` | Desktop | 在獨立應用程式視窗中操作圖形介面 |
 
-在 PowerShell 或終端機執行。指南以預設瀏覽器離線開啟，不需啟動 WebUI 或連接儀器。
+本指南說明 CLI。圖形操作請使用瀏覽器 WebUI 或 Desktop 及其隨附離線說明。私有的 `wavegen-tool-webui-host.exe` 由 Desktop 與 Launcher 管理，不是第四個操作入口。請勿以多個程序同時控制同一台實體儀器。
+
+## 啟動 CLI（Start The CLI）
+
+先將 Windows ZIP 完整解壓縮至同一個資料夾，並保留所有檔案與共用的 `_internal` 資料夾。在解壓後的資料夾中開啟 PowerShell，檢查 CLI：
 
 ```powershell
-wavegen-tool --help
-wavegen-tool user-guide --lang en
-wavegen-tool user-guide --lang zh-TW
-wavegen-tool configure-sine --help
+.\wavegen-tool.exe --help
 ```
 
-## 選擇執行模式（Choose an Execution Mode）
+本指南範例使用 Windows 執行檔寫法。已安裝的 Python 發行版提供相同的 `wavegen-tool` 指令；將範例中的 `.\wavegen-tool.exe` 換成 `wavegen-tool` 即可。
 
-| 模式 | 用途 |
-| --- | --- |
-| `--dry-run` | 檢查 SCPI 計畫，不連線 |
-| `--simulate` | 記憶體模擬器，不連線 |
-| 實機（Live） | 明確選取 Resource，依型號及功能支援範圍操作 |
+## 開啟使用指南（Open The User Guide）
+
+指南以預設瀏覽器離線開啟，不需啟動 WebUI 或連接儀器。預設語言為英文：
+
+```powershell
+.\wavegen-tool.exe user-guide
+.\wavegen-tool.exe user-guide --lang zh-TW
+.\wavegen-tool.exe configure-sine --help
+```
+
+各指令的精確參數請用 `<command> --help` 查詢。
+
+## 選擇執行模式（Choose An Execution Mode）
+
+| 模式 | 參數 | 行為 |
+| --- | --- | --- |
+| 模擬（Simulate） | `--simulate` | 記憶體模擬器，不連線 |
+| 僅規劃（Dry-run） | `--dry-run` | 檢查 SCPI 計畫，不連線 |
+| 實機（Live） | `--resource <exact resource>` | 明確選取 Resource，依型號及功能支援範圍操作 |
 
 僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 `--model`（省略 `--model` 時預設 `keysight-33521b`）。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。
 
@@ -34,11 +51,11 @@ wavegen-tool configure-sine --help
 設定 1 kHz、0.1 Vpp 正弦波（Sine）；輸出保持 OFF。模擬的一次性 CLI 呼叫不保留跨程序狀態，持續狀態請使用 Worker。
 
 ```powershell
-wavegen-tool configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
-wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
+.\wavegen-tool.exe configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
+.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
 ```
 
-## 連接儀器（Connect to an Instrument）
+## 連接儀器（Connect To An Instrument）
 
 | Backend | USB | TCPIP / LAN |
 | --- | --- | --- |
@@ -52,22 +69,22 @@ wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 100
 - 33510B 不支援 Product Live。
 
 ```powershell
-wavegen-tool list-resources --backend system
-wavegen-tool list-resources --backend '@py'
-wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend system --json
-wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend '@py' --json
+.\wavegen-tool.exe list-resources --backend system
+.\wavegen-tool.exe list-resources --backend '@py'
+.\wavegen-tool.exe identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend system --json
+.\wavegen-tool.exe identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend '@py' --json
 ```
 
 上述兩個 identify 範例擇一執行；`@py` 僅適用 TCPIP。
 
-## 輸出與安全（Output and Safety）
+## 輸出與安全（Output And Safety）
 
 - 先檢查負載（Load）、振幅（Amplitude）、偏移（Offset）、接地及通道。
 - 一般組態設定使受影響輸出保持 OFF。只有明確 `output --state on` 或明確啟動包含 Output ON 的工作流程／Software Sequence 才可開啟主輸出。
 - 結束時明確關閉輸出並讀取狀態；未知狀態不能當成 OFF。
 - Ctrl+C 或 Worker Stop 不等於緊急關閉輸出。
 
-### 明確授權的實機正弦波操作範例（Explicitly authorized Live sine example）
+### 明確授權的實機正弦波操作範例（Explicitly Authorized Live Sine Example）
 
 此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。
 
@@ -76,43 +93,43 @@ wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend '@py' --
 ```powershell
 $env:WAVEGEN_TOOL_RESOURCE = "<your exact VISA resource>"
 $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
-wavegen-tool identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --json
-wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+.\wavegen-tool.exe identify --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --json
+.\wavegen-tool.exe status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
 ```
 
 確認識別成功、通道及目前輸出狀態。先確認安全 OFF，再設定波形並讀回。
 
 ```powershell
-wavegen-tool configure-sine --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
-wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+.\wavegen-tool.exe configure-sine --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
+.\wavegen-tool.exe status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
 ```
 
 確認設定成功且輸出 OFF，讀回頻率、振幅等適用值。只有在確定實體負載及訊號安全、需要輸出時，才另行執行：
 
 ```powershell
-wavegen-tool output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state on --json
-wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+.\wavegen-tool.exe output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state on --json
+.\wavegen-tool.exe status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
 ```
 
 結束時或發生可控制的失敗時，明確關閉輸出並確認：
 
 ```powershell
-wavegen-tool output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state off --json
-wavegen-tool status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
+.\wavegen-tool.exe output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --state off --json
+.\wavegen-tool.exe status --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend $backend --channel 1 --json
 ```
 
 任一步驟失敗都不要繼續開啟輸出；若通訊中斷或無法確認 OFF，請使用儀器的實體安全控制並直接確認。程序中斷不保證 OFF。
 
-## 系統資訊與讀回（System Information and Readback）
+## 系統資訊與讀回（System Information And Readback）
 
 `capabilities` 顯示規劃能力，`status` 及 `readback-advanced` 讀取目前狀態；獨立波形（Waveform）、輸出（Output）及同步（Sync）讀回在一般產品介面僅供模擬。`read-errors` 會消耗錯誤佇列。
 
 ```powershell
-wavegen-tool capabilities --model keysight-33512b --json
-wavegen-tool status --simulate --model keysight-33512b --channel 2 --json
-wavegen-tool readback-waveform --simulate --model keysight-33512b --channel 2 --json
-wavegen-tool readback-output --simulate --model keysight-33521b --channel 1 --json
-wavegen-tool readback-sync --simulate --model keysight-33512b --json
+.\wavegen-tool.exe capabilities --model keysight-33512b --json
+.\wavegen-tool.exe status --simulate --model keysight-33512b --channel 2 --json
+.\wavegen-tool.exe readback-waveform --simulate --model keysight-33512b --channel 2 --json
+.\wavegen-tool.exe readback-output --simulate --model keysight-33521b --channel 1 --json
+.\wavegen-tool.exe readback-sync --simulate --model keysight-33512b --json
 ```
 
 ## 基本波形設定（Basic Waveform Configuration）
@@ -120,56 +137,56 @@ wavegen-tool readback-sync --simulate --model keysight-33512b --json
 支援正弦波（Sine）、方波（Square）、斜坡波（Ramp）、三角波（Triangle）、脈衝波（Pulse）、直流（DC）、雜訊（Noise）、PRBS。使用對應的 `configure-* --help` 查詢參數。通道預設 1，振幅使用 Vpp；負載與實際終端必須一致。
 
 ```powershell
-wavegen-tool configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
-wavegen-tool configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
+.\wavegen-tool.exe configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
+.\wavegen-tool.exe configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
 ```
 
-## 調變、訊號相加與突發（Modulation, Sum and Burst）
+## 調變、訊號相加與突發（Modulation, Sum And Burst）
 
 依載波與型號支援 AM、FM、PM、FSK、BPSK、PWM、訊號相加（Sum），以及計數突發（Counted Burst）與閘控突發（Gated Burst）。使用完整參數組；Product Live 有額外限制，先查閱支援型號。
 
 ```powershell
-wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
-wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
+.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
+.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
 ```
 
-## 掃頻與頻率清單掃頻（Frequency Sweep and List Sweep）
+## 掃頻與頻率清單掃頻（Frequency Sweep And List Sweep）
 
 線性與對數掃頻使用起止頻率與時間。清單掃頻（List Sweep）最多 128 個頻率；立即（Immediate）觸發使用共用停留時間（Dwell time），匯流排（Bus）模式省略停留時間並另行觸發。
 
 ```powershell
-wavegen-tool configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
-wavegen-tool configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
+.\wavegen-tool.exe configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
+.\wavegen-tool.exe configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
 ```
 
-## 輸出、觸發與同步（Output, Trigger and Sync）
+## 輸出、觸發與同步（Output, Trigger And Sync）
 
 `configure-output` 設定負載、極性、限制與自動量程（Autorange）；`trigger` 為整台儀器的 匯流排觸發（Bus Trigger）。Product Live 僅允許明確關閉同步輸出（Sync OFF），不可將模擬同步設定當成實機支援。
 
 ```powershell
-wavegen-tool configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
-wavegen-tool configure-sync --dry-run --model keysight-33512b --source-channel 2 --mode carrier --polarity inverted
-wavegen-tool output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend system --channel 1 --state off
+.\wavegen-tool.exe configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
+.\wavegen-tool.exe configure-sync --dry-run --model keysight-33512b --source-channel 2 --mode carrier --polarity inverted
+.\wavegen-tool.exe output --resource "$env:WAVEGEN_TOOL_RESOURCE" --backend system --channel 1 --state off
 ```
 
-## 雙通道操作（Dual-channel Operations）
+## 雙通道操作（Dual-Channel Operations）
 
 雙通道型號支援適用的耦合（Coupling）、追蹤（Tracking）、合併（Combine）、群組輸出（Group Output）及另一通道調變（Other-channel modulation）的離線操作；單通道 33521B 不提供第二通道。設定聯合拓撲時先確認所有相關輸出 OFF。
 
 ```powershell
-wavegen-tool configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
-wavegen-tool output --model keysight-33512b --simulate --channel all --state off --json
+.\wavegen-tool.exe configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
+.\wavegen-tool.exe output --model keysight-33512b --simulate --channel all --state off --json
 ```
 
-## 任意波形與序列（Arbitrary and Sequences）
+## 任意波形與序列（Arbitrary And Sequences）
 
 33512B 與 33521B 支援適用的任意波形（Arbitrary）離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。
 
 原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行。
 
 ```powershell
-wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
-wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
+.\wavegen-tool.exe configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
+.\wavegen-tool.exe run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 ```
 
 將以下內容以 UTF-8 儲存為 `sequence.json`，再執行上方 Dry-run 指令。計畫應依序顯示設定、ON、等待 1 秒與 OFF。改成 `--simulate` 可在同一模擬程序中執行，完成後檢查清理結果。
@@ -263,8 +280,8 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 ```
 
 ```powershell
-wavegen-tool run-timed-output --file waveform.json --duration-s 2 --dry-run --json
-wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
+.\wavegen-tool.exe run-timed-output --file waveform.json --duration-s 2 --dry-run --json
+.\wavegen-tool.exe run-waveform-sequence --file waveforms.json --dry-run --json
 ```
 
 ## Worker 自動化（Worker Automation）
@@ -274,19 +291,19 @@ Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與�
 終端機 1：啟動模擬 Worker，讓它持續執行。
 
 ```powershell
-wavegen-tool worker --mode simulate --control-port 8765
+.\wavegen-tool.exe worker --mode simulate --control-port 8765
 ```
 
 終端機 2：等待就緒、傳送指令、確認狀態，再停止 Worker。
 
 ```powershell
-wavegen-tool wait-ready --port 8765 --json
-wavegen-tool send-command --port 8765 --command status --context-json '{"mode":"simulate","planning_model_id":"keysight-33521b"}' --json
-wavegen-tool worker-status --port 8765 --json
-wavegen-tool worker-stop --port 8765 --json
+.\wavegen-tool.exe wait-ready --port 8765 --json
+.\wavegen-tool.exe send-command --port 8765 --command status --context-json '{"mode":"simulate","planning_model_id":"keysight-33521b"}' --json
+.\wavegen-tool.exe worker-status --port 8765 --json
+.\wavegen-tool.exe worker-stop --port 8765 --json
 ```
 
-## 常見問題與停止（Common Problems and Stopping）
+## 常見問題與停止（Common Problems And Stopping）
 
 | 問題 | 處理 |
 | --- | --- |
@@ -296,4 +313,4 @@ wavegen-tool worker-stop --port 8765 --json
 | 不確定輸出 | 在安全條件下明確 OFF、讀回或人工確認 |
 | Help 無法開啟 | 確認完整解壓縮或重新安裝工具 |
 
-詳細指令參數請見 [CLI README](README.zh-TW.md)。
+詳細指令參數請見 [CLI README](README.zh-TW.md)。圖形操作請從瀏覽器 WebUI 或 Desktop 開啟隨附的 WebUI / Desktop 說明。
