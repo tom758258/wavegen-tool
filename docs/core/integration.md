@@ -5,7 +5,7 @@ adapters. A caller supplies operation inputs and handles presentation; Core
 owns identity, capability lookup, request admission, SCPI planning and
 execution, VISA/backend handling, simulation, and instrument safety.
 
-### Public Import Boundary
+## Public Import Boundary
 
 Core is installed by the single root `wavegen-tool` distribution and imported
 as `wavegen_tool_core`. Core must not import the CLI or WebUI packages.
@@ -24,7 +24,7 @@ are not adapter APIs.
 Adapters must not reimplement model matching, capability decisions, SCPI,
 VISA sessions, selected-channel guards, or output safety.
 
-### Planning Model and Physical Identity
+## Planning Model and Physical Identity
 
 Dry-run and simulator callers select one exact registered model ID:
 
@@ -46,7 +46,7 @@ An expected model ID supplied by an adapter is a guard. It must equal the
 canonical model ID resolved from the live identity. It cannot replace or
 override that identity.
 
-### Capability Lookup and Admission
+## Capability Lookup and Admission
 
 Resolve a canonical model ID before capability lookup or model-specific
 planning. Core owns the current channel counts and frequency limits described
@@ -65,7 +65,7 @@ and both tracking states before independent state-changing operations. Any
 enabled, indeterminate, or failed guard fails closed; Core does not change
 those states.
 
-### Support Policy
+## Support Policy
 
 Normal Product Live support is limited to 33512B and 33521B. The registered
 33510B profile supports hardware-free planning and has a validation-only
@@ -75,7 +75,7 @@ and cannot update support metadata automatically.
 Callers must not infer support from a related model, successful dry-run,
 simulator behavior, a VISA resource string, or an installed backend.
 
-### Dry-run Boundary
+## Dry-run Boundary
 
 Dry-run validates the selected registered model and returns a structured,
 ordered command plan with `executed` false. It must not create a VISA resource
@@ -84,7 +84,7 @@ manager, open a resource, query identity, send SCPI, or mutate a device.
 Use dry-run for inspection and hardware-free tests. Do not describe it as
 real-instrument validation.
 
-### Arbitrary Operations
+## Arbitrary Operations
 
 `run_arbitrary(command, arguments, model=...)` plans without VISA. Use
 `run_arbitrary(command, arguments, resource=..., backend=...,
@@ -115,7 +115,7 @@ the sequence document comes from a local JSON file.
 - A clear reloads the default Arbitrary waveform.
 - Consult the [Keysight Trueform Programming Guide](https://www.keysight.com/us/en/assets/9018-03714/service-manuals/9018-03714.pdf) for the underlying DATA, FUNCtion, FORMat, and TRIGger command semantics.
 
-### Software Sequences
+## Software Sequences
 
 Call `run_software_sequence(document, model=...)` for a hardware-free plan.
 Supply `resource=...` with `resource_manager_factory=...` using a simulator
@@ -159,7 +159,7 @@ verify readback at completion, failure, or controllable interruption. Failed
 cleanup is reported even when all steps completed. Earlier settings and
 Arbitrary memory changes persist unless an operator changes them.
 
-### Simulator Boundary
+## Simulator Boundary
 
 Simulator mode uses Core's in-memory resource manager and state. Registered
 profiles provide deterministic planning and selected-channel behavior; callers
@@ -174,7 +174,7 @@ Worker live admission follows Core Product support. Detected identity remains
 authoritative and an optional `expected_model_id` is only a mismatch guard.
 Do not infer Worker command exposure from the broader Direct Core/CLI surface.
 
-### Live Resource and Backend Boundary
+## Live Resource and Backend Boundary
 
 Live callers must provide one exact resource. Core classifies and validates the
 resource transport and normalized backend before creating a resource manager:
@@ -199,7 +199,7 @@ candidates on the `system` backend and TCPIP candidates only on `@py`;
 discovering an ASRL resource does not grant identify or control support for
 it. Listing a resource does not admit it for direct control.
 
-### SCPI Planning and Execution
+## SCPI Planning and Execution
 
 Core owns command construction, ordering, writes, bounded queries,
 verification, timeout/session handling, and cleanup for its operations.

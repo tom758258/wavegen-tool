@@ -128,7 +128,7 @@ Core imports, the installed CLI in dry-run and simulation, a simulated Worker
 job, and the WebUI with its published extra. Use fake VISA for instrument
 control checks. This environment needs only the product's published dependencies.
 
-## Frontend Static Tests
+## Frontend Node Tests
 
 The `frontend_node` tests exercise the WebUI frontend with Node.js and are
 skipped when Node.js is unavailable, so a run without Node.js does not
@@ -138,7 +138,8 @@ exercise them. Run them from the repository root:
 uv run python -m pytest tests/webui -q -p no:cacheprovider -m frontend_node --basetemp .tmp_tests/frontend-node
 ```
 
-Static WebUI checks protect stable element identifiers, HTTP endpoint and
+Separate static WebUI checks, which the `frontend_node` command above
+does not select, protect stable element identifiers, HTTP endpoint and
 payload field names, and the offline Help bundle. Exercise changed WebUI
 behavior with fake VISA or the Core simulator; see
 [WebUI Change Rules](webui/web-ui-change-rules.md).

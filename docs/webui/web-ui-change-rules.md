@@ -20,6 +20,13 @@ the WebUI and keep the CLI and Worker independent.
 Keep readback, editable fields, and job results distinct. Theme, language,
 and navigation are presentation controls.
 
+- Use existing button styles for the intended action, not the current state: blue for apply, enable, run and trigger; neutral for read, review and local auxiliary actions; red for stop, disable and destructive actions.
+- Diagnostics may retain blue because it consumes error-queue entries.
+- Keep existing state and admission semantics when combining controls.
+- Put identical selection help once below the checkboxes and share its accessible description.
+- Use the existing responsive two-column layout for ordinary fields, including a lone field; keep tables, charts, step cards and long guidance full width.
+- Preview should add information rather than repeat existing summaries.
+
 ## Localization
 
 Keep English and Traditional Chinese controls usable with a keyboard.
@@ -29,10 +36,4 @@ Keep English and Traditional Chinese controls usable with a keyboard.
 Follow the [Testing Guidelines](../testing-guidelines.md) and exercise changed WebUI
 behavior with fake VISA or the Core simulator.
 
-- Use existing button styles for the intended action, not the current state: blue for apply, enable, run and trigger; neutral for read, review and local auxiliary actions; red for stop, disable and destructive actions.
-- Diagnostics may retain blue because it consumes error-queue entries.
-- Keep existing state and admission semantics when combining controls.
-- Put identical selection help once below the checkboxes and share its accessible description.
-- Use the existing responsive two-column layout for ordinary fields, including a lone field; keep tables, charts, step cards and long guidance full width.
-- Preview should add information rather than repeat existing summaries.
 - Check every workspace directly affected by a shared presentation change.

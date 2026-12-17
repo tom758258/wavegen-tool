@@ -5,7 +5,7 @@ hardware-free tests, CLI/Core improvements, and carefully reviewed instrument
 support work. Keep each change narrow and read the documentation for the
 component and contracts it affects.
 
-### Development Setup
+## Development Setup
 
 Work from the repository root with Python 3.10 or newer. The documented
 environment uses `uv`:
@@ -15,7 +15,7 @@ uv sync --all-extras --locked --link-mode=copy
 ```
 
 Run the narrowest relevant hardware-free checks first. Follow the
-[Testing Guidelines](testing-guidelines.md), report every check that was not
+[Testing Guidelines](testing-guidelines.md#what-to-test), report every check that was not
 run, and do not substitute a simulator or dry-run result for hardware evidence.
 
 The canonical broader development checks are:
@@ -30,7 +30,7 @@ Run only the checks relevant to a focused change before expanding to these
 broader commands. A small documentation or isolated regression change does not
 automatically require the full suite and build.
 
-### Architecture and Ownership
+## Architecture and Ownership
 
 Wavegen Tool is one distribution with three import packages:
 
@@ -59,7 +59,7 @@ tools. Use an oscilloscope or another appropriate measurement setup when a
 validation case requires physical evidence. Each case must still meet its
 documented acceptance criteria.
 
-### Testing Expectations
+## Testing Expectations
 
 Every pull request needs relevant hardware-free validation. Documentation-only
 changes and hardware-independent refactors normally need targeted static or
@@ -71,7 +71,7 @@ identity checks, selected-channel behavior, output safety, VISA session or
 cleanup behavior, or the live validation workflow. Discuss unusually broad or
 risky validation scope with a maintainer before using hardware.
 
-### General Contribution Workflow
+## General Contribution Workflow
 
 For changes that can be fully verified without hardware:
 
@@ -81,7 +81,7 @@ For changes that can be fully verified without hardware:
 4. Check affected documentation links and public examples.
 5. Open a focused pull request that states exactly what ran and what did not.
 
-### Real-Instrument Validation Workflow
+## Real-Instrument Validation Workflow
 
 When hardware evidence is required, use this workflow:
 
@@ -98,7 +98,7 @@ development
 -> separate Product Live decision, when applicable
 ```
 
-#### Preflight
+### Preflight
 
 Run the hardware-free readiness check:
 
@@ -124,7 +124,7 @@ Running preflight manually is the recommended readiness step. The live runner
 also invokes the target's preflight automatically before it proceeds, so a
 contributor may see those cases run again.
 
-#### PlanOnly
+### PlanOnly
 
 Create the exact intended live plan before touching hardware. Set a
 PowerShell session variable to the operator-selected VISA resource and pass
@@ -161,7 +161,7 @@ artifacts retain the exact value locally.
 Review the target, connection, backend, channels, representative waveform,
 planned cases, and safety statements before continuing.
 
-#### Real Live
+### Real Live
 
 Run the same command without `-PlanOnly` only after the operator is ready:
 
@@ -322,7 +322,7 @@ Scripts never change Product Live policy. Promotion still requires a separate,
 explicit Core policy change; 33510B remains validation-pending. Evidence stays
 in the sanitized `shareable/` artifacts.
 
-### Artifact Privacy
+## Artifact Privacy
 
 Both runners default to a sanitized `shareable/report.json` and
 `shareable/summary.md`. Add `-DebugArtifacts` to retain detailed raw command
@@ -338,7 +338,7 @@ Never commit or publish a real VISA resource, serial number, raw IDN response,
 private or link-local address, private hostname, personal filesystem path, or
 unredacted lab diagnostic.
 
-### Hardware Evidence in Pull Requests
+## Hardware Evidence in Pull Requests
 
 Keep the pull-request body short and attach the complete generated
 `shareable/` directory. A suitable summary is:
@@ -363,7 +363,7 @@ A failed run still has diagnostic value. Attach its generated shareable
 evidence when available, and distinguish `PASS`, `FAIL`, `N/A`, skipped, and
 planned-only cases. Do not describe an unexercised case as passing.
 
-### Maintainer Evidence Review
+## Maintainer Evidence Review
 
 Maintainers should confirm that:
 
@@ -382,7 +382,7 @@ Cleanup failure, inability to confirm a required safe-OFF result, or a dirty
 final required error queue must not be accepted as passing Product Live
 evidence. Preserve the shareable output from such a run for diagnosis.
 
-### Product Live Decisions
+## Product Live Decisions
 
 Passing Full admission validation provides evidence eligible for a subsequent
 Product Live decision for the exact model and revision:
@@ -397,7 +397,7 @@ corresponding runtime metadata and public documentation changes. A passing
 automatic promotion, an evidence registry, a contributor database, a lifecycle
 state machine, a bot, or a promotion workflow.
 
-### Pull Request Checklist
+## Pull Request Checklist
 
 - [ ] The change is focused and excludes unrelated cleanup.
 - [ ] Relevant hardware-free checks were run and reported accurately.
