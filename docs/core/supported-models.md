@@ -53,8 +53,8 @@ Dry-run does not execute VISA I/O. Simulator results are deterministic test
 behavior, not evidence that a physical model, backend, connection, or command
 family has been validated.
 
-AM, FM, PM, PWM, and Sum support sine, square, rising ramp, triangle, and
-falling ramp modulation shapes in dry-run and simulation on all three
+AM, FM, PM, PWM, and Sum support sine, square, up-ramp, triangle, and
+down-ramp modulation shapes in dry-run and simulation on all three
 registered models. The carrier limits for each mode apply.
 
 Arbitrary commands support dry-run and simulation for 33512B Channels 1 and 2
@@ -85,7 +85,10 @@ without automatic backend fallback.
 
 Normal live control does not scan, infer, guess, or auto-select a resource.
 Resource discovery occurs only through the explicit `list-resources`
-diagnostic command and does not grant direct-control support.
+diagnostic command and does not grant direct-control support. Live-only
+discovery checks USB, TCPIP and ASRL candidates on the `system` backend and
+TCPIP candidates only on `@py`; discovering an ASRL resource does not grant
+identify or control support for it.
 
 ## Product Live Feature Scope
 
@@ -123,7 +126,7 @@ closed. Product Live means the model is admitted by current Core policy; it
 does not claim that every command/backend combination has been independently
 exercised on hardware.
 
-## Dual-channel operations
+## Dual-Channel Operations
 
 The 33510B and 33512B support explicit phase synchronization, relative phase
 configuration through the existing waveform commands, instrument-wide Bus
@@ -132,7 +135,8 @@ tracking (including inverted tracking), other-channel AM/FM/PM/PWM/Sum, Combine,
 and dual-channel status. The 33521B supports phase synchronization, but rejects
 two-channel-only commands.
 
-The new operations and other-channel modulation are available in dry-run,
+Phase synchronization, joint main output, coupling, tracking, Combine,
+dual-channel status and other-channel modulation are available in dry-run,
 simulation, and Direct CLI contributor validation only. Ordinary Product Live
 and Worker Live remain unchanged. Existing Bus trigger and phase parameters
 retain their prior admission. Hardware-free validation is not evidence of
@@ -189,7 +193,7 @@ listed in the authoritative
 [Worker contract](../contracts/wavegen-worker-contract.md) are accepted; Direct
 Core or CLI command availability must not be used to infer Worker commands.
 
-## Independent settings inspection
+## Independent Settings Inspection
 
 - `readback-waveform`, `readback-output` and `readback-sync` support registered simulator profiles and explicit contributor live validation only.
 - They do not expand Product Live admission for any model.

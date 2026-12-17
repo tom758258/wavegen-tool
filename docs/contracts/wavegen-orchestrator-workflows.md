@@ -111,7 +111,8 @@ the complete Worker command list. `configure-sync` takes `source_channel`,
 `mode`, and `polarity`. Submit `sync-output` with `state: "on"` or
 `state: "off"` to control the instrument-wide Sync connector independently
 of the main outputs. Live Sync ON requires startup authorization and
-explicit confirmation.
+explicit confirmation. Core nevertheless rejects Sync ON during Product Live
+job execution; explicit Sync OFF remains available.
 
 For a read-only Advanced Mode inspection the orchestrator can submit:
 

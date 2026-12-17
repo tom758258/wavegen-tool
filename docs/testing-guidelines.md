@@ -144,9 +144,12 @@ non-zero, marks later stages `not_run`, and stops handover; only artifacts
 from the same passed run are staged, with hashes re-verified after copying
 and again after Draft download.
 
-Daily CI remains focused: pull requests and `main` pushes run the existing
-path-filtered areas only, with no full-suite step. The Windows desktop job
-keeps the real build, artifact structure, CLI/help and basic native
+Daily CI remains focused, with no full-suite step: on pull requests and
+`main` pushes, the quality job (Ruff lint, WebUI JavaScript check and the
+`frontend_node` Node tests) always runs, while the remaining jobs
+(pytest-linux, pytest-windows, windows-validation and windows-desktop) are
+triggered by path filters for the directly affected areas. The Windows
+desktop job keeps the real build, artifact structure, CLI/help and basic native
 Launcher/Desktop start/stop checks; complete isolated installation and deep
 Worker/Host verification belong to formal acceptance. Path filters cover only
 directly affected files by job responsibility, so a change triggers the jobs
@@ -159,16 +162,30 @@ acceptance's complete hardware-free suite; daily CI adds no step for them.
 
 ## Validation Suite Contracts
 
+### Modes
+
 Both CLI runners default to `-Suite smoke`; the only other suite is `full`.
 `-Modes` applies only to `-Suite full`; explicitly combining it with Smoke fails
-before artifacts or any VISA I/O. Full defaults to every applicable feature mode.
-Available families include `static`, `modulation`, `burst`, `sweep`, `list-sweep`,
-`output`, `arbitrary`, `sequence`, `software-sequence`, `basic-workflows`, and `dual-channel`. Selecting a subset
-runs only those recipes and the shared identity, safe-off, error-queue and
-cleanup checks. An explicitly requested unsupported Arbitrary/Sequence mode
-for one model fails closed;
-all-target preflight skips those recipes for models lacking the Core capability.
-A subset PASS is not full-scope Product Live admission evidence.
+before artifacts or any VISA I/O. Full defaults to every applicable feature
+mode. Available families are:
+
+- `static`
+- `modulation`
+- `burst`
+- `sweep`
+- `list-sweep`
+- `output`
+- `arbitrary`
+- `sequence`
+- `software-sequence`
+- `basic-workflows`
+- `dual-channel`
+
+Selecting a subset runs only those recipes and the shared identity, safe-off,
+error-queue and cleanup checks. An explicitly requested unsupported
+Arbitrary/Sequence mode for one model fails closed; all-target preflight
+skips those recipes for models lacking the Core capability. A subset PASS is
+not full-scope Product Live admission evidence.
 
 `dual-channel` is applicable only to two-channel models. An explicit selection
 on a single target without two-channel capability fails closed; all-target
@@ -208,6 +225,19 @@ validation does not grant Product Live permission. A Clear recipe lists the
 potentially destructive operation in PlanOnly and requires separate explicit
 confirmation immediately before its Real Live command. No unattended Clear.
 
+Full includes `software-sequence` by default. To check only its feature
+cases, pass `-Suite full -Modes software-sequence`. The mode uses one CLI
+invocation per sequence, with hardware-free dry-run and simulation checks,
+a PlanOnly inventory, and operator-confirmed Real Full observation when an
+output is enabled. Arbitrary cases apply only to models that support Arbitrary
+and use the contributor live route. The existing `sequence` mode covers native
+Arbitrary sequences. Software Sequence execution does not reset the instrument.
+The bounded Real Live Full reset is performed by the runner before each
+independent case, including cases selected through `-Modes software-sequence`.
+A mode subset provides evidence for the selected feature only.
+
+### Admission
+
 Full preflight and PlanOnly share the Real Full canonical inventory, but remain
 hardware-free (`hardware_touched=false`, `visa_io_performed=false`). Check
 required CH1 observations, the representative CH2 set, capability-driven
@@ -217,11 +247,18 @@ PWM covers shared edges. Full reports bind to a checked clean Git HEAD. Smoke
 remains usable with a dirty working tree.
 Do not duplicate waveform parameter boundary permutations in runner tests.
 
-Admission evidence requires preflight Full PASS + PlanOnly Full PASS + Real
-Full PASS, all required cases PASS, cleanup PASS, outputs safe OFF, a clean
-bounded final error queue, and shareable evidence PASS. This covers the exact
-model and revision's exercised Direct CLI scope under Windows PowerShell,
-project Python, and the selected backend with a matching explicit resource:
+Admission evidence requires all of the following:
+
+- preflight Full PASS + PlanOnly Full PASS + Real Full PASS;
+- all required cases PASS;
+- cleanup PASS;
+- outputs safe OFF;
+- a clean bounded final error queue;
+- shareable evidence PASS.
+
+This covers the exact model and revision's exercised Direct CLI scope under
+Windows PowerShell, project Python, and the selected backend with a matching
+explicit resource:
 `system` (explicit IVI wrapper) for USB or TCPIP (LAN), or `@py` for TCPIP
 only. Product Live, Smoke and Real Full use the same explicit Core wrapper
 selection without fallback. Real Full also pins the wrapper in every live
@@ -235,23 +272,14 @@ reset or safe-off failure fails that case and blocks subsequent cases.
 Verify best-effort OFF after a failure after ON, and require an affirmative
 observation for a functional pass. Keep the List-to-List-to-CW transition intact.
 
+### Evidence
+
 Only a complete applicable Full run can be considered for a separate Product
 Live policy decision; selected-mode subsets and contributor-only Arbitrary
 cases never automatically qualify. Hardware-free testing is not real evidence.
 Full PASS is eligible evidence for a separate Product Live policy decision,
 never automatic promotion. 33510B stays validation-pending until an explicit
 Core policy change. Use the existing private/shareable evidence boundary.
-
-Full includes `software-sequence` by default. To check only its feature
-cases, pass `-Suite full -Modes software-sequence`. The mode uses one CLI
-invocation per sequence, with hardware-free dry-run and simulation checks,
-a PlanOnly inventory, and operator-confirmed Real Full observation when an
-output is enabled. Arbitrary cases apply only to models that support Arbitrary
-and use the contributor live route. The existing `sequence` mode covers native
-Arbitrary sequences. Software Sequence execution does not reset the instrument.
-The bounded Real Live Full reset is performed by the runner before each
-independent case, including cases selected through `-Modes software-sequence`.
-A mode subset provides evidence for the selected feature only.
 
 ## Test Output Locations
 
@@ -274,8 +302,7 @@ diagnostic evidence, but it is not passing Product Live evidence. A simulator,
 dry-run, PlanOnly run, or successful representative live case must not be used
 to claim validation of feature families that were not exercised.
 
-
-## Contributor workflow
+## Contributor Workflow
 
 Contributions are welcome, including focused bug fixes, documentation,
 hardware-free tests, CLI/Core improvements, and carefully reviewed instrument
@@ -299,7 +326,7 @@ The canonical broader development checks are:
 
 ```powershell
 uv run python -m ruff check src tests
-uv run python -m pytest tests -q -p no:cacheprovider
+uv run python -m pytest tests -q -p no:cacheprovider --basetemp .tmp_tests/pytest
 uv run python -m build
 ```
 
@@ -388,8 +415,10 @@ The existing parameters are:
 | Parameter | Behavior |
 | --- | --- |
 | `-Suite` | `smoke` (default) or `full` |
+| `-Modes` | Full only; selects a subset of the feature modes (see Real Live below). Combining it with Smoke fails |
 | `-Target` | `all` by default, or one of `keysight-33510b`, `keysight-33512b`, `keysight-33521b` |
 | `-Python` | Python executable; defaults to `.\.venv\Scripts\python.exe` |
+| `-DebugArtifacts` | Also retain detailed raw artifacts in `private/` and sanitized command artifacts in `shareable/` (see Artifact Privacy) |
 | `-OutputRoot` | Artifact root; defaults to `.tmp_tests\cli_preflight` |
 
 Preflight performs offline capability checks and per-channel dry-run and
@@ -424,8 +453,8 @@ exact model ID; `all` is not accepted. For LAN PlanOnly and Real Live, use
 `-Connection usb` and pass the selected `USB...` resource. `-Backend` defaults
 to `system`; for LAN, `-Backend '@py'` is also accepted by Full. Use the
 same explicit resource and backend for PlanOnly and Real Full. The runner
-also accepts `-Python` and `-OutputRoot`. The live
-output root defaults to `.tmp_tests\cli_live`.
+also accepts `-Suite`, `-Modes` (Full only), `-Python`, `-DebugArtifacts`
+and `-OutputRoot`. The live output root defaults to `.tmp_tests\cli_live`.
 
 PlanOnly does not create a VISA resource manager, open VISA, perform hardware
 I/O, or send live SCPI. The resource remains required so that the plan
@@ -460,7 +489,7 @@ contributor validation.
 Both runners accept `-Suite smoke|full`, defaulting to `smoke`.
 For Full only, `-Modes` selects any of `static`, `modulation`, `burst`,
 `sweep`, `list-sweep`, `output`, `arbitrary`, `sequence`, `software-sequence`,
-or `basic-workflows`.
+`basic-workflows`, or `dual-channel`.
 Omitting it selects all applicable families; Smoke plus Modes fails closed.
 A subset PASS is not complete admission evidence. The same filtered recipes
 are used by Preflight, PlanOnly, Real Live and reporting. Core-admitted
@@ -476,7 +505,7 @@ runner uses the Contributor route, with the existing preparation prompt,
 required observations, safe-off checks, and error queue. Amplitude Ramp
 remains excluded from Product Live and Worker Live.
 
- Smoke is a
+Smoke is a
 representative CLI Live sanity check: exact identity, stale-error drain,
 capability-driven per-channel Sine configuration/readback, output OFF before
 and after each channel, and a clean final error queue. Smoke never uses Output

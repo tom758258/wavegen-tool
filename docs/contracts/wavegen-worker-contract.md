@@ -261,7 +261,8 @@ support), `mode` (`"normal"` or `"carrier"`), and `polarity` (`"normal"` or
 `confirm_output`. Both commands address the global front-panel Sync connector
 and reject `channel`. Results expose `sync_state` and `commands`. Configuration
 also reports `source_channel`, `sync_mode`, and `polarity`. An executed success
-includes `readback_verified: true`. Dry-run reports `executed: false`.
+includes `readback_verified: true`. Dry-run `configure-sync` reports
+`executed: false`; `sync-output` is not admitted in dry-run.
 In Product Live, Core rejects Sync configuration and Sync ON during job
 execution. Explicit Sync OFF remains available under the existing live
 model and connection policy.

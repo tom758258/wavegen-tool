@@ -17,11 +17,11 @@
       <a href="#hardware-free-support">Hardware-free Support</a>
       <a href="#product-live-connection-scope">Product Live Connection Scope</a>
       <a href="#product-live-feature-scope">Product Live Feature Scope</a>
-      <a href="#dual-channel-operations">Dual-channel operations</a>
+      <a href="#dual-channel-operations">Dual-Channel Operations</a>
       <a href="#selected-channel-safety">Selected-channel Safety</a>
       <a href="#software-sequence-scope">Software Sequence Scope</a>
       <a href="#adapter-exposure">Adapter Exposure</a>
-      <a href="#independent-settings-inspection">Independent settings inspection</a>
+      <a href="#independent-settings-inspection">Independent Settings Inspection</a>
     </nav>
   </aside>
   <main class="help-content" id="help-content">
@@ -44,7 +44,7 @@
 <h2 id="hardware-free-support">Hardware-free Support</h2>
 <p>All three registered profiles can be selected explicitly for supported dry-run and standalone simulator configuration paths. The two-channel 33510B and 33512B profiles maintain independent simulated channel state. Channel 2 is rejected for the one-channel 33521B in dry-run, simulator, and live paths.</p>
 <p>Dry-run does not execute VISA I/O. Simulator results are deterministic test behavior, not evidence that a physical model, backend, connection, or command family has been validated.</p>
-<p>AM, FM, PM, PWM, and Sum support sine, square, rising ramp, triangle, and falling ramp modulation shapes in dry-run and simulation on all three registered models. The carrier limits for each mode apply.</p>
+<p>AM, FM, PM, PWM, and Sum support sine, square, up-ramp, triangle, and down-ramp modulation shapes in dry-run and simulation on all three registered models. The carrier limits for each mode apply.</p>
 <p>Arbitrary commands support dry-run and simulation for 33512B Channels 1 and 2 (160 MSa/s) and 33521B Channel 1 (250 MSa/s). The standard 33510B profile rejects Arbitrary.</p>
 <h2 id="product-live-connection-scope">Product Live Connection Scope</h2>
 <p>Direct Product Live identification and control use an explicit USB or TCPIP/LAN VISA resource and the following backend admission:</p>
@@ -52,7 +52,7 @@
 <tr><td><code>@py</code></td><td><code>pyvisa_py</code></td><td>Rejected</td><td>Accepted</td></tr>
 <tr><td><code>@bt</code></td><td><code>pyvisa_bt</code></td><td>Rejected</td><td>Rejected</td></tr></tbody></table>
 <p>These entries describe Core transport/backend admission. Actual live operation also requires an admitted model, command, channel, and safety state; the table does not claim a separate hardware-validation record for every combination. <code>@bt</code> is a recognized backend identity but has no Product-open or validation-open live scope. Direct identify/control rejects GPIB, ASRL, PXI, VXI, unknown transports, and unsupported backend/transport combinations. <code>system</code> explicitly selects IVI (<code>@ivi</code>); <code>@py</code> explicitly selects PyVISA-py. <code>PYVISA_LIBRARY</code> cannot override the selected wrapper or specify a custom VISA library for Wavegen. If the requested backend cannot load, the operation fails without automatic backend fallback.</p>
-<p>Normal live control does not scan, infer, guess, or auto-select a resource. Resource discovery occurs only through the explicit <code>list-resources</code> diagnostic command and does not grant direct-control support.</p>
+<p>Normal live control does not scan, infer, guess, or auto-select a resource. Resource discovery occurs only through the explicit <code>list-resources</code> diagnostic command and does not grant direct-control support. Live-only discovery checks USB, TCPIP and ASRL candidates on the <code>system</code> backend and TCPIP candidates only on <code>@py</code>; discovering an ASRL resource does not grant identify or control support for it.</p>
 <h2 id="product-live-feature-scope">Product Live Feature Scope</h2>
 <p>For admitted 33512B and 33521B resources, Product Live uses the same Core request validation and safety rules documented for:</p>
 <ul><li>static sine, square, ramp, triangle, pulse, DC, noise, and PRBS;</li>
@@ -66,9 +66,9 @@
 <p>Direct CLI and Worker offer Arbitrary operations in dry-run and simulation. Core rejects these operations in Product Live mode for all models. For 33510B, 33512B, and 33521B, explicit Trigger Delay on Counted Burst and ordinary Sweeps is available in dry-run, simulation, and Direct CLI contributor validation under the existing model and connection rules. Product Live and Worker Live reject explicit values, including zero, before configuration writes. Omitting the delay leaves the stored setting in place.</p>
 <p>External triggering for ordinary Sweeps is available in dry-run, simulation, and Direct CLI contributor validation. Core rejects it in Product Live. Front-panel Sync configuration and Sync ON are available in simulation and Direct CLI contributor validation. Sync configuration also supports dry-run.</p>
 <p>This overview does not remove command-specific limits. An invalid carrier, option combination, channel, value, trigger source, or safety state still fails closed. Product Live means the model is admitted by current Core policy; it does not claim that every command/backend combination has been independently exercised on hardware.</p>
-<h2 id="dual-channel-operations">Dual-channel operations</h2>
+<h2 id="dual-channel-operations">Dual-Channel Operations</h2>
 <p>The 33510B and 33512B support explicit phase synchronization, relative phase configuration through the existing waveform commands, instrument-wide Bus trigger, joint main output, frequency ratio/offset coupling, voltage coupling, tracking (including inverted tracking), other-channel AM/FM/PM/PWM/Sum, Combine, and dual-channel status. The 33521B supports phase synchronization, but rejects two-channel-only commands.</p>
-<p>The new operations and other-channel modulation are available in dry-run, simulation, and Direct CLI contributor validation only. Ordinary Product Live and Worker Live remain unchanged. Existing Bus trigger and phase parameters retain their prior admission. Hardware-free validation is not evidence of physical timing, polarity, modulation or coupling performance.</p>
+<p>Phase synchronization, joint main output, coupling, tracking, Combine, dual-channel status and other-channel modulation are available in dry-run, simulation, and Direct CLI contributor validation only. Ordinary Product Live and Worker Live remain unchanged. Existing Bus trigger and phase parameters retain their prior admission. Hardware-free validation is not evidence of physical timing, polarity, modulation or coupling performance.</p>
 <h2 id="selected-channel-safety">Selected-channel Safety</h2>
 <ul><li>On two-channel live instruments, Core requires frequency coupling, voltage coupling, Channel 1 tracking, and Channel 2 tracking to be reported off before an independent state-changing operation.</li>
 <li>In Core's contributor validation mode, Arbitrary waveform and sequence playback configuration also require Arbitrary sample rate coupling to be reported off on a two-channel instrument.</li>
@@ -89,7 +89,7 @@
 <p>The Direct CLI exposes the broader Core-backed waveform, modulation, burst, sweep, List Sweep, output, trigger, and diagnostic surface documented in the <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.md">CLI guide</a>.</p>
 <p>The local Worker uses Core's registered models for dry-run and simulator planning and Core's Product policy for live admission. Therefore 33512B and 33521B are Product Live within the existing Worker command surface, while 33510B remains hardware-free only.</p>
 <p>Worker model admission does not broaden Worker command exposure. Only commands listed in the authoritative <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/contracts/wavegen-worker-contract.md">Worker contract</a> are accepted; Direct Core or CLI command availability must not be used to infer Worker commands.</p>
-<h2 id="independent-settings-inspection">Independent settings inspection</h2>
+<h2 id="independent-settings-inspection">Independent Settings Inspection</h2>
 <ul><li><code>readback-waveform</code>, <code>readback-output</code> and <code>readback-sync</code> support registered simulator profiles and explicit contributor live validation only.</li>
 <li>They do not expand Product Live admission for any model.</li>
 <li><code>readback-advanced</code>, status, dual-channel status and Arbitrary catalog retain their existing scopes.</li>

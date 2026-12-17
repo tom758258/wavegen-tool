@@ -126,7 +126,8 @@ The Launcher reports successful closure only after its own Host exits.
 - `GET /api/context` returns the current selection, latest readback, and
   foreground `availability` (`ready`, `busy`, or `stopping`).
   `POST /api/context` changes the selection. `POST /api/authorization` sets
-  Live write authorization. Mutating requests include the current revision.
+  Live write authorization. These mutating requests include the current
+  revision; reconcile and cancel carry only the mutation epoch.
 - `POST /api/jobs` submits a supported foreground action and returns HTTP 202
   and a job snapshot. Context changes and new jobs get HTTP 409 while a job is
   active. A busy or stopping job owns the slot through Core cleanup and any

@@ -35,7 +35,9 @@
 <h1 id="wavegen-tool-cli-使用指南">Wavegen Tool CLI 使用指南</h1>
 <p><a href="supported-models.zh-TW.html">支援型號</a></p>
 <h2 id="選擇介面choose-your-interface">選擇介面（Choose Your Interface）</h2>
-<p>CLI 適合命令列與自動化。Desktop 或 Browser WebUI 適合圖形操作。完整解壓縮 Windows ZIP 後使用 <code>wavegen-tool.exe</code>；Python 安裝版使用 <code>wavegen-tool</code>；從 checkout 可加上 <code>uv run</code>。</p>
+<ul><li>CLI 適合命令列與自動化。Desktop 或 Browser WebUI 適合圖形操作。</li>
+<li>完整解壓縮 Windows ZIP 後使用 <code>wavegen-tool.exe</code>；Python 安裝版使用 <code>wavegen-tool</code>。</li>
+<li>從 checkout 可加上 <code>uv run</code>。</li></ul>
 <h2 id="啟動-cli-與開啟指南start-the-cli-and-open-help">啟動 CLI 與開啟指南（Start the CLI and Open Help）</h2>
 <p>在 PowerShell 或終端機執行。指南以預設瀏覽器離線開啟，不需啟動 WebUI 或連接儀器。</p>
 <pre><code>wavegen-tool --help
@@ -47,7 +49,7 @@ wavegen-tool configure-sine --help
 <table><thead><tr><th>模式</th><th>用途</th></tr></thead><tbody><tr><td><code>--dry-run</code></td><td>檢查 SCPI 計畫，不連線</td></tr>
 <tr><td><code>--simulate</code></td><td>記憶體模擬器，不連線</td></tr>
 <tr><td>實機（Live）</td><td>明確選取 Resource，依型號及功能支援範圍操作</td></tr></tbody></table>
-<p>僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 <code>--model</code>。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。</p>
+<p>僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 <code>--model</code>（省略 <code>--model</code> 時預設 <code>keysight-33521b</code>）。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。</p>
 <h2 id="第一次模擬操作first-simulated-run">第一次模擬操作（First Simulated Run）</h2>
 <p>設定 1 kHz、0.1 Vpp 正弦波（Sine）；輸出保持 OFF。模擬的一次性 CLI 呼叫不保留跨程序狀態，持續狀態請使用 Worker。</p>
 <pre><code>wavegen-tool configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
@@ -57,7 +59,10 @@ wavegen-tool configure-sine --dry-run --model keysight-33521b --frequency-hz 100
 <table><thead><tr><th>Backend</th><th>USB</th><th>TCPIP / LAN</th></tr></thead><tbody><tr><td><code>system</code></td><td>是</td><td>是</td></tr>
 <tr><td><code>@py</code></td><td>否</td><td>是</td></tr>
 <tr><td><code>@bt</code></td><td>否</td><td>否</td></tr></tbody></table>
-<p>先明確列出資源，再由操作人員設定 <code>WAVEGEN_TOOL_RESOURCE</code> 為所選儀器的精確 VISA Resource；選擇對應 Backend：<code>system</code> 選用 IVI（<code>@ivi</code>），<code>@py</code> 選用 PyVISA-py，不會自動切換 Backend。<code>--live-only</code> 會開啟資源並查詢 IDN；一般列出不開啟儀器。33510B 不支援 Product Live。</p>
+<ul><li>先明確列出資源，再由操作人員設定 <code>WAVEGEN_TOOL_RESOURCE</code> 為所選儀器的精確 VISA Resource。</li>
+<li>選擇對應 Backend：<code>system</code> 選用 IVI（<code>@ivi</code>），<code>@py</code> 選用 PyVISA-py，不會自動切換 Backend。</li>
+<li><code>--live-only</code> 會開啟資源並查詢 IDN；一般列出不開啟儀器。</li>
+<li>33510B 不支援 Product Live。</li></ul>
 <pre><code>wavegen-tool list-resources --backend system
 wavegen-tool list-resources --backend '@py'
 wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --json
@@ -70,7 +75,8 @@ wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backen
 <li>結束時明確關閉輸出並讀取狀態；未知狀態不能當成 OFF。</li>
 <li>Ctrl+C 或 Worker Stop 不等於緊急關閉輸出。</li></ul>
 <h3 id="明確授權的實機正弦波操作範例explicitly-authorized-live-sine-example">明確授權的實機正弦波操作範例（Explicitly authorized Live sine example）</h3>
-<p>此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。</p>
+<p>此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。</p>
+<p>先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。</p>
 <pre><code>$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
 $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 wavegen-tool identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --json
@@ -124,7 +130,8 @@ wavegen-tool output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend 
 wavegen-tool output --model keysight-33512b --simulate --channel all --state off --json
 </code></pre>
 <h2 id="任意波形與序列arbitrary-and-sequences">任意波形與序列（Arbitrary and Sequences）</h2>
-<p>33512B 與 33521B 支援適用的任意波形（Arbitrary）離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行。</p>
+<p>33512B 與 33521B 支援適用的任意波形（Arbitrary）離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。</p>
+<p>原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行。</p>
 <pre><code>wavegen-tool configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 </code></pre>
@@ -172,7 +179,11 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 <tr><td><code>run-amplitude-ramp</code></td><td><code>--start-vpp 0.1 --stop-vpp 0.25 --step-vpp 0.1 --dwell-s 1 --dry-run</code></td></tr>
 <tr><td><code>run-frequency-step</code></td><td><code>--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run</code></td></tr>
 <tr><td><code>apply-quick-output-preset</code></td><td><code>--preset square --dry-run</code></td></tr></tbody></table>
-<p>將以下定時輸出（Timed Output）JSON 儲存為 <code>waveform.json</code>。波形序列（Waveform Sequence）使用最多 62 個含 <code>waveform</code> 與正數 <code>duration_s</code> 的項目。振幅漸變（Amplitude Ramp）最多 124 點、排程停留時間（Dwell time）最多 600 秒；頻率階梯（Frequency Step）最多 128 點。快速輸出預設（Quick Output Preset）不開啟輸出。</p>
+<p>將以下定時輸出（Timed Output）JSON 儲存為 <code>waveform.json</code>。</p>
+<ul><li>波形序列（Waveform Sequence）使用最多 62 個含 <code>waveform</code> 與正數 <code>duration_s</code> 的項目。</li>
+<li>振幅漸變（Amplitude Ramp）最多 124 點、排程停留時間（Dwell time）最多 600 秒。</li>
+<li>頻率階梯（Frequency Step）最多 128 點。</li>
+<li>快速輸出預設（Quick Output Preset）不開啟輸出。</li></ul>
 <pre><code>{&quot;action&quot;:&quot;configure-sine&quot;,&quot;arguments&quot;:{&quot;frequency_hz&quot;:1000,&quot;amplitude_vpp&quot;:0.1}}
 </code></pre>
 <p>將以下 JSON 儲存為 <code>waveforms.json</code>，先規劃兩段波形；預期排程等待合計 3 秒（不含通訊），執行完成應確認 OFF。</p>
@@ -203,10 +214,12 @@ wavegen-tool run-software-sequence --file sequence.json --dry-run --model keysig
 wavegen-tool run-waveform-sequence --file waveforms.json --dry-run --json
 </code></pre>
 <h2 id="worker-自動化worker-automation">Worker 自動化（Worker Automation）</h2>
-<p>以第一個終端機啟動模擬 Worker，再使用另一個終端機傳送指令。Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。</p>
+<p>Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。</p>
+<p>終端機 1：啟動模擬 Worker，讓它持續執行。</p>
 <pre><code>wavegen-tool worker --mode simulate --control-port 8765
-# In another terminal:
-wavegen-tool wait-ready --port 8765 --json
+</code></pre>
+<p>終端機 2：等待就緒、傳送指令、確認狀態，再停止 Worker。</p>
+<pre><code>wavegen-tool wait-ready --port 8765 --json
 wavegen-tool send-command --port 8765 --command status --context-json '{&quot;mode&quot;:&quot;simulate&quot;,&quot;planning_model_id&quot;:&quot;keysight-33521b&quot;}' --json
 wavegen-tool worker-status --port 8765 --json
 wavegen-tool worker-stop --port 8765 --json

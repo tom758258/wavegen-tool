@@ -56,6 +56,7 @@ is authoritative for model, transport, backend, and feature boundaries.
 ## Project Structure
 
 ```text
+desktop/               Electron shell and owned Host integration
 src/
   wavegen_tool_core/   Identity, capabilities, validation, SCPI, VISA, safety
   wavegen_tool_cli/    Direct CLI and local Worker
@@ -67,7 +68,7 @@ docs/
   architecture/        Monorepo layout
   webui/               WebUI and Desktop guides
   help/                Offline Help sources
-scripts/               Hardware-free and opt-in live validation scripts
+scripts/               Optional validation, Help and packaging tools
 tests/                 Hardware-free Core, CLI, Worker, and script tests
 ```
 
@@ -82,8 +83,9 @@ and external measurement equipment.
 - **PyVISA** (`pyvisa`), installed as a required Python dependency
 - **System VISA runtime** (for example, Keysight IO Libraries Suite) for the
   documented default `--backend system` live path; it is not bundled
-- **PyVISA-py** (`pyvisa-py`), a required Python dependency for
-  `--backend @py` TCPIP/LAN use, with `psutil` and `zeroconf` for network discovery
+- **PyVISA-py** (`pyvisa-py`), **psutil**, and **zeroconf** are all required
+  Python dependencies; `pyvisa-py` serves `--backend @py` TCPIP/LAN use, and
+  `psutil` and `zeroconf` support network discovery
 - **uv**, used by the documented contributor workflow; **pytest**, **Ruff**,
   and **build** are available through the project's development dependencies
 - **FastAPI**, **Pydantic**, and **Uvicorn** are included in the `webui` extra
@@ -100,8 +102,9 @@ uv sync --all-extras --locked --link-mode=copy
 uv run wavegen-tool --help
 ```
 
-The locked environment includes PyVISA-py and its network discovery
-dependencies; no separate installation is required.
+The locked environment includes `pyvisa-py`, `psutil`, and `zeroconf`, the
+required dependencies for the `@py` backend and network discovery; no
+separate installation is required.
 
 ### VISA backends
 
@@ -261,8 +264,11 @@ Use a fresh `release/<version>/` for each release build. The release ZIP extract
 #### Release acceptance prerequisites
 
 - Use a complete, clean committed checkout, without sparse checkout, skip-worktree or assume-unchanged index flags.
-- Run from the project `.venv` with 64-bit Python 3.13 on Windows x64. The actual environment must match `uv.lock` (`uv sync --check --locked --all-extras`), and the versions in `pyproject.toml`, the installed distribution, the Desktop manifests and `uv.lock` must agree.
-- Node, Windows PowerShell and PowerShell 7 are required, with Python optimization disabled and `PYTHONPATH` unset or empty. External import paths are not allowed.
+- Run from the project `.venv` with 64-bit Python 3.13 including Tcl/Tk on Windows x64. The actual environment must match `uv.lock` (`uv sync --check --locked --all-extras`), and the versions in `pyproject.toml`, the installed distribution, the Desktop manifests and `uv.lock` must agree.
+- Git, uv, npm, Windows PowerShell and PowerShell 7 are required. Node.js
+  22.12 or later in the 22 series is the documented operating requirement.
+  Python optimization must be disabled and `PYTHONPATH` unset or empty.
+  External import paths are not allowed.
 
 #### Formal acceptance
 
@@ -330,7 +336,9 @@ uv run python -m pytest -q -rs -p no:cacheprovider --basetemp .tmp_tests/readme-
 uv run python -m ruff check src tests
 ```
 
-The focused checks to choose for a change are described in the
+The `frontend_node` tests require Node.js and are skipped when Node.js is
+unavailable, so a run without Node.js does not exercise them. The focused
+checks to choose for a change are described in the
 [testing guidelines](docs/testing-guidelines.md). Windows contributors can
 also perform a hardware-free CLI preflight:
 
@@ -370,7 +378,7 @@ The **Build Windows** GitHub Actions workflow runs on demand.
 
 | `build_mode` | Download contents |
 | --- | --- |
-| `bundle`, `desktop` | ZIP with a `wavegen-tool/` root |
+| `bundle`, `desktop` | Download ZIP containing a ZIP whose root is `wavegen-tool/` |
 | `release` (default), `release-acceptance` | Windows ZIP, wheel, source archive and `checksums.txt` directly, without a version directory |
 
 Downloads are named `wavegen-tool-windows-<build_mode>-<short-sha>` and
@@ -384,28 +392,49 @@ The `create_draft` option defaults to off. Creating a draft requires:
 - An explicit request on `main`.
 - `release-acceptance` mode.
 - A passing acceptance report for the same commit and artifact hashes.
+- Remote `main` still at the accepted commit; if `main` has advanced, the
+  draft is refused.
+- No existing release or tag for the version; the draft tag is named
+  `v<version>`, and an existing `v<version>` release or tag is refused
+  rather than overwritten.
 
 Complete the native Windows review before publishing, which remains a separate action.
 
 ## Documentation
 
+Core:
+
 - [Core overview](docs/core/README.md)
-- [Monorepo layout](docs/architecture/monorepo-layout.md)
 - [Supported models](docs/core/supported-models.md)
+
+CLI:
+
 - [CLI guide and examples](docs/cli/README.md)
 - [CLI User Guide](docs/cli/USER_GUIDE.md)
-- [Testing guidelines](docs/testing-guidelines.md)
+
+WebUI / Desktop:
+
+- [WebUI / Desktop README](docs/webui/README.md)
+- [WebUI / Desktop User Guide](docs/webui/USER_GUIDE.md)
+- [Web UI change rules](docs/webui/web-ui-change-rules.md)
+
+Contracts:
+
 - [Wavegen CLI JSON / JSONL contract](docs/contracts/wavegen-cli-jsonl-contract.md)
 - [Wavegen Worker contract](docs/contracts/wavegen-worker-contract.md)
 - [Wavegen orchestrator workflows](docs/contracts/wavegen-orchestrator-workflows.md)
+- [Wavegen WebUI API contract](docs/contracts/wavegen-webui-api-contract.md)
 - [Common CLI JSONL contract](docs/contracts/common-cli-jsonl-contract.md)
 - [Common Worker protocol](docs/contracts/common-worker-protocol.md)
 - [Common orchestrator workflows](docs/contracts/common-orchestrator-workflows.md)
-- [WebUI / Desktop README](docs/webui/README.md)
-- [WebUI / Desktop User Guide](docs/webui/USER_GUIDE.md)
-- [WebUI API contract](docs/contracts/wavegen-webui-api-contract.md)
 - [Common streaming extension](docs/contracts/common-streaming-extension.md)
+
+Other:
+
+- [Monorepo layout](docs/architecture/monorepo-layout.md)
+- [Testing guidelines](docs/testing-guidelines.md)
 - [Help maintenance](docs/help/README.md)
+- [Agent instructions](AGENTS.md)
 - [Changelog](CHANGELOG.md)
 
 ## Contributing

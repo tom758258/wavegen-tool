@@ -26,8 +26,11 @@ request that Core rejects.
 
 ## Package Contents
 
+This table is not exhaustive; private modules are omitted.
+
 | Module | Responsibility |
 | --- | --- |
+| `__init__.py` | Public package surface (`__all__`) |
 | `identity.py`, `capabilities.py` | Exact identification, registered models and capabilities |
 | `backends.py`, `transport.py`, `visa.py` | VISA, SCPI, admission and safety |
 | `simulator.py` | Hardware-free simulation |
@@ -99,11 +102,14 @@ channel guard.
 Waveform and output configuration turn off only the selected channel and leave
 it off. Enabling output is a separate, explicit operation.
 
-## Explicit dual-channel operations
+## Explicit Dual-Channel Operations
 
-`run_dual_channel(action, arguments, model=...)` plans a command;
-`run_dual_channel(action, arguments, resource=..., backend=...)` executes
-against an admitted simulator or the exact contributor-validation model.
+`run_dual_channel(action, arguments, model=...)` plans a command. To execute
+in simulation, use `run_dual_channel(action, arguments, resource=...,
+backend=..., resource_manager_factory=...)` with a simulator factory. For
+contributor live validation, use `run_dual_channel(action, arguments,
+resource=..., backend=..., support_policy_mode="validation",
+expected_model_id=...)` against the exact contributor-validation model.
 The [CLI guide](../cli/README.md#dual-channel-operations) documents the
 commands and the [Worker contract](../contracts/wavegen-worker-contract.md#dual-channel-arguments)
 defines structured arguments. The normal independent-channel guard is not
@@ -144,13 +150,15 @@ Direct identify and control operations admit only USB and TCPIP/LAN resources:
 
 | Selector | Core backend identity | Live transport scope |
 | --- | --- | --- |
-| omitted or `system` | `system_visa` | USB and TCPIP/LAN |
+| omitted, empty, or `system` (case-insensitive) | `system_visa` | USB and TCPIP/LAN |
 | `@py` | `pyvisa_py` | TCPIP/LAN only |
 | `@bt` | `pyvisa_bt` | No Product-open or validation-open scope |
 
 An installed VISA runtime does not grant model or connection support. Resource
 discovery is a separate, explicit diagnostic operation; it does not expand the
-identify/control boundary.
+identify/control boundary. Live-only discovery checks USB, TCPIP and ASRL
+candidates on the `system` backend and TCPIP candidates only on `@py`;
+discovering an ASRL resource does not grant identify or control support for it.
 
 ## Output Safety and Fail-closed Behavior
 
@@ -170,7 +178,15 @@ The supported top-level import boundary is `wavegen_tool_core`. It exposes the
 configuration and result types, structured errors, identity and backend
 helpers, simulator primitives, and Core operations for identification,
 resource listing, status, error-queue reads, waveform configuration, sweeps,
-output, and bus triggering.
+output, bus triggering, Sync configuration and output, Arbitrary operations
+and CSV inspection, dual-channel operations, Software Sequences, Basic
+Workflows, advanced-mode and settings readback, and sine amplitude updates,
+including the `plan_*` planning exports (`plan_dual_channel`,
+`plan_software_sequence`, `plan_basic_workflow`) alongside their `run_*`
+counterparts. The complete export list is `__all__` in
+`wavegen_tool_core/__init__.py`. This README is a public API overview with
+minimal call shapes; complete signatures are defined by the code and the
+contracts.
 
 Some model-registry, capability, and multi-profile simulator helpers remain in
 their focused Core submodules. Downstream adapters should prefer the package
@@ -183,7 +199,7 @@ Core tests are hardware-free by default. Use dry-run, simulator, or fake VISA
 sessions for planning, validation, routing, safety, and error-path coverage.
 See the repository [Testing Guidelines](../testing-guidelines.md).
 
-## Independent settings readback
+## Independent Settings Readback
 
 - Core exports `query_waveform_settings` (`WaveformSettingsResult`), `query_output_settings` (`OutputSettingsResult`) and `query_sync_settings` (`SyncSettingsResult`).
 - These query current settings independently of the configuration result, without writes, output changes, unit changes, or error-queue draining.
@@ -191,9 +207,8 @@ See the repository [Testing Guidelines](../testing-guidelines.md).
 - Basic waveform readback returns the active function and applicable settings only; amplitude retains its reported unit, voltage levels are in volts, and phase is normalized to degrees.
 - Advanced Mode readback retains its active-only contract and reports Burst phase in degrees.
 - When `internal_function` is `prbs`, the existing `internal_frequency_hz` field represents bit rate in bit/s; valid AM depth up to 120% is readable without expanding configuration admission.
-- New settings operations are available in simulation and explicit contributor live validation, not Product Live.
+- These settings readback operations are available in simulation and explicit contributor live validation, not Product Live. For simulation, pass `resource=...` with `resource_manager_factory=...` using a simulator factory; for contributor live validation, pass `resource=...` with `support_policy_mode="validation"`.
 - Existing status, Arbitrary catalog and dual-channel inspection retain their own contracts.
-
 
 ## Core Integration
 
@@ -209,8 +224,12 @@ as `wavegen_tool_core`. Core must not import the CLI or WebUI packages.
 
 Prefer names exported from the package root for configuration/result types,
 structured errors, identity and backend helpers, simulator primitives, and
-instrument operations. Focused helpers that are not exported, including the
-full model/capability registry and multi-profile simulator factory, remain in
+instrument operations, including Arbitrary, dual-channel, Software Sequence,
+Basic Workflow, Sync, advanced-mode and settings-readback operations and the
+`plan_*` planning exports. The complete export list is `__all__` in
+`wavegen_tool_core/__init__.py`; this overview gives minimal call shapes, and
+complete signatures are defined by the code and the contracts. Focused
+helpers that are not exported, including the full model/capability registry and multi-profile simulator factory, remain in
 their Core submodules. Underscore-prefixed helpers and internal SCPI builders
 are not adapter APIs.
 
@@ -280,8 +299,11 @@ real-instrument validation.
 ### Arbitrary Operations
 
 `run_arbitrary(command, arguments, model=...)` plans without VISA. Use
-`resource=...` with a simulator factory to execute in simulation. Physical
-VISA execution is limited to Core's explicit contributor validation mode.
+`run_arbitrary(command, arguments, resource=..., backend=...,
+resource_manager_factory=...)` with a simulator factory to execute in
+simulation. Physical VISA execution is limited to Core's explicit contributor
+validation mode: pass `resource=...` with
+`support_policy_mode="validation"`.
 The command and argument keys use
 the [Worker Arbitrary contract](../contracts/wavegen-worker-contract.md#command-arguments).
 Core opens the CSV for upload. Use `read_arbitrary_sequence_file(path)` when
@@ -308,11 +330,13 @@ the sequence document comes from a local JSON file.
 ### Software Sequences
 
 Call `run_software_sequence(document, model=...)` for a hardware-free plan.
-Supply `resource=...` and optionally a simulator factory to execute the same
-document. See the [document format](../contracts/wavegen-worker-contract.md#software-sequences).
+Supply `resource=...` with `resource_manager_factory=...` using a simulator
+factory to execute the same document in simulation, or `resource=...` with
+`support_policy_mode="validation"` and `expected_model_id=...` for contributor
+live validation. See the [document format](../contracts/wavegen-worker-contract.md#software-sequences).
 
 - Call `run_basic_workflow(action, arguments, model=...)` to plan a named basic workflow.
-- Use `resource=...` with the normal Core execution options for simulation or admitted live execution.
+- Use `resource=...` with `resource_manager_factory=...` for simulation, the normal Core execution options for admitted live execution, or `support_policy_mode="validation"` with `expected_model_id=...` for contributor live validation.
 - The argument object uses the [Worker workflow fields](../contracts/wavegen-worker-contract.md#basic-workflows) with output confirmation handled by the calling adapter.
 - Core callers can pass a `threading.Event` as `cancel_event` to `run_software_sequence` or `run_basic_workflow`; it is checked between operations and wakes a wait.
 
@@ -369,7 +393,7 @@ resource transport and normalized backend before creating a resource manager:
 
 | Selector | Normalized backend | Direct live transport scope |
 | --- | --- | --- |
-| omitted or `system` | `system_visa` | USB, TCPIP/LAN |
+| omitted, empty, or `system` (case-insensitive) | `system_visa` | USB, TCPIP/LAN |
 | `@py` | `pyvisa_py` | TCPIP/LAN only |
 | `@bt` | `pyvisa_bt` | None |
 
@@ -382,8 +406,10 @@ direct identify and control.
 
 Normal live control must not scan, guess, infer, or auto-select a resource.
 Resource enumeration happens only when a caller explicitly invokes the
-resource-listing diagnostic. Listing a resource does not admit it for direct
-control.
+resource-listing diagnostic. Live-only discovery checks USB, TCPIP and ASRL
+candidates on the `system` backend and TCPIP candidates only on `@py`;
+discovering an ASRL resource does not grant identify or control support for
+it. Listing a resource does not admit it for direct control.
 
 ### SCPI Planning and Execution
 
