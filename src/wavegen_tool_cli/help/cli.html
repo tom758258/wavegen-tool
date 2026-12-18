@@ -37,75 +37,148 @@
 <p>This guide is for operators who receive the built CLI executable or an already-installed <code>wavegen-tool</code> command to configure a supported waveform generator. It focuses on normal command-line operation, execution modes and output safety. Check <a href="supported-models.html">Supported Models</a> for the exact supported model, backend and operation scope.</p>
 <h2 id="choose-your-interface">Choose Your Interface</h2>
 <p>The Windows release offers three operator-facing executables. All share the same waveform-generator Core; Browser WebUI and Desktop present the same graphical workflow.</p>
-<table><thead><tr><th>Executable</th><th>Interface</th><th>Best for</th></tr></thead><tbody><tr><td><code>wavegen-tool.exe</code></td><td>CLI commands</td><td>Terminal use, scripts, and automation</td></tr>
-<tr><td><code>wavegen-tool-webui-launcher.exe</code></td><td>Browser WebUI</td><td>Graphical operation in a local browser</td></tr>
-<tr><td><code>Wavegen Tool.exe</code></td><td>Desktop</td><td>Graphical operation in an application window</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Executable</th>
+<th>Interface</th>
+<th>Best for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>wavegen-tool.exe</code></td>
+<td>CLI commands</td>
+<td>Terminal use, scripts, and automation</td>
+</tr>
+<tr>
+<td><code>wavegen-tool-webui-launcher.exe</code></td>
+<td>Browser WebUI</td>
+<td>Graphical operation in a local browser</td>
+</tr>
+<tr>
+<td><code>Wavegen Tool.exe</code></td>
+<td>Desktop</td>
+<td>Graphical operation in an application window</td>
+</tr>
+</tbody>
+</table>
 <p>This guide covers the CLI. For graphical operation, use Browser WebUI or Desktop and its bundled offline Help. The private <code>wavegen-tool-webui-host.exe</code> is managed by Desktop and the Launcher, not a fourth operator entry point. Do not control the same physical instrument from separate processes at once.</p>
 <h2 id="start-the-cli">Start The CLI</h2>
 <p>Extract the entire Windows ZIP to one folder and keep all files with the shared <code>_internal</code> folder. Open PowerShell in the extracted folder and check the CLI:</p>
-<pre><code>.\wavegen-tool.exe --help
+<pre><code class="language-powershell">.\wavegen-tool.exe --help
 </code></pre>
 <p>Examples in this guide use the Windows executable form. An installed Python distribution provides the same commands as <code>wavegen-tool</code>; replace <code>.\wavegen-tool.exe</code> with <code>wavegen-tool</code> in each example.</p>
 <h2 id="open-the-user-guide">Open The User Guide</h2>
 <p>The guide opens offline in the default browser without starting WebUI or connecting to an instrument. English is the default language:</p>
-<pre><code>.\wavegen-tool.exe user-guide
+<pre><code class="language-powershell">.\wavegen-tool.exe user-guide
 .\wavegen-tool.exe user-guide --lang zh-TW
 .\wavegen-tool.exe configure-sine --help
 </code></pre>
 <p>Use <code>&lt;command&gt; --help</code> for the exact options of each command.</p>
 <h2 id="choose-an-execution-mode">Choose An Execution Mode</h2>
-<table><thead><tr><th>Mode</th><th>Option</th><th>Behavior</th></tr></thead><tbody><tr><td>Simulate</td><td><code>--simulate</code></td><td>In-memory simulator without connection</td></tr>
-<tr><td>Dry-run</td><td><code>--dry-run</code></td><td>Inspect SCPI plans without connection</td></tr>
-<tr><td>Live</td><td><code>--resource &lt;exact resource&gt;</code></td><td>Explicit resource, subject to model and operation admission</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Option</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Simulate</td>
+<td><code>--simulate</code></td>
+<td>In-memory simulator without connection</td>
+</tr>
+<tr>
+<td>Dry-run</td>
+<td><code>--dry-run</code></td>
+<td>Inspect SCPI plans without connection</td>
+</tr>
+<tr>
+<td>Live</td>
+<td><code>--resource &lt;exact resource&gt;</code></td>
+<td>Explicit resource, subject to model and operation admission</td>
+</tr>
+</tbody>
+</table>
 <p>Dry-run and Simulate use a registered <code>--model</code> (default <code>keysight-33521b</code> when <code>--model</code> is omitted). Live uses detected IDN, not a model override. Offline results are not physical validation.</p>
 <h2 id="first-simulated-run">First Simulated Run</h2>
 <p>Configure a 1 kHz, 0.1 Vpp sine; output remains OFF. One-shot simulated CLI invocations do not persist state across processes; use Worker for persistent simulation.</p>
-<pre><code>.\wavegen-tool.exe configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
 </code></pre>
 <h2 id="connect-to-an-instrument">Connect To An Instrument</h2>
-<table><thead><tr><th>Backend</th><th>USB</th><th>TCPIP / LAN</th></tr></thead><tbody><tr><td><code>system</code></td><td>Yes</td><td>Yes</td></tr>
-<tr><td><code>@py</code></td><td>No</td><td>Yes</td></tr>
-<tr><td><code>@bt</code></td><td>No</td><td>No</td></tr></tbody></table>
-<ul><li>Explicitly list resources, then set <code>WAVEGEN_TOOL_RESOURCE</code> to the exact selected instrument resource.</li>
+<table>
+<thead>
+<tr>
+<th>Backend</th>
+<th>USB</th>
+<th>TCPIP / LAN</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>system</code></td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>@py</code></td>
+<td>No</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>@bt</code></td>
+<td>No</td>
+<td>No</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Explicitly list resources, then set <code>WAVEGEN_TOOL_RESOURCE</code> to the exact selected instrument resource.</li>
 <li>Choose the corresponding backend: <code>system</code> selects IVI (<code>@ivi</code>), and <code>@py</code> selects PyVISA-py. There is no automatic backend fallback.</li>
 <li><code>--live-only</code> opens resources and queries IDN; normal listing does not open instruments.</li>
-<li>33510B is not Product Live.</li></ul>
-<pre><code>.\wavegen-tool.exe list-resources --backend system
+<li>33510B is not Product Live.</li>
+</ul>
+<pre><code class="language-powershell">.\wavegen-tool.exe list-resources --backend system
 .\wavegen-tool.exe list-resources --backend '@py'
 .\wavegen-tool.exe identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --json
 .\wavegen-tool.exe identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend '@py' --json
 </code></pre>
 <p>Choose one of the two identify examples; <code>@py</code> is TCPIP only.</p>
 <h2 id="output-and-safety">Output And Safety</h2>
-<ul><li>Check load, amplitude, offset, grounding and channel first.</li>
+<ul>
+<li>Check load, amplitude, offset, grounding and channel first.</li>
 <li>Ordinary configuration leaves affected outputs OFF. Main output can be enabled only through explicit <code>output --state on</code> or explicit execution of a workflow or Software Sequence that enables output.</li>
 <li>Explicitly turn off and read status when finished; unknown is not confirmed OFF.</li>
-<li>Ctrl+C or Worker Stop is not an emergency output-off action.</li></ul>
+<li>Ctrl+C or Worker Stop is not an emergency output-off action.</li>
+</ul>
 <h3 id="explicitly-authorized-live-sine-example">Explicitly Authorized Live Sine Example</h3>
 <p>Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test.</p>
 <p>Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.</p>
-<pre><code>$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
+<pre><code class="language-powershell">$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
 $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --json
 .\wavegen-tool.exe status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
 </code></pre>
 <p>Confirm identification, channel and current output state. Establish safe OFF before configuring the waveform and reading back status.</p>
-<pre><code>.\wavegen-tool.exe configure-sine --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --frequency-hz 1000 --amplitude-vpp 0.1 --offset-v 0 --load 50 --json
 .\wavegen-tool.exe status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
 </code></pre>
 <p>Confirm successful configuration, output OFF and applicable readback such as frequency and amplitude. Only if the physical load and signal are safe and output is required, deliberately execute:</p>
-<pre><code>.\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state on --json
+<pre><code class="language-powershell">.\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state on --json
 .\wavegen-tool.exe status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
 </code></pre>
 <p>When finished or after a controllable failure, explicitly turn output OFF and verify:</p>
-<pre><code>.\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state off --json
+<pre><code class="language-powershell">.\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --state off --json
 .\wavegen-tool.exe status --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --channel 1 --json
 </code></pre>
 <p>Do not continue to Output ON after a failed step. If communication fails or OFF cannot be confirmed, use the instrument's physical safety controls and verify directly. An interrupted process does not guarantee OFF.</p>
 <h2 id="system-information-and-readback">System Information And Readback</h2>
 <p><code>capabilities</code> describes planning capabilities; <code>status</code> and <code>readback-advanced</code> read current state. Independent waveform/output/sync reads are available in simulation in the normal product interface. <code>read-errors</code> consumes error-queue entries.</p>
-<pre><code>.\wavegen-tool.exe capabilities --model keysight-33512b --json
+<pre><code class="language-powershell">.\wavegen-tool.exe capabilities --model keysight-33512b --json
 .\wavegen-tool.exe status --simulate --model keysight-33512b --channel 2 --json
 .\wavegen-tool.exe readback-waveform --simulate --model keysight-33512b --channel 2 --json
 .\wavegen-tool.exe readback-output --simulate --model keysight-33521b --channel 1 --json
@@ -113,38 +186,38 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 </code></pre>
 <h2 id="basic-waveform-configuration">Basic Waveform Configuration</h2>
 <p>Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported. Use each <code>configure-* --help</code> for options. Channel defaults to 1, amplitude uses Vpp; match the load setting to the actual termination.</p>
-<pre><code>.\wavegen-tool.exe configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
 .\wavegen-tool.exe configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
 </code></pre>
 <h2 id="modulation-sum-and-burst">Modulation, Sum And Burst</h2>
 <p>AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups. Product Live has additional restrictions; consult Supported Models first.</p>
-<pre><code>.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
 </code></pre>
 <h2 id="frequency-sweep-and-list-sweep">Frequency Sweep And List Sweep</h2>
 <p>Linear/logarithmic sweep uses start/stop frequencies and time. List Sweep accepts up to 128 frequencies; Immediate uses a shared dwell, Bus omits dwell and advances with a separate trigger.</p>
-<pre><code>.\wavegen-tool.exe configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
 .\wavegen-tool.exe configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
 </code></pre>
 <h2 id="output-trigger-and-sync">Output, Trigger And Sync</h2>
 <p><code>configure-output</code> sets load, polarity, limits and autorange; <code>trigger</code> is instrument-wide Bus Trigger. Product Live admits explicit Sync OFF only; simulated Sync configuration does not imply live support.</p>
-<pre><code>.\wavegen-tool.exe configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
 .\wavegen-tool.exe configure-sync --dry-run --model keysight-33512b --source-channel 2 --mode carrier --polarity inverted
 .\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --channel 1 --state off
 </code></pre>
 <h2 id="dual-channel-operations">Dual-Channel Operations</h2>
 <p>Dual-channel models support applicable offline coupling, tracking, combine, group output and other-channel modulation. Single-channel 33521B has no second channel. Confirm affected outputs OFF before configuring shared topology.</p>
-<pre><code>.\wavegen-tool.exe configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
 .\wavegen-tool.exe output --model keysight-33512b --simulate --channel all --state off --json
 </code></pre>
 <h2 id="arbitrary-and-sequences">Arbitrary And Sequences</h2>
 <p>33512B and 33521B support applicable offline Arbitrary operations. CSV upload is not playback; configuration and output enabling are separate.</p>
 <p>Native Sequence differs from Software Sequence, which executes host-side JSON steps.</p>
-<pre><code>.\wavegen-tool.exe configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
+<pre><code class="language-powershell">.\wavegen-tool.exe configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 .\wavegen-tool.exe run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 </code></pre>
 <p>Save the following UTF-8 document as <code>sequence.json</code>, then run the Dry-run command above. The plan should show configuration, ON, a one-second wait and OFF in order. Replace <code>--dry-run</code> with <code>--simulate</code> to execute in one simulator process; inspect cleanup at completion.</p>
-<pre><code>{
+<pre><code class="language-json">{
   &quot;version&quot;: 1,
   &quot;loop_count&quot;: 1,
   &quot;steps&quot;: [
@@ -181,21 +254,51 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 </code></pre>
 <h2 id="basic-workflows">Basic Workflows</h2>
 <p>Inspect the plan with Dry-run; use <code>--simulate</code> for offline execution. Affected outputs must start OFF; inspect cleanup at completion.</p>
-<table><thead><tr><th>Command</th><th>Example arguments</th></tr></thead><tbody><tr><td><code>run-timed-output</code></td><td><code>--file waveform.json --duration-s 2 --dry-run</code></td></tr>
-<tr><td><code>run-waveform-sequence</code></td><td><code>--file waveforms.json --dry-run</code></td></tr>
-<tr><td><code>run-output-cycle</code></td><td><code>--on-s 1 --off-s 1 --cycles 2 --dry-run</code></td></tr>
-<tr><td><code>run-amplitude-ramp</code></td><td><code>--start-vpp 0.1 --stop-vpp 0.25 --step-vpp 0.1 --dwell-s 1 --dry-run</code></td></tr>
-<tr><td><code>run-frequency-step</code></td><td><code>--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run</code></td></tr>
-<tr><td><code>apply-quick-output-preset</code></td><td><code>--preset square --dry-run</code></td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Example arguments</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>run-timed-output</code></td>
+<td><code>--file waveform.json --duration-s 2 --dry-run</code></td>
+</tr>
+<tr>
+<td><code>run-waveform-sequence</code></td>
+<td><code>--file waveforms.json --dry-run</code></td>
+</tr>
+<tr>
+<td><code>run-output-cycle</code></td>
+<td><code>--on-s 1 --off-s 1 --cycles 2 --dry-run</code></td>
+</tr>
+<tr>
+<td><code>run-amplitude-ramp</code></td>
+<td><code>--start-vpp 0.1 --stop-vpp 0.25 --step-vpp 0.1 --dwell-s 1 --dry-run</code></td>
+</tr>
+<tr>
+<td><code>run-frequency-step</code></td>
+<td><code>--start-frequency-hz 1000 --stop-frequency-hz 3000 --frequency-step-hz 1000 --dwell-s 1 --dry-run</code></td>
+</tr>
+<tr>
+<td><code>apply-quick-output-preset</code></td>
+<td><code>--preset square --dry-run</code></td>
+</tr>
+</tbody>
+</table>
 <p>Save the following Timed Output JSON as <code>waveform.json</code>.</p>
-<ul><li>Waveform Sequence uses up to 62 entries containing <code>waveform</code> and positive <code>duration_s</code>.</li>
+<ul>
+<li>Waveform Sequence uses up to 62 entries containing <code>waveform</code> and positive <code>duration_s</code>.</li>
 <li>Amplitude Ramp allows up to 124 points and 600 seconds scheduled dwell.</li>
 <li>Frequency Step allows up to 128 points.</li>
-<li>Presets do not enable output.</li></ul>
-<pre><code>{&quot;action&quot;:&quot;configure-sine&quot;,&quot;arguments&quot;:{&quot;frequency_hz&quot;:1000,&quot;amplitude_vpp&quot;:0.1}}
+<li>Presets do not enable output.</li>
+</ul>
+<pre><code class="language-json">{&quot;action&quot;:&quot;configure-sine&quot;,&quot;arguments&quot;:{&quot;frequency_hz&quot;:1000,&quot;amplitude_vpp&quot;:0.1}}
 </code></pre>
 <p>Save the following JSON as <code>waveforms.json</code> to plan two timed waveforms. The expected scheduled dwell is three seconds, excluding communication; execution must confirm OFF at completion.</p>
-<pre><code>[
+<pre><code class="language-json">[
   {
     &quot;waveform&quot;: {
       &quot;action&quot;: &quot;configure-sine&quot;,
@@ -218,26 +321,51 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
   }
 ]
 </code></pre>
-<pre><code>.\wavegen-tool.exe run-timed-output --file waveform.json --duration-s 2 --dry-run --json
+<pre><code class="language-powershell">.\wavegen-tool.exe run-timed-output --file waveform.json --duration-s 2 --dry-run --json
 .\wavegen-tool.exe run-waveform-sequence --file waveforms.json --dry-run --json
 </code></pre>
 <h2 id="worker-automation">Worker Automation</h2>
 <p>Worker command exposure differs from Direct CLI. Check job results and output safety before shutdown.</p>
 <p>Terminal 1: start the simulated Worker and leave it running.</p>
-<pre><code>.\wavegen-tool.exe worker --mode simulate --control-port 8765
+<pre><code class="language-powershell">.\wavegen-tool.exe worker --mode simulate --control-port 8765
 </code></pre>
 <p>Terminal 2: wait for readiness, submit a command, check status, then stop the Worker.</p>
-<pre><code>.\wavegen-tool.exe wait-ready --port 8765 --json
+<pre><code class="language-powershell">.\wavegen-tool.exe wait-ready --port 8765 --json
 .\wavegen-tool.exe send-command --port 8765 --command status --context-json '{&quot;mode&quot;:&quot;simulate&quot;,&quot;planning_model_id&quot;:&quot;keysight-33521b&quot;}' --json
 .\wavegen-tool.exe worker-status --port 8765 --json
 .\wavegen-tool.exe worker-stop --port 8765 --json
 </code></pre>
 <h2 id="common-problems-and-stopping">Common Problems And Stopping</h2>
-<table><thead><tr><th>Problem</th><th>Action</th></tr></thead><tbody><tr><td>Missing VISA runtime</td><td>Use offline mode or install the appropriate system VISA</td></tr>
-<tr><td>Resource mismatch</td><td>Check the explicit resource, backend and model</td></tr>
-<tr><td>Command rejected</td><td>Check <code>--help</code> and Supported Models</td></tr>
-<tr><td>Uncertain output</td><td>Explicitly turn OFF and read back or verify manually under safe conditions</td></tr>
-<tr><td>Help cannot open</td><td>Check complete extraction or reinstall the tool</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Problem</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Missing VISA runtime</td>
+<td>Use offline mode or install the appropriate system VISA</td>
+</tr>
+<tr>
+<td>Resource mismatch</td>
+<td>Check the explicit resource, backend and model</td>
+</tr>
+<tr>
+<td>Command rejected</td>
+<td>Check <code>--help</code> and Supported Models</td>
+</tr>
+<tr>
+<td>Uncertain output</td>
+<td>Explicitly turn OFF and read back or verify manually under safe conditions</td>
+</tr>
+<tr>
+<td>Help cannot open</td>
+<td>Check complete extraction or reinstall the tool</td>
+</tr>
+</tbody>
+</table>
 <p>See the <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.md">CLI README</a> for detailed command arguments. For graphical operation, open the bundled WebUI / Desktop Help from Browser WebUI or Desktop.</p>
   </main>
 </body>

@@ -86,7 +86,7 @@ TCPIP/LAN 連線，實機 USB 操作須使用系統 VISA。
 python scripts/generate_help.py --write
 ```
 
-發行套件包含產生的資源；產生流程不需額外依賴。Help 沿用 WebUI 目前的語言與主題。
+發行套件包含產生的資源；產生流程使用鎖定開發環境中的 Python-Markdown，正式產品讀取產生的 Help 不需它。Help 沿用 WebUI 目前的語言與主題。
 
 ## Adapter 整合與狀態邊界
 

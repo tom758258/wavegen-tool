@@ -39,7 +39,19 @@ def test_offline_help_bundle_matches_sources(tmp_path):
             if name.startswith(("cli", "supported-models")):
                 assert "<table>" in html
             if name.startswith("cli"):
-                assert "<pre><code>" in html
+                assert re.search(r"<pre><code[ >]", html)
+            # Every local link and section anchor resolves within the bundle,
+            # and generated heading IDs are unique per page.
+            ids = re.findall(r'<h[1-6] id="([^"]+)"', html)
+            assert len(ids) == len(set(ids)), name
+            for href in re.findall(r'href="([^"]+)"', html):
+                if href == "help.css" or href.startswith(("http://", "https://")):
+                    continue
+                target, _, fragment = href.partition("#")
+                target_html = html if not target else (
+                    actual / target).read_text(encoding="utf-8")
+                if fragment:
+                    assert f'id="{fragment}"' in target_html, (name, href)
 
 def test_localized_document_navigation():
     root = Path(__file__).resolve().parents[2]

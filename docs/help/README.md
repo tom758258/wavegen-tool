@@ -11,7 +11,9 @@ Supported Models documents. Do not edit generated HTML by hand.
 
 - Keep the Markdown operator-facing.
 - The shared HTML template and CSS live here; the theme script is maintained in `src/wavegen_tool_webui/static/help/help.js` and copied to the CLI bundle.
-- No additional dependencies are required.
+- Generation uses Python-Markdown from the locked development environment
+  (`uv sync --all-extras --locked`); it is a development-only dependency, and
+  the shipped product reads the generated Help without it.
 
 - The root README pair is the repository's language entry point. Do not add cross-language navigation to component READMEs or User Guides.
 - WebUI and Desktop open Help in the current UI language; CLI uses `user-guide --lang en` or `--lang zh-TW` (default: `en`). Both language bundles remain available.
@@ -29,7 +31,9 @@ uv run python scripts/generate_help.py --check
 
 - Use `--output-dir .tmp_tests/generated_help` to inspect separate `cli/` and `webui/` bundles without changing tracked assets.
 - Do not edit generated HTML or CSS by hand.
-- The generator supports headings (levels 1-3), paragraphs, one-line dash list items, tables, fenced code, inline code, bold and links.
+- The generator renders the sources with Python-Markdown (`fenced_code`,
+  `tables`, `sane_lists` and `toc` with Unicode slugs); section navigation
+  references the generated heading IDs.
 - Required operator pages are bundled; links to other repository documents are optional online references.
 - Runtime JavaScript and CSS are local; preserve CSP and theme preference.
 - The Desktop shell only opens the four same-origin bundled Help pages in the system default browser, passing the current theme.

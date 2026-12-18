@@ -94,8 +94,10 @@ from the repository root:
 python scripts/generate_help.py --write
 ```
 
-The distribution includes the generated assets; generation needs no extra
-dependency. Help uses the current WebUI language and theme.
+The distribution includes the generated assets; generation uses
+Python-Markdown from the locked development environment, and the shipped
+product reads the generated Help without it. Help uses the current WebUI
+language and theme.
 
 ## Adapter Integration and State Boundaries
 
