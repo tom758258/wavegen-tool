@@ -703,7 +703,7 @@ class SimulatedResource:
             if state.voltage_coupling:
                 self._couple_voltage(1)
         elif header == "TRACk":
-            # On the 33512B only the reference channel can release tracking;
+            # In the 33512B simulator only the reference channel can release tracking;
             # an OFF write to the follower leaves it active, so a release
             # addressed to the wrong reference fails verification instead of
             # modelling unconfirmed hardware behavior as success.
