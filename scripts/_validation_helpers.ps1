@@ -1354,7 +1354,7 @@ function Get-FullValidationInventory {
             (New-Step @('configure-arbitrary-sequence', '--file', $fixture.busFunctional) @{ function = 'ARB'; output_state = 'off' } @{ step_count = 2; trigger_source = 'bus'; output_state = 'off' }),
             $outputOn,
             (New-Step @('trigger') @{ output_state = 'on' })
-        ) -Observation @{ expected = 'Only idle is present before the Bus trigger; after triggering, capture the approximately 100 Hz waveform for about 2 seconds on the scope.'; seconds = 8 }
+        ) -Observation @{ expected = 'Only idle is present before the Bus trigger; after triggering, capture the approximately 200 Hz waveform for about 2 seconds on the scope.'; seconds = 8 }
         foreach ($slope in @('positive', 'negative')) {
             $name, $document, $idle, $edge = if ($slope -eq 'positive') {
                 'sequence-external', $fixture.external, 'low', 'rising'
@@ -1370,7 +1370,7 @@ function Get-FullValidationInventory {
             ) -Observation @{
                 input = 'external-trigger'; idle = $idle
                 action = "Send one $edge edge; use a scope single-shot capture for the active waveform."
-                expected = 'Only idle is present before the external edge; after triggering, capture the approximately 100 Hz waveform for about 2 seconds.'
+                expected = 'Only idle is present before the external edge; after triggering, capture the approximately 200 Hz waveform for about 2 seconds.'
                 seconds = 8
             }
         }
