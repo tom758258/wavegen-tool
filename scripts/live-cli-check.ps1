@@ -247,6 +247,32 @@ function Invoke-FullCommand {
     return $payload
 }
 
+function Assert-FullBuiltinCatalog {
+    param($Payload, [hashtable]$Expected)
+    $truncated = $Payload.PSObject.Properties['catalog_truncated']
+    if ($null -eq $truncated -or $truncated.Value -isnot [bool] -or $truncated.Value -ne $false) {
+        throw 'Volatile catalog completeness could not be confirmed.'
+    }
+    $namesProperty = $Payload.PSObject.Properties['names']
+    if ($null -eq $namesProperty -or $null -eq $namesProperty.Value) {
+        throw 'Missing readback: names.'
+    }
+    $name = [string]$Expected['name']
+    $path = [string]$Expected['path']
+    $lower = $name.ToLowerInvariant()
+    $accepted = @($lower, "$lower.arb", "$lower.barb", "$lower.seq")
+    $candidates = @(foreach ($entry in @($namesProperty.Value)) {
+        $text = [string]$entry
+        $basename = ($text -split '[:/\\]')[-1].ToLowerInvariant()
+        if ($basename -in $accepted) { $text }
+    })
+    if ($candidates.Count -eq 0) { throw 'Expected waveform is missing from the volatile catalog.' }
+    if ($candidates.Count -ne 1) { throw 'Volatile catalog contains ambiguous matching waveforms.' }
+    $target = $candidates[0]
+    if ($target -ieq $name -or $target -ieq $path) { return }
+    throw 'Volatile catalog entry does not match the expected built-in waveform.'
+}
+
 function Assert-FullReadback {
     param($Payload, [hashtable]$Expected, [int]$MainChannel = 0)
     if ($MainChannel -gt 0 -and $Expected['output_state'] -ceq 'off' -and
@@ -256,6 +282,10 @@ function Assert-FullReadback {
         throw $readbackError
     }
     foreach ($key in $Expected.Keys) {
+        if ($key -eq 'builtin_catalog') {
+            Assert-FullBuiltinCatalog -Payload $Payload -Expected $Expected[$key]
+            continue
+        }
         if ($key -notin $Payload.PSObject.Properties.Name -or $null -eq $Payload.$key) { throw "Missing readback: $key." }
         $value = $Expected[$key]
         if ($key -eq 'function') {

@@ -1335,14 +1335,14 @@ function Get-FullValidationInventory {
         $builtinReadback = @{ function = 'ARB'; sample_rate_hz = 1000000; amplitude = 0.1; amplitude_unit = 'VPP'; offset_v = 0; load = '50'; output_state = 'off' }
         Add-Recipe 'arbitrary-builtin-select' 'arbitrary' @(
             (New-Step $builtinArgs $builtinReadback @{ name = 'SINC'; output_state = 'off'; builtin_loaded = $true }),
-            (New-Step @('list-arbitrary-memory') @{} @{ names = @('INT:\BUILTIN\SINC.ARB') }),
+            (New-Step @('list-arbitrary-memory') @{} @{ builtin_catalog = @{ name = 'SINC'; path = 'INT:\BUILTIN\SINC.ARB' } }),
             (New-Step $builtinArgs $builtinReadback @{ name = 'SINC'; output_state = 'off'; builtin_loaded = $false })
         )
         foreach ($name in @('CARDIAC', 'EXP_RISE', 'EXP_FALL', 'GAUSSIAN', 'HAVERSINE', 'LORENTZ', 'D_LORENTZ', 'NEG_RAMP')) {
             $args = @('configure-arbitrary', '--name', $name, '--load-builtin', '--sample-rate-hz', '1000000') + $voltage
             Add-Recipe "arbitrary-builtin-$($name.ToLowerInvariant().Replace('_', '-'))" 'arbitrary' @(
                 (New-Step $args $builtinReadback @{ name = $name; output_state = 'off' }),
-                (New-Step @('list-arbitrary-memory') @{} @{ names = @("INT:\BUILTIN\$name.ARB") })
+                (New-Step @('list-arbitrary-memory') @{} @{ builtin_catalog = @{ name = $name; path = "INT:\BUILTIN\$name.ARB" } })
             )
         }
         Add-Recipe 'sequence-bus' 'sequence' @(

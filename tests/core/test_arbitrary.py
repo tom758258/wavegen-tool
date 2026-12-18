@@ -156,7 +156,7 @@ def test_builtin_arbitrary_loads_and_reuses_without_touching_other_channel(fake_
 
 
 @pytest.mark.parametrize("names", [
-    ("sinc",), (r"USB:\Other\SINC.BARB",), ("sinc.seq",), (SINC_PATH, "sinc"),
+    (r"USB:\Other\SINC.BARB",), ("sinc.seq",), (SINC_PATH, "sinc"),
 ])
 def test_builtin_arbitrary_rejects_catalog_conflicts_before_writes(fake_visa, names):
     state, _, sessions, run = fake_visa
@@ -166,6 +166,168 @@ def test_builtin_arbitrary_rejects_catalog_conflicts_before_writes(fake_visa, na
         run("configure-arbitrary", **BUILTIN_PLAYBACK, channel=2)
     assert sessions[-1].writes == []
     assert state.ch2.arbitrary_points == expected
+
+
+@pytest.mark.parametrize(
+    "fake_visa,channel",
+    [
+        pytest.param("keysight-33521b", 1, id="33521b-ch1"),
+        pytest.param("keysight-33512b", 1, id="33512b-ch1"),
+        pytest.param("keysight-33512b", 2, id="33512b-ch2"),
+    ],
+    indirect=["fake_visa"],
+)
+def test_builtin_arbitrary_short_catalog_loads_and_reuses_with_full_paths(fake_visa, channel):
+    state, commands, sessions, run = fake_visa
+    state.channels[channel].arbitrary_catalog_short_names = True
+    loaded = run("configure-arbitrary", **BUILTIN_PLAYBACK, channel=channel)
+    assert loaded["builtin_loaded"] is True
+    assert f'MMEMory:LOAD:DATA{channel} "{SINC_PATH}"' in sessions[-1].writes
+    assert f'SOURce{channel}:FUNCtion:ARBitrary "{SINC_PATH}"' in sessions[-1].writes
+    listed = run("list-arbitrary-memory", channel=channel)
+    assert "SINC" in listed["names"] and SINC_PATH not in listed["names"]
+    assert state.channels[channel].selected_arbitrary == SINC_PATH
+
+    reused = run("configure-arbitrary", **BUILTIN_PLAYBACK, channel=channel)
+    assert reused["builtin_loaded"] is False
+    assert f"SOURce{channel}:FUNCtion:ARBitrary?" in commands
+    assert f'SOURce{channel}:FUNCtion:ARBitrary "{SINC_PATH}"' in sessions[-1].writes
+    loads = [
+        write
+        for session in sessions
+        for write in session.writes
+        if write.startswith(f"MMEMory:LOAD:DATA{channel} ")
+    ]
+    assert loads == [f'MMEMory:LOAD:DATA{channel} "{SINC_PATH}"']
+    assert state.error_queue == []
+
+
+def test_simulator_short_catalog_builtin_supports_named_selection_and_native_sequence(fake_visa):
+    state, commands, sessions, run = fake_visa
+    state.ch2.arbitrary_catalog_short_names = True
+    state.ch2.arbitrary_points[SINC_PATH] = 128
+
+    run("configure-arbitrary", **{**PLAYBACK, "name": "SINC"}, channel=2)
+    assert 'SOURce2:FUNCtion:ARBitrary "SINC"' in sessions[-1].writes
+    assert state.ch2.selected_arbitrary == SINC_PATH
+
+    sequence = _sequence(steps=[{"waveform": "SINC", "play_control": "once"}])
+    result = run("configure-arbitrary-sequence", document=sequence, channel=2)
+    assert "SOURce2:DATA:ATTRibute:POINts? SINC" in commands
+    assert result["step_count"] == 1
+    assert result["output_state"] == "off"
+
+
+def test_builtin_switch_round_trip_reuses_full_catalog_paths(fake_visa):
+    state, _commands, sessions, run = fake_visa
+    assert run("configure-arbitrary", **BUILTIN_PLAYBACK)["builtin_loaded"] is True
+    switched = run("configure-arbitrary", **{**BUILTIN_PLAYBACK, "name": "EXP_RISE"})
+    assert switched["builtin_loaded"] is False
+    assert state.ch1.selected_arbitrary == DEFAULT_ARBITRARY
+    reselected = run("configure-arbitrary", **BUILTIN_PLAYBACK)
+    assert reselected["builtin_loaded"] is False
+    assert state.ch1.selected_arbitrary == SINC_PATH
+    loads = [
+        write
+        for session in sessions
+        for write in session.writes
+        if write.startswith("MMEMory:LOAD:DATA1 ")
+    ]
+    assert loads == [f'MMEMory:LOAD:DATA1 "{SINC_PATH}"']
+    assert state.error_queue == []
+
+
+def test_builtin_short_catalog_switch_reselect_rejects_before_writes(fake_visa):
+    state, commands, sessions, run = fake_visa
+    assert run("configure-arbitrary", **BUILTIN_PLAYBACK)["builtin_loaded"] is True
+    switched = run("configure-arbitrary", **{**BUILTIN_PLAYBACK, "name": "EXP_RISE"})
+    assert switched["builtin_loaded"] is False and state.ch1.selected_arbitrary == DEFAULT_ARBITRARY
+    state.ch1.arbitrary_catalog_short_names = True
+    before = dict(state.ch1.arbitrary_points)
+    with pytest.raises(WaveformVerificationError, match="conflicts"):
+        run("configure-arbitrary", **BUILTIN_PLAYBACK)
+    assert sessions[-1].writes == []
+    assert not any(
+        isinstance(command, str)
+        and command.startswith(("OUTPut1 ", "MMEMory:LOAD", "SOURce1:DATA:VOLatile:CLEar"))
+        for command in commands
+    )
+    assert state.ch1.selected_arbitrary == DEFAULT_ARBITRARY
+    assert state.ch1.arbitrary_points == before
+    assert state.error_queue == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["other-readback", "short-readback", "error-queue", "selection-timeout", "error-queue-timeout"],
+)
+def test_builtin_short_catalog_source_failure_stops_before_writes(
+    fake_visa, monkeypatch, failure
+):
+    state, commands, sessions, run = fake_visa
+    state.ch1.arbitrary_points.clear()
+    state.ch1.arbitrary_points["SINC"] = 128
+    if failure == "other-readback":
+        state.ch1.selected_arbitrary = DEFAULT_ARBITRARY
+    elif failure == "short-readback":
+        state.ch1.selected_arbitrary = "SINC"
+    else:
+        state.ch1.selected_arbitrary = SINC_PATH
+    private_detail = "PRIVATE_TEST_VISA_DETAIL"
+    if failure == "error-queue":
+        state.error_queue = [f'-222,"{private_detail}"']
+    timeout_command = {
+        "selection-timeout": "SOURce1:FUNCtion:ARBitrary?",
+        "error-queue-timeout": "SYSTem:ERRor?",
+    }.get(failure)
+    if timeout_command is not None:
+        original = SimulatedResource.query
+
+        def fail_query(session, command):
+            if command == timeout_command:
+                raise TimeoutError(private_detail)
+            return original(session, command)
+
+        monkeypatch.setattr(SimulatedResource, "query", fail_query)
+    before_selected = state.ch1.selected_arbitrary
+    before_points = dict(state.ch1.arbitrary_points)
+    with pytest.raises(WaveformVerificationError, match="conflicts") as error:
+        run("configure-arbitrary", **BUILTIN_PLAYBACK)
+    assert private_detail not in str(error.value)
+    if timeout_command is not None:
+        assert isinstance(error.value.__cause__, TimeoutError)
+    if failure == "error-queue":
+        assert "SCPI error -222" in str(error.value)
+    assert sessions[-1].writes == []
+    assert not any(
+        isinstance(command, str)
+        and command.startswith(("OUTPut1 ", "MMEMory:LOAD", "SOURce1:FUNCtion:ARBitrary "))
+        for command in commands
+    )
+    assert state.ch1.selected_arbitrary == before_selected
+    assert state.ch1.arbitrary_points == before_points
+
+
+def test_builtin_reuse_preserves_prewrite_error_queue_check(fake_visa):
+    state, _commands, sessions, run = fake_visa
+    state.ch1.arbitrary_points[SINC_PATH] = 128
+    state.ch1.selected_arbitrary = SINC_PATH
+    state.error_queue = ['-222,"Value out of range"']
+    with pytest.raises(WaveformVerificationError, match="already contained SCPI error -222"):
+        run("configure-arbitrary", **BUILTIN_PLAYBACK)
+    assert sessions[-1].writes == []
+
+
+@pytest.mark.parametrize("channel", [1, 2])
+def test_simulator_duplicate_builtin_load_queues_786(channel):
+    state = Simulated33521BState(model_id="keysight-33512b")
+    session = SimulatedResource(state)
+    load = f'MMEMory:LOAD:DATA{channel} "{SINC_PATH}"'
+    session.write(load)
+    session.write(load)
+    assert state.channels[channel].arbitrary_points[SINC_PATH] == 128
+    assert state.error_queue == ['+786,"Specified arb waveform already exists"']
+    assert session.query("SYSTem:ERRor?") == '+786,"Specified arb waveform already exists"'
 
 
 @pytest.mark.parametrize("failure,message", [
@@ -302,6 +464,23 @@ def test_33510b_arbitrary_is_rejected_before_arbitrary_queries(csv_path, fake_vi
     assert not any(
         isinstance(command, str)
         and ("DATA:ATTRibute" in command or "DATA:VOLatile" in command)
+        for command in commands
+    )
+    assert sessions[-1].writes == []
+
+    with pytest.raises(WaveformParameterError, match="standard Arbitrary"):
+        run("configure-arbitrary", **BUILTIN_PLAYBACK)
+    assert not any(
+        isinstance(command, str)
+        and any(
+            token in command
+            for token in (
+                "DATA:ATTRibute",
+                "DATA:VOLatile",
+                "FUNCtion:ARBitrary",
+                "MMEMory:LOAD",
+            )
+        )
         for command in commands
     )
     assert sessions[-1].writes == []

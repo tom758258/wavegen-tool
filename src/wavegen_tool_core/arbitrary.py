@@ -336,11 +336,15 @@ def _lookup(catalog: tuple[str, ...], name: str, *, waveform_only: bool = False)
 
 def _lookup_builtin(catalog: tuple[str, ...], name: str, path: str) -> str | None:
     entry = _lookup(catalog, name)
-    if entry is not None and entry.casefold() != path.casefold():
-        raise WaveformVerificationError(
-            f"Arbitrary name {name} conflicts with a catalog entry of unconfirmed built-in origin."
-        )
-    return entry
+    if entry is None:
+        return None
+    if entry.casefold() == path.casefold():
+        return "full"
+    if entry.casefold() == name.casefold():
+        return "short"
+    raise WaveformVerificationError(
+        f"Arbitrary name {name} conflicts with a catalog entry of unconfirmed built-in origin."
+    )
 
 
 def _builtin_load_command(channel: int, path: str) -> str:
@@ -372,6 +376,26 @@ def _require_no_error(session: VisaSession, *, before_write: bool = False) -> No
     if error.code:
         condition = "already contained" if before_write else "reported"
         raise WaveformVerificationError(f"Instrument {condition} SCPI error {error.code}.")
+
+
+def _verify_builtin_source(
+    session: VisaSession, source: str, name: str, path: str,
+) -> None:
+    message = (
+        f"Arbitrary name {name} conflicts with a catalog entry of unconfirmed built-in origin."
+    )
+    try:
+        selected = session.query(f"{source}:FUNCtion:ARBitrary?").strip()
+    except Exception as exc:
+        raise WaveformVerificationError(message) from exc
+    if selected.casefold() != f'"{path}"'.casefold():
+        raise WaveformVerificationError(message)
+    try:
+        error = _parse_error_queue_entry(session.query(SYSTEM_ERROR_QUERY))
+    except Exception as exc:
+        raise WaveformVerificationError(f"{message} Could not verify the SCPI error queue.") from exc
+    if error.code:
+        raise WaveformVerificationError(f"{message} Instrument reported SCPI error {error.code}.")
 
 
 def _wait_for_completion(session: VisaSession) -> None:
@@ -556,8 +580,11 @@ def _apply_playback(
     builtin_path: str | None,
 ) -> bool:
     name = playback.name
+    builtin_match = None
     if builtin_path is not None:
-        name = _lookup_builtin(catalog, name, builtin_path)
+        builtin_match = _lookup_builtin(catalog, name, builtin_path)
+        if builtin_match == "short":
+            _verify_builtin_source(session, source, name, builtin_path)
     elif sequence is None:
         name = _lookup(catalog, name, waveform_only=True)
         if name is None:
@@ -586,13 +613,13 @@ def _apply_playback(
     _require_no_error(session, before_write=True)
     session.write(f"OUTPut{channel} OFF")
     _require_output_off(session, channel)
-    loaded_builtin = builtin_path is not None and name is None
+    loaded_builtin = builtin_path is not None and builtin_match is None
     if loaded_builtin:
         try:
             session.write(_builtin_load_command(channel, builtin_path))
             _complete_write(session)
-            name = _lookup_builtin(_catalog(session, source), playback.name, builtin_path)
-            if name is None:
+            loaded_match = _lookup_builtin(_catalog(session, source), name, builtin_path)
+            if loaded_match is None:
                 raise WaveformVerificationError("Built-in waveform is missing after loading.")
         except Exception as exc:
             detail = f" {exc}" if isinstance(exc, WaveformVerificationError) else ""
@@ -601,6 +628,7 @@ def _apply_playback(
                 f"Volatile memory state may be uncertain.{detail}"
             ) from exc
         _require_output_off(session, channel)
+    selection = builtin_path if builtin_path is not None else name
     if sequence is not None:
         try:
             message = _binary_block(
@@ -613,13 +641,13 @@ def _apply_playback(
                 "Arbitrary sequence creation failed or could not be verified. Volatile memory state may be uncertain.",
                 output_state="off",
             ) from exc
-    for write in _playback_commands(channel, name, playback, sequence):
+    for write in _playback_commands(channel, selection, playback, sequence):
         session.write(write)
     _complete_write(session)
     _require_output_off(session, channel)
     if builtin_path is not None:
         selected = session.query(f"{source}:FUNCtion:ARBitrary?").strip().casefold()
-        if selected != f'"{name}"'.casefold():
+        if selected != f'"{builtin_path}"'.casefold():
             raise WaveformVerificationError("Selected Arbitrary waveform did not match the built-in.")
         _require_no_error(session)
     return loaded_builtin

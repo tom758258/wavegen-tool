@@ -124,6 +124,7 @@ class SimulatedChannelState:
     arbitrary_sample_rate_hz: float = 40_000.0
     arbitrary_sample_advance: str = "SRATe"
     arbitrary_bus_triggers: int = 0
+    arbitrary_catalog_short_names: bool = False
 
     @property
     def arbitrary_free_points(self) -> int:
@@ -567,6 +568,7 @@ class SimulatedResource:
             for waveform, count, mode, marker, point in zip(
                 fields[::5], fields[1::5], fields[2::5], fields[3::5], fields[4::5]
             ):
+                waveform = _resolve_short_builtin_name(channel, waveform)
                 points = channel.arbitrary_points.get(waveform, 0)
                 if not 4 <= int(point) <= points - 3:
                     raise ValueError("Invalid simulated Arbitrary sequence segment or marker point.")
@@ -780,7 +782,12 @@ class SimulatedResource:
             path = command.split(" ", 1)[1].strip('"')
             if path not in BUILTIN_ARBITRARY_PATHS.values():
                 raise ValueError("Unknown simulated built-in Arbitrary file.")
-            self._check_arbitrary_duplicate(ch_state, path)
+            if any(
+                existing.casefold() == path.casefold()
+                for existing in (*ch_state.arbitrary_points, *ch_state.arbitrary_sequences)
+            ):
+                self.state.error_queue.append('+786,"Specified arb waveform already exists"')
+                return
             if ch_state.arbitrary_free_points < _BUILTIN_ARBITRARY_POINTS:
                 self.state.error_queue.append('-225,"Out of memory"')
                 return
@@ -791,9 +798,18 @@ class SimulatedResource:
             return
         if command.startswith(f"{source}:FUNCtion:ARBitrary "):
             name = command.split(" ", 1)[1].strip('"')
-            if name not in ch_state.arbitrary_points and name not in ch_state.arbitrary_sequences:
+            name = _resolve_short_builtin_name(ch_state, name)
+            selected = next(
+                (
+                    existing
+                    for existing in (*ch_state.arbitrary_points, *ch_state.arbitrary_sequences)
+                    if existing.casefold() == name.casefold()
+                ),
+                None,
+            )
+            if selected is None:
                 raise ValueError("Unknown simulated Arbitrary selection.")
-            ch_state.selected_arbitrary = name
+            ch_state.selected_arbitrary = selected
             ch_state.arbitrary_bus_triggers = 0
             return
         if command.startswith(f"{source}:FUNCtion:ARBitrary:SRATe "):
@@ -1227,6 +1243,8 @@ class SimulatedResource:
             return _format_number(ch_state.offset_v + ch_state.amplitude_vpp / 2)
         if command == f"{source}:DATA:VOLatile:CATalog?":
             names = (*ch_state.arbitrary_points, *(f"{name}.seq" for name in ch_state.arbitrary_sequences))
+            if ch_state.arbitrary_catalog_short_names:
+                names = tuple(_short_arbitrary_name(name) for name in names)
             return ",".join(f'"{name}"' for name in names)
         if command == f"{source}:DATA:VOLatile:FREe?":
             return str(ch_state.arbitrary_free_points)
@@ -1245,6 +1263,7 @@ class SimulatedResource:
                 name = argument[1:-1]
             else:
                 raise ValueError("Invalid simulated Arbitrary point count query.")
+            name = _resolve_short_builtin_name(ch_state, name)
             try:
                 return str(ch_state.arbitrary_points[name])
             except KeyError as exc:
@@ -1411,6 +1430,29 @@ class SimulatedResource:
             return responses[command]
         except KeyError as exc:
             raise ValueError("Unsupported simulated SCPI query.") from exc
+
+
+def _short_arbitrary_name(name: str) -> str:
+    return next(
+        (
+            stem
+            for stem, path in BUILTIN_ARBITRARY_PATHS.items()
+            if path.casefold() == name.casefold()
+        ),
+        name,
+    )
+
+
+def _resolve_short_builtin_name(channel: SimulatedChannelState, name: str) -> str:
+    if not channel.arbitrary_catalog_short_names or name.upper() not in BUILTIN_ARBITRARY_PATHS:
+        return name
+    matches = [
+        entry for entry in channel.arbitrary_points
+        if _short_arbitrary_name(entry).casefold() == name.casefold()
+    ]
+    if len(matches) > 1:
+        raise ValueError("Ambiguous simulated Arbitrary name.")
+    return matches[0] if matches else name
 
 
 def _readback_amplitude(channel: SimulatedChannelState) -> float:

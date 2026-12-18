@@ -322,6 +322,82 @@ def test_tracking_rejects_volatile_memory(joint, channel):
     assert {ch: state.channels[ch].arbitrary_points for ch in (1, 2)} == before
 
 
+def test_tracking_accepts_empty_catalog(joint):
+    state, _, run = joint
+    for channel in (1, 2):
+        state.channels[channel].arbitrary_points.clear()
+    assert run("configure-tracking", mode="on")["readback_verified"]
+    assert state.tracking == "ON"
+
+
+def test_tracking_accepts_short_catalog_default_builtin(joint):
+    state, _, run = joint
+    for channel in (1, 2):
+        state.channels[channel].arbitrary_catalog_short_names = True
+    assert run("configure-tracking", mode="on")["readback_verified"]
+    assert state.tracking == "ON"
+
+
+@pytest.mark.parametrize("channel", [1, 2])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "wrong-readback", "short-readback", "error-queue", "query-failure",
+        "other-waveform", "sequence", "ambiguous", "active-arbitrary",
+    ],
+)
+def test_tracking_rejects_unconfirmed_default_memory_on_each_channel(
+    joint, monkeypatch, channel, failure
+):
+    state, _, run = joint
+    target = state.channels[channel]
+    source_query = f"SOURce{channel}:FUNCtion:ARBitrary?"
+    injected_queries = []
+    if failure in {"wrong-readback", "short-readback", "error-queue", "query-failure"}:
+        for ch in (1, 2):
+            state.channels[ch].arbitrary_catalog_short_names = True
+        if failure == "wrong-readback":
+            target.selected_arbitrary = r"INT:\BUILTIN\SINC.ARB"
+        elif failure == "short-readback":
+            target.selected_arbitrary = "EXP_RISE"
+        else:
+            original = SimulatedResource.query
+
+            def inject_source_failure(session, command):
+                if command == source_query:
+                    injected_queries.append(command)
+                    if failure == "query-failure":
+                        raise TimeoutError("Injected VISA timeout")
+                    state.error_queue.append('-222,"Value out of range"')
+                return original(session, command)
+
+            monkeypatch.setattr(SimulatedResource, "query", inject_source_failure)
+    elif failure == "other-waveform":
+        target.arbitrary_points[r"USB:\Other\WAVE.ARB"] = 16
+    elif failure == "sequence":
+        target.arbitrary_sequences["SEQ"] = ()
+    elif failure == "ambiguous":
+        target.arbitrary_points["EXP_RISE"] = 128
+    else:
+        target.active_function = "ARB"
+    writes = []
+    original_write = SimulatedResource.write
+
+    def record_write(session, command):
+        writes.append(command)
+        return original_write(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "write", record_write)
+    before = {ch: dict(state.channels[ch].arbitrary_points) for ch in (1, 2)}
+    with pytest.raises(WaveformParameterError):
+        run("configure-tracking", mode="on")
+    if failure in {"error-queue", "query-failure"}:
+        assert injected_queries == [source_query]
+    assert writes == []
+    assert state.tracking == "OFF"
+    assert {ch: state.channels[ch].arbitrary_points for ch in (1, 2)} == before
+
+
 def test_tracking_copies_existing_frequency_list(joint):
     state, options, run = joint
     visa.configure_sine_list_sweep(

@@ -869,7 +869,10 @@ def test_full_plan_filters_modes_and_propagates_to_preflight(
         assert load["arguments"] == reuse["arguments"] and "--load-builtin" in load["arguments"]
         assert load["result"]["builtin_loaded"] is True
         assert catalog["arguments"] == ["list-arbitrary-memory"]
-        assert catalog["result"]["names"] == [r"INT:\BUILTIN\SINC.ARB"]
+        assert catalog["result"]["builtin_catalog"] == {
+            "name": "SINC", "path": r"INT:\BUILTIN\SINC.ARB",
+        }
+        assert "names" not in catalog["result"]
         assert reuse["result"]["builtin_loaded"] is False
         assert reuse["readback"]["output_state"] == "off"
         for recipe in private_report["full_inventory"]:
@@ -878,7 +881,9 @@ def test_full_plan_filters_modes_and_propagates_to_preflight(
             select, catalog = recipe["steps"]
             name = select["result"]["name"]
             assert select["readback"]["output_state"] == "off"
-            assert catalog["result"]["names"] == [rf"INT:\BUILTIN\{name}.ARB"]
+            assert catalog["result"]["builtin_catalog"] == {
+                "name": name, "path": rf"INT:\BUILTIN\{name}.ARB",
+            }
     case_names = {case["name"] for case in readiness["cases"]}
     assert any(name.startswith(f"keysight-{model}/{expected}/") for name in case_names)
     assert not any(name.startswith(f"keysight-{model}/{unexpected}/") for name in case_names)
@@ -1729,6 +1734,33 @@ foreach ($payload in @(
 }
 Write-Output ('RESULT:' + (@{ rejected = $rejected } | ConvertTo-Json -Compress))
 ''',
+        r'''
+$path = 'INT:\BUILTIN\SINC.ARB'
+$expected = @{ builtin_catalog = @{ name = 'SINC'; path = $path }; builtin_loaded = $false }
+foreach ($payload in @(
+    [pscustomobject]@{ names = @('SINC'); catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('sinc'); catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @($path); catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('WAVE', $path.ToLowerInvariant()); catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('WAVE', 'SINC'); catalog_truncated = $false; builtin_loaded = $false }
+)) {
+    Assert-FullReadback -Payload $payload -Expected $expected
+}
+$rejected = 0
+foreach ($payload in @(
+    [pscustomobject]@{ names = @('SINC'); catalog_truncated = $true; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('SINC'); builtin_loaded = $false },
+    [pscustomobject]@{ names = @('SINC'); catalog_truncated = 'false'; builtin_loaded = $false },
+    [pscustomobject]@{ catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('WAVE'); catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('USB:\Other\SINC.ARB'); catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('SINC.seq'); catalog_truncated = $false; builtin_loaded = $false },
+    [pscustomobject]@{ names = @('SINC', $path); catalog_truncated = $false; builtin_loaded = $false }
+)) {
+    try { Assert-FullReadback -Payload $payload -Expected $expected } catch { $rejected++ }
+}
+Write-Output ('RESULT:' + (@{ rejected = $rejected } | ConvertTo-Json -Compress))
+''',
     ])
 
 
@@ -1738,6 +1770,12 @@ def test_full_readback_accepts_instrument_function_spellings(full_readback_resul
 
 def test_full_builtin_readback_requires_catalog_entry_and_reuse(full_readback_results):
     assert full_readback_results[1]["rejected"] == 2
+
+
+def test_full_builtin_catalog_readback_accepts_short_or_full_and_rejects_conflicts(
+    full_readback_results,
+):
+    assert full_readback_results[2]["rejected"] == 8
 
 
 @pytest.mark.parametrize("model,accepted", [("keysight-33512b", True), ("keysight-33521b", False)])

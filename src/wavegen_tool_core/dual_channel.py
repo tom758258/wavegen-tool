@@ -302,6 +302,8 @@ def _polarity(session, channel):
 def _check_tracking_memory(session, context):
     from .arbitrary import _catalog
     caps = visa._capabilities_for_identity(context.identity)
+    expected = BUILTIN_ARBITRARY_PATHS["EXP_RISE"]
+    rejection = "Tracking requires only the default built-in waveform in volatile memory."
     for ch in (1, 2):
         source = _source(ch)
         if _function_name(_query(session, source + ":FUNCtion?")) == "arbitrary":
@@ -309,10 +311,20 @@ def _check_tracking_memory(session, context):
         if caps.max_arbitrary_sample_rate_hz is not None:
             # Clearing volatile memory reloads the default built-in waveform.
             catalog = _catalog(session, source)
-            if catalog and tuple(name.casefold() for name in catalog) != (
-                BUILTIN_ARBITRARY_PATHS["EXP_RISE"].casefold(),
-            ):
-                raise WaveformParameterError("Tracking requires only the default built-in waveform in volatile memory.")
+            if not catalog:
+                continue
+            entries = tuple(name.casefold() for name in catalog)
+            if entries == (expected.casefold(),):
+                continue
+            if entries != ("EXP_RISE".casefold(),):
+                raise WaveformParameterError(rejection)
+            try:
+                selected = _query(session, source + ":FUNCtion:ARBitrary?")
+                _error_free(session)
+            except Exception as exc:
+                raise WaveformParameterError(rejection) from exc
+            if selected.casefold() != f'"{expected}"'.casefold():
+                raise WaveformParameterError(rejection)
 
 
 def _frequency_limit(session, ch, value, caps):
