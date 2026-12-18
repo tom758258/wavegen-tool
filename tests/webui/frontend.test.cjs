@@ -3750,8 +3750,16 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
     }
     signals[ref+":output"]=output();
     signals[peer+":output"]=output();
+    trackingTopology.data.channel_status[String(ref)].tracking="on";
+    trackingTopology.data.channel_status[String(peer)].tracking="off";
     trackingUi.inspect().refresh();
     assert.equal(trackingUi.get("preview-operation-fields").hidden,false);
+    change(trackingUi,"channel",peer);
+    trackingUi.inspect().refresh();
+    assert.ok(trackingUi.inspect().stage4Preview());
+    assert.equal(trackingUi.get("preview-operation-fields").hidden,false);
+    change(trackingUi,"channel",ref);
+    trackingUi.inspect().refresh();
     change(trackingUi,"stage4-previewOperation","enable");
     change(trackingUi,"stage4-tracking","off");
     assert.equal(trackingUi.get("preview-operation-fields").hidden,true);
@@ -3808,6 +3816,30 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   change(unread,"stage4-previewOperation","enable");
   assert.ok(unread.inspect().stage4Preview());
   assert.equal(unread.requests.filter(r=>r.method==="POST").length,0);
+
+  // A CH2 inverted reference reports inv/off; either viewed channel keeps
+  // the tracked-waveform preview, while a mixed pair has no joint preview.
+  const invertedTopology={state:"available",data:{frequency_coupling:{enabled:false},
+    voltage_coupling:false,channel_status:{
+      "1":{polarity:"INV",tracking:"off",combine_source:"none"},
+      "2":{polarity:"NORM",tracking:"inv",combine_source:"none"}}}};
+  const inverted=browser({acceptReads:true,selection:{planning_model:"keysight-33512b",readback:{
+    topology:invertedTopology,"1:waveform":wave(.5),"2:waveform":wave(.5),
+    "1:advanced":cw,"2:advanced":cw,"1:output":output("inverted"),"2:output":output()}}});
+  await settled();
+  open(inverted,"dual-channel","tracking");
+  assert.equal(inverted.get("preview-operation-fields").hidden,false);
+  change(inverted,"stage4-previewOperation","update");
+  assert.ok(inverted.inspect().stage4Preview());
+  change(inverted,"channel",2);
+  inverted.inspect().refresh();
+  assert.equal(inverted.get("preview-operation-fields").hidden,false);
+  change(inverted,"stage4-previewOperation","update");
+  assert.ok(inverted.inspect().stage4Preview());
+  invertedTopology.data.channel_status["1"].tracking="on";
+  inverted.inspect().refresh();
+  assert.equal(inverted.inspect().stage4Preview(),null);
+  assert.equal(inverted.requests.filter(r=>r.method==="POST").length,0);
 
   // A reference can be drawable alone but exceed the copied peer's limits.
   // The automatic choice should use the valid update, without discarding a
@@ -6977,6 +7009,25 @@ test("joint operation guards follow confirmed state and preserve explicit recove
   assert.equal(ui.get("apply").disabled,true);
   topology.channel_status={"1":state("on"),"2":state("on")};await observe();
   assert.equal(ui.get("apply").disabled,false);
+  topology.channel_status={"1":state("on"),"2":state("off")};await observe();
+  assert.equal(ui.get("apply").disabled,false);
+  topology.channel_status={"1":state("off"),"2":state("inv")};await observe();
+  assert.equal(ui.get("apply").disabled,false);
+  openWorkspace(ui,"dual-channel","group-output");
+  assert.equal(button("Turn All ON").disabled,false);
+  assert.equal(button("Turn All OFF").disabled,false);
+  topology.channel_status={"1":state("on"),"2":state("inv")};await observe();
+  assert.equal(button("Turn All ON").disabled,true);
+  assert.equal(button("Turn All OFF").disabled,false);
+  openWorkspace(ui,"dual-channel","tracking");
+  assert.equal(ui.get("apply").disabled,true);
+  const mixedTrack=ui.get("stage4-tracking");mixedTrack.value="off";
+  mixedTrack.listeners.get("change")();
+  assert.equal(button("Apply tracking").disabled,false);
+  readback.topology.state="stale";await observe();
+  assert.equal(ui.get("apply").disabled,true);
+  readback.topology.state="available";
+  topology.channel_status={"1":state("on"),"2":state("on")};await observe();
   openWorkspace(ui,"dual-channel","voltage-coupling");
   assert.equal(button("Update voltage").disabled,true);
   assert.equal(button("Enable coupling").disabled,true);
@@ -7111,6 +7162,14 @@ test("confirmed catalog and inconsistent topology guard tracking and group ON wi
   topology.frequency_coupling.enabled=false;topology.channel_status={"1":state("off","ch2"),"2":state("off","ch1")};
   await observe();openWorkspace(ui,"dual-channel","group-output");
   assert.equal(button("Turn All ON").disabled,true);
+  topology.channel_status={"1":state("off"),"2":state("inv")};await observe();
+  assert.equal(button("Turn All ON").disabled,false);
+  topology.channel_status={"1":state("on"),"2":state("inv")};await observe();
+  assert.equal(button("Turn All ON").disabled,true);
+  assert.equal(button("Turn All OFF").disabled,false);
+  openWorkspace(ui,"dual-channel","tracking");track("off");
+  assert.equal(button("Apply tracking").disabled,false);
+  openWorkspace(ui,"dual-channel","group-output");
   topology.channel_status={"1":state(),"2":state()};await observe();
   assert.equal(button("Turn All ON").disabled,false);
   assert.equal(posts(),0);

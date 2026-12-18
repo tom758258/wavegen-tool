@@ -1404,6 +1404,21 @@ function coupledDraftReason(action, args) {
 
 // Presentation-only guards use current observations, not draft settings.
 // Core remains authoritative and checks every submitted operation.
+// A complete pair derives one joint mode: the 33512B reports it only on the
+// reference channel (follower "off"), while a shared mode on both channels
+// stays readable without identifying a reference. Mixed modes return null;
+// incomplete or unknown observations return undefined. Core decides which
+// readbacks a model admits.
+function trackingModeFromReadbacks(values) {
+  const modes = values.map(value =>
+    ["inv","invert","inverted"].includes(value) ? "inv" : value);
+  if (modes.length !== 2 || modes.some(value => !["off","on","inv"].includes(value)))
+    return undefined;
+  if (modes.every(value => value === "off")) return "off";
+  const active = modes.filter(value => value !== "off");
+  if (active.length === 1) return active[0];
+  return modes[0] === modes[1] ? modes[0] : null;
+}
 function currentTopologyFacts() {
   const count = currentModel().capabilities.channel_count;
   const sources = context.readback ?? {};
@@ -1412,10 +1427,11 @@ function currentTopologyFacts() {
   const channels = count === 2 ? [1,2] : [1];
   const states = channels.map(ch => topology?.channel_status?.[String(ch)]);
   const tracking = states.map(state => state?.tracking);
-  const tracked = tracking.some(value => ["on","inv","invert","inverted"].includes(value));
-  const trackingOff = tracking.every(value => value === "off");
-  const trackingConfirmed = tracking.every(value => ["on","inv","invert","inverted"].includes(value))
-    && (tracking.every(value => value === "on") || tracking.every(value => value !== "on"));
+  const trackingMode = trackingModeFromReadbacks(tracking);
+  const tracked = ["on","inv"].includes(trackingMode)
+    || tracking.some(value => ["on","inv","invert","inverted"].includes(value));
+  const trackingOff = trackingMode === "off";
+  const trackingConfirmed = ["on","inv"].includes(trackingMode);
   const frequency = topology?.frequency_coupling?.enabled;
   const voltage = topology?.voltage_coupling;
   const combined = states.map(state => state?.combine_source);
@@ -1423,7 +1439,7 @@ function currentTopologyFacts() {
   const carriers = channels.map((ch,i) => String(observed(ch+":basic")?.function ?? states[i]?.function ?? "").toUpperCase());
   const otherSources = channels.map(ch => observed(ch+":advanced")?.settings?.source);
   const receivers = channels.filter(ch => /^ch[12]$/i.test(otherSources[ch-1] ?? ""));
-  return {count, observed, channels, states, tracking, tracked, trackingOff, trackingConfirmed,
+  return {count, observed, channels, states, tracking, trackingMode, tracked, trackingOff, trackingConfirmed,
     frequency, voltage, combined, hasCombine, carriers, otherSources, receivers};
 }
 
@@ -1461,7 +1477,7 @@ function operationPrecondition(action, args = {}) {
   const draftReason = coupledDraftReason(action, args);
   if (draftReason || context?.mode !== "simulate") return draftReason;
   const facts = currentTopologyFacts();
-  const {count, observed, channels, states, tracking, tracked, trackingOff, trackingConfirmed,
+  const {count, observed, channels, states, tracking, trackingMode, tracked, trackingOff, trackingConfirmed,
     frequency, voltage, combined, hasCombine, carriers, otherSources, receivers} = facts;
   const group = action === "output" && args.channel === "all";
   const joint = group || (stage4Actions.has(action) && !arbitraryActions.has(action));
@@ -1520,9 +1536,7 @@ function operationPrecondition(action, args = {}) {
       || action === "configure-tracking" && args.mode === "off"
       || action === "configure-combine" && args.source === "none";
     if (count === 2 && action !== "phase-sync" && !releasing) {
-      const modes = tracking.map(value => ["inv","invert","inverted"].includes(value) ? "inv" : value);
-      const modesKnown = modes.every(value => ["off","on","inv"].includes(value));
-      if (modesKnown && modes[0] !== modes[1] || tracked && (frequency === true || voltage === true || hasCombine)
+      if (trackingMode === null || tracked && (frequency === true || voltage === true || hasCombine)
           || combined.every(value => ["ch1","ch2"].includes(value)) || receivers.length === 2
           || tracked && receivers.length) return "reason_topology_unknown";
       if (group && tracked && trackingMemoryConflict()) return "reason_tracking_memory";
@@ -3117,7 +3131,8 @@ function s4Field(parent, owner, key, title, options = {}) {
     if (control.disabled||lockReason()||entryReason(commandByKey.get(selectedCommand))) return;
     if(selectedCommand==="tracking" && stage4Draft?.preview.source==="draft" &&
         stage4Draft.previewOperation==="enable" && ["reference_channel","tracking"].includes(key) &&
-        ["on","inv","invert","inverted"].includes(context?.readback?.topology?.data?.channel_status?.[s4Channel()]?.tracking))
+        ["on","inv"].includes(trackingModeFromReadbacks([1,2].map(ch =>
+          context?.readback?.topology?.data?.channel_status?.[ch]?.tracking))))
       stage4Draft.previewOperationExplicit=true;
     owner[key] = choices ? (dynamicChoices ? control.value
       : choices.find(([v]) => String(v) === control.value)?.[0])
@@ -3899,8 +3914,10 @@ function s4DualPreview(entry,d,view) {
       const polarity=s4Polarity(ref,confirmed);
       if (!polarity) return null;
       if (polarity==="inverted") m=WavegenPreview.inverted(m,s4Offset(request.args));
-      const tracking=d.previewOperation==="update" ? confirmed?.channel_status?.[ref]?.tracking : d.tracking;
-      if(tracking==="off"||!tracking)return null;
+      const tracking=d.previewOperation==="update"
+        ? trackingModeFromReadbacks([1,2].map(ch=>confirmed?.channel_status?.[ch]?.tracking))
+        : d.tracking;
+      if(!["on","inv","invert"].includes(tracking))return null;
       if (confirmed?.frequency_coupling?.enabled || confirmed?.voltage_coupling || receiver!==null) return null;
       const peer=["inv","invert","inverted"].includes(tracking)?WavegenPreview.inverted(m,s4Offset(request.args)):m;
       const traces=ref===1?[m,peer]:[peer,m];
@@ -4014,8 +4031,9 @@ function s4PreviewOperations(entry,d) {
   if(entry.key==="tracking") {
     const enable=["enable",s4("Tracking configuration","追蹤設定")];
     const update=["update",s4("Tracked waveform","追蹤波形")];
-    const tracking=confirmed?.channel_status?.[s4Channel()]?.tracking;
-    if(["on","inv","invert","inverted"].includes(tracking)){
+    const tracking=trackingModeFromReadbacks(
+      [1,2].map(ch=>confirmed?.channel_status?.[ch]?.tracking));
+    if(["on","inv"].includes(tracking)){
       if(d.tracking==="off")return [update];
       // Choose symmetrically from complete previews, including peer limits.
       // Retain an explicitly selected unavailable operation for correction.

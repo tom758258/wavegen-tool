@@ -221,6 +221,9 @@ class Simulated33521BState:
         self.phase_sync_count = 0
         self.voltage_coupling = voltage_coupling
         self.tracking = tracking
+        # The 33512B reports tracking only on its reference channel. Keep
+        # that record apart from the Sync source, which can move on its own.
+        self.tracking_reference_channel = 1
         self.error_queue = error_queue if error_queue is not None else []
         self.model_id = model_id
         _require_model_info(self.model_id)
@@ -700,8 +703,17 @@ class SimulatedResource:
             if state.voltage_coupling:
                 self._couple_voltage(1)
         elif header == "TRACk":
+            # In the 33512B simulator only the reference channel can release tracking;
+            # an OFF write to the follower leaves it active, so a release
+            # addressed to the wrong reference fails verification instead of
+            # modelling unconfirmed hardware behavior as success.
+            if (value == "OFF" and state.model_id == "keysight-33512b"
+                    and state.tracking != "OFF"
+                    and ch != state.tracking_reference_channel):
+                return True
             state.tracking = "INV" if value == "INVerted" else value
             if state.tracking != "OFF":
+                state.tracking_reference_channel = ch
                 state.sync_source_channel = ch
                 state.frequency_coupling = state.voltage_coupling = False
                 for channel in state.channels.values():
@@ -1213,6 +1225,12 @@ class SimulatedResource:
         }:
             if command == "SOURce2:TRACk?":
                 self._target_channel_and_state(command)
+            if (self.state.model_id == "keysight-33512b"
+                    and self.state.tracking != "OFF"):
+                # The unprefixed query addresses CH1, like SOURce1.
+                channel = 2 if command == "SOURce2:TRACk?" else 1
+                if channel != self.state.tracking_reference_channel:
+                    return "OFF"
             return self.state.tracking
 
         ch_num, ch_state = self._target_channel_and_state(command)

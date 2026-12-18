@@ -232,7 +232,7 @@ foreach ($targetProfile in $targets) {
             } catch { $reasons += $_.Exception.Message }
             Add-ValidationCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons -Process $(if ($null -ne $invocation) { $invocation.Process } else { $null })
         }
-        foreach ($recipe in @(Get-FullValidationInventory -Channels @(1..$channelCount) -Modes $applicableModes -ArbitraryFixtures $fixtures -SequenceFixtureDirectory $fixtureDirectory)) {
+        foreach ($recipe in @(Get-FullValidationInventory -Channels @(1..$channelCount) -Modes $applicableModes -ModelId $modelId -ArbitraryFixtures $fixtures -SequenceFixtureDirectory $fixtureDirectory)) {
             $recipeChannels = if ($recipe.PSObject.Properties['dual_channel']) { @(1, 2) } else { @($recipe.channel) }
             foreach ($tested in $recipeChannels) { if ($tested -notin $channelsTested) { [void]$channelsTested.Add($tested) } }
             $stepIndex = 0
