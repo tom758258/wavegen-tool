@@ -703,6 +703,14 @@ class SimulatedResource:
             if state.voltage_coupling:
                 self._couple_voltage(1)
         elif header == "TRACk":
+            # On the 33512B only the reference channel can release tracking;
+            # an OFF write to the follower leaves it active, so a release
+            # addressed to the wrong reference fails verification instead of
+            # modelling unconfirmed hardware behavior as success.
+            if (value == "OFF" and state.model_id == "keysight-33512b"
+                    and state.tracking != "OFF"
+                    and ch != state.tracking_reference_channel):
+                return True
             state.tracking = "INV" if value == "INVerted" else value
             if state.tracking != "OFF":
                 state.tracking_reference_channel = ch
@@ -1217,9 +1225,9 @@ class SimulatedResource:
         }:
             if command == "SOURce2:TRACk?":
                 self._target_channel_and_state(command)
-            if (command.startswith("SOURce")
-                    and self.state.model_id == "keysight-33512b"
+            if (self.state.model_id == "keysight-33512b"
                     and self.state.tracking != "OFF"):
+                # The unprefixed query addresses CH1, like SOURce1.
                 channel = 2 if command == "SOURce2:TRACk?" else 1
                 if channel != self.state.tracking_reference_channel:
                     return "OFF"

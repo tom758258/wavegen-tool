@@ -1656,6 +1656,35 @@ def test_simulator_tracking_readback_keeps_reference_channel(model_id, expected)
     assert state.ch2.output_polarity == "inverted"
 
 
+@pytest.mark.parametrize("reference", [1, 2])
+def test_simulator_tracking_query_forms_and_release_channel(reference):
+    # Every query form agrees on the reference-only readback, and only the
+    # reference channel releases tracking on the 33512B.
+    state = Simulated33521BState(model_id="keysight-33512b")
+    session = SimulatedResource(state)
+    session.write(f"SOURce{reference}:TRACk INVerted")
+    expected = tuple("INV" if ch == reference else "OFF" for ch in (1, 2))
+    assert (session.query("SOURce1:TRACk?"), session.query("SOURce2:TRACk?")) == expected
+    assert session.query("TRACk?") == expected[0]
+    session.write(f"SOURce{3 - reference}:TRACk OFF")
+    assert (session.query("SOURce1:TRACk?"), session.query("SOURce2:TRACk?")) == expected
+    assert session.query("TRACk?") == expected[0]
+    session.write(f"SOURce{reference}:TRACk OFF")
+    assert (session.query("TRACk?"), session.query("SOURce1:TRACk?"),
+            session.query("SOURce2:TRACk?")) == ("OFF", "OFF", "OFF")
+
+
+def test_simulator_tracking_33510b_any_channel_releases():
+    state = Simulated33521BState(model_id="keysight-33510b")
+    session = SimulatedResource(state)
+    session.write("SOURce2:TRACk INVerted")
+    assert (session.query("TRACk?"), session.query("SOURce1:TRACk?"),
+            session.query("SOURce2:TRACk?")) == ("INV", "INV", "INV")
+    session.write("SOURce1:TRACk OFF")
+    assert (session.query("TRACk?"), session.query("SOURce1:TRACk?"),
+            session.query("SOURce2:TRACk?")) == ("OFF", "OFF", "OFF")
+
+
 def test_settings_readback_preserves_units_and_output():
     state = Simulated33521BState(
         voltage_unit="VRMS", amplitude_vpp=2, phase_deg=90, output_enabled=True

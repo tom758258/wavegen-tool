@@ -237,6 +237,21 @@ def test_tracking_release_failure_and_conflict_release(joint, monkeypatch):
     assert {ch: state.channels[ch].output_polarity for ch in (1, 2)} == polarities
 
 
+@pytest.mark.parametrize("reference", [1, 2])
+def test_tracking_release_requires_same_reference_channel(joint, reference):
+    # Releasing through the follower (including the CH1 default when CH2 is
+    # the reference) must not report success; the same reference releases.
+    state, _, run = joint
+    run("configure-tracking", mode="invert", reference_channel=reference)
+    with pytest.raises(WaveformVerificationError):
+        run("configure-tracking", mode="off", reference_channel=3 - reference)
+    assert state.tracking == "INV"
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+    result = run("configure-tracking", mode="off", reference_channel=reference)
+    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {
+        "1": "off", "2": "off"}
+
+
 def test_tracking_33510b_keeps_shared_mode_readback(monkeypatch):
     state = Simulated33521BState(model_id="keysight-33510b")
     options = dict(resource=state.resource_name,
@@ -576,7 +591,7 @@ def test_tracking_copies_existing_frequency_list(joint):
     assert state.ch1.list_dwell_s == state.ch2.list_dwell_s == pytest.approx(0.1)
     run("output", channel="all", enabled=True)
     run("output", channel="all", enabled=False)
-    run("configure-tracking", mode="off")
+    run("configure-tracking", mode="off", reference_channel=2)
     assert state.tracking == "OFF"
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
@@ -956,7 +971,7 @@ def test_tracking_verifies_sync_side_effect(joint, monkeypatch, mode, fault):
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
     monkeypatch.setattr(SimulatedResource, "write", write)
     assert visa.set_sync_output(state="off", **options).readback_verified
-    run("configure-tracking", mode="off")
+    run("configure-tracking", mode="off", reference_channel=2)
     assert state.tracking == "OFF"
 
 
@@ -1946,7 +1961,7 @@ def test_joint_external_modulation_rejects_unsupported_carrier(joint, monkeypatc
     assert run(action, **arguments)["executed"]
     run("output", channel="all", enabled=False)
     if operation == "tracking":
-        run("configure-tracking", mode="off")
+        run("configure-tracking", mode="off", reference_channel=2)
     if kind in {"fm", "pm", "pwm"}:
         writes.clear()
         with pytest.raises(WavegenError):
