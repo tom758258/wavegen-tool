@@ -24,6 +24,7 @@ _ARBITRARY_SEQUENCE_CAPACITY = 512
 _DEFAULT_ARBITRARY_NAME = BUILTIN_ARBITRARY_PATHS["EXP_RISE"]
 _DEFAULT_ARBITRARY_POINTS = 40
 _BUILTIN_ARBITRARY_POINTS = 128  # Synthetic allocation for catalog operations.
+_BARE_ARBITRARY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,11}")
 _MODULATION_FUNCTIONS = frozenset(value.casefold() for value in MODULATION_SHAPE_SCPI.values())
 SIMULATED_33521B_IDN = "KEYSIGHT TECHNOLOGIES,33521B,SIM000001,1.0"
 
@@ -1229,9 +1230,25 @@ class SimulatedResource:
             return ",".join(f'"{name}"' for name in names)
         if command == f"{source}:DATA:VOLatile:FREe?":
             return str(ch_state.arbitrary_free_points)
-        if command.startswith(f"{source}:DATA:ATTRibute:POINts? "):
-            name = command.split(" ", 1)[1].strip('"')
-            return str(ch_state.arbitrary_points[name])
+        points_query = f"{source}:DATA:ATTRibute:POINts? "
+        if command.startswith(points_query):
+            argument = command[len(points_query):]
+            if _BARE_ARBITRARY_NAME.fullmatch(argument):
+                name = argument
+            elif (
+                len(argument) >= 3
+                and argument.startswith('"')
+                and argument.endswith('"')
+                and '"' not in argument[1:-1]
+                and not _BARE_ARBITRARY_NAME.fullmatch(argument[1:-1])
+            ):
+                name = argument[1:-1]
+            else:
+                raise ValueError("Invalid simulated Arbitrary point count query.")
+            try:
+                return str(ch_state.arbitrary_points[name])
+            except KeyError as exc:
+                raise ValueError("Unknown simulated Arbitrary waveform.") from exc
         if command == f"{source}:FUNCtion:ARBitrary:FREQuency?":
             points = ch_state.arbitrary_points.get(ch_state.selected_arbitrary)
             if not points:

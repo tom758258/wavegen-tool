@@ -362,6 +362,11 @@ def _count_query(session: VisaSession, command: str) -> int:
         ) from exc
 
 
+def _points_query(source: str, entry: str) -> str:
+    argument = entry if _NAME.fullmatch(entry) else f'"{entry}"'
+    return f"{source}:DATA:ATTRibute:POINts? {argument}"
+
+
 def _require_no_error(session: VisaSession, *, before_write: bool = False) -> None:
     error = _parse_error_queue_entry(session.query(SYSTEM_ERROR_QUERY))
     if error.code:
@@ -494,9 +499,13 @@ def _upload(
     if (sys.byteorder == "little") != little_endian:
         samples.byteswap()
     _require_no_error(session, before_write=True)
+    stage = "binary write"
+    command = f"{source}:DATA:ARBitrary {name},<binary block>"
+    scpi_error: int | None = None
     try:
         message = _binary_block(session, f"{source}:DATA:ARBitrary {name},", samples.tobytes())
         original_timeout = session.timeout if transport == USB_TRANSPORT else None
+        completion_confirmed = False
         try:
             if original_timeout is not None:
                 # The CSV point limit also bounds the extra time.
@@ -504,16 +513,34 @@ def _upload(
                 transfer_ms = (len(message) + bytes_per_ms - 1) // bytes_per_ms
                 session.timeout = original_timeout + transfer_ms
             _write_block(session, message)
+            stage, command = "completion query", "*OPC?"
             _wait_for_completion(session)
+            completion_confirmed = True
         finally:
             if original_timeout is not None:
-                session.timeout = original_timeout
-        _require_no_error(session)
-        if _count_query(session, f'{source}:DATA:ATTRibute:POINts? "{name}"') != len(samples):
+                try:
+                    session.timeout = original_timeout
+                except Exception:
+                    # A transfer failure remains the primary error.
+                    if completion_confirmed:
+                        stage, command = "VISA timeout restoration", "VI_ATTR_TMO_VALUE"
+                        raise
+        stage, command = "error queue query", SYSTEM_ERROR_QUERY
+        error = _parse_error_queue_entry(session.query(SYSTEM_ERROR_QUERY))
+        if error.code:
+            scpi_error = error.code
+            raise WaveformVerificationError(f"Instrument reported SCPI error {error.code}.")
+        stage = "point count query"
+        command = _points_query(source, name)
+        points = _count_query(session, command)
+        stage = "point count comparison"
+        if points != len(samples):
             raise WaveformVerificationError("Uploaded point count did not match.")
     except Exception as exc:
+        code = f", SCPI error {scpi_error}" if scpi_error is not None else ""
         raise VisaWriteError(
-            "Arbitrary upload failed or could not be verified. Volatile memory state may be uncertain.",
+            f"Arbitrary upload failed during {stage} ({command}{code}). "
+            "Volatile memory state may be uncertain.",
             output_state="off",
         ) from exc
 
@@ -545,7 +572,7 @@ def _apply_playback(
                 raise WaveformParameterError(
                     f"Sequence waveform {waveform} is missing from the selected channel."
                 )
-            if _count_query(session, f'{source}:DATA:ATTRibute:POINts? "{entry}"') < _MIN_POINTS:
+            if _count_query(session, _points_query(source, entry)) < _MIN_POINTS:
                 raise WaveformParameterError(f"Sequence waveform {waveform} has too few samples.")
             waveforms[waveform] = entry
     maximum = _parse_status_number(

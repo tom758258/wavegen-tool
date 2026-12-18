@@ -55,8 +55,8 @@ def _sequence(**changes):
 
 
 @pytest.fixture
-def fake_visa(monkeypatch):
-    state = Simulated33521BState(model_id=MODEL)
+def fake_visa(monkeypatch, request):
+    state = Simulated33521BState(model_id=getattr(request, "param", MODEL))
     commands = []
     sessions = []
 
@@ -226,10 +226,85 @@ def test_binary_upload_uses_instrument_byte_order_without_selecting(
     assert state.ch1.arbitrary_points == {DEFAULT_ARBITRARY: 40}
     assert not sessions[-1].writes[:-1]
     assert result["sample_count"] == 8 and "path" not in result and "samples" not in result
+    relevant = [
+        "binary block" if isinstance(command, bytes) else command
+        for command in commands
+        if isinstance(command, bytes)
+        or command in {"*OPC?", "SYSTem:ERRor?"}
+        or "DATA:ATTRibute:POINts?" in command
+    ]
+    assert relevant == [
+        "SYSTem:ERRor?",
+        "binary block",
+        "*OPC?",
+        "SYSTem:ERRor?",
+        "SOURce2:DATA:ATTRibute:POINts? WAVE",
+    ]
+    assert 'SOURce2:DATA:ATTRibute:POINts? "WAVE"' not in commands
 
     with pytest.raises(WaveformParameterError, match="already exists"):
         run("upload-arbitrary", name="wave", path=csv_path, channel=2)
     assert not sessions[-1].writes
+
+
+@pytest.mark.parametrize(
+    "fake_visa,channel",
+    [
+        pytest.param("keysight-33521b", 1, id="33521b-ch1"),
+        pytest.param("keysight-33512b", 1, id="33512b-ch1"),
+        pytest.param("keysight-33512b", 2, id="33512b-ch2"),
+    ],
+    indirect=["fake_visa"],
+)
+def test_upload_and_native_sequence_use_bare_points_query(csv_path, fake_visa, channel):
+    state, commands, sessions, run = fake_visa
+    run("upload-arbitrary", name="WAVE", path=csv_path, channel=channel)
+    assert state.channels[channel].arbitrary_points["WAVE"] == 8
+    assert f"SOURce{channel}:DATA:ATTRibute:POINts? WAVE" in commands
+    assert f'SOURce{channel}:DATA:ATTRibute:POINts? "WAVE"' not in commands
+
+    run("configure-arbitrary-sequence", document=_sequence(), channel=channel)
+    assert state.channels[channel].arbitrary_sequences["SEQ"][0][0] == "WAVE"
+    assert f"SOURce{channel}:DATA:ATTRibute:POINts? WAVE" in commands
+    assert f'SOURce{channel}:DATA:ATTRibute:POINts? "WAVE"' not in commands
+    assert sessions[-1].closed
+
+
+def test_simulator_points_query_accepts_bare_name_and_quoted_path_only():
+    state = Simulated33521BState(model_id="keysight-33521b")
+    state.ch1.arbitrary_points["WAVE"] = 8
+    state.ch1.arbitrary_points["EXT.ARB"] = 12
+    state.ch1.arbitrary_points[r"USB:\Wave Files\A.ARB"] = 16
+    session = SimulatedResource(state)
+    assert session.query("SOURce1:DATA:ATTRibute:POINts? WAVE") == "8"
+    assert session.query('SOURce1:DATA:ATTRibute:POINts? "EXT.ARB"') == "12"
+    assert session.query(r'SOURce1:DATA:ATTRibute:POINts? "USB:\Wave Files\A.ARB"') == "16"
+    with pytest.raises(ValueError, match="Invalid simulated Arbitrary point count query"):
+        session.query('SOURce1:DATA:ATTRibute:POINts? "WAVE"')
+    with pytest.raises(ValueError, match="Invalid simulated Arbitrary point count query"):
+        session.query(r"SOURce1:DATA:ATTRibute:POINts? USB:\Wave Files\A.ARB")
+
+
+@pytest.mark.parametrize("fake_visa", ["keysight-33510b"], indirect=True)
+def test_33510b_arbitrary_is_rejected_before_arbitrary_queries(csv_path, fake_visa):
+    _state, commands, sessions, run = fake_visa
+    with pytest.raises(WaveformParameterError, match="standard Arbitrary"):
+        run("upload-arbitrary", name="WAVE", path=csv_path)
+    assert not any(
+        isinstance(command, str)
+        and ("DATA:ATTRibute" in command or "DATA:VOLatile" in command)
+        for command in commands
+    )
+    assert sessions[-1].writes == []
+
+    with pytest.raises(WaveformParameterError, match="standard Arbitrary"):
+        run("configure-arbitrary-sequence", document=_sequence())
+    assert not any(
+        isinstance(command, str)
+        and ("DATA:ATTRibute" in command or "DATA:VOLatile" in command)
+        for command in commands
+    )
+    assert sessions[-1].writes == []
 
 
 @pytest.mark.parametrize(
@@ -268,39 +343,124 @@ def test_upload_timeout_scales_with_binary_size_on_usb(tmp_path, fake_visa, reso
         assert small == normal == visa.DEFAULT_TIMEOUT_MS
 
 
-@pytest.mark.parametrize("failure", ["short write", "completion timeout", "SCPI error"])
+@pytest.mark.parametrize(
+    "failure,message",
+    [
+        ("short write", r"binary write \(SOURce1:DATA:ARBitrary WAVE,<binary block>\)"),
+        ("completion timeout", r"completion query \(\*OPC\?\)"),
+        ("SCPI error", r"error queue query \(SYSTem:ERRor\?, SCPI error -222\)"),
+        ("point query", r"point count query \(SOURce1:DATA:ATTRibute:POINts\? WAVE\)"),
+        ("point mismatch", r"point count comparison \(SOURce1:DATA:ATTRibute:POINts\? WAVE\)"),
+    ],
+)
 def test_upload_failure_reports_uncertain_memory_without_clearing(
     csv_path,
     fake_visa,
     monkeypatch,
     failure,
+    message,
 ):
     state, commands, sessions, run = fake_visa
-    original = SimulatedResource.write_raw
+    original_query = SimulatedResource.query
+    original_write_raw = SimulatedResource.write_raw
 
-    def failed_write(session, message):
-        count = original(session, message)
+    def failed_write(session, write_message):
+        count = original_write_raw(session, write_message)
         if failure == "SCPI error":
             state.error_queue.append('-222,"Value out of range"')
         return count - 1 if failure == "short write" else count
 
-    if failure == "completion timeout":
-        original_query = SimulatedResource.query
+    def failed_query(session, command):
+        if failure == "completion timeout" and command == "*OPC?":
+            raise TimeoutError(r"C:\private\visa\timeout")
+        if failure == "point query" and command.startswith("SOURce1:DATA:ATTRibute:POINts? "):
+            raise OSError(r"C:\private\visa\path")
+        response = original_query(session, command)
+        if failure == "point mismatch" and command == "SOURce1:DATA:ATTRibute:POINts? WAVE":
+            return "7"
+        return response
 
-        def failed_completion(session, command):
-            if command == "*OPC?":
-                raise TimeoutError
-            return original_query(session, command)
-
-        monkeypatch.setattr(SimulatedResource, "query", failed_completion)
-
+    monkeypatch.setattr(SimulatedResource, "query", failed_query)
     monkeypatch.setattr(SimulatedResource, "write_raw", failed_write)
-    with pytest.raises(VisaWriteError, match="memory state may be uncertain"):
+    with pytest.raises(VisaWriteError, match=message) as caught:
         run("upload-arbitrary", name="WAVE", path=csv_path)
+    error = caught.value
+    assert error.code == "visa_write_error"
+    assert error.output_state == "off"
+    assert error.__cause__ is not None
+    assert "memory state may be uncertain" in str(error)
+    assert str(csv_path) not in str(error) and "private" not in str(error)
+    if failure in {"short write", "completion timeout"}:
+        assert commands.count("SYSTem:ERRor?") == 1
+    else:
+        assert commands.count("SYSTem:ERRor?") == 2
+    if failure == "SCPI error":
+        assert not any(
+            isinstance(command, str) and command.startswith("SOURce1:DATA:ATTRibute:POINts?")
+            for command in commands
+        )
+    if failure in {"short write", "SCPI error"}:
+        assert isinstance(error.__cause__, OSError if failure == "short write" else WaveformVerificationError)
+    if failure == "completion timeout":
+        assert isinstance(error.__cause__, TimeoutError)
+    if failure in {"point query", "point mismatch"}:
+        assert isinstance(error.__cause__, WaveformVerificationError)
+    if failure == "point query":
+        assert isinstance(error.__cause__.__cause__, OSError)
     assert state.ch1.arbitrary_points["WAVE"] == 8
     assert sum(isinstance(message, bytes) for message in commands) == 1
     assert all("CLEar" not in write for write in sessions[-1].writes)
     assert sessions[-1].timeout == visa.DEFAULT_TIMEOUT_MS
+    assert sessions[-1].closed
+
+
+@pytest.mark.parametrize(
+    "transfer_failure,expected_stage",
+    [
+        (None, "VISA timeout restoration"),
+        ("binary write", "binary write"),
+        ("completion query", "completion query"),
+    ],
+)
+def test_upload_timeout_restoration_error_preserves_primary_failure(
+    csv_path, fake_visa, monkeypatch, transfer_failure, expected_stage,
+):
+    _state, commands, sessions, run = fake_visa
+    transfer_error = OSError("Injected transfer failure")
+    restoration_error = OSError("Injected timeout restoration failure")
+    restoration_attempts = []
+    original_query = SimulatedResource.query
+    original_write = SimulatedResource.write_raw
+
+    def set_timeout(session, timeout):
+        if any(isinstance(command, bytes) for command in commands):
+            restoration_attempts.append(timeout)
+            raise restoration_error
+        session.test_timeout = timeout
+
+    def query(session, command):
+        if transfer_failure == "completion query" and command == "*OPC?":
+            raise transfer_error
+        return original_query(session, command)
+
+    def write_raw(session, message):
+        if transfer_failure == "binary write":
+            raise transfer_error
+        return original_write(session, message)
+
+    monkeypatch.setattr(
+        SimulatedResource, "timeout", property(lambda session: session.test_timeout, set_timeout),
+        raising=False,
+    )
+    monkeypatch.setattr(SimulatedResource, "query", query)
+    monkeypatch.setattr(SimulatedResource, "write_raw", write_raw)
+
+    with pytest.raises(VisaWriteError, match=f"during {expected_stage}") as caught:
+        run("upload-arbitrary", name="WAVE", path=csv_path)
+    assert caught.value.__cause__ is (transfer_error if transfer_failure else restoration_error)
+    assert caught.value.output_state == "off"
+    assert restoration_attempts == [visa.DEFAULT_TIMEOUT_MS]
+    assert commands.count("SYSTem:ERRor?") == 1
     assert sessions[-1].closed
 
 
@@ -444,6 +604,7 @@ def test_catalog_resolves_loaded_paths_in_the_selected_channel(csv_path, fake_vi
     step = {"waveform": "A", "play_control": "once"}
     run("configure-arbitrary-sequence", document=_sequence(steps=[step]), channel=2)
     assert f'SOURce2:DATA:ATTRibute:POINts? "{loaded}"' in commands
+    assert f"SOURce2:DATA:ATTRibute:POINts? {loaded}" not in commands
     assert state.ch2.arbitrary_sequences["SEQ"][0][0] == loaded
 
     with pytest.raises(WaveformParameterError, match="already exists"):
@@ -459,6 +620,39 @@ def test_catalog_resolves_loaded_paths_in_the_selected_channel(csv_path, fake_vi
     with pytest.raises(WaveformVerificationError, match="unsafe catalog"):
         run("configure-arbitrary", **{**playback, "name": "B"})
     assert sessions[-1].writes == []
+
+
+def test_native_sequence_points_query_uses_catalog_name_format(fake_visa):
+    state, commands, _sessions, run = fake_visa
+    state.ch2.arbitrary_points["BARE"] = 40
+    state.ch2.arbitrary_points["EXT.ARB"] = 40
+    step = {"waveform": "BARE", "play_control": "once"}
+    run(
+        "configure-arbitrary-sequence",
+        document=_sequence(name="BARE_SEQ", steps=[step]),
+        channel=2,
+    )
+    assert "SOURce2:DATA:ATTRibute:POINts? BARE" in commands
+    assert 'SOURce2:DATA:ATTRibute:POINts? "BARE"' not in commands
+
+    step = {"waveform": "EXT", "play_control": "once"}
+    run(
+        "configure-arbitrary-sequence",
+        document=_sequence(name="EXT_SEQ", steps=[step]),
+        channel=2,
+    )
+    assert 'SOURce2:DATA:ATTRibute:POINts? "EXT.ARB"' in commands
+    assert "SOURce2:DATA:ATTRibute:POINts? EXT.ARB" not in commands
+
+    state.ch2.arbitrary_points["SHORT"] = 7
+    step = {"waveform": "SHORT", "play_control": "once"}
+    with pytest.raises(WaveformParameterError, match="too few samples"):
+        run(
+            "configure-arbitrary-sequence",
+            document=_sequence(name="SHORT_SEQ", steps=[step]),
+            channel=2,
+        )
+    assert "SOURce2:DATA:ATTRibute:POINts? SHORT" in commands
 
 
 @pytest.mark.parametrize("trigger_source", ["bus", "external"])
