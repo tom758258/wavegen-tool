@@ -496,10 +496,13 @@ def mode_inventory_results():
         + "$recipes = @(Get-FullValidationInventory -Channels @(1,2) -Modes $selected); "
         + "$m = @(Resolve-SelectedValidationModes -Suite full); "
         + "$dual = @(Get-FullValidationInventory -Channels @(1,2) -Modes dual-channel); "
+        + "$dual33512 = @(Get-FullValidationInventory -Channels @(1,2) -Modes dual-channel -ModelId 'keysight-33512b'); "
+        + "$dual33510 = @(Get-FullValidationInventory -Channels @(1,2) -Modes dual-channel -ModelId 'keysight-33510b'); "
         + "$single = @(Get-FullValidationInventory -Channels @(1) -Modes static); "
         + "$filtered = @(Get-ApplicableValidationModes -Modes $m -Capabilities @{channel_count=1;max_arbitrary_sample_rate_hz=250000000}); "
         + "@{ selected = @{ modes = $selected; recipes = $recipes }; "
-        + "capability = @{ modes = $m; dual = $dual; single = $single; filtered = $filtered } } "
+        + "capability = @{ modes = $m; dual = $dual; dual33512 = $dual33512; "
+        + "dual33510 = $dual33510; single = $single; filtered = $filtered } } "
         + "| ConvertTo-Json -Depth 14 -Compress"
     )
     return json.loads(result.stdout)
@@ -663,6 +666,20 @@ def test_dual_channel_inventory_model_filter(mode_inventory_results):
     assert intent["output_on"] is True and intent["wait_seconds"] == 3
     assert {"index": 1, "path": ["phase_settings_preserved"], "value": True} in intent["joint_checks"]
     assert {"index": 4, "path": ["output_state"], "value": "off"} in intent["joint_checks"]
+    # Tracking joint checks follow the model readback: the 33512B reports
+    # the mode only on the reference channel, the 33510B keeps both, and
+    # release explicitly names the same reference channel with off/off.
+    for key, follower in (("dual33512", "off"), ("dual33510", None)):
+        for kind, mode in (("tracking-on", "on"), ("tracking-invert", "inv")):
+            recipe = next(case for case in data[key] if case["name"] == f"ch1/dual-channel-{kind}")
+            checks = recipe["steps"][0]["sequence_intent"]["joint_checks"]
+            tracking = {(check["index"], check["path"][1]): check["value"]
+                        for check in checks if check["path"][2:] == ["tracking"]}
+            assert tracking[(2, "1")] == mode
+            assert tracking[(2, "2")] == (follower or mode)
+            assert tracking[(8, "1")] == mode
+            assert tracking[(8, "2")] == (follower or mode)
+            assert tracking[(9, "1")] == tracking[(9, "2")] == "off"
 
 
 

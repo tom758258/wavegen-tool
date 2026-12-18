@@ -978,7 +978,7 @@ try {
         New-ArbitraryValidationFixtures -Directory $fixtureDirectory
     } else { $null }
     $fullInventory = if ($Suite -eq 'full') {
-        @(Get-FullValidationInventory -Channels $channels -Modes $applicableModes -ArbitraryFixtures $fixtures -SequenceFixtureDirectory $fixtureDirectory)
+        @(Get-FullValidationInventory -Channels $channels -Modes $applicableModes -ModelId $expectedModel -ArbitraryFixtures $fixtures -SequenceFixtureDirectory $fixtureDirectory)
     } else { @() }
 } catch {
     Add-LiveCase -Cases $cases -Name 'mode-admission' -Status FAIL -FailureReasons $_.Exception.Message

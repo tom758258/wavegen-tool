@@ -266,18 +266,43 @@ def _active_other_source(session, channel):
     )
 
 
-def _check_topology(session, topology):
-    frequency, voltage, tracking, combine = topology
+def _tracking_state(tracking, model_id):
+    """Derive the joint tracking mode and reference from channel readbacks.
+
+    The 33512B reports the mode only on the reference channel; the follower
+    reports OFF. Other dual-channel models keep the existing rule that both
+    channels report the same mode, so their reference stays unidentified.
+    Returns (mode, reference_channel); mode is None for a readback pair that
+    cannot be one tracking state (mixed modes or both channels active on
+    the 33512B).
+    """
     tracking = [mode.replace("INVERTED", "INV") for mode in tracking]
-    if tracking[0] != tracking[1] or (
-        tracking[0] != "OFF" and (
+    if any(mode not in {"OFF", "ON", "INV"} for mode in tracking):
+        return None, None
+    if model_id == "keysight-33512b":
+        active = [ch for ch in (1, 2) if tracking[ch - 1] != "OFF"]
+        if not active:
+            return "OFF", None
+        if len(active) == 1:
+            return tracking[active[0] - 1], active[0]
+        return None, None
+    if tracking[0] == tracking[1]:
+        return tracking[0], None
+    return None, None
+
+
+def _check_topology(session, topology, model_id):
+    frequency, voltage, tracking, combine = topology
+    mode, _reference = _tracking_state(tracking, model_id)
+    if mode is None or (
+        mode != "OFF" and (
             frequency or voltage or combine != ["NONE", "NONE"]
             or _state(session, "RATE:COUPle:STATe?")
         )
     ) or all(source != "NONE" for source in combine):
         raise WaveformVerificationError("Inconsistent or conflicting dual channel topology.")
     other_sources = [_active_other_source(session, ch) for ch in (1, 2)]
-    if all(other_sources) or (tracking[0] != "OFF" and any(other_sources)):
+    if all(other_sources) or (mode != "OFF" and any(other_sources)):
         raise WaveformVerificationError("Conflicting other-channel modulation routes.")
 
 
@@ -745,7 +770,7 @@ def _status_topology(status):
     )
 
 
-def _verify_topology_transition(before, after, plan):
+def _verify_topology_transition(before, after, plan, model_id):
     frequency, voltage, tracking, combine = before
     action = plan["action"]
     if action == "configure-frequency-coupling":
@@ -754,7 +779,12 @@ def _verify_topology_transition(before, after, plan):
         voltage = plan["state"] == "on"
     elif action == "configure-tracking":
         wanted = {"off": "OFF", "on": "ON", "invert": "INV"}[plan["tracking"]]
-        tracking = [wanted, wanted]
+        if wanted != "OFF" and model_id == "keysight-33512b":
+            # Only the reference channel reports the mode; the follower is OFF.
+            tracking = [wanted if ch == plan["reference_channel"] else "OFF"
+                        for ch in (1, 2)]
+        else:
+            tracking = [wanted, wanted]
     elif action == "configure-combine":
         combine = list(combine)
         combine[plan["channel"] - 1] = plan["source"].upper()
@@ -969,9 +999,11 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
             return {"output_states": actual, "output_state": "off"}
         _require_off(session, channels)
         topology = _topology(session)
-        _check_topology(session, topology)
+        _check_topology(session, topology, context.identity.canonical_model_id)
         frequency, voltage, tracking, combined = topology
-        if frequency or voltage or tracking[0] != "OFF":
+        tracking_mode, _reference = _tracking_state(
+            tracking, context.identity.canonical_model_id)
+        if frequency or voltage or tracking_mode != "OFF":
             status = _status(session)
             _require_status_off(status, channels)
             _equal(_status_topology(status), topology, "Group output topology")
@@ -980,9 +1012,9 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                 _check_coupled_frequencies(session, values, context)
             if voltage:
                 _check_voltage_relation(status)
-            if tracking[0] != "OFF":
+            if tracking_mode != "OFF":
                 _check_tracking_memory(session, context)
-                _verify_tracking_pair(session, context, status, tracking[0] in {"INV", "INVERTED"})
+                _verify_tracking_pair(session, context, status, tracking_mode == "INV")
         for ch in (1, 2):
             if not frequency:
                 _check_current_frequency_settings(session, context, ch)
@@ -1038,7 +1070,8 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         or (action == "configure-combine" and plan["source"] == "none")
     )
     if not releasing:
-        _check_topology(session, (frequency, voltage, tracking, combine))
+        _check_topology(session, (frequency, voltage, tracking, combine),
+                        context.identity.canonical_model_id)
     expected_frequency = {}
     expected_coupling = None
     tracking_reference = None
@@ -1182,9 +1215,10 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
     result = _status(session)
     _require_status_off(result, channels)
     actual_topology = _status_topology(result)
-    _verify_topology_transition((frequency, voltage, tracking, combine), actual_topology, plan)
+    _verify_topology_transition((frequency, voltage, tracking, combine), actual_topology,
+                                plan, context.identity.canonical_model_id)
     if not releasing:
-        _check_topology(session, actual_topology)
+        _check_topology(session, actual_topology, context.identity.canonical_model_id)
         if actual_topology[0]:
             _check_frequency_relation(result, context)
         if actual_topology[1]:
@@ -1213,7 +1247,9 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
             _equal(state["offset_v"], plan["offset_v"], "Coupled offset")
             _equal(state["amplitude_unit"], "VPP", "Coupled amplitude unit")
     elif action == "configure-tracked-waveform":
-        settings = _verify_tracking_pair(session, context, result, tracking[0] in {"INV", "INVERTED"})
+        tracking_mode, _reference = _tracking_state(
+            tracking, context.identity.canonical_model_id)
+        settings = _verify_tracking_pair(session, context, result, tracking_mode == "INV")
         wave = _tracked_plan(context.identity.canonical_model_id, arguments)
         for ch in (1, 2):
             actual = result["channel_status"][str(ch)]

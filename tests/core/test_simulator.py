@@ -1636,6 +1636,26 @@ def test_independent_basic_settings_readback(model_id, channel, configure, funct
     assert state.__dict__ == before
 
 
+@pytest.mark.parametrize("model_id,expected", [
+    ("keysight-33512b", ("OFF", "INV")),
+    ("keysight-33510b", ("INV", "INV")),
+])
+def test_simulator_tracking_readback_keeps_reference_channel(model_id, expected):
+    state = Simulated33521BState(model_id=model_id)
+    session = SimulatedResource(state)
+    state.ch2.output_polarity = "inverted"
+    session.write("SOURce2:TRACk INVerted")
+    assert (session.query("SOURce1:TRACk?"), session.query("SOURce2:TRACk?")) == expected
+    assert state.ch1.output_polarity == "normal"
+    # Moving the Sync source does not move the tracking reference record.
+    session.write("OUTPut:SYNC:SOURce CH1")
+    assert (session.query("SOURce1:TRACk?"), session.query("SOURce2:TRACk?")) == expected
+    session.write("SOURce2:TRACk OFF")
+    assert (session.query("SOURce1:TRACk?"), session.query("SOURce2:TRACk?")) == ("OFF", "OFF")
+    assert state.ch1.output_polarity == "normal"
+    assert state.ch2.output_polarity == "inverted"
+
+
 def test_settings_readback_preserves_units_and_output():
     state = Simulated33521BState(
         voltage_unit="VRMS", amplitude_vpp=2, phase_deg=90, output_enabled=True

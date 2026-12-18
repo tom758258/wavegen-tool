@@ -815,6 +815,7 @@ function Get-FullValidationInventory {
     param(
         [Parameter(Mandatory = $true)][int[]]$Channels,
         [string[]]$Modes = $script:FullValidationModes,
+        [string]$ModelId = '',
         $ArbitraryFixtures = $null,
         [string]$SequenceFixtureDirectory
     )
@@ -836,6 +837,14 @@ function Get-FullValidationInventory {
     function New-Step {
         param([string[]]$Arguments, [hashtable]$Readback = @{}, [hashtable]$Result = @{})
         return [pscustomobject]@{ arguments = $Arguments; readback = $Readback; result = $Result }
+    }
+    function Get-TrackingReadback {
+        param([string]$Mode, [int]$ReferenceChannel, [string]$Channel)
+        # The 33512B reports tracking only on the reference channel; other
+        # models keep the shared-mode expectation until evidence says more.
+        if ($Mode -ne 'off' -and $ModelId -eq 'keysight-33512b' -and
+            [int]$Channel -ne $ReferenceChannel) { return 'off' }
+        return $Mode
     }
     function New-SequenceCase {
         param([int]$Channel, [string]$Kind, [object[]]$Actions, [hashtable]$Readback, $Observation,
@@ -874,7 +883,12 @@ function Get-FullValidationInventory {
                     Add-JointCheck $i @('voltage_coupling') ($action.arguments.state -eq 'on')
                 } elseif ($action.action -eq 'configure-tracking') {
                     $mode = if ($action.arguments.mode -eq 'invert') { 'inv' } else { $action.arguments.mode }
-                    foreach ($ch in @('1','2')) { Add-JointCheck $i @('channel_status',$ch,'tracking') $mode }
+                    $reference = if ($action.arguments.ContainsKey('reference_channel')) {
+                        [int]$action.arguments.reference_channel
+                    } else { 1 }
+                    foreach ($ch in @('1','2')) {
+                        Add-JointCheck $i @('channel_status',$ch,'tracking') (Get-TrackingReadback $mode $reference $ch)
+                    }
                 } elseif ($action.action -eq 'configure-combine') {
                     Add-JointCheck $i @('channel_status',([string]$action.arguments.channel),'combine_source') $action.arguments.source
                 } elseif ($action.action -eq 'readback-advanced') {
@@ -901,8 +915,16 @@ function Get-FullValidationInventory {
                     Add-JointCheck $statusIndices[0] @('voltage_coupling') $true
                 } else {
                     $mode = if ($Kind -eq 'tracking-invert') { 'inv' } else { 'on' }
+                    $reference = 1
+                    foreach ($action in $Actions) {
+                        if ($action.action -eq 'configure-tracking' -and $action.arguments.mode -ne 'off') {
+                            $reference = if ($action.arguments.ContainsKey('reference_channel')) {
+                                [int]$action.arguments.reference_channel
+                            } else { 1 }
+                        }
+                    }
                     foreach ($ch in @('1','2')) {
-                        Add-JointCheck $statusIndices[0] @('channel_status',$ch,'tracking') $mode
+                        Add-JointCheck $statusIndices[0] @('channel_status',$ch,'tracking') (Get-TrackingReadback $mode $reference $ch)
                         Add-JointCheck $statusIndices[0] @('channel_status',$ch,'frequency_hz') 2000
                     }
                     Add-JointCheck $statusIndices[0] @('channel_status','1','polarity') 'NORM'
@@ -987,7 +1009,7 @@ function Get-FullValidationInventory {
                 New-SequenceCase 1 "tracking-$trackingMode" @($base + @(
                     (Joint-Step 'configure-tracking' @{mode=$trackingMode;reference_channel=1}),
                     (Joint-Step 'configure-tracked-waveform' @{waveform='sine';arguments=@{channel=1;frequency_hz=2000;amplitude_vpp=0.2;offset_v=0.05}}),
-                    $phase,$on,$wait,$off,$status,(Joint-Step 'configure-tracking' @{mode='off'})
+                    $phase,$on,$wait,$off,$status,(Joint-Step 'configure-tracking' @{mode='off';reference_channel=1})
                 )) @{} @{seconds=3; expected="Both channels show 2 kHz, 0.2 Vpp with $trackingMode tracking polarity and common +0.05 V offset; both turn OFF."} 'dual-channel' $true
             }
             $modulations = [ordered]@{

@@ -120,6 +120,172 @@ def test_voltage_coupling_group_off_and_tracking(joint):
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
 
+@pytest.mark.parametrize("reference,mode", [(1, "on"), (1, "invert"), (2, "on"), (2, "invert")])
+def test_tracking_reference_channel_readback(joint, reference, mode):
+    # The 33512B reports tracking only on the reference channel; the
+    # follower reports off. Reference polarity is preserved, so an inverted
+    # reference makes the follower normal in invert mode.
+    state, _, run = joint
+    state.channels[reference].output_polarity = "inverted"
+    result = run("configure-tracking", mode=mode, reference_channel=reference)
+    expected = {str(reference): "inv" if mode == "invert" else "on",
+                str(3 - reference): "off"}
+    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == expected
+    status = run("dual-channel-status")
+    assert {ch: status["channel_status"][ch]["tracking"] for ch in "12"} == expected
+    polarities = {ch: state.channels[ch].output_polarity for ch in (1, 2)}
+    assert polarities[reference] == "inverted"
+    assert (polarities[3 - reference] == "inverted") is (mode == "on")
+    # Tracked waveform and group ON work from either viewed channel.
+    result = run("configure-tracked-waveform", waveform="sine", arguments={
+        "channel": 3 - reference, "frequency_hz": 2000, "amplitude_vpp": 0.2,
+        "offset_v": 0.05})
+    assert result["readback_verified"]
+    assert state.ch1.frequency_hz == state.ch2.frequency_hz == 2000
+    assert run("output", channel="all", enabled=True)["output_states"] == {"1": "on", "2": "on"}
+    run("output", channel="all", enabled=False)
+    result = run("configure-tracking", mode="off", reference_channel=reference)
+    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {"1": "off", "2": "off"}
+    assert {ch: state.channels[ch].output_polarity for ch in (1, 2)} == polarities
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
+def _inject_tracking_readback(monkeypatch, pair, *, after_write=False):
+    query, write = SimulatedResource.query, SimulatedResource.write
+    active = not after_write
+
+    def injected_query(self, command):
+        if active and command in {"SOURce1:TRACk?", "SOURce2:TRACk?"}:
+            return pair[int(command[6]) - 1]
+        return query(self, command)
+
+    def injected_write(self, command):
+        nonlocal active
+        result = write(self, command)
+        if after_write and ":TRACk " in command:
+            active = True
+        return result
+
+    monkeypatch.setattr(SimulatedResource, "query", injected_query)
+    monkeypatch.setattr(SimulatedResource, "write", injected_write)
+
+
+def test_tracking_inverted_readback_normalizes(joint, monkeypatch):
+    state, _, run = joint
+    run("configure-tracking", mode="invert", reference_channel=2)
+    _inject_tracking_readback(monkeypatch, ("OFF", "INVERTED"))
+    status = run("dual-channel-status")
+    assert {ch: status["channel_status"][ch]["tracking"] for ch in "12"} == {
+        "1": "off", "2": "inv"}
+    assert run("output", channel="all", enabled=True)["output_states"] == {"1": "on", "2": "on"}
+    run("output", channel="all", enabled=False)
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
+@pytest.mark.parametrize("pair", [
+    ("OFF", "ON"),      # mode reported on the wrong reference channel
+    ("ON", "ON"),       # both channels active
+    ("ON", "INV"),      # mixed modes
+    ("ON", "UNKNOWN"),  # unknown readback string
+])
+def test_tracking_activation_rejects_unexpected_readback(joint, monkeypatch, pair):
+    state, _, run = joint
+    _inject_tracking_readback(monkeypatch, pair, after_write=True)
+    with pytest.raises(WaveformVerificationError):
+        run("configure-tracking", mode="on", reference_channel=1)
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
+@pytest.mark.parametrize("pair", [("ON", "ON"), ("ON", "INV")])
+def test_group_on_rejects_dual_or_mixed_tracking_but_off_and_status_remain(joint, monkeypatch, pair):
+    state, _, run = joint
+    _inject_tracking_readback(monkeypatch, pair)
+    status = run("dual-channel-status")
+    assert {ch: status["channel_status"][ch]["tracking"] for ch in "12"} == {
+        "1": pair[0].lower(), "2": pair[1].lower()}
+    with pytest.raises(WaveformVerificationError):
+        run("output", channel="all", enabled=True)
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+    assert run("output", channel="all", enabled=False)["output_states"] == {
+        "1": "off", "2": "off"}
+
+
+def test_tracking_release_failure_and_conflict_release(joint, monkeypatch):
+    state, _, run = joint
+    run("configure-tracking", mode="invert", reference_channel=2)
+    polarities = {ch: state.channels[ch].output_polarity for ch in (1, 2)}
+    write = SimulatedResource.write
+
+    def ignore_release(self, command):
+        if command == "SOURce2:TRACk OFF":
+            return None
+        return write(self, command)
+
+    monkeypatch.setattr(SimulatedResource, "write", ignore_release)
+    with pytest.raises(WaveformVerificationError):
+        run("configure-tracking", mode="off", reference_channel=2)
+    assert state.tracking == "INV"
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+    monkeypatch.setattr(SimulatedResource, "write", write)
+    # A known conflicting topology can still be released explicitly from the
+    # reference channel, preserving the unrelated coupling state.
+    state.frequency_coupling = True
+    result = run("configure-tracking", mode="off", reference_channel=2)
+    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {
+        "1": "off", "2": "off"}
+    assert state.frequency_coupling
+    assert {ch: state.channels[ch].output_polarity for ch in (1, 2)} == polarities
+
+
+def test_tracking_33510b_keeps_shared_mode_readback(monkeypatch):
+    state = Simulated33521BState(model_id="keysight-33510b")
+    options = dict(resource=state.resource_name,
+                   resource_manager_factory=SimulatedResourceManagerFactory(state))
+
+    def run(action, **arguments):
+        return run_dual_channel(action, arguments, **options)
+
+    result = run("configure-tracking", mode="invert", reference_channel=2)
+    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {
+        "1": "inv", "2": "inv"}
+    assert run("configure-tracked-waveform", waveform="sine", arguments={
+        "channel": 1, "frequency_hz": 2000, "amplitude_vpp": 0.2})["readback_verified"]
+    assert run("output", channel="all", enabled=True)["output_states"] == {"1": "on", "2": "on"}
+    run("output", channel="all", enabled=False)
+    result = run("configure-tracking", mode="off", reference_channel=2)
+    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {
+        "1": "off", "2": "off"}
+    # Without 33510B evidence, a reference-only pair stays inconsistent there.
+    _inject_tracking_readback(monkeypatch, ("OFF", "INV"))
+    with pytest.raises(WaveformVerificationError):
+        run("output", channel="all", enabled=True)
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
+def test_tracking_software_sequence_reference_channel(joint):
+    state, options, _ = joint
+
+    def step(action, **arguments):
+        return dict(action=action, arguments=arguments)
+
+    document = {"version": 1, "steps": [
+        step("configure-tracking", mode="invert", reference_channel=2),
+        step("configure-tracked-waveform", waveform="sine", arguments={
+            "channel": 1, "frequency_hz": 2000, "amplitude_vpp": 0.2, "offset_v": 0.05}),
+        step("output", channel="all", enabled=True),
+        step("output", channel="all", enabled=False),
+        step("dual-channel-status"),
+        step("configure-tracking", mode="off", reference_channel=2),
+    ]}
+    result = run_software_sequence(document, **options)
+    pairs = [{ch: item["channel_status"][ch]["tracking"] for ch in "12"}
+             for item in result["results"] if "channel_status" in item]
+    assert pairs == [{"1": "off", "2": "inv"}] * 3 + [{"1": "off", "2": "off"}]
+    assert result["results"][2]["output_states"] == {"1": "on", "2": "on"}
+    assert result["cleanup"]["confirmed_off_channels"] == [1, 2]
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
 def test_combine_routes_and_safety(joint):
     state, options, run = joint
     for receiver in (1, 2):
