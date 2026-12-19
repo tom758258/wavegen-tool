@@ -83,7 +83,7 @@ def test_localized_document_navigation():
         assert not (targets & opposite), (path, targets & opposite)
 
 
-def _render(body, title="Title"):
+def _render(body, title="Title", path="docs/cli/USER_GUIDE.md"):
     """Render one synthetic guide page through the Help generator."""
     import importlib.util
 
@@ -95,9 +95,7 @@ def _render(body, title="Title"):
     spec.loader.exec_module(generator)
     template = (root / "docs/help/template.html").read_text(encoding="utf-8")
     source = f"# {title}\n\n## Section\n\n{body}\n"
-    return generator.render(
-        source, "docs/cli/USER_GUIDE.md", generator.source_map("cli"), template
-    )
+    return generator.render(source, path, generator.source_map("cli"), template)
 
 
 def test_titled_links_are_rewritten_with_title_preserved():
@@ -154,6 +152,12 @@ def test_raw_html_is_rejected_except_explicit_anchors():
         '<p style="background:url(https://example.com/x.png)">x</p>',
         "<!-- comment -->",
         "<?php echo 1; ?>",
+        # A marked section must not smuggle active markup past the check:
+        # browsers read <![CDATA[> as a bogus comment, so what follows it
+        # would become real markup in the offline page.
+        "<![CDATA[>\n\n<script>alert(1)</script>",
+        "<![CDATA[>\n\n<img src=x onerror=alert(1)>",
+        '<![CDATA[> <a href="javascript:alert(1)">x</a>',
         "<div><p>unclosed",
         # Explicit-anchor variants outside the one allowed form.
         "<a id='custom'></a>",
@@ -177,6 +181,52 @@ def test_raw_html_is_rejected_except_explicit_anchors():
     assert "&lt;script&gt;" in page and "a &lt; b" in page
     page, _ = _render("```html\n<script>alert(1)</script>\n```")
     assert "&lt;script&gt;" in page
+    # Fence languages containing +, #, or . generate normally.
+    for language in ("c++", "c#", "f#", "python3.11"):
+        page, _ = _render(f"```{language}\ncode\n```")
+        assert f'class="language-{language}"' in page, language
+
+
+def test_explicit_anchor_entities_are_normalized_like_fragments():
+    import html
+
+    import pytest
+
+    # Anchor IDs and link fragments get the same unescaping, so every
+    # entity spelling of an ID matches the same fragment however the
+    # link itself is spelled.
+    spellings = {
+        "a&amp;b": "a&b",
+        "a&lt;b": "a<b",
+        "a&gt;b": "a>b",
+        "a&quot;b": 'a"b',
+        "a&#38;b": "a&b",
+        "a&#x26;b": "a&b",
+    }
+    for spelling, normalized in spellings.items():
+        page, ids = _render(f'<a id="{spelling}"></a>\n\n[x](#{spelling})')
+        assert normalized in ids, spelling
+        assert f'href="#{html.escape(normalized, quote=True)}"' in page, spelling
+    # Cross-spelling and unencoded fragments resolve to the same anchor.
+    for fragment in ("a&b", "a&#38;b", "a&#x26;b"):
+        _, ids = _render(f'<a id="a&amp;b"></a>\n\n[x](#{fragment})')
+        assert "a&b" in ids, fragment
+    # A cross-page link to an entity anchor rewrites to the bundled page
+    # with the normalized fragment the target page registers.
+    page, _ = _render("[x](../core/supported-models.md#a&amp;b)")
+    assert 'href="supported-models.html#a&amp;b"' in page
+    _, target_ids = _render(
+        '<a id="a&amp;b"></a>', path="docs/core/supported-models.md"
+    )
+    assert "a&b" in target_ids
+    # Duplicates are detected after normalization, between two explicit
+    # anchors and against a generated heading ID.
+    for body in (
+        '<a id="a&amp;b"></a>\n\n<a id="a&#38;b"></a>',
+        '<a id="caf&#233;"></a>\n\n## Café',
+    ):
+        with pytest.raises(ValueError, match="Duplicate Help anchor"):
+            _render(body)
 
 
 def test_markdown_images_are_rejected():

@@ -86,11 +86,15 @@ def render(source: str, path: str, targets: dict[str, str], template: str) -> tu
         if ENTITY.fullmatch(raw) or FENCED_CODE.fullmatch(raw):
             continue
         if match := ANCHOR.fullmatch(raw):
-            explicit_ids.append(match[1])
+            # Register the ID unescaped, the same normalization heading IDs
+            # and parsed link fragments get, so entity spellings such as
+            # id="a&amp;b" match a #a&b fragment and duplicate detection
+            # compares normalized values.
+            explicit_ids.append(html.unescape(match[1]))
             anchor_opens += 1
             anchor_closes += 1
         elif match := ANCHOR_OPEN.fullmatch(raw):
-            explicit_ids.append(match[1])
+            explicit_ids.append(html.unescape(match[1]))
             anchor_opens += 1
         elif raw == "</a>":
             anchor_closes += 1
