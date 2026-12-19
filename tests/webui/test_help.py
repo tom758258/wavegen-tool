@@ -81,3 +81,117 @@ def test_localized_document_navigation():
             assert sibling in targets
             opposite = opposite - {sibling}
         assert not (targets & opposite), (path, targets & opposite)
+
+
+def _render(body, title="Title"):
+    """Render one synthetic guide page through the Help generator."""
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "generate_help", root / "scripts/generate_help.py"
+    )
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    template = (root / "docs/help/template.html").read_text(encoding="utf-8")
+    source = f"# {title}\n\n## Section\n\n{body}\n"
+    return generator.render(
+        source, "docs/cli/USER_GUIDE.md", generator.source_map("cli"), template
+    )
+
+
+def test_titled_links_are_rewritten_with_title_preserved():
+    import pytest
+
+    cases = [
+        # Double-quoted, single-quoted, and reference-style titles.
+        ('[x](../core/supported-models.md "Models")',
+         '<a href="supported-models.html" title="Models">x</a>'),
+        ("[x](../core/supported-models.md 'Models')",
+         '<a href="supported-models.html" title="Models">x</a>'),
+        ('[x][ref]\n\n[ref]: ../core/supported-models.md "Models"',
+         '<a href="supported-models.html" title="Models">x</a>'),
+        # Fragment and non-bundled document (online reference) targets.
+        ('[x](../core/supported-models.md#section "Models")',
+         '<a href="supported-models.html#section" title="Models">x</a>'),
+        ('[x](../core/README.md "Core")',
+         '<a href="https://github.com/tom758258/wavegen-tool/blob/main/'
+         'docs/core/README.md" title="Core">x</a>'),
+        # External links keep href and title; title text stays escaped.
+        ('[x](https://example.com "A & B")',
+         '<a href="https://example.com" title="A &amp; B">x</a>'),
+    ]
+    for body, expected in cases:
+        page, _ = _render(body)
+        assert expected in page, body
+    # Unsupported schemes and parenthesized titles (which Python-Markdown
+    # leaves inside the href) fail closed instead of emitting bad links.
+    for body in ('[x](javascript:alert(1) "T")',
+                 '[x](../core/supported-models.md (Models))'):
+        with pytest.raises(ValueError):
+            _render(body)
+
+
+def test_raw_html_is_rejected_except_explicit_anchors():
+    import pytest
+
+    rejected = [
+        "<script>alert(1)</script>",
+        "<style>body {}</style>",
+        '<iframe src="https://example.com"></iframe>',
+        '<form action="https://example.com"></form>',
+        '<meta http-equiv="refresh" content="0;url=https://example.com">',
+        '<link rel="stylesheet" href="https://example.com/x.css">',
+        '<img src="x.png" onerror="alert(1)">',
+        '<p onclick="alert(1)">x</p>',
+        "<a href='../core/supported-models.md'>x</a>",
+        "<a href=../core/supported-models.md>x</a>",
+        '<A HREF="../core/supported-models.md">x</A>',
+        '<a href = "../core/supported-models.md">x</a>',
+        '<img srcset="x.png 1x">',
+        '<video poster="x.png"></video>',
+        '<object data="x.swf"></object>',
+        '<p style="background:url(https://example.com/x.png)">x</p>',
+        "<!-- comment -->",
+        "<?php echo 1; ?>",
+        "<div><p>unclosed",
+        # Explicit-anchor variants outside the one allowed form.
+        "<a id='custom'></a>",
+        '<a id="custom" class="x"></a>',
+        '<A ID="custom"></A>',
+        '<a id = "custom"></a>',
+        '<a name="custom"></a>',
+        '<a id="custom">',
+        "</a>",
+        '<a id="section"></a>',  # duplicates the generated heading ID
+    ]
+    for body in rejected:
+        with pytest.raises(ValueError):
+            _render(body)
+    # The one allowed form renders and registers its ID for link checks.
+    page, ids = _render('<a id="custom-anchor"></a>\n\n[x](#custom-anchor)')
+    assert '<a id="custom-anchor"></a>' in page
+    assert "custom-anchor" in ids
+    # Code samples and comparisons are text, not raw HTML.
+    page, _ = _render("Use `<script>` when a < b and c > d.")
+    assert "&lt;script&gt;" in page and "a &lt; b" in page
+    page, _ = _render("```html\n<script>alert(1)</script>\n```")
+    assert "&lt;script&gt;" in page
+
+
+def test_markdown_images_are_rejected():
+    import pytest
+
+    # The offline bundle contains no image resources, so local, remote,
+    # data:, and titled images all fail instead of referencing files
+    # that are not shipped.
+    for body in ("![alt](pic.png)", "![alt](https://example.com/x.png)",
+                 "![alt](data:image/png;base64,xx)", '![alt](pic.png "T")'):
+        with pytest.raises(ValueError):
+            _render(body)
+
+
+def test_template_placeholders_in_title_are_not_substituted():
+    page, _ = _render("Body.", title="{{navigation}}")
+    assert "<title>{{navigation}}</title>" in page
+    assert page.count('href="#section"') == 1

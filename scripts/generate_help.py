@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import html
+from html.parser import HTMLParser
 from pathlib import Path
 import posixpath
 import re
@@ -18,7 +19,20 @@ RUNTIMES = {
     "webui": "src/wavegen_tool_webui/static/help",
 }
 HEADING = re.compile(r'<h([1-6]) id="([^"]+)">(.*?)</h\1>', re.DOTALL)
-LINK = re.compile(r'<a href="([^"]+)">')
+# Python-Markdown emits links as <a href="..."> or with a title attribute;
+# the title value is already attribute-escaped and is preserved verbatim.
+LINK = re.compile(r'<a href="([^"]+)"( title="[^"]*")?>')
+# Raw HTML in a source is rejected (fail closed) except an explicit anchor
+# in exactly this form. Python-Markdown stashes raw HTML separately from
+# the tags it generates, so code spans/fences and comparisons are not
+# mistaken for raw HTML; its generated fenced-code blocks and character
+# references also pass through that stash and are allowed as-is.
+ANCHOR = re.compile(r'<a id="([^\s"\'<>=/]+)"></a>\n?')
+ANCHOR_OPEN = re.compile(r'<a id="([^\s"\'<>=/]+)">')
+FENCED_CODE = re.compile(
+    r'<pre><code(?: class="language-[^"<]*")?>[^<]*</code></pre>\n?', re.DOTALL
+)
+ENTITY = re.compile(r"&(?:#\d+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
 
 
 def esc(value: str) -> str:
@@ -40,6 +54,8 @@ def render(source: str, path: str, targets: dict[str, str], template: str) -> tu
 
     def link(href: str) -> str:
         href = html.unescape(href)
+        if any(character.isspace() for character in href):
+            raise ValueError(f"Unsupported Help link: {href}")
         if href.startswith("#") or href.startswith(("https://", "http://")):
             return href
         if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:|^/", href):
@@ -52,16 +68,47 @@ def render(source: str, path: str, targets: dict[str, str], template: str) -> tu
         # documents become optional online references.
         return targets.get(resolved, REPO_URL + resolved) + (sep + fragment if sep else "")
 
-    body = markdown.markdown(
-        source,
+    converter = markdown.Markdown(
         extensions=[
             "fenced_code",
             "tables",
             "sane_lists",
             TocExtension(slugify=slugify_unicode),
-        ],
+        ]
     )
-    body = LINK.sub(lambda match: f'<a href="{esc(link(match[1]))}">', body)
+    body = converter.convert(source)
+    # Reject raw HTML from the source; only explicit anchors are allowed.
+    # The offline bundle carries no image resources, so Markdown images
+    # (which would reference missing or remote files) are rejected too.
+    explicit_ids: list[str] = []
+    anchor_opens = anchor_closes = 0
+    for raw in converter.htmlStash.rawHtmlBlocks:
+        if ENTITY.fullmatch(raw) or FENCED_CODE.fullmatch(raw):
+            continue
+        if match := ANCHOR.fullmatch(raw):
+            explicit_ids.append(match[1])
+            anchor_opens += 1
+            anchor_closes += 1
+        elif match := ANCHOR_OPEN.fullmatch(raw):
+            explicit_ids.append(match[1])
+            anchor_opens += 1
+        elif raw == "</a>":
+            anchor_closes += 1
+        else:
+            raise ValueError(
+                f'Unsupported raw HTML in Help source {path}: {raw.strip()[:80]}'
+                ' (only explicit <a id="..."></a> anchors are allowed)'
+            )
+    if anchor_opens != anchor_closes:
+        raise ValueError(f"Unbalanced explicit anchor in Help source {path}")
+    if "<img" in body:
+        raise ValueError(
+            f"Unsupported image in Help source {path}:"
+            " the offline Help bundle contains no image resources"
+        )
+    body = LINK.sub(
+        lambda match: f'<a href="{esc(link(match[1]))}"{match[2] or ""}>', body
+    )
 
     # Navigation and anchor validation use the IDs Python-Markdown generated.
     ids: set[str] = set()
@@ -79,6 +126,10 @@ def render(source: str, path: str, targets: dict[str, str], template: str) -> tu
             headings.append((anchor, label, int(level)))
     if not title or not headings:
         raise ValueError(f"Help requires title and sections: {path}")
+    for anchor in explicit_ids:
+        if anchor in ids:
+            raise ValueError(f"Duplicate Help anchor: {path} -> {anchor}")
+        ids.add(anchor)
 
     suffix = ".zh-TW" if zh else ""
     guide = next(name for name in targets.values() if name.startswith(("cli.", "webui.")) and name.endswith(suffix + ".html") and (".zh-TW." in name) == zh)
@@ -102,6 +153,23 @@ def render(source: str, path: str, targets: dict[str, str], template: str) -> tu
     return re.sub(r"\{\{(lang|title|contents|navigation|content)\}\}", lambda m: values[m[1]], template), ids
 
 
+def _hrefs(content: str) -> list[str]:
+    """Collect href attribute values with a parser, so link titles and
+    code samples mentioning href="..." are not mistaken for links."""
+
+    class Collector(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.hrefs: list[str] = []
+
+        def handle_starttag(self, tag, attrs):
+            self.hrefs.extend(value for name, value in attrs if name == "href" and value)
+
+    collector = Collector()
+    collector.feed(content)
+    return collector.hrefs
+
+
 def assets(surface: str) -> dict[str, str]:
     targets = source_map(surface)
     template = (ROOT / HELP / "template.html").read_text(encoding="utf-8")
@@ -112,7 +180,7 @@ def assets(surface: str) -> dict[str, str]:
             (ROOT / path).read_text(encoding="utf-8"), path, targets, template
         )
     for page, content in pages.items():
-        for href in re.findall(r'href="([^"]+)"', content):
+        for href in _hrefs(content):
             if href == "help.css" or href.startswith(("https://", "http://")):
                 continue
             target, _, fragment = href.partition("#")
