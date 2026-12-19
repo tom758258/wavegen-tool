@@ -79,16 +79,15 @@ and external measurement equipment.
 
 ## Key Dependencies
 
-- **Python 3.10+** for the application and contributor commands
-- **PyVISA** (`pyvisa`), installed as a required Python dependency
-- **System VISA runtime** (for example, Keysight IO Libraries Suite) for the
-  documented default `--backend system` live path; it is not bundled
-- **PyVISA-py** (`pyvisa-py`), **psutil**, and **zeroconf** are all required
-  Python dependencies; `pyvisa-py` serves `--backend @py` TCPIP/LAN use, and
-  `psutil` and `zeroconf` support network discovery
-- **uv**, used by the documented contributor workflow; **pytest**, **Ruff**,
-  and **build** are available through the project's development dependencies
-- **FastAPI**, **Pydantic**, and **Uvicorn** are included in the `webui` extra
+| Component | Purpose |
+| --- | --- |
+| Python 3.10+ | Runs the application and contributor commands |
+| PyVISA (`pyvisa`) | Required Python dependency for VISA communication |
+| System VISA runtime (e.g., Keysight IO Libraries Suite) | Required for the documented default live path (`--backend system`); not bundled |
+| PyVISA-py (`pyvisa-py`), `psutil`, and `zeroconf` | Required Python dependencies. PyVISA-py serves `--backend @py` over TCPIP/LAN; `psutil` and `zeroconf` support network discovery |
+| `uv` | Manages the locked environment in the documented contributor workflow |
+| pytest, Ruff, and build | Available through the project's development dependencies |
+| FastAPI, Pydantic, and Uvicorn | Included in the optional `webui` extra |
 
 The root [pyproject.toml](pyproject.toml) is the sole distribution and console
 entry-point definition.

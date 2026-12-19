@@ -74,16 +74,15 @@ Core 不匯入 CLI 或 WebUI。Adapter 透過 Core 取得儀器命令、型號�
 
 ## 主要依賴
 
-- **Python 3.10+**：應用程式與貢獻者命令
-- **PyVISA** (`pyvisa`)：必要的 Python 依賴套件
-- **System VISA 執行環境**（例如 Keysight IO Libraries Suite）：供文件中的
-  預設 `--backend system` 實機途徑使用，不隨套件提供
-- **PyVISA-py** (`pyvisa-py`)、**psutil** 與 **zeroconf** 皆為必要的 Python
-  依賴套件；`pyvisa-py` 供 `--backend @py` TCPIP/LAN 使用，`psutil` 與
-  `zeroconf` 供網路探索使用
-- **uv**：用於文件說明的貢獻者工作流程；**pytest**、**Ruff** 與 **build**
-  由專案開發依賴提供
-- **FastAPI**、**Pydantic** 與 **Uvicorn** 包含於 `webui` extra
+| 元件 | 用途 |
+| --- | --- |
+| Python 3.10+ | 執行應用程式與貢獻者命令 |
+| PyVISA（`pyvisa`） | VISA 通訊所需的 Python 依賴套件 |
+| System VISA 執行環境（例如 Keysight IO Libraries Suite） | 文件所述預設實機途徑（`--backend system`）所需的外部執行環境，不隨套件提供 |
+| PyVISA-py（`pyvisa-py`）、`psutil` 與 `zeroconf` | 皆為必要的 Python 依賴套件。PyVISA-py 供 `--backend @py` 經 TCPIP／LAN 使用；`psutil` 與 `zeroconf` 供網路探索使用 |
+| `uv` | 在文件所述的貢獻者工作流程中管理鎖定的環境 |
+| pytest、Ruff 與 build | 由專案的開發依賴提供 |
+| FastAPI、Pydantic 與 Uvicorn | 包含於選用的 `webui` extra |
 
 根目錄的 [pyproject.toml](pyproject.toml) 是唯一的發行套件及 console
 entry point 定義。
