@@ -2238,7 +2238,7 @@ def build_parser() -> argparse.ArgumentParser:
         subparsers.choices[command].add_argument(
             "--verify-waveform-readback",
             action="store_true",
-            help="Verify programmed phase, PRBS settings, or sweep carrier shape for this command.",
+            help="Compare this command's programmable waveform settings with instrument readback.",
         )
     return parser
 
