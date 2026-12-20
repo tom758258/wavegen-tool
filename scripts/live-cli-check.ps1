@@ -468,20 +468,23 @@ function Read-LiveConfirmation {
 function Get-FullCaseEvidence {
     param($Recipe)
 
+    $observation = if ($Recipe.PSObject.Properties['observation']) { $Recipe.observation }
+    $requiresObservation = $null -ne $observation -or
+        ($Recipe.PSObject.Properties['observation_required'] -and $Recipe.observation_required)
     return [ordered]@{
         channel = $Recipe.channel
         family = $Recipe.family
         required = $Recipe.required
-        verification_method = if ($Recipe.observation) { 'operator-observed-output' }
+        verification_method = if ($requiresObservation) { 'operator-observed-output' }
             elseif ($Recipe.family -in @('sync-configuration', 'sync-control')) { 'sync-readback-and-main-output-status' }
             else { 'cli-result-and-instrument-status' }
         evidence_level = $null
         cleanup_status = 'not-run'
         sync_reset_off = $null
         sync_cleanup_status = $null
-        manual_observation = if ($Recipe.observation) {
+        manual_observation = if ($requiresObservation) {
             [ordered]@{
-                expected = $Recipe.observation.expected
+                expected = if ($observation -is [System.Collections.IDictionary]) { $observation['expected'] } else { $null }
                 response = 'not-completed'
             }
         } else { $null }
@@ -525,7 +528,8 @@ function Invoke-FullLiveCases {
             $recipeChannels = if ($dualRecipe) { @(1, 2) } else { @($channel) }
             foreach ($tested in $recipeChannels) { if ($tested -notin $channelsTested) { [void]$channelsTested.Add($tested) } }
             if ($dualRecipe) { $dualAttempted = $true }
-            $observation = $recipe.observation
+            $observation = if ($recipe.PSObject.Properties['observation']) { $recipe.observation }
+            $requiresObservation = $null -ne $evidence.manual_observation
             $allowOutputOn = $recipe.PSObject.Properties['allow_output_on'] -and
                 $recipe.allow_output_on -is [bool] -and $recipe.allow_output_on
             $holdSeconds = if ($recipe.PSObject.Properties['hold_seconds']) { $recipe.hold_seconds } else { 0 }
@@ -535,6 +539,16 @@ function Invoke-FullLiveCases {
             $unexpectedMainOnChannel = 0
             $syncOnInFlight = $false
             try {
+                if ($requiresObservation -and (
+                    $observation -isnot [System.Collections.IDictionary] -or
+                    $observation['input'] -notin @('external-trigger', 'external-gate') -or
+                    $observation['idle'] -notin @('low', 'high') -or
+                    [string]::IsNullOrWhiteSpace($observation['action']) -or
+                    [string]::IsNullOrWhiteSpace($observation['expected']) -or
+                    $observation['seconds'] -isnot [int] -or $observation['seconds'] -le 0
+                )) {
+                    throw 'Required external observation definition is missing or incomplete.'
+                }
                 foreach ($checked in (@($channel) + @($Channels | Where-Object { $_ -ne $channel }))) {
                     $stage = if ($checked -eq $channel) { 'before' } else { "before-ch$checked" }
                     $mainOffByChannel[$checked] = $false
@@ -555,7 +569,7 @@ function Invoke-FullLiveCases {
                     $mainOffByChannel[$checked] = $true
                 }
                 Assert-FullErrorQueue -Name "$($recipe.name)/reset-errors"
-                if ($observation) {
+                if ($requiresObservation) {
                     Write-Host ""
                     Write-Host "$targetCapabilityModel CH${channel} - $($recipe.name)"
                     Write-Host "Connect the front-panel CH$channel Output BNC to a scope with a 50-ohm termination."
@@ -651,7 +665,7 @@ function Invoke-FullLiveCases {
                     }
                     Assert-FullErrorQueue -Name "$name-errors"
                 }
-                if ($observation) {
+                if ($requiresObservation) {
                     Write-Host $observation.action
                     Write-Host "Observe CH$channel for $($observation.seconds) seconds. Output will then turn off."
                     Start-Sleep -Seconds $observation.seconds
@@ -717,7 +731,7 @@ function Invoke-FullLiveCases {
                 $evidence.cleanup_status = if ($cleanupReasons.Count) { 'FAIL' } else { 'PASS' }
                 $reasons += $cleanupReasons | ForEach-Object { "Cleanup: $_" }
             }
-            if ($observation -and -not $reasons.Count) {
+            if ($requiresObservation -and -not $reasons.Count) {
                 Write-Host 'Disable and disconnect the external source before answering.'
                 $answer = $null
                 try { $answer = Read-Host 'Did you observe the expected behavior? Enter Yes or No' }
@@ -732,7 +746,7 @@ function Invoke-FullLiveCases {
                 }
             }
             if (-not $reasons.Count) {
-                $evidence.evidence_level = if ($observation -or $mainOnAttempted -or $recipe.family -eq 'sync-control') { 'live-functional' } else { 'live-config' }
+                $evidence.evidence_level = if ($requiresObservation -or $mainOnAttempted -or $recipe.family -eq 'sync-control') { 'live-functional' } else { 'live-config' }
             }
             Add-LiveCase -Cases $cases -Name $recipe.name -Evidence $evidence `
                 -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
@@ -1017,7 +1031,7 @@ foreach ($caseName in $plannedCases) {
     Write-Host "  $caseName"
 }
 if ($Suite -eq 'full') {
-    $observedCases = @($fullInventory | Where-Object observation | ForEach-Object name)
+    $observedCases = @($fullInventory | Where-Object { (Get-FullCaseEvidence $_).manual_observation } | ForEach-Object name)
     if ($observedCases.Count) {
         Write-Host "  External Trigger/Gate observations: $($observedCases -join ', ')"
     }

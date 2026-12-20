@@ -1617,6 +1617,7 @@ tree is clean, and confirm authorization before running without `-PlanOnly`.
 - Unlike normal CLI/Worker control, explicitly initiated Real Live Full performs a bounded `*RST` before **each independent case**, after confirming the main outputs and Sync are OFF.
 - It waits for `*OPC?`, turns Sync OFF again, verifies safe-off state and checks the bounded error queue. **Reset may briefly enable the Sync BNC.** Check its wiring and disconnect sensitive equipment before confirming Real Full. An unsafe or failed reset blocks subsequent cases.
 - Main output cases verify ON/OFF through instrument status or sequence step results, followed by safe-off cleanup. Native Sequence checks the volatile catalog, selected name, trigger configuration, and readable playback settings.
+- Real Full checks the configured Sine, Square, and Triangle settings before the next Sequence or Basic Workflow step. The dual-channel Bus Trigger case verifies Burst settings and the Bus source on both channels before enabling output.
 - The dedicated Sync control case checks Sync ON then OFF by instrument readback.
 - Only Real Live Full performs this reset.
 

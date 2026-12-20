@@ -1422,8 +1422,14 @@ def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failu
 
 
 EXTERNAL_CASES = [
-    *[(answer, "burst-external") for answer in ("Yes", "No", "", "skip", "interrupted", "status-timeout")],
+    *[(answer, "burst-external") for answer in ("Yes", "No", "", "skip", "interrupted", "status-timeout", "missing-definition")],
     ("Yes", "sweep-external-negative"),
+    ("Yes", "burst-gated"),
+    ("Yes", "sequence-external"),
+    ("missing-definition", "burst-gated"),
+    ("missing-definition", "sweep-external-negative"),
+    ("removed-definition", "sequence-external"),
+    ("incomplete-definition", "burst-gated"),
 ]
 
 
@@ -1439,7 +1445,14 @@ $script:outputOnCalls = 0
 $script:mainOffAtSyncCleanup = $false
 $recipeName = 'ch1/RECIPE'
 $isSweep = $recipeName -like '*/sweep-*'
-$fullInventory = @(Get-FullValidationInventory -Channels @(1, 2) | Where-Object name -eq $recipeName)
+$isGate = $recipeName -like '*/burst-gated*'
+$isNative = $recipeName -like '*/sequence-*'
+$fixtures = New-ArbitraryValidationFixtures -Directory (Join-Path $PSScriptRoot 'fixtures')
+$fullInventory = @(Get-FullValidationInventory -Channels @(1, 2) -ArbitraryFixtures $fixtures | Where-Object name -eq $recipeName)
+if ($script:operatorAnswer -eq 'missing-definition') { $fullInventory[0].observation = $null }
+if ($script:operatorAnswer -eq 'removed-definition') { $fullInventory[0].PSObject.Properties.Remove('observation') }
+if ($script:operatorAnswer -eq 'incomplete-definition') { $fullInventory[0].observation.Remove('action') }
+$fullInventory += @(Get-FullValidationInventory -Channels @(1) -Modes output | Where-Object name -eq 'ch1/status')
 function Read-LiveConfirmation {
     if ($script:outputs[1] -ne 'off') { throw 'Output must be off during preparation' }
     return $script:operatorAnswer -ne 'skip'
@@ -1461,6 +1474,7 @@ function Invoke-FullCommand {
         return [pscustomobject]@{ sync_state = 'off'; readback_verified = $true }
     }
     if ($command -eq 'trigger') { throw 'External case must use a physical trigger' }
+    if ($command -eq 'upload-arbitrary') { return [pscustomobject]@{ sample_count = 16; output_state = 'off' } }
     if ($command -eq 'readback-advanced') {
         if ($isSweep) {
             return [pscustomobject]@{
@@ -1470,6 +1484,12 @@ function Invoke-FullCommand {
                     sweep_time_s = 1; hold_time_s = 0.2; return_time_s = 0.2
                     trigger_source = 'external'; trigger_slope = 'negative'
                 }
+            }
+        }
+        if ($isGate) {
+            return [pscustomobject]@{
+                advanced_mode = 'BURST'
+                settings = [pscustomobject]@{ burst_mode = 'gated'; gate_polarity = 'normal'; phase_deg = 0 }
             }
         }
         return [pscustomobject]@{
@@ -1492,11 +1512,14 @@ function Invoke-FullCommand {
     }
     return [pscustomobject]@{
         output_state = $script:outputs[$Channel]
-        function = if ($isSweep) { 'SIN' } else { 'PULS' }
+        function = if ($isNative) { 'ARB' } elseif ($isSweep) { 'SIN' } else { 'PULS' }
         frequency_hz = 1
         amplitude = 0.1; amplitude_unit = 'VPP'; offset_v = 0; load = '50'
-        burst_mode = 'counted'; burst_count = 3; burst_trigger_source = 'external'; burst_trigger_slope = 'positive'
-        spacing = 'linear'; trigger_source = 'external'; trigger_slope = 'negative'
+        sample_rate_hz = 1600; step_count = 2
+        burst_mode = if ($isGate) { 'gated' } else { 'counted' }
+        burst_count = 3; burst_trigger_source = 'external'; burst_trigger_slope = 'positive'; burst_gate_polarity = 'normal'
+        spacing = 'linear'; trigger_source = 'external'
+        trigger_slope = if ($isSweep) { 'negative' } else { 'positive' }
         readback_verified = $true
         has_errors = $false; empty_confirmed = $true; limit_reached = $false
     }
@@ -1512,6 +1535,7 @@ $case = $cases | Where-Object name -eq $recipeName
 $pass = Test-FullValidationPass -Cases @($cases) -RequiredNames @($recipeName)
 Write-Output ('RESULT:' + (@{
     pass = $pass; case = $case; outputOnCalls = $script:outputOnCalls
+    next = ($cases | Where-Object name -eq 'ch1/status').status
     mainOffAtSyncCleanup = $script:mainOffAtSyncCleanup
     ch1 = $script:outputs[1]; ch2 = $script:outputs[2]
 } | ConvertTo-Json -Depth 8 -Compress))
@@ -1529,8 +1553,14 @@ def test_full_external_observation_requires_confirmation_and_safe_off(external_o
     assert result["pass"] is (answer == "Yes"), result["case"]
     assert result["ch1"] == result["ch2"] == "off"
     assert result["mainOffAtSyncCleanup"] is True
-    assert result["outputOnCalls"] == (0 if answer == "skip" else 1)
+    definition_invalid = answer.endswith("-definition")
+    assert result["outputOnCalls"] == (0 if answer == "skip" or definition_invalid else 1)
     case = result["case"]
+    if definition_invalid:
+        assert result["next"] == "N/A"
+        assert case["verification_method"] == "operator-observed-output"
+        assert case["status"] == "FAIL"
+        assert any("observation definition" in reason for reason in case["failure_reasons"])
     assert case["cleanup_status"] == "PASS"
     assert case["manual_observation"]["response"] == (
         answer.lower() if answer in {"Yes", "No"} else "not-completed"

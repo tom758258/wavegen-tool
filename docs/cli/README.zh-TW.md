@@ -1299,6 +1299,7 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - 等待 `*OPC?`、再次關閉 Sync、驗證安全 OFF 狀態並檢查有界限的錯誤佇列。
 - **重設可能短暫啟用 Sync BNC。** 確認 Real Full 前須檢查接線並斷開敏感設備。不安全或失敗的重設會阻止後續案例。
 - 主輸出案例透過儀器狀態或 Sequence 步驟結果驗證 ON/OFF，再執行安全 OFF 清理。原生 Sequence 檢查揮發性記憶體清單、選定名稱、觸發設定及可回讀的播放設定。
+- Real Full 在進入 Sequence 或基本工作流程的下一步前，回讀正弦波、方波和三角波設定。雙通道 Bus Trigger 案例在開啟輸出前，確認兩個通道的 Burst 設定及 Bus 觸發來源。
 - 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。
 - 只有 Real Live Full 執行此重設。
 

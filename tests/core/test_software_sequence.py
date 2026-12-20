@@ -475,6 +475,50 @@ def test_basic_workflows_schedule_existing_operations(fake_instrument, monkeypat
     assert writes[-1] == "OUTPut1 OFF"
 
 
+@pytest.mark.parametrize(("action", "query_header", "reply"), [
+    ("run-timed-output", "SOURce1:FREQuency?", "500"),
+    ("run-waveform-sequence", "SOURce1:FREQuency?", "500"),
+    ("run-amplitude-ramp", "SOURce1:VOLTage?", "0.08"),
+    ("run-amplitude-ramp-descending", "SOURce1:VOLTage?", "0.20"),
+    ("run-software-sequence", "SOURce1:FREQuency?", "500"),
+])
+def test_validation_rejects_first_waveform_mismatch_before_enabling_output(
+    fake_instrument, monkeypatch, action, query_header, reply,
+):
+    from wavegen_tool_core import run_basic_workflow
+
+    state, writes, _ = fake_instrument
+    query = SimulatedResource.query
+
+    def bad_first_readback(self, command):
+        if command == query_header and "OUTPut1 ON" not in writes:
+            return reply
+        return query(self, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", bad_first_readback)
+    monkeypatch.setattr("wavegen_tool_core.software_sequence.time.sleep", lambda _: None)
+    options = dict(resource=state.resource_name, support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+                   expected_model_id=MODEL)
+    with pytest.raises(SoftwareSequenceError, match="Waveform setting readback mismatch") as failure:
+        if action == "run-software-sequence":
+            run_software_sequence(_document(SINE, ON, WAIT), **options)
+        elif action == "run-timed-output":
+            run_basic_workflow(action, {"waveform": SINE, "duration_s": 1}, **options)
+        elif action == "run-waveform-sequence":
+            square = _step("configure-square", frequency_hz=2000, amplitude_vpp=0.1)
+            run_basic_workflow(action, {"waveforms": [
+                {"waveform": SINE, "duration_s": 1}, {"waveform": square, "duration_s": 1},
+            ]}, **options)
+        else:
+            start, stop = (0.25, 0.1) if action.endswith("descending") else (0.1, 0.25)
+            run_basic_workflow("run-amplitude-ramp", {
+                "start_vpp": start, "stop_vpp": stop, "step_vpp": 0.1, "dwell_s": 1,
+            }, **options)
+    assert failure.value.details["completed_step_executions"] == 0
+    assert "OUTPut1 ON" not in writes
+    assert not state.ch1.output_enabled
+
+
 def test_frequency_step_uses_list_sweep_limits_and_dwell(fake_instrument, monkeypatch):
     from wavegen_tool_core import run_basic_workflow
 

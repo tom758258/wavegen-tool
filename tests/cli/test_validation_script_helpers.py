@@ -12,10 +12,12 @@ from pyvisa.constants import RENLineOperation
 import pytest
 
 from scripts._full_validation_reset import reset_for_live_full_validation
+from wavegen_tool_core import Simulated33521BState, SimulatedResource, SimulatedResourceManager, run_software_sequence, visa
 from wavegen_tool_core.errors import (
     StatusQueryError, UnsupportedInstrumentError, WaveformVerificationError,
 )
-from wavegen_tool_core.identity import model_info_for_model_id, registered_model_ids
+from wavegen_tool_core.identity import SUPPORT_POLICY_MODE_VALIDATION, model_info_for_model_id, registered_model_ids
+from wavegen_tool_core.software_sequence import SoftwareSequenceError
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -701,6 +703,45 @@ def test_joint_sequence_assertion_rejects_mismatched_nested_result():
         + "catch { Write-Output 'rejected'; exit 0 }; exit 1"
     )
     assert result.stdout.strip() == "rejected"
+
+
+def test_dual_bus_trigger_recipe_requires_both_channels_to_be_armed(artifact_root, monkeypatch):
+    model_id = "keysight-33512b"
+    recipe = json.loads(_run_powershell(
+        _dot_source(HELPERS_PATH)
+        + f"Get-FullValidationInventory -Channels @(1, 2) -Modes dual-channel -ModelId '{model_id}' "
+        + f"-SequenceFixtureDirectory {_ps_quote(artifact_root)} "
+        + "| Where-Object name -eq 'ch1/dual-channel-bus-trigger' | ConvertTo-Json -Depth 14 -Compress"
+    ).stdout)
+    document = json.loads(Path(recipe["steps"][0]["arguments"][2]).read_text(encoding="utf-8"))
+    monkeypatch.setattr("wavegen_tool_core.software_sequence.time.sleep", lambda _: None)
+    for rejected_channel in (None, 1, 2):
+        state = Simulated33521BState(model_id=model_id)
+        writes = []
+
+        class Session(SimulatedResource):
+            def write(self, command):
+                writes.append(command)
+                if command != f"TRIGger{rejected_channel}:SOURce BUS":
+                    super().write(command)
+
+        class Manager(SimulatedResourceManager):
+            def open_resource(self, name):
+                return Session(state)
+
+        monkeypatch.setattr(visa, "create_resource_manager", lambda backend: Manager(state))
+        options = dict(resource=state.resource_name, support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+                       expected_model_id=model_id)
+        if rejected_channel is None:
+            result = run_software_sequence(document, **options)
+            assert result["cleanup"]["confirmed_off_channels"] == [1, 2]
+            assert state.ch1.bus_triggers == state.ch2.bus_triggers == 1
+        else:
+            with pytest.raises(SoftwareSequenceError, match=f"TRIGger{rejected_channel}:SOURce"):
+                run_software_sequence(document, **options)
+            assert "*TRG" not in writes
+            assert "OUTPut1 ON" not in writes and "OUTPut2 ON" not in writes
+        assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
 
 _RESET_RESOURCE = "USB0::0x0957::0x0000::SYNTHETIC::INSTR"

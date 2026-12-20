@@ -675,6 +675,15 @@ def _apply_playback(
             raise WaveformVerificationError(
                 "Selected Arbitrary sequence did not match the requested name."
             )
+        # Firmware may omit the path from either reply. When both replies
+        # include it, the name alone cannot establish which sequence is selected.
+        if all(re.search(r"[:/\\]", value) for value in (entry, selected)):
+            catalog_path = entry.replace("\\", "/").casefold().removesuffix(".seq")
+            selected_path = selected.replace("\\", "/").casefold().removesuffix(".seq")
+            if catalog_path != selected_path:
+                raise WaveformVerificationError(
+                    "Selected Arbitrary sequence path did not match the catalog."
+                )
         trigger = {f"TRIGger{channel}:SOURce": sequence.source}
         if sequence.slope is not None:
             trigger[f"TRIGger{channel}:SLOPe"] = sequence.slope

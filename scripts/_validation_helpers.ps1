@@ -853,9 +853,10 @@ function Get-FullValidationInventory {
     $recipes = [System.Collections.ArrayList]::new()
     function Add-Recipe {
         param($Name, $Family, $Steps, [bool]$Parity = $false, $Observation = $null,
-            [switch]$AllowOutputOn, [int]$HoldSeconds = 0)
+            [switch]$ObservationRequired, [switch]$AllowOutputOn, [int]$HoldSeconds = 0)
         [void]$recipes.Add([pscustomobject]@{
             name = $Name; family = $Family; steps = @($Steps); parity = $Parity; observation = $Observation
+            observation_required = [bool]$ObservationRequired
             allow_output_on = [bool]$AllowOutputOn; hold_seconds = $HoldSeconds
         })
     }
@@ -1016,7 +1017,10 @@ function Get-FullValidationInventory {
         if ('dual-channel' -in $Modes) {
             New-SequenceCase 1 'phase-output' @((Joint-Sine 1), (Joint-Sine 2 1000 90), $phase, $on, $wait, $off, $status) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             $burstSteps = @(foreach ($ch in @(1, 2)) {
-                Joint-Step 'configure-sine' @{channel=$ch; frequency_hz=1000; amplitude_vpp=0.1; burst=@{mode='counted'; count=5; trigger_source='bus'}}
+                Joint-Step 'configure-sine' @{
+                    channel=$ch; frequency_hz=1000; amplitude_vpp=0.1; verify_readback=$true
+                    burst=@{mode='counted'; count=5; trigger_source='bus'}
+                }
             })
             New-SequenceCase 1 'bus-trigger' @($burstSteps + @($on, (Joint-Step 'trigger'), $wait, $off)) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             New-SequenceCase 1 'frequency-ratio-offset' @($base + @(
@@ -1216,13 +1220,13 @@ function Get-FullValidationInventory {
         if ($allowOutputOn) { $steps += $outputOn }
         if ($source -eq 'bus') { $steps += New-Step @('trigger') @{ output_state = 'on' } }
         Add-Recipe "burst-$source" 'burst' $steps ($source -eq 'immediate') -Observation $observation `
-            -AllowOutputOn:$allowOutputOn -HoldSeconds $holdSeconds
+            -ObservationRequired:($source -eq 'external') -AllowOutputOn:$allowOutputOn -HoldSeconds $holdSeconds
     }
     $fallingEdge = $burstPulse + @('--burst-count', '3', '--burst-trigger-source', 'external', '--burst-trigger-slope', 'negative')
     Add-Recipe 'burst-external-negative' 'burst' @(
         (New-Step $fallingEdge $pulseReadback @{ burst_mode = 'counted'; burst_count = 3; burst_trigger_slope = 'negative' }),
         $outputOn
-    ) -AllowOutputOn -Observation @{
+    ) -AllowOutputOn -ObservationRequired -Observation @{
         input = 'external-trigger'
         idle = 'high'
         action = 'Send one falling-edge trigger, then wait for the burst to finish.'
@@ -1235,7 +1239,7 @@ function Get-FullValidationInventory {
         Add-Recipe $name 'burst' @(
             (New-Step ($burstPulse + @('--gated-burst', '--gate-polarity', $polarity)) $pulseReadback @{ burst_mode = 'gated'; burst_gate_polarity = $polarity }),
             $outputOn
-        ) -AllowOutputOn -Observation @{
+        ) -AllowOutputOn -ObservationRequired -Observation @{
             input = 'external-gate'
             idle = if ($polarity -eq 'normal') { 'low' } else { 'high' }
             action = "Switch the gate $levels, holding the active level for several seconds."
@@ -1323,7 +1327,7 @@ function Get-FullValidationInventory {
         Add-Recipe "sweep-external-$slope" 'sweep' @(
             (New-Step $args $sweepReadback @{ spacing = 'linear'; trigger_source = 'external'; trigger_slope = $slope }),
             $outputOn
-        ) -AllowOutputOn -Observation @{
+        ) -AllowOutputOn -ObservationRequired -Observation @{
             input = 'external-trigger'
             idle = if ($slope -eq 'positive') { 'low' } else { 'high' }
             action = "Observe the start frequency for several seconds, then send one $edge edge. After the sweep returns, restore the idle level to check the opposite edge."
@@ -1415,7 +1419,7 @@ function Get-FullValidationInventory {
                     step_count = 2; trigger_source = 'external'; trigger_slope = $slope; output_state = 'off'
                 }),
                 $outputOn
-            ) -AllowOutputOn -Observation @{
+            ) -AllowOutputOn -ObservationRequired -Observation @{
                 input = 'external-trigger'; idle = $idle
                 action = "Send one $edge edge; use a scope single-shot capture for the active waveform."
                 expected = 'Only idle is present before the external edge; after triggering, capture the approximately 200 Hz waveform for about 2 seconds.'
@@ -1547,7 +1551,8 @@ function Get-FullValidationInventory {
             [pscustomobject]@{
                 name = "ch${channel}/$($recipe.name)"; family = $recipe.family
                 channel = $channel; required = $true; steps = $steps
-                observation = $recipe.observation; allow_output_on = $recipe.allow_output_on
+                observation = $recipe.observation; observation_required = $recipe.observation_required
+                allow_output_on = $recipe.allow_output_on
                 hold_seconds = $recipe.hold_seconds
             }
         }

@@ -904,6 +904,36 @@ def test_native_sequence_rejects_unconfirmed_readback(
     assert not state.ch2.output_enabled and sessions[-1].closed
 
 
+@pytest.mark.parametrize(("catalog_entry", "selection", "accepted"), [
+    (r"INT:\FIRST\SEQ.seq", r"INT:\SECOND\SEQ.seq", False),
+    (r"INT:\FIRST\SEQ.SEQ", "int:/first/seq.seq", True),
+    (r"INT:\FIRST\SEQ.seq", "seq", True),
+    ("SEQ", r"INT:\FIRST\SEQ.seq", True),
+])
+def test_native_sequence_checks_catalog_and_selection_path(
+    csv_path, fake_visa, monkeypatch, catalog_entry, selection, accepted,
+):
+    state, _, _, run = fake_visa
+    run("upload-arbitrary", name="WAVE", path=csv_path, channel=2)
+    query = SimulatedResource.query
+
+    def instrument_paths(self, command):
+        if "SEQ" in state.ch2.arbitrary_sequences:
+            if command == "SOURce2:DATA:VOLatile:CATalog?":
+                return f'"WAVE","{catalog_entry}"'
+            if command == "SOURce2:FUNCtion:ARBitrary?":
+                return f'"{selection}"'
+        return query(self, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", instrument_paths)
+    if accepted:
+        assert run("configure-arbitrary-sequence", channel=2, document=_sequence())["step_count"] == 4
+    else:
+        with pytest.raises(WaveformVerificationError, match="path did not match the catalog"):
+            run("configure-arbitrary-sequence", channel=2, document=_sequence())
+    assert not state.ch2.output_enabled
+
+
 def test_sequence_model_and_memory_errors_fail_before_writes(csv_path, fake_visa):
     state, _commands, sessions, run = fake_visa
     run("upload-arbitrary", name="WAVE", path=csv_path, channel=1)
