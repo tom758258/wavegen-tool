@@ -1502,6 +1502,7 @@ Preflight and PlanOnly before an authorized Real Live run.
 | `-OutputRoot` | `.tmp_tests\cli_preflight` | Validation artifact directory |
 | `-DebugArtifacts` | Off | Off; additional private diagnostics, sanitized public evidence |
 | `-RunSuffix` | Random | Run-directory suffix; the live runner passes a unique value to attribute its embedded Preflight report within `_preflight/run_*/` |
+| `-RunPointerPath` | None | Pointer file in the live runner's private directory; Preflight writes its run directory name there so the runner locates the report by exact path without enumerating `_preflight` |
 
 #### Live Runner Parameters
 

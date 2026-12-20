@@ -1212,6 +1212,7 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 | `-OutputRoot` | `.tmp_tests\cli_preflight` | 驗證產物目錄 |
 | `-DebugArtifacts` | 關閉 | 預設停用；額外私人診斷及去識別化的公開證據 |
 | `-RunSuffix` | 隨機 | run 目錄後綴；live runner 傳入唯一值，以在 `_preflight/run_*/` 中辨識其內嵌 Preflight 報告 |
+| `-RunPointerPath` | 無 | live runner 私人目錄內的指標檔；Preflight 將其 run 目錄名寫入，runner 以精確路徑定位報告、不列舉 `_preflight` |
 
 #### Live runner 參數
 

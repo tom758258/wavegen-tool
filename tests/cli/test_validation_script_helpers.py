@@ -169,6 +169,25 @@ def test_run_directory_layout_and_path_safety(artifact_root: Path) -> None:
     assert data["suffix_error"] is not None
     assert "alphanumeric" in data["suffix_error"]
 
+    # Suffix validation is strict: a trailing newline (which the regex
+    # $ anchor would otherwise tolerate), CR, tab, surrounding spaces,
+    # and path fragments are all rejected before anything is created.
+    before = sorted(path.name for path in artifact_root.iterdir())
+    result = _run_powershell(
+        _dot_source(HELPERS_PATH)
+        + "$rejected = @(); "
+        + "foreach ($bad in @(('abc123' + \"`n\"), ('abc123' + \"`r\"), "
+        + "('abc123' + \"`t\"), ' abc123', 'abc123 ', '../escape', "
+        + "'abc/123', 'abc\\123')) { "
+        + "try { New-ValidationRunDirectory -RepoRoot "
+        + f"{_ps_quote(REPO_ROOT)} -BaseRoot {_ps_quote(artifact_root)} "
+        + "-RunSuffix $bad | Out-Null; $rejected += $false } "
+        + "catch { $rejected += ($_.Exception.Message -like '*alphanumeric*') } }; "
+        + "@{ rejected = $rejected } | ConvertTo-Json -Compress"
+    )
+    assert json.loads(result.stdout)["rejected"] == [True] * 8
+    assert sorted(path.name for path in artifact_root.iterdir()) == before
+
 
 def test_case_status_formats_pass_fail_and_na() -> None:
     result = _run_powershell(

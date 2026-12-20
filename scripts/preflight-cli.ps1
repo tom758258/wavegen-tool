@@ -8,7 +8,12 @@ param(
     [string]$OutputRoot = ".tmp_tests\cli_preflight",
     # Unique run-directory suffix supplied by the live runner so it can
     # attribute this run's report within the shared _preflight root.
-    [string]$RunSuffix = ""
+    [string]$RunSuffix = "",
+    # Pointer file inside the live runner's private directory. After
+    # publishing, this run writes its run directory name there so the
+    # runner can locate the report by exact path without enumerating
+    # the shared _preflight root.
+    [string]$RunPointerPath = ""
 )
 
 Set-StrictMode -Version Latest
@@ -488,6 +493,31 @@ $report = [pscustomobject][ordered]@{
 if ($Suite -eq 'full') { $report | Add-Member -NotePropertyName git_clean -NotePropertyValue $gitClean }
 $published = Publish-ValidationArtifacts -Report $report -Run $run -RepoRoot $repoRoot `
     -SummaryText (Get-ValidationSummary -Report $report) -DebugArtifacts:$DebugArtifacts
+if ($RunPointerPath) {
+    # Best effort and create-new only: a missing or unwritable pointer
+    # must not change this run's result; the live runner then keeps its
+    # exit-code failure message. The pointer stays inside .tmp_tests.
+    try {
+        $pointerFull = Get-FullPath -Path $RunPointerPath -BaseRoot $repoRoot
+        Assert-PathUnderRoot `
+            -RootPath (Join-Path $repoRoot ".tmp_tests") `
+            -Path $pointerFull `
+            -Message "Validation artifact path is outside .tmp_tests: '{0}'."
+        $pointerDirectory = Split-Path -Parent $pointerFull
+        if ($pointerDirectory) {
+            New-Item -ItemType Directory -Force -Path $pointerDirectory | Out-Null
+        }
+        $pointerStream = [IO.FileStream]::new(
+            $pointerFull, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            $pointerBytes = [Text.Encoding]::UTF8.GetBytes(
+                [IO.Path]::GetFileName($run.Root))
+            $pointerStream.Write($pointerBytes, 0, $pointerBytes.Length)
+        } finally { $pointerStream.Dispose() }
+    } catch {
+        [Console]::Error.WriteLine('Could not write the Preflight run pointer.')
+    }
+}
 Write-Host "Result: $($report.status)"
 if (-not $published -or $DebugArtifacts) { Write-Host "Private artifacts: $($run.Private)" }
 if ($published) { Write-Host "Shareable artifacts: $($run.Shareable)" }

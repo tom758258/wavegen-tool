@@ -117,6 +117,7 @@ The existing parameters are:
 | `-DebugArtifacts` | Also retain detailed raw artifacts in `private/` and sanitized command artifacts in `shareable/` (see Artifact Privacy) |
 | `-OutputRoot` | Artifact root; defaults to `.tmp_tests\cli_preflight` |
 | `-RunSuffix` | Run-directory suffix; the live runner passes a unique value to attribute its embedded Preflight report within `_preflight/run_*/` |
+| `-RunPointerPath` | Pointer file in the live runner's private directory; Preflight writes its run directory name there so the runner locates the report by exact path without enumerating `_preflight` |
 
 Preflight performs offline capability checks and per-channel dry-run and
 simulator cases. It does not need a VISA resource and does not open hardware.

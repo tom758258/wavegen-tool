@@ -419,7 +419,9 @@ function New-ValidationRunDirectory {
         -Path $baseFull `
         -Message "Validation artifact path is outside .tmp_tests: '{0}'."
 
-    if ($RunSuffix -and $RunSuffix -notmatch '^[A-Za-z0-9]+$') {
+    # \A/\z, not ^/$: $ also matches before a trailing newline, which
+    # would let a control character into the run directory name.
+    if ($RunSuffix -and $RunSuffix -notmatch '\A[A-Za-z0-9]+\z') {
         throw "Run suffix must be alphanumeric: '$RunSuffix'."
     }
     New-Item -ItemType Directory -Force -Path $baseFull | Out-Null

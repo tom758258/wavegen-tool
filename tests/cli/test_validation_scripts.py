@@ -1420,7 +1420,9 @@ def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failu
     else:
         result = request.getfixturevalue("mocked_failure_gate_results")[failure, backend]
     assert result["pass"] is (failure == "none")
-    assert result["state"] == ("on" if failure == "off-timeout" else "off")
+    # Immediate safe-off retries confirm OFF even when the first cleanup
+    # and final OFF attempts time out; their FAIL evidence is retained.
+    assert result["state"] == "off"
     assert result["off_calls"] >= 2
     reset_failure = failure.startswith("reset")
     assert result["on_calls"] == (0 if reset_failure or failure in {"na", "before-timeout"} else 1)
@@ -1481,7 +1483,10 @@ def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failu
         else:
             assert case["cleanup_status"] == "PASS"
     if failure == "off-timeout":
-        assert result["final_off_attempts"] == ["ch2/final-safe-off-command", "sync/final-safe-off"]
+        # The cleanup retry confirmed OFF, so final Sync precedes the
+        # final channel recheck; that recheck times out, retries
+        # immediately, and its FAIL evidence is retained.
+        assert result["final_off_attempts"] == ["sync/final-safe-off", "ch2/final-safe-off-command"]
         assert statuses["sync/final-safe-off"] == "PASS"
 
 
@@ -1776,7 +1781,12 @@ def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_r
         assert result["mainFinal"]["status"] == "PASS"
         return
     assert result["resetCalls"] == result["syncOnAttempts"] == 1
-    assert "ch1/sync-control/cleanup-sync" in result["syncOffAttempts"]
+    if failure == "unexpected-main-on":
+        # Cleanup Group OFF and its immediate retry both fail, so Sync
+        # cleanup is deferred; only the final Sync OFF runs.
+        assert "ch1/sync-control/cleanup-sync" not in result["syncOffAttempts"]
+    else:
+        assert "ch1/sync-control/cleanup-sync" in result["syncOffAttempts"]
     cleanup_name = ("ch1/sync-control/cleanup-group-command"
                     if failure == "unexpected-main-on"
                     else "ch1/sync-control/cleanup-command")
@@ -1800,11 +1810,12 @@ def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_r
                 for reason in result[case_name]["failure_reasons"]
             )
     if failure == "unexpected-main-on":
-        assert result["caseOffOrder"] == ["group", "sync"]
+        assert result["caseOffOrder"] == ["group", "group"]
         assert result["case"]["status"] == "FAIL"
         assert result["otherMainFinal"]["status"] == "PASS"
         assert any("CH2 OFF timed out" in reason for reason in result["case"]["failure_reasons"])
-        assert any("Sync OFF timed out" in reason for reason in result["case"]["failure_reasons"])
+        assert any("deferred until after the final" in reason
+                   for reason in result["case"]["failure_reasons"])
 
 
 def test_trigger_validation_guard_keeps_pending_model_out_of_product(monkeypatch, capsys):
@@ -2104,6 +2115,13 @@ SAFE_OFF_SCENARIOS = [
     "initial-queue-dirty", "cleanup-queue-dirty", "baseline-queue-dirty",
     "single-before-on", "single-initial-queue-unconfirmed",
     "reset-queue-unconfirmed", "before-status-ch2-unconfirmed",
+    "initial-status-ch2-on", "cleanup-status-ch2-on", "final-status-ch2-on",
+    "cleanup-command-on", "cleanup-command-ch2-on",
+    "final-command-on", "final-command-ch2-on",
+    "cleanup-retry-fail", "cleanup-status-unconfirmed",
+    "cleanup-status-ch2-unconfirmed",
+    "single-cleanup-on", "single-cleanup-retry-fail", "single-final-on",
+    "single-step-on-cleanup-retry-fail",
 ]
 
 
@@ -2132,6 +2150,13 @@ $recipe = @{
 if ($scenario -like 'dual-*') {
     $recipe.name = 'ch1/dual-static'
     $recipe.dual_channel = $true
+}
+if ($scenario -eq 'single-step-on-cleanup-retry-fail') {
+    $recipe.allow_output_on = $true
+    $recipe.steps = @([pscustomobject]@{
+        arguments = @('output', '--state', 'on')
+        readback = @{}; result = @{}
+    })
 }
 $fullInventory = @([pscustomobject]$recipe)
 if ($scenario -eq 'reset-unconfirmed') {
@@ -2168,7 +2193,10 @@ function Invoke-FullCommand {
             return [pscustomobject]@{ sync_state = 'off'; readback_verified = $true }
         }
         'output' {
-            if ($Arguments[2] -ne 'off') { throw 'Main output must remain off.' }
+            if ($Arguments[2] -ne 'off' -and
+                $scenario -ne 'single-step-on-cleanup-retry-fail') {
+                throw 'Main output must remain off.'
+            }
             if ('all' -in $Arguments) {
                 $script:groupAttempts += $Name
                 $script:stageAttempts += $Name
@@ -2190,12 +2218,18 @@ function Invoke-FullCommand {
                 }
                 $second = if (($scenario -eq 'group-fail' -and $Name -like '*initial-safe-off*') -or
                     ($scenario -eq 'before-general-fail' -and $Name -like '*/before-command') -or
-                    ($scenario -eq 'final-general-fail' -and $Name -like '*final-safe-off*') -or
+                    ($scenario -eq 'final-general-fail' -and $Name -like '*final-safe-off-command') -or
+                    ($scenario -eq 'cleanup-command-ch2-on' -and $Name -like '*/cleanup-group-command') -or
+                    ($scenario -eq 'final-command-ch2-on' -and $Name -eq 'group/final-safe-off-command') -or
                     ($scenario -eq 'before-command-both-on' -and $Name -like '*/before-command')) {
                     'on'
                 } else { 'off' }
-                $first = if ($scenario -eq 'before-command-both-on' -and
-                    $Name -like '*/before-command') { 'on' } else { 'off' }
+                $first = if (($scenario -eq 'before-command-both-on' -and
+                    $Name -like '*/before-command') -or
+                    ($scenario -eq 'cleanup-command-on' -and $Name -like '*/cleanup-group-command') -or
+                    ($scenario -eq 'final-command-on' -and $Name -eq 'group/final-safe-off-command')) {
+                    'on'
+                } else { 'off' }
                 return [pscustomobject]@{
                     output_state = 'off'
                     output_states = [pscustomobject]@{ '1' = $first; '2' = $second }
@@ -2203,6 +2237,10 @@ function Invoke-FullCommand {
             }
             $script:independentAttempts += $Name
             $script:stageAttempts += $Name
+            if ($scenario -like '*cleanup-retry-fail' -and
+                ($Name -like '*/cleanup-command' -or $Name -like '*/cleanup-retry-command')) {
+                throw 'Injected single-channel cleanup failure.'
+            }
             if ($scenario -eq 'single-cleanup-termination' -and $Name -like '*/cleanup-command') {
                 $timeout = [TimeoutException]::new(
                     'Output OFF timed out. Subprocess termination could not be confirmed.')
@@ -2212,7 +2250,12 @@ function Invoke-FullCommand {
             if ($script:residual) {
                 throw 'Independent channel operation rejected: channel tracking is active.'
             }
-            return [pscustomobject]@{ output_state = 'off' }
+            $independentState = if ($Arguments[2] -eq 'on') { 'on' }
+                elseif (($scenario -eq 'single-cleanup-on' -and
+                    $Name -like '*/cleanup-command') -or
+                ($scenario -eq 'single-final-on' -and
+                    $Name -like '*/final-safe-off-command')) { 'on' } else { 'off' }
+            return [pscustomobject]@{ output_state = $independentState }
         }
         'status' {
             $script:statusAttempts += $Name
@@ -2220,7 +2263,9 @@ function Invoke-FullCommand {
                 throw 'Injected status query failure.'
             }
             if (($scenario -eq 'before-status-unconfirmed' -and $Name -like '*/before-ch1-status') -or
-                ($scenario -eq 'before-status-ch2-unconfirmed' -and $Name -like '*/before-ch2-status')) {
+                ($scenario -eq 'before-status-ch2-unconfirmed' -and $Name -like '*/before-ch2-status') -or
+                ($scenario -eq 'cleanup-status-unconfirmed' -and $Name -like '*/cleanup-group-ch1-status') -or
+                ($scenario -eq 'cleanup-status-ch2-unconfirmed' -and $Name -like '*/cleanup-group-ch2-status')) {
                 $timeout = [TimeoutException]::new(
                     'Status timed out. Subprocess termination could not be confirmed.')
                 $timeout.Data['TerminationUnconfirmed'] = $true
@@ -2231,6 +2276,12 @@ function Invoke-FullCommand {
                 ($scenario -eq 'before-status-on' -and $Name -like '*/before-ch1-status') -or
                 ($scenario -eq 'before-status-ch2-on' -and $Name -like '*/before-ch2-status') -or
                 ($scenario -eq 'cleanup-status-on' -and $Name -like '*/cleanup-group-ch1-status') -or
+                ($scenario -eq 'initial-status-ch2-on' -and $Name -eq 'group/initial-safe-off-ch2-status') -or
+                ($scenario -eq 'cleanup-status-ch2-on' -and $Name -like '*/cleanup-group-ch2-status') -or
+                ($scenario -eq 'final-status-ch2-on' -and $Name -eq 'group/final-safe-off-ch2-status') -or
+                ($scenario -eq 'cleanup-retry-fail' -and
+                    ($Name -like '*/cleanup-group-ch1-status' -or
+                     $Name -like '*/cleanup-group-retry-ch1-status')) -or
                 ($scenario -eq 'final-status-on' -and $Name -eq 'group/final-safe-off-ch1-status') -or
                 ($scenario -eq 'single-before-on' -and $Name -like '*/before-status')) {
                 'on'
@@ -2333,12 +2384,22 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
             assert statuses["ch1/final-safe-off"] == "PASS"
             assert statuses["sync/final-safe-off"] == "PASS"
             return
-        assert result["independentAttempts"] == [
+        expected_attempts = [
             "ch1/initial-safe-off-command",
             "ch1/static-sine/before-command",
-            "ch1/static-sine/cleanup-command",
-            "ch1/final-safe-off-command",
         ]
+        if scenario == "single-step-on-cleanup-retry-fail":
+            expected_attempts.append("ch1/static-sine/step1")
+        expected_attempts.append("ch1/static-sine/cleanup-command")
+        if scenario in {"single-cleanup-termination", "single-cleanup-on",
+                        "single-cleanup-retry-fail",
+                        "single-step-on-cleanup-retry-fail"}:
+            # A failed cleanup OFF retries immediately, before Sync.
+            expected_attempts.append("ch1/static-sine/cleanup-retry-command")
+        expected_attempts.append("ch1/final-safe-off-command")
+        if scenario == "single-final-on":
+            expected_attempts.append("ch1/final-safe-off-retry-command")
+        assert result["independentAttempts"] == expected_attempts
         if scenario == "single-before-on":
             # Explicit ON in the independent readback: no reset, cleanup
             # OFF runs next, later confirmed evidence passes.
@@ -2352,11 +2413,54 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
         if scenario == "single":
             assert statuses["ch1/static-sine"] == "PASS"
             assert statuses["ch1/final-safe-off"] == "PASS"
+        elif scenario == "single-cleanup-on":
+            # Main was believed OFF, so Sync cleanup already ran; once
+            # cleanup discovers ON, the retry is the next stage attempt
+            # and the original cleanup failure is retained.
+            stages = result["stageAttempts"]
+            assert stages.index("ch1/static-sine/cleanup-retry-command") == \
+                stages.index("ch1/static-sine/cleanup-command") + 1
+            assert statuses["ch1/static-sine"] == "FAIL"
+            assert case["cleanup_status"] == "FAIL"
+            assert case["sync_cleanup_status"] == "confirmed"
+            assert statuses["ch1/final-safe-off"] == "PASS"
+            assert statuses["sync/final-safe-off"] == "PASS"
+        elif scenario == "single-step-on-cleanup-retry-fail":
+            # Main output was attempted ON, so cleanup channel OFF runs
+            # before Sync; when it and its retry fail, Sync cleanup is
+            # deferred and recorded unconfirmed.
+            assert "ch1/static-sine/cleanup-sync" not in result["stageAttempts"]
+            assert case["sync_cleanup_status"] == "unconfirmed"
+            stages = result["stageAttempts"]
+            assert stages.index("ch1/static-sine/cleanup-retry-command") == \
+                stages.index("ch1/static-sine/cleanup-command") + 1
+            assert stages.index("ch1/final-safe-off-command") < \
+                stages.index("sync/final-safe-off")
+            assert statuses["ch1/static-sine"] == "FAIL"
+            assert case["cleanup_status"] == "FAIL"
+            assert statuses["ch1/final-safe-off"] == "PASS"
+            assert statuses["sync/final-safe-off"] == "PASS"
+        elif scenario == "single-cleanup-retry-fail":
+            # Retry also fails; Sync cleanup had already run while main
+            # was believed OFF, and final channel OFF precedes final Sync.
+            assert case["sync_cleanup_status"] == "confirmed"
+            stages = result["stageAttempts"]
+            assert stages.index("ch1/final-safe-off-command") < \
+                stages.index("sync/final-safe-off")
+            assert statuses["ch1/static-sine"] == "FAIL"
+            assert case["cleanup_status"] == "FAIL"
+            assert statuses["ch1/final-safe-off"] == "PASS"
+            assert statuses["sync/final-safe-off"] == "PASS"
+        elif scenario == "single-final-on":
+            assert statuses["ch1/static-sine"] == "PASS"
+            assert statuses["ch1/final-safe-off"] == "FAIL"
+            assert statuses["sync/final-safe-off"] == "PASS"
         else:
             # Unconfirmed termination of the single-channel cleanup OFF
             # keeps that channel's final evidence FAIL; Sync is unaffected.
             assert statuses["ch1/static-sine"] == "FAIL"
             assert case["cleanup_status"] == "FAIL"
+            assert case["sync_cleanup_status"] == "confirmed"
             assert statuses["ch1/final-safe-off"] == "FAIL"
             assert statuses["sync/final-safe-off"] == "PASS"
         return
@@ -2384,12 +2488,18 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
             result["stageAttempts"].index("group/final-safe-off-command")
     elif scenario == "group-fail":
         # Command readback reports CH2 ON: status queries stop at that
-        # first failure, so CH1 is unconfirmed (never PASS), the case
-        # never runs, and a later confirmed final OFF passes.
+        # first failure, so CH1 is FAIL (never PASS) with the precise
+        # command-confirmed reason, the case never runs, and a later
+        # confirmed final OFF passes.
         assert statuses["ch1/initial-safe-off"] == "FAIL"
         assert statuses["ch2/initial-safe-off"] == "FAIL"
         assert not any("initial-safe-off-ch" in name
                        for name in result["statusAttempts"])
+        ch1 = next(c for c in result["cases"]
+                   if c["name"] == "ch1/initial-safe-off")
+        assert any("command readback confirmed CH1 OFF, but independent "
+                   "status confirmation was not run" in r
+                   for r in ch1["failure_reasons"])
         assert statuses["ch1/static-sine"] == "N/A"
         assert result["resetCalls"] == 0
         assert statuses["ch1/final-safe-off"] == "PASS"
@@ -2416,6 +2526,10 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
         "initial-status-on", "before-status-on", "before-status-ch2-on",
         "before-status-error", "before-command-both-on",
         "cleanup-status-on", "final-status-on",
+        "initial-status-ch2-on", "cleanup-status-ch2-on",
+        "final-status-ch2-on", "cleanup-command-on",
+        "cleanup-command-ch2-on", "final-command-on",
+        "final-command-ch2-on", "cleanup-retry-fail",
     }:
         # Safe-off stops at the first failure: no further status query
         # delays cleanup/final action, and an unqueried channel is
@@ -2429,7 +2543,8 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
             assert statuses["ch2/initial-safe-off"] == "FAIL"
             ch2 = next(c for c in result["cases"]
                        if c["name"] == "ch2/initial-safe-off")
-            assert any("not independently confirmed" in r
+            assert any("command readback confirmed CH2 OFF, but independent "
+                       "status confirmation was not run" in r
                        for r in ch2["failure_reasons"])
             assert statuses["ch1/static-sine"] == "N/A"
             assert result["resetCalls"] == 0
@@ -2450,12 +2565,66 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
             else:
                 assert "ch1/static-sine/before-ch1-status" in attempts
                 assert "ch1/static-sine/before-ch2-status" not in attempts
-        elif scenario == "cleanup-status-on":
-            assert "ch1/static-sine/cleanup-group-ch1-status" in attempts
-            assert "ch1/static-sine/cleanup-group-ch2-status" not in attempts
+        elif scenario == "initial-status-ch2-on":
+            # CH1 independent status confirmed OFF before CH2 read ON:
+            # CH1 evidence is PASS with no filler reason.
+            assert statuses["ch1/initial-safe-off"] == "PASS"
+            assert statuses["ch2/initial-safe-off"] == "FAIL"
+            ch1 = next(c for c in result["cases"]
+                       if c["name"] == "ch1/initial-safe-off")
+            assert ch1["failure_reasons"] == []
+            assert statuses["ch1/static-sine"] == "N/A"
+            assert result["resetCalls"] == 0
+        elif scenario in {"cleanup-status-on", "cleanup-status-ch2-on",
+                          "cleanup-command-on", "cleanup-command-ch2-on",
+                          "cleanup-retry-fail"}:
+            if scenario == "cleanup-status-on":
+                assert "ch1/static-sine/cleanup-group-ch1-status" in attempts
+                assert "ch1/static-sine/cleanup-group-ch2-status" not in attempts
+            # The immediate retry is the next stage attempt after the
+            # failed cleanup Group OFF; Sync never queues ahead of it.
+            stages = result["stageAttempts"]
+            assert stages.index("ch1/static-sine/cleanup-group-retry-command") == \
+                stages.index("ch1/static-sine/cleanup-group-command") + 1
+            if scenario == "cleanup-retry-fail":
+                assert "ch1/static-sine/cleanup-sync" not in stages
+                assert case["sync_cleanup_status"] == "unconfirmed"
+                assert stages.index("group/final-safe-off-command") < \
+                    stages.index("sync/final-safe-off")
+            else:
+                assert stages.index("ch1/static-sine/cleanup-sync") == \
+                    stages.index("ch1/static-sine/cleanup-group-retry-command") + 1
+                assert case["sync_cleanup_status"] == "confirmed"
+            if scenario == "cleanup-status-ch2-on":
+                # CH1 was independently confirmed; no filler reason.
+                joined = " ".join(case["failure_reasons"])
+                assert "CH1 was not independently confirmed" not in joined
+                assert "confirmed CH1 OFF, but independent" not in joined
             assert statuses["ch1/static-sine"] == "FAIL"
             assert case["cleanup_status"] == "FAIL"
             assert result["resetCalls"] == 1
+        elif scenario in {"final-status-ch2-on", "final-command-on",
+                          "final-command-ch2-on"}:
+            # Final failure retries immediately; first evidence retained.
+            assert "group/final-safe-off-retry-command" in result["groupAttempts"]
+            assert statuses["ch1/static-sine"] == "PASS"
+            assert result["resetCalls"] == 1
+            if scenario == "final-status-ch2-on":
+                assert statuses["ch1/final-safe-off"] == "PASS"
+                assert statuses["ch2/final-safe-off"] == "FAIL"
+            else:
+                assert statuses["ch1/final-safe-off"] == "FAIL"
+                assert statuses["ch2/final-safe-off"] == "FAIL"
+                other = 2 if scenario == "final-command-on" else 1
+                case_other = next(
+                    c for c in result["cases"]
+                    if c["name"] == f"ch{other}/final-safe-off")
+                assert any(
+                    f"command readback confirmed CH{other} OFF, but "
+                    "independent status confirmation was not run" in r
+                    for r in case_other["failure_reasons"])
+            assert statuses["sync/final-safe-off"] == "PASS"
+            return
         else:  # final-status-on
             assert "group/final-safe-off-ch1-status" in attempts
             assert "group/final-safe-off-ch2-status" not in attempts
@@ -2464,7 +2633,8 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
             assert statuses["ch2/final-safe-off"] == "FAIL"
             ch2 = next(c for c in result["cases"]
                        if c["name"] == "ch2/final-safe-off")
-            assert any("not independently confirmed" in r
+            assert any("command readback confirmed CH2 OFF, but independent "
+                       "status confirmation was not run" in r
                        for r in ch2["failure_reasons"])
             assert statuses["sync/final-safe-off"] == "PASS"
             return
@@ -2517,6 +2687,7 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
             assert statuses["final-error-queue"] == "FAIL"
     elif scenario.endswith("-termination") or scenario in {
         "before-status-unconfirmed", "before-status-ch2-unconfirmed",
+        "cleanup-status-unconfirmed", "cleanup-status-ch2-unconfirmed",
     }:
         # Group OFF covers both channels: an unconfirmed subprocess
         # termination at any stage marks both channels unconfirmed, so
@@ -2551,17 +2722,29 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
                 assert "ch1/static-sine/before-ch2-status" not in result["statusAttempts"]
             assert statuses[recipe_name] == "FAIL"
             assert case["cleanup_status"] == "FAIL"
+            # Sync cleanup defers behind the final Group OFF while main
+            # evidence remains unconfirmed.
+            assert f"{recipe_name}/cleanup-sync" not in result["stageAttempts"]
+            assert case["sync_cleanup_status"] == "unconfirmed"
             assert result["resetCalls"] == 0
             assert len(result["groupAttempts"]) == 4
-        elif scenario.endswith("cleanup-termination"):
+        elif scenario.endswith("cleanup-termination") or scenario in {
+            "cleanup-status-unconfirmed", "cleanup-status-ch2-unconfirmed",
+        }:
             assert statuses[recipe_name] == "FAIL"
             assert case["cleanup_status"] == "FAIL"
             assert result["resetCalls"] == 1
-            assert len(result["groupAttempts"]) == 4
+            # Immediate cleanup retry, then Sync deferred to final.
+            assert f"{recipe_name}/cleanup-group-retry-command" in \
+                result["groupAttempts"]
+            assert f"{recipe_name}/cleanup-sync" not in result["stageAttempts"]
+            assert case["sync_cleanup_status"] == "unconfirmed"
+            assert len(result["groupAttempts"]) == 5
         elif scenario == "final-termination":
             assert statuses["ch1/static-sine"] == "PASS"
             assert result["resetCalls"] == 1
-            assert len(result["groupAttempts"]) == 4
+            assert "group/final-safe-off-retry-command" in result["groupAttempts"]
+            assert len(result["groupAttempts"]) == 5
     elif scenario == "reset-unconfirmed":
         # Reset affects both main outputs and Sync: all final evidence
         # stays FAIL even though cleanup and final OFF readbacks succeed.
@@ -2573,13 +2756,15 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
         assert statuses["sync/final-safe-off"] == "FAIL"
     elif scenario == "final-general-fail":
         # Command readback CH2 ON stops status queries: CH1 final
-        # evidence is unconfirmed FAIL, not PASS.
+        # evidence is FAIL with the precise command-confirmed reason,
+        # and the immediate retry runs before Sync.
         assert statuses["ch1/static-sine"] == "PASS"
         assert statuses["ch1/final-safe-off"] == "FAIL"
         assert statuses["ch2/final-safe-off"] == "FAIL"
         assert statuses["sync/final-safe-off"] == "PASS"
         assert not any("final-safe-off-ch" in name
                        for name in result["statusAttempts"])
+        assert "group/final-safe-off-retry-command" in result["groupAttempts"]
     elif scenario == "before-general-fail":
         # A confirmed-termination Group OFF failure before reset fails the
         # case and blocks reset, but later confirmed OFF evidence passes.
@@ -2592,19 +2777,29 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
 
 
 def test_preflight_failure_reasons_come_from_new_shareable_report(artifact_root):
-    # Artifacts keep the _preflight/run_*/shareable layout; ownership is
-    # proven by the unique suffix in this run's directory name. Another
-    # target, corrupt JSON, multiple runs with the same suffix, a missing
-    # or non-enumerable root, or an unreadable report yields no reasons
-    # and the caller keeps the exit-code message.
+    # Artifacts keep the _preflight/run_*/shareable layout. Ownership is
+    # proven by the pointer file in the parent run's private directory
+    # plus the unique suffix in the pointed run directory name, and the
+    # report is probed by exact path: the shared root is never
+    # enumerated, so a root that is creatable/traversable but not
+    # enumerable still yields this run's reason. A wrong target, corrupt
+    # JSON, a missing/malformed/mismatched pointer, or an unreadable
+    # report yields no reasons and the caller keeps the exit-code
+    # message.
     suffix = "abc123def4567890"
     other_suffix = "0123456789abcdef"
+    run_name = f"run_20261220_210000_000_{suffix}"
 
     def write_report(root, run, payload):
         shareable = root / run / "shareable"
         shareable.mkdir(parents=True)
         text = payload if isinstance(payload, str) else json.dumps(payload)
         (shareable / "report.json").write_text(text, encoding="utf-8")
+
+    def write_pointer(name, content):
+        pointer = artifact_root / f"pointer-{name}.txt"
+        pointer.write_text(content, encoding="utf-8")
+        return pointer
 
     def reason_payload(reason):
         return {
@@ -2622,45 +2817,82 @@ def test_preflight_failure_reasons_come_from_new_shareable_report(artifact_root)
     )
     roots = {}
     for name in ("valid", "wrong", "broken", "multiple", "unreadable",
-                 "shared"):
+                 "shared", "nonenumerable"):
         roots[name] = artifact_root / name
-    write_report(roots["valid"], f"run_20261220_210000_000_{suffix}", base)
-    write_report(roots["wrong"], f"run_20261220_210000_000_{suffix}",
-                 {**base, "target": "keysight-33521b"})
-    write_report(roots["broken"], f"run_20261220_210000_000_{suffix}",
-                 "{not json")
-    write_report(roots["multiple"], f"run_20261220_210000_000_{suffix}", base)
-    write_report(roots["multiple"], f"run_20261220_210001_000_{suffix}", base)
+    write_report(roots["valid"], run_name, base)
+    write_report(roots["wrong"], run_name, {**base, "target": "keysight-33521b"})
+    write_report(roots["broken"], run_name, "{not json")
+    # Another run directory carries the same suffix; the pointer selects
+    # exactly this run's report without enumerating the root.
+    write_report(roots["multiple"], run_name, base)
+    write_report(roots["multiple"], f"run_20261220_210001_000_{suffix}",
+                 reason_payload("Same-suffix other run reason."))
     # Report path exists but is a directory, not a readable file.
-    (roots["unreadable"] / f"run_20261220_210000_000_{suffix}"
-     / "shareable" / "report.json").mkdir(parents=True)
-    # Parallel parent runs share one _preflight root; each suffix selects
-    # only its own report, and a historical same-target report without
-    # either suffix is never cited.
-    write_report(roots["shared"], f"run_20261220_210000_000_{suffix}", base)
+    (roots["unreadable"] / run_name / "shareable" / "report.json").mkdir(
+        parents=True)
+    # Parallel parent runs share one _preflight root; each pointer plus
+    # suffix selects only its own report, and a historical same-target
+    # report is never cited.
+    write_report(roots["shared"], run_name, base)
     write_report(roots["shared"], f"run_20261220_210000_001_{other_suffix}",
                  reason_payload("Parallel run reason."))
     write_report(roots["shared"], "run_other",
                  reason_payload("Other run reason."))
+    write_report(roots["nonenumerable"], run_name, base)
     not_a_directory = artifact_root / "not-a-directory"
     not_a_directory.write_text("x", encoding="utf-8")
+    pointer = write_pointer("valid", run_name)
+    other_pointer = write_pointer(
+        "other", f"run_20261220_210000_001_{other_suffix}")
+    # name -> (root, suffix, pointer)
     calls = {
-        name: (str(path).replace("'", "''"), suffix)
-        for name, path in {
-            **roots,
-            "missing": artifact_root / "missing",
-            "not_a_directory": not_a_directory,
-        }.items()
+        name: (roots[name], suffix, pointer)
+        for name in ("valid", "wrong", "broken", "multiple", "unreadable",
+                     "shared", "nonenumerable")
     }
-    calls["shared_other"] = (str(roots["shared"]).replace("'", "''"),
-                             other_suffix)
-    calls["shared_unknown"] = (str(roots["shared"]).replace("'", "''"),
-                               "ffffffffffffffff")
+    calls["shared_other"] = (roots["shared"], other_suffix, other_pointer)
+    calls["missing_root"] = (artifact_root / "missing", suffix, pointer)
+    calls["not_a_directory"] = (not_a_directory, suffix, pointer)
+    calls["missing_pointer"] = (
+        roots["valid"], suffix, artifact_root / "pointer-missing.txt")
+    calls["pointer_other_suffix"] = (roots["shared"], suffix, other_pointer)
+    calls["pointer_historical"] = (
+        roots["shared"], suffix, write_pointer("historical", "run_other"))
+    calls["pointer_traversal"] = (
+        roots["valid"], suffix,
+        write_pointer("traversal", f"../valid/{run_name}"))
+    calls["pointer_embedded_newline"] = (
+        roots["valid"], suffix,
+        write_pointer("newline", f"{run_name}\n{run_name}"))
+    calls["pointer_empty"] = (roots["valid"], suffix, write_pointer("empty", ""))
+    # Suffix validation is strict at the reading end too: control
+    # characters, whitespace, and path fragments never match, even with
+    # a valid pointer and report in place.
+    for index, bad_suffix in enumerate(
+            (suffix + "\n", suffix + "\r", suffix + "\t", " " + suffix,
+             suffix + " ", "../" + suffix, suffix + "/x", "")):
+        calls[f"bad_suffix_{index}"] = (roots["valid"], bad_suffix, pointer)
+
+    def quoted(value):
+        return str(value).replace("'", "''")
+
     lines = []
-    for name, (quoted, run_suffix) in calls.items():
+    for name, (root, run_suffix, pointer_path) in calls.items():
+        # PowerShell single-quoted strings cannot carry the control
+        # characters under test; build them from character codes.
+        suffix_expr = "'" + quoted(run_suffix) + "'"
+        for char, code in (("\n", "`n"), ("\r", "`r"), ("\t", "`t")):
+            if char in run_suffix:
+                head, _, tail = run_suffix.partition(char)
+                suffix_expr = (
+                    "'" + quoted(head) + "' + \"" + code + "\" + '"
+                    + quoted(tail) + "'"
+                )
         lines.append(
-            f"${name} = @(Get-PreflightFailureReasons -PreflightRoot '{quoted}' "
-            f"-RunSuffix '{run_suffix}' "
+            f"${name} = @(Get-PreflightFailureReasons "
+            f"-PreflightRoot '{quoted(root)}' "
+            f"-RunSuffix ({suffix_expr}) "
+            f"-RunPointerPath '{quoted(pointer_path)}' "
             f"-ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')"
         )
     keys = "; ".join(f"{name} = ${name}" for name in calls)
@@ -2668,16 +2900,62 @@ def test_preflight_failure_reasons_come_from_new_shareable_report(artifact_root)
         "\nWrite-Output ('RESULT:' + (@{" + keys +
         "} | ConvertTo-Json -Depth 4 -Compress))\n"
     )
-    result = _run_powershell_test(artifact_root, body)
+    # Creatable/traversable but not enumerable: write+execute, no read.
+    # Windows ACLs differ; there the exact-path code path is the same
+    # and the remaining cases cover it.
+    nonenumerable = roots["nonenumerable"]
+    if os.name != "nt":
+        os.chmod(nonenumerable, 0o333)
+    try:
+        result = _run_powershell_test(artifact_root, body)
+    finally:
+        if os.name != "nt":
+            os.chmod(nonenumerable, 0o755)
     expected = [
         "The selected model keysight-33510b does not support Arbitrary validation."
     ]
     assert result["valid"] == expected
+    assert result["multiple"] == expected
     assert result["shared"] == expected
     assert result["shared_other"] == ["Parallel run reason."]
-    for name in ("wrong", "broken", "multiple", "unreadable",
-                 "missing", "not_a_directory", "shared_unknown"):
-        assert result[name] == [], name
+    assert result["nonenumerable"] == expected
+    for name in calls:
+        if name not in {"valid", "multiple", "shared", "shared_other",
+                        "nonenumerable"}:
+            assert result[name] == [], name
+
+
+def test_preflight_pointer_under_nonenumerable_root(artifact_root, fake_git):
+    # Integration: _preflight pre-created write+execute only. Preflight
+    # still creates its run directory under it, publishes, and writes
+    # the pointer into the live run's private directory; the report is
+    # then locatable by exact path in the established layout.
+    if os.name == "nt":
+        pytest.skip("POSIX directory permissions are unavailable")
+    preflight_root = artifact_root / "_preflight"
+    preflight_root.mkdir()
+    os.chmod(preflight_root, 0o333)
+    try:
+        result = _run_script(
+            LIVE_SCRIPT, artifact_root, "-Target", "keysight-33521b",
+            "-Suite", "smoke", "-Connection", "usb",
+            "-Resource", USB_RESOURCE, "-PlanOnly", "-DebugArtifacts",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        run = _only_run(artifact_root)
+        pointer = run / "private" / "preflight" / "run-directory.txt"
+        run_name = pointer.read_text(encoding="utf-8")
+        assert run_name.startswith("run_")
+        report = preflight_root / run_name / "shareable" / "report.json"
+        assert json.loads(report.read_text(encoding="utf-8"))["status"] == "PASS"
+        private = preflight_root / run_name / "private" / "report.json"
+        assert json.loads(private.read_text(encoding="utf-8"))["status"] == "PASS"
+    finally:
+        os.chmod(preflight_root, 0o755)
+    # Established layout, findable by the old glob once enumerable again.
+    own = list(preflight_root.glob("run_*/shareable/report.json"))
+    assert len(own) == 1
+    assert own[0].parent.parent.parent.name == "_preflight"
 
 
 def test_full_command_termination_scope_matches_operation(artifact_root):
