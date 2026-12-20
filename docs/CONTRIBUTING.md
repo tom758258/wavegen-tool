@@ -197,8 +197,8 @@ Select `-Suite full -Modes basic-workflows` to validate the six Basic
 Workflows independently. Preflight exercises their dry-run and simulator
 results, plus Worker CANCEL and STOP over loopback with a simulator.
 PlanOnly reports workflow output intent and keeps VISA closed. The live
-runner uses the Contributor route, with the existing preparation prompt,
-required observations, safe-off checks, and error queue. Amplitude Ramp
+runner uses the Contributor route and checks workflow results, instrument
+status, safe-off cleanup, and the error queue automatically. Amplitude Ramp
 remains excluded from Product Live and Worker Live.
 
 Smoke is a
@@ -259,8 +259,10 @@ exercise CH2 status, Sine, AM, Immediate Counted Burst, Linear Sweep, List
 transition, and output configuration and control. The runner checks that the
 other output stays off. Cases sample representative combinations for each model.
 
-For Real Full, prepare a scope with a 50-ohm termination for the CH1 Output
-BNC and a separate source for the rear-panel Ext Trig BNC. The Ext Trig
+For Real Full, verify the main output loads and Sync wiring before authorizing
+the run. For the external Trigger/Gate cases listed by PlanOnly, prepare a scope
+with a 50-ohm termination for the CH1 Output BNC and a separate source for
+the rear-panel Ext Trig BNC. The Ext Trig
 connector is chassis-referenced. Follow the target model's input and grounding
 instructions and verify Trigger Out is disabled before connecting the source.
 See the [Keysight Trueform operating and service guide](https://www.keysight.com/us/en/assets/9018-03714/service-manuals/9018-03714.pdf).
@@ -270,26 +272,30 @@ Enter to continue the case, or type `Skip` if you cannot perform the
 observation. For External Counted Burst, send one requested edge and look
 for three pulses followed by idle. For each Gate polarity, observe pulses
 while the gate is active and their cessation when it becomes inactive.
-Bus and Timer Burst and Sweep, including Sweep Hold/Return, and Bus List
-progression also require operator observation. The two External Sweep cases
-check for a steady start frequency, one sweep with hold and return after the
-selected edge, and no sweep on the opposite edge. Each observation has a fixed
+The two External Sweep cases check for a steady start frequency, one sweep
+with hold and return after the selected edge, and no sweep on the opposite
+edge. On supported models, the two External Native Sequence cases check the
+response to each trigger edge. Each observation has a fixed
 window. The runner turns the output off and checks cleanup before asking for
 `Yes` or `No`. Disable and disconnect the external source when prompted.
-Only the dedicated output-control case and confirmed observation cases use
-Output ON.
+Only cases with explicit output authorization may enable the main output.
+Arbitrary Clear requires separate typed `CLEAR` authorization.
 
 The report identifies the case, channel, requested settings, status checks,
 verification method, operator response, and cleanup result. A passed
 `live-config` case establishes command and configuration acceptance.
 `live-functional` records a confirmed behavior, such as output ON/OFF or
-the operator-observed response. Mode parameters returned by configuration commands describe normalized request
-values. Related Full Suite configure steps opt into `--verify-readback` and
-independently compare the applicable Advanced Mode settings. Instrument status
-continues to provide independent readback only for its existing fields.
-Dry-run cannot verify readbacks; simulator checks are not physical evidence.
-Physical observations verify behavior without calibrating output frequency,
-amplitude, or jitter.
+the operator-observed response. Related Advanced Mode configure steps use
+`--verify-readback` to compare instrument settings. Software Sequence and
+Basic Workflows check step order, output states, scheduled waits, and cleanup.
+Dual Channel checks both channels' states and applicable settings.
+Native Sequence checks the volatile catalog, selected name, trigger source
+and applicable slope, and playback settings available through instrument
+status. Dry-run and simulator checks cover the sequence descriptor, including
+repeat and play-control settings. Routine output and trigger tests verify
+command acceptance, instrument readback, and error-free execution. They do
+not measure physical waveform frequency, amplitude, phase, distortion, or
+segment timing.
 
 Required failures, skipped or missing observations, unsuccessful cleanup,
 unconfirmed OFF, a dirty or unbounded final error queue, or failed shareable

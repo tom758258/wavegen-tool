@@ -655,7 +655,8 @@ def test_dual_channel_inventory_model_filter(mode_inventory_results):
     assert all(case["steps"][0]["sequence_intent"]["channels"] == [1, 2]
                for case in data["dual"] if case["family"] == "dual-channel")
     phase = next(case for case in data["single"] if case["name"] == "ch1/static-phase-sync")
-    assert phase["family"] == "static" and phase["required"] and phase["observation"]
+    assert phase["family"] == "static" and phase["required"] and phase["allow_output_on"]
+    assert phase["observation"] is None
     assert phase.get("dual_channel") is None
     step, = phase["steps"]
     assert step["arguments"][0] == "run-software-sequence"
@@ -665,7 +666,7 @@ def test_dual_channel_inventory_model_filter(mode_inventory_results):
     ]
     assert intent["output_on"] is True and intent["wait_seconds"] == 3
     assert {"index": 1, "path": ["phase_settings_preserved"], "value": True} in intent["joint_checks"]
-    assert {"index": 4, "path": ["output_state"], "value": "off"} in intent["joint_checks"]
+    assert {"index": 4, "field": "output_state", "value": "off"} in intent["step_checks"]
     # Tracking joint checks follow the model readback: the 33512B reports
     # the mode only on the reference channel, the 33510B keeps both, and
     # release explicitly names the same reference channel with off/off.

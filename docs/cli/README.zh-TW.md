@@ -1194,7 +1194,7 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 - All-target Preflight 依 Core 能力選取適用案例；對單一目標明確要求不支援的 Arbitrary/Sequence 會遭拒絕。
 - 所選子集 PASS 僅證明該子集。
 - Arbitrary/Sequence 實機執行使用僅供貢獻者的 Core 途徑，而非一般 CLI 或 Worker Product Live。
-- 只有 Real Full 可在獨立案例間重設，為經授權的觀察試驗明確啟用輸出，且須獨立確認安全 OFF。
+- 只有 Real Full 可在獨立案例間重設，為經授權的案例明確啟用輸出，且須獨立確認安全 OFF。
 - 所選通道的揮發性記憶體 Clear 會刪除全部 segment 與 Sequence；PlanOnly 會指出此操作，Real Live 則要求操作人員在該步驟另外輸入 `CLEAR`。
 
 ### 腳本參數
@@ -1275,16 +1275,16 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - 拒絕重新導向輸入；按 Enter 啟動，Ctrl+C 取消。
 - Runner 不掃描、猜測或自動選擇 Resource。
 - Smoke 保持輸出 OFF。
-- Full 僅為輸出控制及經確認的觀察案例使用輸出。
-- Real Full 需要示波器及另一個 Ext Trig/Gate 來源。
-- 未確認的觀察會使 Full 失敗。
+- Full 只在明確授權的案例啟用主輸出。啟動前確認負載與接線安全。
+- PlanOnly 列出需要示波器與獨立訊號源的外部 Trigger/Gate 案例。未確認準備就緒或觀察結果，該必要案例會失敗。
+- 其他案例自動檢查指令結果、儀器回讀與安全清理。這些檢查不量測實體波形或播放時序。
 
 - 兩個腳本一般保留 `shareable/report.json` 與 `shareable/summary.md`。
 - 使用 `-DebugArtifacts` 取得詳細診斷。
 - 所有 `private/` 產物應保留在本機。
 - 產物處理、證據接收及 Product Live 決策請參閱 [Contributing](../CONTRIBUTING.md)。
 
-**Real Live Full 是需主動同意的硬體操作**，不是一般文件或 CI 檢查。僅在準備實體儀器、示波器、獨立外部 Trigger/Gate 來源、乾淨的 Git 工作樹及操作人員確認後，才可不帶 `-PlanOnly` 呼叫同一 Runner：
+**Real Live Full 是需主動同意的硬體操作**，不是一般文件或 CI 檢查。先備妥儀器與安全接線，確認 Git 工作樹乾淨並取得操作授權，再移除 `-PlanOnly` 執行。
 
 ```powershell
 .\scripts\live-cli-check.ps1 `
@@ -1298,7 +1298,7 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - 不同於一般 CLI/Worker 控制，明確啟動的 Real Live Full 在確認主輸出與 Sync 皆 OFF 後，於**每個獨立案例**前執行有界限的 `*RST`。
 - 等待 `*OPC?`、再次關閉 Sync、驗證安全 OFF 狀態並檢查有界限的錯誤佇列。
 - **重設可能短暫啟用 Sync BNC。** 確認 Real Full 前須檢查接線並斷開敏感設備。不安全或失敗的重設會阻止後續案例。
-- Real Full 可為允許的觀察案例明確啟用主輸出，這些案例需要示波器觀察與安全 OFF 清理。
+- 主輸出案例透過儀器狀態或 Sequence 步驟結果驗證 ON/OFF，再執行安全 OFF 清理。原生 Sequence 檢查揮發性記憶體清單、選定名稱、觸發設定及可回讀的播放設定。
 - 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。
 - 只有 Real Live Full 執行此重設。
 
