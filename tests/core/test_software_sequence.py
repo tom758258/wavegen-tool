@@ -530,6 +530,69 @@ def test_sequence_rejects_first_waveform_mismatch_before_enabling_output(
 
 
 @pytest.mark.parametrize("policy", [SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION])
+@pytest.mark.parametrize(("channel", "action", "fault", "error_code"), [
+    (1, "configure-sine", "unexpected-on", "waveform_verification_error"),
+    (2, "configure-triangle", "status-timeout", "status_query_error"),
+    (2, "configure-square", "duty-cycle", "waveform_verification_error"),
+    (2, "configure-sine", "off-ignored", "waveform_verification_error"),
+])
+def test_failed_static_configuration_attempts_safe_off(
+    fake_instrument, monkeypatch, policy, channel, action, fault, error_code,
+):
+    state, writes, _ = fake_instrument
+    output = state.channels[channel]
+    off_command = f"OUTPut{channel} OFF"
+    output_query = f"OUTPut{channel}?"
+    frequency = f"SOURce{channel}:FREQuency"
+    duty_command = f"SOURce{channel}:FUNCtion:SQUare:DCYCle 50"
+    observed_outputs = []
+    write, query = SimulatedResource.write, SimulatedResource.query
+
+    def faulty_write(session, command):
+        if fault == "off-ignored" and command == off_command and output.output_enabled:
+            return
+        if fault == "duty-cycle" and command == duty_command:
+            command = duty_command.replace(" 50", " 35")
+        write(session, command)
+        if command == f"{frequency} 1000":
+            output.output_enabled = True
+
+    def faulty_query(session, command):
+        if fault == "status-timeout" and command == f"{frequency}?":
+            raise TimeoutError
+        result = query(session, command)
+        if command == output_query:
+            observed_outputs.append((result, writes.count(off_command)))
+        return result
+
+    monkeypatch.setattr(SimulatedResource, "write", faulty_write)
+    monkeypatch.setattr(SimulatedResource, "query", faulty_query)
+    configure = _step(action, channel=channel, frequency_hz=1000, amplitude_vpp=0.1)
+    with pytest.raises(SoftwareSequenceError) as failure:
+        run_software_sequence(
+            _document(configure, _step("output", channel=channel, enabled=True)),
+            resource=state.resource_name, support_policy_mode=policy, expected_model_id=MODEL,
+        )
+
+    details = failure.value.details
+    assert failure.value.code == error_code
+    assert details["failed_step"]["action"] == action
+    assert details["completed_step_executions"] == 0
+    assert details["cleanup"]["attempted_channels"] == [channel]
+    assert writes.count(off_command) == 2
+    assert f"OUTPut{channel} ON" not in writes
+    assert not any(command.startswith(f"OUTPut{3 - channel} ") for command in writes)
+    confirmed = fault != "off-ignored"
+    assert details["cleanup"]["confirmed_off_channels"] == ([channel] if confirmed else [])
+    assert bool(details["cleanup"]["errors"]) is not confirmed
+    assert observed_outputs[0] == ("0", 0)
+    if fault in {"unexpected-on", "off-ignored"}:
+        assert ("1", 1) in observed_outputs
+    assert observed_outputs[-1] == ("0" if confirmed else "1", 2)
+    assert output.output_enabled is not confirmed
+
+
+@pytest.mark.parametrize("policy", [SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION])
 @pytest.mark.parametrize("preset", [False, True], ids=["waveform-sequence", "quick-preset"])
 def test_square_workflow_requires_duty_cycle_readback(fake_instrument, monkeypatch, policy, preset):
     from wavegen_tool_core import run_basic_workflow

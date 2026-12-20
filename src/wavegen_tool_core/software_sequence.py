@@ -486,7 +486,7 @@ def _verify_static_sequence_step(
 
 def _execute_step(
     step: _Step, resource: str, backend: str | None, options: dict,
-    cancel_event: Event | None,
+    cancel_event: Event | None, cleanup_channels: set[int],
 ) -> object:
     action = step.action
     args = step.arguments
@@ -524,12 +524,17 @@ def _execute_step(
     waveform_arguments = _waveform_arguments(step, readback=True)
     if action == "configure-square":
         waveform_arguments["verify_waveform_readback"] = True
-    configured = operation(resource, backend=backend, **waveform_arguments, **options)
     function = _STATIC_READBACK_FUNCTIONS.get(action)
-    if function is not None:
-        # Verify this configuration while it is still active, before a later
-        # step can overwrite it or enable output using the wrong settings.
-        _verify_static_sequence_step(resource, backend, function, configured, options)
+    try:
+        configured = operation(resource, backend=backend, **waveform_arguments, **options)
+        if function is not None:
+            # Verify the configuration before a later step overwrites or uses it.
+            _verify_static_sequence_step(resource, backend, function, configured, options)
+    except (Exception, KeyboardInterrupt):
+        if function is not None:
+            # A configuration failure can leave output ON, even before an ON step.
+            cleanup_channels.add(args["channel"])
+        raise
     return configured
 
 
@@ -822,7 +827,7 @@ def run_software_sequence(
                     else:
                         attempted.add(step.arguments["channel"])
                 if output_observer is None:
-                    result = _execute_step(step, resource, backend, options, cancel_event)
+                    result = _execute_step(step, resource, backend, options, cancel_event, attempted)
                 else:
                     targets = (
                         all_channels if (
@@ -834,7 +839,7 @@ def run_software_sequence(
                     )
                     try:
                         with _observe_output_targets(output_observer, targets):
-                            result = _execute_step(step, resource, backend, options, cancel_event)
+                            result = _execute_step(step, resource, backend, options, cancel_event, attempted)
                     except WavegenError as exc:
                         # Status uses its own read session, not the write
                         # identity hook. Preserve failed read evidence too.
