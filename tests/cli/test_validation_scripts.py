@@ -905,16 +905,27 @@ def test_invalid_full_modes_fail_without_artifacts(artifact_root, fake_git):
         assert not list(artifact_root.iterdir())
 
 
-def test_single_unsupported_arbitrary_mode_is_refused(artifact_root, fake_git):
+@pytest.mark.parametrize("model,mode,label", [
+    ("keysight-33510b", "arbitrary", "Arbitrary"),
+    ("keysight-33510b", "sequence", "Sequence"),
+    ("keysight-33521b", "dual-channel", "dual-channel"),
+])
+def test_single_unsupported_arbitrary_mode_is_refused(
+    artifact_root, fake_git, model, mode, label,
+):
     result = _run_script(
-        LIVE_SCRIPT, artifact_root, "-Target", "keysight-33510b",
-        "-Suite", "full", "-Modes", "arbitrary", "-Connection", "usb",
+        LIVE_SCRIPT, artifact_root, "-Target", model,
+        "-Suite", "full", "-Modes", mode, "-Connection", "usb",
         "-Resource", USB_RESOURCE, "-PlanOnly",
     )
     assert result.returncode != 0
     report = _read_report(_only_run(artifact_root))
-    assert any(case["name"] == "preflight" and case["status"] == "FAIL"
-               for case in report["cases"])
+    preflight = next(case for case in report["cases"] if case["name"] == "preflight")
+    reason = f"The selected model {model} does not support {label} validation."
+    assert preflight["status"] == "FAIL"
+    assert preflight["failure_reasons"] == [reason]
+    assert reason in result.stdout
+    assert USB_SERIAL not in json.dumps(report)
     assert report["hardware_touched"] is False
     assert report["visa_io_performed"] is False
 
@@ -1508,6 +1519,16 @@ function Invoke-FullCommand {
             if ($Channel -ne 1) { throw 'Wrong output was enabled' }
             $script:outputOnCalls++
         }
+        if ('all' -in $Arguments) {
+            $script:outputs[1] = $script:outputs[2] = $Arguments[2]
+            return [pscustomobject]@{
+                output_state = $Arguments[2]
+                output_states = [pscustomobject]@{ '1' = $Arguments[2]; '2' = $Arguments[2] }
+                function = 'SIN'; frequency_hz = 1000; amplitude = 0.1; load = '50'
+                readback_verified = $true
+                has_errors = $false; empty_confirmed = $true; limit_reached = $false
+            }
+        }
         $script:outputs[$Channel] = $Arguments[2]
     }
     return [pscustomobject]@{
@@ -1620,10 +1641,17 @@ function Invoke-FullCommand {
         'output' {
             if ($Arguments[2] -ne 'off') { throw 'Main output must remain off.' }
             $script:mainOffAttempts += $Name
+            $isGroup = 'all' -in $Arguments
             if ($Name -like '*/cleanup*-command') {
-                $script:caseOffOrder += "ch$Channel"
-                if ($failure -eq 'unexpected-main-on' -and $Channel -eq 2) {
+                $script:caseOffOrder += if ($isGroup) { 'group' } else { "ch$Channel" }
+                if ($failure -eq 'unexpected-main-on' -and ($isGroup -or $Channel -eq 2)) {
                     throw [TimeoutException]::new('CH2 OFF timed out during case cleanup.')
+                }
+            }
+            if ($isGroup) {
+                return [pscustomobject]@{
+                    output_state = 'off'
+                    output_states = [pscustomobject]@{ '1' = 'off'; '2' = 'off' }
                 }
             }
             return [pscustomobject]@{ output_state = 'off' }
@@ -1681,7 +1709,10 @@ def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_r
         return
     assert result["resetCalls"] == result["syncOnAttempts"] == 1
     assert "ch1/sync-control/cleanup-sync" in result["syncOffAttempts"]
-    assert "ch1/sync-control/cleanup-command" in result["mainOffAttempts"]
+    cleanup_name = ("ch1/sync-control/cleanup-group-command"
+                    if failure == "unexpected-main-on"
+                    else "ch1/sync-control/cleanup-command")
+    assert cleanup_name in result["mainOffAttempts"]
     unconfirmed = failure in {"case-off", "termination-unconfirmed", "unexpected-main-on"}
     assert result["case"]["sync_cleanup_status"] == ("unconfirmed" if unconfirmed else "confirmed")
     assert result["case"]["cleanup_status"] == ("FAIL" if unconfirmed else "PASS")
@@ -1697,7 +1728,7 @@ def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_r
                 for reason in result[case_name]["failure_reasons"]
             )
     if failure == "unexpected-main-on":
-        assert result["caseOffOrder"] == ["ch2", "sync", "ch1"]
+        assert result["caseOffOrder"] == ["group", "sync"]
         assert result["case"]["status"] == "FAIL"
         assert result["otherMainFinal"]["status"] == "PASS"
         assert any("CH2 OFF timed out" in reason for reason in result["case"]["failure_reasons"])
@@ -1982,3 +2013,206 @@ def test_independent_settings_preflight_detects_retained_limit_mismatch(
         assert json.loads(result.stdout) == {"success": True, "checks": 2}
     else:
         assert result.returncode != 0
+
+
+SAFE_OFF_SCENARIOS = [
+    "residual-tracking", "residual-coupling", "residual-combine",
+    "group-fail", "reset-on", "case-fail", "cleanup-fail",
+    "queue-dirty", "single",
+]
+
+
+@pytest.fixture(scope="module")
+def safe_off_results(batched_harness_root):
+    template = r'''
+$scenario = 'SCENARIO'
+$cases = [System.Collections.ArrayList]::new()
+$channelsTested = [System.Collections.ArrayList]::new()
+$targetCapabilityModel = '33510B'
+$script:residual = $scenario -like 'residual-*'
+$script:groupAttempts = @()
+$script:independentAttempts = @()
+$script:resetCalls = 0
+$channels = if ($scenario -eq 'single') { @(1) } else { @(1, 2) }
+$fullInventory = @([pscustomobject]@{
+    name = 'ch1/static-sine'; family = 'static'; channel = 1; required = $true
+    observation = $null
+    steps = @([pscustomobject]@{
+        arguments = @('configure-sine', '--frequency-hz', '1000')
+        readback = @{}; result = @{}
+    })
+})
+function Invoke-FullValidationReset {
+    param($Name, $SyncOff, $Channels)
+    $script:resetCalls++
+    $SyncOff.before_reset = 'confirmed'
+    $SyncOff.after_reset = 'confirmed'
+    $script:residual = $false
+}
+function Invoke-FullCommand {
+    param($Name, $Arguments, [int]$Channel)
+    switch ($Arguments[0]) {
+        'sync-output' {
+            return [pscustomobject]@{ sync_state = 'off'; readback_verified = $true }
+        }
+        'output' {
+            if ($Arguments[2] -ne 'off') { throw 'Main output must remain off.' }
+            if ('all' -in $Arguments) {
+                $script:groupAttempts += $Name
+                if ($scenario -eq 'cleanup-fail' -and $Name -like '*/cleanup-group-command') {
+                    throw 'Injected group cleanup failure.'
+                }
+                $second = if ($scenario -eq 'group-fail' -and $Name -like '*initial-safe-off*') {
+                    'on'
+                } else { 'off' }
+                return [pscustomobject]@{
+                    output_state = 'off'
+                    output_states = [pscustomobject]@{ '1' = 'off'; '2' = $second }
+                }
+            }
+            $script:independentAttempts += $Name
+            if ($script:residual) {
+                throw 'Independent channel operation rejected: channel tracking is active.'
+            }
+            return [pscustomobject]@{ output_state = 'off' }
+        }
+        'status' {
+            $state = if ($scenario -eq 'reset-on' -and $Name -like '*/reset-ch*') {
+                'on'
+            } else { 'off' }
+            return [pscustomobject]@{ output_state = $state }
+        }
+        'configure-sine' {
+            if ($scenario -in @('case-fail', 'cleanup-fail')) {
+                $script:residual = $true
+                throw 'Injected case failure.'
+            }
+            return [pscustomobject]@{ output_state = 'off' }
+        }
+        'read-errors' {
+            $dirty = $scenario -eq 'queue-dirty' -and $Name -eq 'final-error-queue'
+            return [pscustomobject]@{
+                has_errors = $dirty; empty_confirmed = -not $dirty
+                limit_reached = $false; errors = @()
+            }
+        }
+        default { throw "Unexpected command: $($Arguments[0])" }
+    }
+}
+Invoke-FullLiveCases -Channels $channels -CanRun $true
+$finalReasons = @()
+try { Assert-FullErrorQueue -Name 'final-error-queue' }
+catch { $finalReasons += $_.Exception.Message }
+Add-LiveCase -Cases $cases -Name 'final-error-queue' `
+    -Status $(if ($finalReasons.Count) { 'FAIL' } else { 'PASS' }) `
+    -FailureReasons $finalReasons
+Write-Output ('RESULT:' + (@{
+    cases = @($cases); groupAttempts = $script:groupAttempts
+    independentAttempts = $script:independentAttempts
+    resetCalls = $script:resetCalls
+} | ConvertTo-Json -Depth 8 -Compress))
+'''
+    bodies = [template.replace("SCENARIO", scenario) for scenario in SAFE_OFF_SCENARIOS]
+    return dict(zip(SAFE_OFF_SCENARIOS, _run_powershell_cases(
+        batched_harness_root / "safe_off_results", bodies,
+    ), strict=True))
+
+
+@pytest.mark.parametrize("scenario", SAFE_OFF_SCENARIOS)
+def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
+    safe_off_results, scenario,
+):
+    result = safe_off_results[scenario]
+    statuses = {case["name"]: case["status"] for case in result["cases"]}
+    case = next(c for c in result["cases"] if c["name"] == "ch1/static-sine")
+    if scenario == "single":
+        assert result["groupAttempts"] == []
+        assert result["independentAttempts"]
+        assert statuses["ch1/static-sine"] == "PASS"
+        assert result["resetCalls"] == 1
+        return
+    # Every safe-off stage on a dual-channel instrument is a Group OFF,
+    # including static-mode cases; independent OFF is never attempted.
+    assert result["independentAttempts"] == []
+    assert any("initial-safe-off" in name for name in result["groupAttempts"])
+    assert any("final-safe-off" in name for name in result["groupAttempts"])
+    if scenario.startswith("residual-"):
+        # Residual topology no longer blocks initial safe-off or reset.
+        assert statuses["ch1/initial-safe-off"] == "PASS"
+        assert statuses["ch1/static-sine"] == "PASS"
+        assert result["resetCalls"] == 1
+        assert any("/before-command" in name for name in result["groupAttempts"])
+        assert any("cleanup-group" in name for name in result["groupAttempts"])
+    elif scenario == "group-fail":
+        assert statuses["ch1/initial-safe-off"] == "FAIL"
+        assert statuses["ch1/static-sine"] == "N/A"
+        assert result["resetCalls"] == 0
+    elif scenario == "reset-on":
+        assert statuses["ch1/static-sine"] == "FAIL"
+        assert result["resetCalls"] == 1
+        assert any("reset" in reason.lower() or "ON" in reason
+                   for reason in case["failure_reasons"])
+    elif scenario == "case-fail":
+        # Group cleanup succeeds but the original failure is retained.
+        assert statuses["ch1/static-sine"] == "FAIL"
+        assert case["cleanup_status"] == "PASS"
+        assert any("Injected case failure" in r for r in case["failure_reasons"])
+    elif scenario == "cleanup-fail":
+        assert statuses["ch1/static-sine"] == "FAIL"
+        assert case["cleanup_status"] == "FAIL"
+        assert any("Injected case failure" in r for r in case["failure_reasons"])
+        assert any("group cleanup failure" in r for r in case["failure_reasons"])
+    elif scenario == "queue-dirty":
+        assert statuses["ch1/static-sine"] == "PASS"
+        assert statuses["final-error-queue"] == "FAIL"
+
+
+def test_preflight_failure_reasons_come_from_new_shareable_report(artifact_root):
+    root = artifact_root / "preflight"
+    def write_report(run, payload):
+        shareable = root / run / "shareable"
+        shareable.mkdir(parents=True)
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        (shareable / "report.json").write_text(text, encoding="utf-8")
+
+    base = {
+        "kind": "cli-preflight", "status": "FAIL", "target": "keysight-33510b",
+        "cases": [{
+            "name": "keysight-33510b/mode-admission", "status": "FAIL",
+            "failure_reasons": [
+                "The selected model keysight-33510b does not support "
+                "Arbitrary validation.",
+                "The selected model keysight-33510b does not support "
+                "Arbitrary validation.",
+                f"leaked {USB_RESOURCE}",
+            ],
+        }],
+    }
+    write_report("run_old", base)
+    write_report("run_new", base)
+    write_report("run_wrong", {**base, "target": "keysight-33521b"})
+    write_report("run_broken", "{not json")
+    quoted_root = str(root).replace("'", "''")
+    body = f"""
+$root = '{quoted_root}'
+$valid = @(Get-PreflightFailureReasons -PreflightRoot $root `
+    -ExistingRuns @('run_old', 'run_wrong', 'run_broken') `
+    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
+$noneNew = @(Get-PreflightFailureReasons -PreflightRoot $root `
+    -ExistingRuns @('run_old', 'run_new', 'run_wrong', 'run_broken') `
+    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
+$wrong = @(Get-PreflightFailureReasons -PreflightRoot $root `
+    -ExistingRuns @('run_old', 'run_new', 'run_broken') `
+    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
+$broken = @(Get-PreflightFailureReasons -PreflightRoot $root `
+    -ExistingRuns @('run_old', 'run_new', 'run_wrong') `
+    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
+Write-Output ('RESULT:' + (@{{
+    valid = $valid; noneNew = $noneNew; wrong = $wrong; broken = $broken
+}} | ConvertTo-Json -Depth 4 -Compress))
+"""
+    result = _run_powershell_test(artifact_root, body)
+    assert result["valid"] == [
+        "The selected model keysight-33510b does not support Arbitrary validation."
+    ]
+    assert result["noneNew"] == result["wrong"] == result["broken"] == []

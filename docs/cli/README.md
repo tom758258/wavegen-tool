@@ -1623,6 +1623,7 @@ tree is clean, and confirm authorization before running without `-PlanOnly`.
 - Real Full checks the configured Sine, Square, and Triangle settings before the next Sequence or Basic Workflow step. The dual-channel Bus Trigger case verifies Burst settings and the Bus source on both channels before enabling output.
 - The dedicated Sync control case checks Sync ON then OFF by instrument readback.
 - Only Real Live Full performs this reset.
+- Real Full reconfigures the instrument and does not restore its previous settings. On dual-channel instruments, Group OFF confirms both outputs OFF at every safe-off stage, and the case reset clears residual Tracking, Coupling, or Combine state; a failed case remains FAIL even when cleanup succeeds.
 
 ## Troubleshooting
 

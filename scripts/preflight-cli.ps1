@@ -205,7 +205,7 @@ foreach ($targetProfile in $targets) {
 
     if ($Suite -eq 'full') {
         try {
-            $applicableModes = @(Get-ApplicableValidationModes -Modes $selectedModes -Capabilities $payload.capabilities -RejectUnsupportedArbitrary:($modesSpecified -and $Target -ne 'all'))
+            $applicableModes = @(Get-ApplicableValidationModes -Modes $selectedModes -Capabilities $payload.capabilities -RejectUnsupportedArbitrary:($modesSpecified -and $Target -ne 'all') -ModelId $modelId)
         } catch {
             Add-ValidationCase -Cases $cases -Name "${modelId}/mode-admission" -Status FAIL -FailureReasons $_.Exception.Message
             Write-Host ""

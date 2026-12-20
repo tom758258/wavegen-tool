@@ -180,6 +180,47 @@ function Get-ValidationSummary {
     return ($lines -join "`n") + "`n"
 }
 
+function Get-PreflightFailureReasons {
+    # Read only the shareable report this run's Preflight just published:
+    # its failure reasons are already privacy-filtered, unlike raw stdout.
+    # Anything unexpected returns no reasons and the caller keeps the
+    # exit-code message.
+    param(
+        [Parameter(Mandatory = $true)][string]$PreflightRoot,
+        [AllowEmptyCollection()][string[]]$ExistingRuns = @(),
+        [Parameter(Mandatory = $true)][string]$ExpectedModel,
+        [string]$Resource = ''
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $PreflightRoot -PathType Container)) { return @() }
+        $newRuns = @(Get-ChildItem -LiteralPath $PreflightRoot -Directory |
+            Where-Object { $_.Name -like 'run_*' -and $_.Name -notin $ExistingRuns })
+        if ($newRuns.Count -ne 1) { return @() }
+        $reportPath = Join-Path $newRuns[0].FullName 'shareable/report.json'
+        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { return @() }
+        $preflightReport = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json -ErrorAction Stop
+        if ($preflightReport.kind -cne 'cli-preflight' -or
+            $preflightReport.status -cne 'FAIL' -or
+            $preflightReport.target -cne $ExpectedModel) { return @() }
+        $reasons = [System.Collections.Generic.List[string]]::new()
+        foreach ($case in @($preflightReport.cases)) {
+            if ($case.status -cne 'FAIL') { continue }
+            foreach ($reason in @($case.failure_reasons)) {
+                $text = ([string]$reason).Trim()
+                if ([string]::IsNullOrWhiteSpace($text) -or $text.Length -gt 300 -or
+                    $text -match '[\x00-\x1F\x7F]' -or
+                    (-not [string]::IsNullOrWhiteSpace($Resource) -and
+                        $text.Contains($Resource))) { continue }
+                if (-not $reasons.Contains($text)) { $reasons.Add($text) }
+                if ($reasons.Count -ge 8) { return @($reasons) }
+            }
+        }
+        return @($reasons)
+    } catch {
+        return @()
+    }
+}
+
 function Publish-LiveArtifacts {
     param(
         [Parameter(Mandatory = $true)]$Report,
@@ -509,7 +550,8 @@ function Invoke-FullLiveCases {
             $name = "ch${channel}/initial-safe-off"
             $reasons = @()
             try {
-                Set-FullSafeOff -Name $name -Channel $channel
+                if ($Channels.Count -eq 2) { Set-FullGroupSafeOff -Name $name }
+                else { Set-FullSafeOff -Name $name -Channel $channel }
                 $mainOffByChannel[$channel] = $true
                 Assert-FullErrorQueue -Name "$name-errors"
             }
@@ -552,7 +594,8 @@ function Invoke-FullLiveCases {
                 foreach ($checked in (@($channel) + @($Channels | Where-Object { $_ -ne $channel }))) {
                     $stage = if ($checked -eq $channel) { 'before' } else { "before-ch$checked" }
                     $mainOffByChannel[$checked] = $false
-                    Set-FullSafeOff -Name "$($recipe.name)/$stage" -Channel $checked
+                    if ($Channels.Count -eq 2) { Set-FullGroupSafeOff -Name "$($recipe.name)/$stage" }
+                    else { Set-FullSafeOff -Name "$($recipe.name)/$stage" -Channel $checked }
                     $mainOffByChannel[$checked] = $true
                 }
                 Assert-FullErrorQueue -Name "$($recipe.name)/before-errors"
@@ -687,11 +730,11 @@ function Invoke-FullLiveCases {
                     $cleanupOrder = @($unexpectedMainOnChannel) + $cleanupOrder
                 }
                 $mainOffConfirmed = $true
-                if ($dualRecipe) {
-                    foreach ($affected in $recipeChannels) { $mainOffByChannel[$affected] = $false }
+                if ($Channels.Count -eq 2) {
+                    foreach ($affected in $Channels) { $mainOffByChannel[$affected] = $false }
                     try {
                         Set-FullGroupSafeOff -Name "$($recipe.name)/cleanup-group"
-                        foreach ($affected in $recipeChannels) { $mainOffByChannel[$affected] = $affected -notin $unconfirmedChannels }
+                        foreach ($affected in $Channels) { $mainOffByChannel[$affected] = $affected -notin $unconfirmedChannels }
                     } catch { $mainOffConfirmed = $false; $cleanupReasons += $_.Exception.Message }
                     $cleanupOrder = @(0)
                 }
@@ -773,7 +816,7 @@ function Invoke-FullLiveCases {
             } else {
                 $name = "ch${channel}/final-safe-off"
                 try {
-                    if ($dualAttempted) { Set-FullGroupSafeOff -Name $name }
+                    if ($Channels.Count -eq 2) { Set-FullGroupSafeOff -Name $name }
                     else { Set-FullSafeOff -Name $name -Channel $channel }
                 }
                 catch { $reasons += $_.Exception.Message }
@@ -881,6 +924,10 @@ $preflightArguments = @(
 )
 if ($DebugArtifacts) { $preflightArguments += '-DebugArtifacts' }
 if ($Suite -eq 'full' -and $modesSpecified) { $preflightArguments += @('-Modes', ($selectedModes -join ',')) }
+$preflightRoot = Get-FullPath -Path (Join-Path $OutputRoot '_preflight') -BaseRoot $repoRoot
+$existingPreflightRuns = if (Test-Path -LiteralPath $preflightRoot -PathType Container) {
+    @(Get-ChildItem -LiteralPath $preflightRoot -Directory | ForEach-Object { $_.Name })
+} else { @() }
 $preflightProcess = $null
 try {
     $preflightProcess = Invoke-CapturedCommand -Name 'preflight' -FilePath $powershellPath `
@@ -892,11 +939,16 @@ try {
     if ($preflightProcess.exit_code -eq 0) {
         Add-LiveCase -Cases $cases -Name "preflight" -Status PASS -Process $preflightProcess
     } else {
+        $preflightReasons = @(Get-PreflightFailureReasons -PreflightRoot $preflightRoot `
+            -ExistingRuns $existingPreflightRuns -ExpectedModel $expectedModel -Resource $Resource)
+        if ($preflightReasons.Count -eq 0) {
+            $preflightReasons = @("Preflight exited with code $($preflightProcess.exit_code).")
+        }
         Add-LiveCase `
             -Cases $cases `
             -Name "preflight" `
             -Status FAIL `
-            -FailureReasons "Preflight exited with code $($preflightProcess.exit_code)." `
+            -FailureReasons $preflightReasons `
             -Process $preflightProcess
     }
 } catch {
@@ -979,7 +1031,7 @@ if ($capabilityReasons.Count -eq 0) {
 $channels = @(1..$channelCount)
 try {
     $applicableModes = if ($Suite -eq 'full') {
-        @(Get-ApplicableValidationModes -Modes $selectedModes -Capabilities $payload.capabilities -RejectUnsupportedArbitrary:($modesSpecified))
+        @(Get-ApplicableValidationModes -Modes $selectedModes -Capabilities $payload.capabilities -RejectUnsupportedArbitrary:($modesSpecified) -ModelId $expectedModel)
     } else { @() }
     $fixtureDirectory = Join-Path $run.Private 'fixtures'
     $fixtures = if ($Suite -eq 'full' -and (

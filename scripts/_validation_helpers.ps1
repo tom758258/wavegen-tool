@@ -541,16 +541,22 @@ function Get-ApplicableValidationModes {
     param(
         [Parameter(Mandatory = $true)][string[]]$Modes,
         [Parameter(Mandatory = $true)]$Capabilities,
-        [bool]$RejectUnsupportedArbitrary = $false
+        [bool]$RejectUnsupportedArbitrary = $false,
+        [string]$ModelId = ''
     )
+    $modelLabel = if ([string]::IsNullOrWhiteSpace($ModelId)) { 'The selected model' }
+        else { "The selected model $ModelId" }
     $supportsArbitrary = $null -ne $Capabilities.max_arbitrary_sample_rate_hz
+    $unsupportedArbitrary = @($Modes | Where-Object { $_ -in @('arbitrary', 'sequence') })
     if (-not $supportsArbitrary -and $RejectUnsupportedArbitrary -and
-        @($Modes | Where-Object { $_ -in @('arbitrary', 'sequence') }).Count -gt 0) {
-        throw 'The selected model does not support Arbitrary or Sequence validation.'
+        $unsupportedArbitrary.Count -gt 0) {
+        $label = if ($unsupportedArbitrary.Count -eq 2) { 'Arbitrary or Sequence' }
+            elseif ($unsupportedArbitrary[0] -eq 'arbitrary') { 'Arbitrary' } else { 'Sequence' }
+        throw "$modelLabel does not support $label validation."
     }
     $supportsDual = $Capabilities.channel_count -eq 2
     if (-not $supportsDual -and $RejectUnsupportedArbitrary -and 'dual-channel' -in $Modes) {
-        throw 'The selected model does not support dual-channel validation.'
+        throw "$modelLabel does not support dual-channel validation."
     }
     return @($Modes | Where-Object { ($supportsArbitrary -or $_ -notin @('arbitrary', 'sequence')) -and ($supportsDual -or $_ -ne 'dual-channel') })
 }
@@ -866,9 +872,8 @@ function Get-FullValidationInventory {
     }
     function Get-TrackingReadback {
         param([string]$Mode, [int]$ReferenceChannel, [string]$Channel)
-        # The 33512B reports tracking only on the reference channel; other
-        # models keep the shared-mode expectation until evidence says more.
-        if ($Mode -ne 'off' -and $ModelId -eq 'keysight-33512b' -and
+        # The 33510B and 33512B report tracking only on the reference channel.
+        if ($Mode -ne 'off' -and $ModelId -in @('keysight-33510b', 'keysight-33512b') -and
             [int]$Channel -ne $ReferenceChannel) { return 'off' }
         return $Mode
     }

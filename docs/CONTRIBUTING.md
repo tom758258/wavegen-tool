@@ -227,11 +227,18 @@ selected wrapper or provide a custom IVI library path for Wavegen. A backend
 load failure does not trigger fallback. PlanOnly describes the required wrapper
 without loading it.
 Detected `*IDN?` must exactly match `-Target`.
-Neither suite scans, guesses, recalls a setup, or changes coupling/tracking
-automatically. Smoke, Full Preflight, and Full PlanOnly never reset the
-instrument. Real Live Full alone performs a bounded `*RST`
-before every independent case, after safe-off checks; it never resets between
-steps of the same case.
+Neither suite scans, guesses, or recalls a setup. Smoke, Full Preflight, and
+Full PlanOnly never reset the instrument. Real Live Full reconfigures the
+instrument and does not restore the settings it had before validation: it
+alone performs a bounded `*RST` before every independent case, after
+safe-off checks, which also clears residual Tracking, Coupling, or Combine
+state left by earlier operation, so no manual topology release is needed
+before a run. It never resets between steps of the same case, and a failed
+case is not reset again to mask the failure; cleanup success does not turn
+a FAIL into a PASS. On dual-channel instruments every safe-off stage
+(initial, before each case reset, case cleanup, and final) uses Group OFF
+and confirms both outputs OFF before validation continues; single-channel
+instruments keep per-channel OFF.
 
 Before confirming Real Full, check the front-panel Sync BNC wiring and
 disconnect sensitive equipment. A reset may briefly enable Sync. The runner

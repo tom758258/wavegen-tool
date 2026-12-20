@@ -1304,6 +1304,7 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - Real Full 在進入 Sequence 或基本工作流程的下一步前，回讀正弦波、方波和三角波設定。雙通道 Bus Trigger 案例在開啟輸出前，確認兩個通道的 Burst 設定及 Bus 觸發來源。
 - 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。
 - 只有 Real Live Full 執行此重設。
+- Real Full 會重新設定儀器，不保證還原驗證前的狀態。雙通道儀器在每個安全關閉階段以 Group OFF 確認兩個輸出皆 OFF，案例重設會清除殘留的 Tracking、Coupling 或 Combine 狀態；案例失敗即使清理成功仍為 FAIL。
 
 ## 疑難排解
 
