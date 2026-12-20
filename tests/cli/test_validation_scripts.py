@@ -398,7 +398,7 @@ def test_explicit_smoke(artifact_root, fake_git):
 
 def _preflight_diagnostics(artifact_root: Path) -> str:
     # Only sanitized, shareable failure reasons enter CI assertion output.
-    reports = sorted((artifact_root / "_preflight").glob("run_*/shareable/report.json"))
+    reports = sorted((artifact_root / "_preflight").glob("*/run_*/shareable/report.json"))
     if not reports:
         return " (no preflight shareable report)"
     report = json.loads(reports[-1].read_text(encoding="utf-8"))
@@ -458,6 +458,14 @@ def _assert_full_plan_report(
     wrapper = "@ivi" if backend == "system" else "@py"
     assert f"explicit VISA wrapper {wrapper}" in report["reference_environment"]
     assert f"Backend: {backend}" in result.stdout
+    # The authorization prompt describes actual Real Full behavior.
+    assert "reset clears residual Tracking, Coupling, or Combine" in result.stdout
+    assert "previous instrument settings are not restored" in result.stdout
+    assert "Coupling or tracking is not changed automatically" not in result.stdout
+    if len(channels) == 2:
+        assert "Dual-channel safe-off uses Group OFF" in result.stdout
+    else:
+        assert "Dual-channel safe-off uses Group OFF" not in result.stdout
     inventory = report["full_inventory"]
     assert len(report["planned_cases"]) == len(inventory) + 5 + 2 * len(channels)
     assert {case["name"] for case in inventory} <= set(report["planned_cases"])
@@ -472,7 +480,7 @@ def _assert_full_plan_report(
     assert resource not in result.stdout
     assert private_token not in result.stdout
     assert _read_report(run, "shareable")["promotes_live_support"] is False
-    preflight = next((artifact_root / "_preflight").glob("run_*/shareable/report.json"))
+    preflight = next((artifact_root / "_preflight").glob("*/run_*/shareable/report.json"))
     readiness = json.loads(preflight.read_text(encoding="utf-8"))
     assert readiness["suite"] == "full" and readiness["status"] == "PASS"
     assert readiness["hardware_touched"] is False
@@ -913,6 +921,15 @@ def test_invalid_full_modes_fail_without_artifacts(artifact_root, fake_git):
 def test_single_unsupported_arbitrary_mode_is_refused(
     artifact_root, fake_git, model, mode, label,
 ):
+    # Another run's same-target failure report already sits in the shared
+    # _preflight directory; this run must report only its own reason.
+    other = artifact_root / "_preflight" / "run_other" / "shareable"
+    other.mkdir(parents=True)
+    (other / "report.json").write_text(json.dumps({
+        "kind": "cli-preflight", "status": "FAIL", "target": model,
+        "cases": [{"name": "other", "status": "FAIL",
+                   "failure_reasons": ["Other run reason must not be cited."]}],
+    }), encoding="utf-8")
     result = _run_script(
         LIVE_SCRIPT, artifact_root, "-Target", model,
         "-Suite", "full", "-Modes", mode, "-Connection", "usb",
@@ -925,10 +942,34 @@ def test_single_unsupported_arbitrary_mode_is_refused(
     assert preflight["status"] == "FAIL"
     assert preflight["failure_reasons"] == [reason]
     assert reason in result.stdout
+    assert "Other run reason must not be cited." not in result.stdout
+    assert "Other run reason must not be cited." not in json.dumps(report)
     assert USB_SERIAL not in json.dumps(report)
     assert report["hardware_touched"] is False
     assert report["visa_io_performed"] is False
 
+
+
+def test_preflight_output_unavailable_falls_back_to_exit_code_reason(
+    artifact_root, fake_git,
+):
+    # _preflight cannot be enumerated or created under: the live run must
+    # still publish its FAIL evidence with the exit-code reason instead of
+    # aborting before publication.
+    (artifact_root / "_preflight").write_text("not a directory", encoding="utf-8")
+    result = _run_script(
+        LIVE_SCRIPT, artifact_root, "-Target", "keysight-33510b",
+        "-Suite", "full", "-Modes", "arbitrary", "-Connection", "usb",
+        "-Resource", USB_RESOURCE, "-PlanOnly",
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = _read_report(_only_run(artifact_root))
+    preflight = next(case for case in report["cases"] if case["name"] == "preflight")
+    assert preflight["status"] == "FAIL"
+    assert len(preflight["failure_reasons"]) == 1
+    assert preflight["failure_reasons"][0].startswith("Preflight exited with code ")
+    assert report["hardware_touched"] is False
+    assert report["visa_io_performed"] is False
 
 
 @pytest.mark.parametrize("connection,resource,backend,plan_only", [
@@ -1118,7 +1159,7 @@ def test_full_publish_provenance_failure_retains_shareable_evidence(artifact_roo
             "not_applicable": 0, "total": len(report["cases"]),
         }
         assert "git-provenance" not in report["planned_cases"]
-    nested = next((artifact_root / "_preflight").glob("run_*/private/report.json"))
+    nested = next((artifact_root / "_preflight").glob("*/run_*/private/report.json"))
     assert json.loads(nested.read_text(encoding="utf-8"))["artifact_mode"] == "debug"
     assert (run / "private" / "capabilities" / "stdout.json").is_file()
     assert (run / "shareable" / "capabilities" / "stdout.json").is_file()
@@ -1592,6 +1633,7 @@ def test_full_external_observation_requires_confirmation_and_safe_off(external_o
 SYNC_FAILURES = [
     "none", "initial-off", "after-on", "termination-unconfirmed", "case-off",
     "unexpected-main-on", "final-off",
+    "initial-termination", "cleanup-termination",
 ]
 
 
@@ -1623,6 +1665,13 @@ function Invoke-FullCommand {
             if ($failure -eq 'unexpected-main-on' -and $Name -like '*/cleanup-sync') {
                 $script:caseOffOrder += 'sync'
                 throw [TimeoutException]::new('Sync OFF timed out during case cleanup.')
+            }
+            if (($failure -eq 'initial-termination' -and $Name -eq 'sync/initial-safe-off') -or
+                ($failure -eq 'cleanup-termination' -and $Name -like '*/cleanup-sync')) {
+                $timeout = [TimeoutException]::new(
+                    'Sync OFF timed out. Subprocess termination could not be confirmed.')
+                $timeout.Data['TerminationUnconfirmed'] = $true
+                throw $timeout
             }
             if (($failure -eq 'initial-off' -and $Name -eq 'sync/initial-safe-off') -or
                 ($failure -eq 'case-off' -and $Name -like '*/cleanup-sync') -or
@@ -1700,12 +1749,19 @@ def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_r
     assert result["pass"] is (failure == "none")
     assert result["syncState"] == "off"
     assert "sync/final-safe-off" in result["syncOffAttempts"]
-    assert "ch1/final-safe-off-command" in result["mainOffAttempts"]
-    if failure == "initial-off":
+    final_attempt = ("group/final-safe-off-command"
+                     if failure == "unexpected-main-on"
+                     else "ch1/final-safe-off-command")
+    assert final_attempt in result["mainOffAttempts"]
+    if failure in {"initial-off", "initial-termination"}:
         assert result["initial"]["status"] == "FAIL"
         assert result["case"]["status"] == "N/A"
         assert result["resetCalls"] == result["syncOnAttempts"] == 0
-        assert result["final"]["status"] == "PASS"
+        # A general initial failure can be confirmed OFF at final; an
+        # unconfirmed termination cannot, even though final OFF succeeds.
+        assert result["final"]["status"] == (
+            "FAIL" if failure == "initial-termination" else "PASS")
+        assert result["mainFinal"]["status"] == "PASS"
         return
     assert result["resetCalls"] == result["syncOnAttempts"] == 1
     assert "ch1/sync-control/cleanup-sync" in result["syncOffAttempts"]
@@ -1713,13 +1769,17 @@ def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_r
                     if failure == "unexpected-main-on"
                     else "ch1/sync-control/cleanup-command")
     assert cleanup_name in result["mainOffAttempts"]
-    unconfirmed = failure in {"case-off", "termination-unconfirmed", "unexpected-main-on"}
+    unconfirmed = failure in {
+        "case-off", "termination-unconfirmed", "unexpected-main-on",
+        "cleanup-termination",
+    }
     assert result["case"]["sync_cleanup_status"] == ("unconfirmed" if unconfirmed else "confirmed")
     assert result["case"]["cleanup_status"] == ("FAIL" if unconfirmed else "PASS")
     assert result["final"]["status"] == (
-        "FAIL" if failure in {"final-off", "termination-unconfirmed"} else "PASS"
+        "FAIL" if failure in {"final-off", "termination-unconfirmed",
+                              "cleanup-termination"} else "PASS"
     )
-    if failure == "termination-unconfirmed":
+    if failure in {"termination-unconfirmed", "cleanup-termination"}:
         assert result["mainFinal"]["status"] == "PASS"
         assert "Case Sync OFF cleanup: unconfirmed." in result["summary"]
         for case_name in ("case", "final"):
@@ -2019,6 +2079,11 @@ SAFE_OFF_SCENARIOS = [
     "residual-tracking", "residual-coupling", "residual-combine",
     "group-fail", "reset-on", "case-fail", "cleanup-fail",
     "queue-dirty", "single",
+    "initial-termination", "before-termination", "cleanup-termination",
+    "final-termination", "before-general-fail",
+    "dual-normal", "dual-before-termination", "dual-cleanup-termination",
+    "single-cleanup-termination", "reset-unconfirmed", "final-general-fail",
+    "initial-queue-unconfirmed", "cleanup-queue-unconfirmed",
 ]
 
 
@@ -2032,37 +2097,79 @@ $targetCapabilityModel = '33510B'
 $script:residual = $scenario -like 'residual-*'
 $script:groupAttempts = @()
 $script:independentAttempts = @()
+$script:stageAttempts = @()
 $script:resetCalls = 0
-$channels = if ($scenario -eq 'single') { @(1) } else { @(1, 2) }
-$fullInventory = @([pscustomobject]@{
+$channels = if ($scenario -like 'single*') { @(1) } else { @(1, 2) }
+$recipe = @{
     name = 'ch1/static-sine'; family = 'static'; channel = 1; required = $true
     observation = $null
     steps = @([pscustomobject]@{
         arguments = @('configure-sine', '--frequency-hz', '1000')
         readback = @{}; result = @{}
     })
-})
-function Invoke-FullValidationReset {
-    param($Name, $SyncOff, $Channels)
-    $script:resetCalls++
-    $SyncOff.before_reset = 'confirmed'
-    $SyncOff.after_reset = 'confirmed'
-    $script:residual = $false
+}
+if ($scenario -like 'dual-*') {
+    $recipe.name = 'ch1/dual-static'
+    $recipe.dual_channel = $true
+}
+$fullInventory = @([pscustomobject]$recipe)
+if ($scenario -eq 'reset-unconfirmed') {
+    # Exercise the real reset function: its subprocess termination must be
+    # annotated with every channel plus Sync.
+    $run = [pscustomobject]@{ Private = $PSScriptRoot }
+    $Python = 'mock-python'; $Resource = 'synthetic-resource'
+    $backendName = 'system'; $expectedModel = 'keysight-33510b'
+    $DebugArtifacts = $false; $fullVisaLibrary = '@ivi'
+    $repoRoot = (Get-Location).Path
+    function Invoke-CapturedCommand {
+        param($Name, $FilePath, $Arguments, $StdOutPath, $StdErrPath,
+              $WorkingDirectory, [switch]$CaptureInMemory, $TimeoutSeconds, $VisaLibrary)
+        $script:resetCalls++
+        $timeout = [TimeoutException]::new(
+            'Reset timed out. Subprocess termination could not be confirmed.')
+        $timeout.Data['TerminationUnconfirmed'] = $true
+        throw $timeout
+    }
+} else {
+    function Invoke-FullValidationReset {
+        param($Name, $SyncOff, $Channels)
+        $script:resetCalls++
+        $SyncOff.before_reset = 'confirmed'
+        $SyncOff.after_reset = 'confirmed'
+        $script:residual = $false
+    }
 }
 function Invoke-FullCommand {
     param($Name, $Arguments, [int]$Channel)
     switch ($Arguments[0]) {
         'sync-output' {
+            $script:stageAttempts += $Name
             return [pscustomobject]@{ sync_state = 'off'; readback_verified = $true }
         }
         'output' {
             if ($Arguments[2] -ne 'off') { throw 'Main output must remain off.' }
             if ('all' -in $Arguments) {
                 $script:groupAttempts += $Name
+                $script:stageAttempts += $Name
+                $terminationStage = switch -Wildcard ($scenario) {
+                    '*initial-termination' { 'group/initial-safe-off-command' }
+                    '*before-termination' { '*/before-command' }
+                    '*cleanup-termination' { '*/cleanup-group-command' }
+                    '*final-termination' { 'group/final-safe-off-command' }
+                    default { $null }
+                }
+                if ($terminationStage -and $Name -like $terminationStage) {
+                    $timeout = [TimeoutException]::new(
+                        'Group OFF timed out. Subprocess termination could not be confirmed.')
+                    $timeout.Data['TerminationUnconfirmed'] = $true
+                    throw $timeout
+                }
                 if ($scenario -eq 'cleanup-fail' -and $Name -like '*/cleanup-group-command') {
                     throw 'Injected group cleanup failure.'
                 }
-                $second = if ($scenario -eq 'group-fail' -and $Name -like '*initial-safe-off*') {
+                $second = if (($scenario -eq 'group-fail' -and $Name -like '*initial-safe-off*') -or
+                    ($scenario -eq 'before-general-fail' -and $Name -like '*/before-command') -or
+                    ($scenario -eq 'final-general-fail' -and $Name -like '*final-safe-off*')) {
                     'on'
                 } else { 'off' }
                 return [pscustomobject]@{
@@ -2071,6 +2178,13 @@ function Invoke-FullCommand {
                 }
             }
             $script:independentAttempts += $Name
+            $script:stageAttempts += $Name
+            if ($scenario -eq 'single-cleanup-termination' -and $Name -like '*/cleanup-command') {
+                $timeout = [TimeoutException]::new(
+                    'Output OFF timed out. Subprocess termination could not be confirmed.')
+                $timeout.Data['TerminationUnconfirmed'] = $true
+                throw $timeout
+            }
             if ($script:residual) {
                 throw 'Independent channel operation rejected: channel tracking is active.'
             }
@@ -2090,6 +2204,18 @@ function Invoke-FullCommand {
             return [pscustomobject]@{ output_state = 'off' }
         }
         'read-errors' {
+            if (($scenario -eq 'initial-queue-unconfirmed' -and
+                    $Name -eq 'group/initial-safe-off-errors') -or
+                ($scenario -eq 'cleanup-queue-unconfirmed' -and
+                    $Name -like '*/cleanup-errors')) {
+                $timeout = [TimeoutException]::new(
+                    'Error queue timed out. Subprocess termination could not be confirmed.')
+                $timeout.Data['TerminationUnconfirmed'] = $true
+                # Invoke-FullCommand annotates global commands with this scope.
+                $timeout.Data['UnconfirmedChannels'] = @(1, 2)
+                $timeout.Data['SyncUnconfirmed'] = $true
+                throw $timeout
+            }
             $dirty = $scenario -eq 'queue-dirty' -and $Name -eq 'final-error-queue'
             return [pscustomobject]@{
                 has_errors = $dirty; empty_confirmed = -not $dirty
@@ -2109,6 +2235,7 @@ Add-LiveCase -Cases $cases -Name 'final-error-queue' `
 Write-Output ('RESULT:' + (@{
     cases = @($cases); groupAttempts = $script:groupAttempts
     independentAttempts = $script:independentAttempts
+    stageAttempts = $script:stageAttempts
     resetCalls = $script:resetCalls
 } | ConvertTo-Json -Depth 8 -Compress))
 '''
@@ -2124,29 +2251,59 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
 ):
     result = safe_off_results[scenario]
     statuses = {case["name"]: case["status"] for case in result["cases"]}
-    case = next(c for c in result["cases"] if c["name"] == "ch1/static-sine")
-    if scenario == "single":
+    recipe_name = "ch1/dual-static" if scenario.startswith("dual-") else "ch1/static-sine"
+    case = next(c for c in result["cases"] if c["name"] == recipe_name)
+    if scenario.startswith("single"):
         assert result["groupAttempts"] == []
-        assert result["independentAttempts"]
-        assert statuses["ch1/static-sine"] == "PASS"
+        assert result["independentAttempts"] == [
+            "ch1/initial-safe-off-command",
+            "ch1/static-sine/before-command",
+            "ch1/static-sine/cleanup-command",
+            "ch1/final-safe-off-command",
+        ]
         assert result["resetCalls"] == 1
+        if scenario == "single":
+            assert statuses["ch1/static-sine"] == "PASS"
+            assert statuses["ch1/final-safe-off"] == "PASS"
+        else:
+            # Unconfirmed termination of the single-channel cleanup OFF
+            # keeps that channel's final evidence FAIL; Sync is unaffected.
+            assert statuses["ch1/static-sine"] == "FAIL"
+            assert case["cleanup_status"] == "FAIL"
+            assert statuses["ch1/final-safe-off"] == "FAIL"
+            assert statuses["sync/final-safe-off"] == "PASS"
         return
-    # Every safe-off stage on a dual-channel instrument is a Group OFF,
+    # Every safe-off stage on a dual-channel instrument is one Group OFF,
     # including static-mode cases; independent OFF is never attempted.
     assert result["independentAttempts"] == []
     assert any("initial-safe-off" in name for name in result["groupAttempts"])
     assert any("final-safe-off" in name for name in result["groupAttempts"])
-    if scenario.startswith("residual-"):
-        # Residual topology no longer blocks initial safe-off or reset.
+    if scenario.startswith("residual-") or scenario == "dual-normal":
+        # Residual topology no longer blocks initial safe-off or reset, and
+        # each stage runs Group OFF exactly once (initial, before-reset,
+        # cleanup, final).
         assert statuses["ch1/initial-safe-off"] == "PASS"
-        assert statuses["ch1/static-sine"] == "PASS"
+        assert statuses["ch2/initial-safe-off"] == "PASS"
+        assert statuses[recipe_name] == "PASS"
         assert result["resetCalls"] == 1
-        assert any("/before-command" in name for name in result["groupAttempts"])
-        assert any("cleanup-group" in name for name in result["groupAttempts"])
+        assert result["groupAttempts"] == [
+            "group/initial-safe-off-command",
+            f"{recipe_name}/before-command",
+            f"{recipe_name}/cleanup-group-command",
+            "group/final-safe-off-command",
+        ]
+        # Confirmed main outputs are rechecked after final Sync OFF.
+        assert result["stageAttempts"].index("sync/final-safe-off") < \
+            result["stageAttempts"].index("group/final-safe-off-command")
     elif scenario == "group-fail":
-        assert statuses["ch1/initial-safe-off"] == "FAIL"
+        # The readback confirms CH1 OFF but not CH2: evidence is precise,
+        # the case never runs, and a later confirmed final OFF passes.
+        assert statuses["ch1/initial-safe-off"] == "PASS"
+        assert statuses["ch2/initial-safe-off"] == "FAIL"
         assert statuses["ch1/static-sine"] == "N/A"
         assert result["resetCalls"] == 0
+        assert statuses["ch1/final-safe-off"] == "PASS"
+        assert statuses["ch2/final-safe-off"] == "PASS"
     elif scenario == "reset-on":
         assert statuses["ch1/static-sine"] == "FAIL"
         assert result["resetCalls"] == 1
@@ -2165,11 +2322,89 @@ def test_full_safe_off_uses_group_off_on_dual_channel_instruments(
     elif scenario == "queue-dirty":
         assert statuses["ch1/static-sine"] == "PASS"
         assert statuses["final-error-queue"] == "FAIL"
-
+    elif scenario.endswith("-termination"):
+        # Group OFF covers both channels: an unconfirmed subprocess
+        # termination at any stage marks both channels unconfirmed, so
+        # neither final evidence entry can PASS even though the final
+        # Group OFF readback succeeds. Sync evidence is unaffected.
+        assert statuses["ch1/final-safe-off"] == "FAIL"
+        assert statuses["ch2/final-safe-off"] == "FAIL"
+        assert statuses["sync/final-safe-off"] == "PASS"
+        for channel in (1, 2):
+            final = next(c for c in result["cases"]
+                         if c["name"] == f"ch{channel}/final-safe-off")
+            assert any("remains unconfirmed" in r for r in final["failure_reasons"])
+        if scenario != "final-termination":
+            # Unconfirmed main outputs are rechecked before final Sync OFF.
+            assert result["stageAttempts"].index("group/final-safe-off-command") < \
+                result["stageAttempts"].index("sync/final-safe-off")
+        if scenario == "initial-termination":
+            assert statuses["ch1/initial-safe-off"] == "FAIL"
+            assert statuses["ch2/initial-safe-off"] == "FAIL"
+            assert statuses["ch1/static-sine"] == "N/A"
+            assert result["resetCalls"] == 0
+            assert result["groupAttempts"] == [
+                "group/initial-safe-off-command",
+                "group/final-safe-off-command",
+            ]
+        elif scenario.endswith("before-termination"):
+            assert statuses[recipe_name] == "FAIL"
+            assert case["cleanup_status"] == "FAIL"
+            assert result["resetCalls"] == 0
+            assert len(result["groupAttempts"]) == 4
+        elif scenario.endswith("cleanup-termination"):
+            assert statuses[recipe_name] == "FAIL"
+            assert case["cleanup_status"] == "FAIL"
+            assert result["resetCalls"] == 1
+            assert len(result["groupAttempts"]) == 4
+        elif scenario == "final-termination":
+            assert statuses["ch1/static-sine"] == "PASS"
+            assert result["resetCalls"] == 1
+            assert len(result["groupAttempts"]) == 4
+    elif scenario == "reset-unconfirmed":
+        # Reset affects both main outputs and Sync: all final evidence
+        # stays FAIL even though cleanup and final OFF readbacks succeed.
+        assert statuses["ch1/static-sine"] == "FAIL"
+        assert case["cleanup_status"] == "FAIL"
+        assert result["resetCalls"] == 1
+        assert statuses["ch1/final-safe-off"] == "FAIL"
+        assert statuses["ch2/final-safe-off"] == "FAIL"
+        assert statuses["sync/final-safe-off"] == "FAIL"
+    elif scenario in {"initial-queue-unconfirmed", "cleanup-queue-unconfirmed"}:
+        # The global error-queue subprocess may still run, so no main or
+        # Sync final evidence can PASS.
+        assert statuses["ch1/final-safe-off"] == "FAIL"
+        assert statuses["ch2/final-safe-off"] == "FAIL"
+        assert statuses["sync/final-safe-off"] == "FAIL"
+        if scenario == "initial-queue-unconfirmed":
+            assert statuses["ch1/initial-safe-off"] == "FAIL"
+            assert statuses["ch2/initial-safe-off"] == "FAIL"
+            assert statuses["ch1/static-sine"] == "N/A"
+            assert result["resetCalls"] == 0
+        else:
+            assert statuses["ch1/static-sine"] == "FAIL"
+            assert case["cleanup_status"] == "FAIL"
+    elif scenario == "final-general-fail":
+        assert statuses["ch1/static-sine"] == "PASS"
+        assert statuses["ch1/final-safe-off"] == "PASS"
+        assert statuses["ch2/final-safe-off"] == "FAIL"
+        assert statuses["sync/final-safe-off"] == "PASS"
+    elif scenario == "before-general-fail":
+        # A confirmed-termination Group OFF failure before reset fails the
+        # case and blocks reset, but later confirmed OFF evidence passes.
+        assert statuses["ch1/static-sine"] == "FAIL"
+        assert case["cleanup_status"] == "PASS"
+        assert result["resetCalls"] == 0
+        assert statuses["ch1/final-safe-off"] == "PASS"
+        assert statuses["ch2/final-safe-off"] == "PASS"
 
 def test_preflight_failure_reasons_come_from_new_shareable_report(artifact_root):
-    root = artifact_root / "preflight"
-    def write_report(run, payload):
+    # Each live run passes Preflight an exclusive output root, so only a
+    # report inside that root can belong to this run. Anything else --
+    # another target, corrupt JSON, multiple runs, a missing or
+    # non-enumerable root, an unreadable report -- yields no reasons and
+    # the caller keeps the exit-code message.
+    def write_report(root, run, payload):
         shareable = root / run / "shareable"
         shareable.mkdir(parents=True)
         text = payload if isinstance(payload, str) else json.dumps(payload)
@@ -2188,31 +2423,48 @@ def test_preflight_failure_reasons_come_from_new_shareable_report(artifact_root)
             ],
         }],
     }
-    write_report("run_old", base)
-    write_report("run_new", base)
-    write_report("run_wrong", {**base, "target": "keysight-33521b"})
-    write_report("run_broken", "{not json")
-    quoted_root = str(root).replace("'", "''")
-    body = f"""
-$root = '{quoted_root}'
-$valid = @(Get-PreflightFailureReasons -PreflightRoot $root `
-    -ExistingRuns @('run_old', 'run_wrong', 'run_broken') `
-    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
-$noneNew = @(Get-PreflightFailureReasons -PreflightRoot $root `
-    -ExistingRuns @('run_old', 'run_new', 'run_wrong', 'run_broken') `
-    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
-$wrong = @(Get-PreflightFailureReasons -PreflightRoot $root `
-    -ExistingRuns @('run_old', 'run_new', 'run_broken') `
-    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
-$broken = @(Get-PreflightFailureReasons -PreflightRoot $root `
-    -ExistingRuns @('run_old', 'run_new', 'run_wrong') `
-    -ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')
-Write-Output ('RESULT:' + (@{{
-    valid = $valid; noneNew = $noneNew; wrong = $wrong; broken = $broken
-}} | ConvertTo-Json -Depth 4 -Compress))
-"""
+    roots = {}
+    for name in ("valid", "wrong", "broken", "multiple", "unreadable"):
+        roots[name] = artifact_root / name
+    write_report(roots["valid"], "run_new", base)
+    write_report(roots["wrong"], "run_new", {**base, "target": "keysight-33521b"})
+    write_report(roots["broken"], "run_new", "{not json")
+    write_report(roots["multiple"], "run_one", base)
+    write_report(roots["multiple"], "run_two", base)
+    # Report path exists but is a directory, not a readable file.
+    (roots["unreadable"] / "run_new" / "shareable" / "report.json").mkdir(parents=True)
+    # A same-target report from another run in the shared parent directory
+    # is outside this run's exclusive root and must never be cited.
+    write_report(artifact_root / "_preflight", "run_other", {
+        **base,
+        "cases": [{"name": "other", "status": "FAIL",
+                   "failure_reasons": ["Other run reason."]}],
+    })
+    not_a_directory = artifact_root / "not-a-directory"
+    not_a_directory.write_text("x", encoding="utf-8")
+    calls = {
+        name: str(path).replace("'", "''")
+        for name, path in {
+            **roots,
+            "missing": artifact_root / "missing",
+            "not_a_directory": not_a_directory,
+        }.items()
+    }
+    lines = []
+    for name, quoted in calls.items():
+        lines.append(
+            f"${name} = @(Get-PreflightFailureReasons -PreflightRoot '{quoted}' "
+            f"-ExpectedModel 'keysight-33510b' -Resource '{USB_RESOURCE}')"
+        )
+    keys = "; ".join(f"{name} = ${name}" for name in calls)
+    body = "\n".join(lines) + (
+        "\nWrite-Output ('RESULT:' + (@{" + keys +
+        "} | ConvertTo-Json -Depth 4 -Compress))\n"
+    )
     result = _run_powershell_test(artifact_root, body)
     assert result["valid"] == [
         "The selected model keysight-33510b does not support Arbitrary validation."
     ]
-    assert result["noneNew"] == result["wrong"] == result["broken"] == []
+    for name in ("wrong", "broken", "multiple", "unreadable",
+                 "missing", "not_a_directory"):
+        assert result[name] == [], name
