@@ -269,17 +269,15 @@ def _active_other_source(session, channel):
 def _tracking_state(tracking, model_id):
     """Derive the joint tracking mode and reference from channel readbacks.
 
-    The 33512B reports the mode only on the reference channel; the follower
-    reports OFF. Other dual-channel models keep the existing rule that both
-    channels report the same mode, so their reference stays unidentified.
-    Returns (mode, reference_channel); mode is None for a readback pair that
-    cannot be one tracking state (mixed modes or both channels active on
-    the 33512B).
+    The 33510B and 33512B report the mode only on the reference channel;
+    the follower reports OFF. Returns (mode, reference_channel); mode is
+    None for a readback pair that cannot be one tracking state (mixed modes
+    or both channels active).
     """
     tracking = [mode.replace("INVERTED", "INV") for mode in tracking]
     if any(mode not in {"OFF", "ON", "INV"} for mode in tracking):
         return None, None
-    if model_id == "keysight-33512b":
+    if model_id in {"keysight-33510b", "keysight-33512b"}:
         active = [ch for ch in (1, 2) if tracking[ch - 1] != "OFF"]
         if not active:
             return "OFF", None
@@ -779,7 +777,7 @@ def _verify_topology_transition(before, after, plan, model_id):
         voltage = plan["state"] == "on"
     elif action == "configure-tracking":
         wanted = {"off": "OFF", "on": "ON", "invert": "INV"}[plan["tracking"]]
-        if wanted != "OFF" and model_id == "keysight-33512b":
+        if wanted != "OFF" and model_id in {"keysight-33510b", "keysight-33512b"}:
             # Only the reference channel reports the mode; the follower is OFF.
             tracking = [wanted if ch == plan["reference_channel"] else "OFF"
                         for ch in (1, 2)]

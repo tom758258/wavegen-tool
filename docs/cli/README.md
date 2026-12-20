@@ -1501,6 +1501,8 @@ Preflight and PlanOnly before an authorized Real Live run.
 | `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`; Full requires project Python |
 | `-OutputRoot` | `.tmp_tests\cli_preflight` | Validation artifact directory |
 | `-DebugArtifacts` | Off | Off; additional private diagnostics, sanitized public evidence |
+| `-RunSuffix` | Random | Run-directory suffix; the live runner passes a unique value to attribute its embedded Preflight report within `_preflight/run_*/` |
+| `-RunPointerPath` | None | Pointer file in the live runner's private directory; Preflight writes its run directory name there so the runner locates the report by exact path without enumerating `_preflight` |
 
 #### Live Runner Parameters
 
@@ -1623,6 +1625,7 @@ tree is clean, and confirm authorization before running without `-PlanOnly`.
 - Real Full checks the configured Sine, Square, and Triangle settings before the next Sequence or Basic Workflow step. The dual-channel Bus Trigger case verifies Burst settings and the Bus source on both channels before enabling output.
 - The dedicated Sync control case checks Sync ON then OFF by instrument readback.
 - Only Real Live Full performs this reset.
+- Real Full reconfigures the instrument and does not restore its previous settings. On dual-channel instruments, Group OFF confirms both outputs OFF at every safe-off stage, and the case reset clears residual Tracking, Coupling, or Combine state; a failed case remains FAIL even when cleanup succeeds.
 
 ## Troubleshooting
 

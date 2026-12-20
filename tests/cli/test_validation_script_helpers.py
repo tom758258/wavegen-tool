@@ -146,6 +146,48 @@ def test_run_directory_layout_and_path_safety(artifact_root: Path) -> None:
     assert "outside .tmp_tests" in data["outside_error"]
     assert not outside.exists()
 
+    # A caller-chosen suffix lands in the run directory name without
+    # changing the run_*/private|shareable layout; a non-alphanumeric
+    # suffix is rejected before anything is created.
+    result = _run_powershell(
+        _dot_source(HELPERS_PATH)
+        + f"$paths = New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
+        + f"-BaseRoot {_ps_quote(artifact_root)} -RunSuffix 'abc123def4567890'; "
+        + "$suffixError = $null; "
+        + f"try {{ New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
+        + f"-BaseRoot {_ps_quote(artifact_root)} -RunSuffix '../escape' | Out-Null }} "
+        + "catch { $suffixError = $_.Exception.Message }; "
+        + "@{ paths = $paths; suffix_error = $suffixError } | ConvertTo-Json -Depth 5 -Compress"
+    )
+    data = json.loads(result.stdout)
+    run_root = Path(data["paths"]["Root"])
+    assert run_root.name.startswith("run_")
+    assert run_root.name.endswith("_abc123def4567890")
+    assert run_root.parent == artifact_root
+    assert Path(data["paths"]["Private"]).is_dir()
+    assert Path(data["paths"]["Shareable"]).is_dir()
+    assert data["suffix_error"] is not None
+    assert "alphanumeric" in data["suffix_error"]
+
+    # Suffix validation is strict: a trailing newline (which the regex
+    # $ anchor would otherwise tolerate), CR, tab, surrounding spaces,
+    # and path fragments are all rejected before anything is created.
+    before = sorted(path.name for path in artifact_root.iterdir())
+    result = _run_powershell(
+        _dot_source(HELPERS_PATH)
+        + "$rejected = @(); "
+        + "foreach ($bad in @(('abc123' + \"`n\"), ('abc123' + \"`r\"), "
+        + "('abc123' + \"`t\"), ' abc123', 'abc123 ', '../escape', "
+        + "'abc/123', 'abc\\123')) { "
+        + "try { New-ValidationRunDirectory -RepoRoot "
+        + f"{_ps_quote(REPO_ROOT)} -BaseRoot {_ps_quote(artifact_root)} "
+        + "-RunSuffix $bad | Out-Null; $rejected += $false } "
+        + "catch { $rejected += ($_.Exception.Message -like '*alphanumeric*') } }; "
+        + "@{ rejected = $rejected } | ConvertTo-Json -Compress"
+    )
+    assert json.loads(result.stdout)["rejected"] == [True] * 8
+    assert sorted(path.name for path in artifact_root.iterdir()) == before
+
 
 def test_case_status_formats_pass_fail_and_na() -> None:
     result = _run_powershell(
@@ -603,7 +645,7 @@ def test_full_mode_subsets_and_sequence_fixtures(artifact_root: Path) -> None:
         + "try { @(Resolve-SelectedValidationModes -Suite smoke -Modes @('static') -Specified $true) | Out-Null } "
         + "catch { if ($_.Exception.Message -notlike '*-Modes requires -Suite full*') { throw }; $smoke = $true }; "
         + "try { @(Get-ApplicableValidationModes -Modes @('arbitrary') -Capabilities @{ max_arbitrary_sample_rate_hz = $null } -RejectUnsupportedArbitrary $true) | Out-Null } "
-        + "catch { if ($_.Exception.Message -notlike '*does not support Arbitrary or Sequence validation*') { throw }; $missing = $true }; "
+        + "catch { if ($_.Exception.Message -notlike '*does not support Arbitrary validation*') { throw }; $missing = $true }; "
         + "@{ all = $all; subsets = $subsets; smoke_rejected = $smoke; "
         + "unsupported_rejected = $missing } | ConvertTo-Json -Depth 6 -Compress"
     )
@@ -669,10 +711,10 @@ def test_dual_channel_inventory_model_filter(mode_inventory_results):
     assert intent["output_on"] is True and intent["wait_seconds"] == 3
     assert {"index": 1, "path": ["phase_settings_preserved"], "value": True} in intent["joint_checks"]
     assert {"index": 4, "field": "output_state", "value": "off"} in intent["step_checks"]
-    # Tracking joint checks follow the model readback: the 33512B reports
-    # the mode only on the reference channel, the 33510B keeps both, and
-    # release explicitly names the same reference channel with off/off.
-    for key, follower in (("dual33512", "off"), ("dual33510", None)):
+    # Tracking joint checks follow the model readback: the 33510B and
+    # 33512B report the mode only on the reference channel, and release
+    # explicitly names the same reference channel with off/off.
+    for key, follower in (("dual33512", "off"), ("dual33510", "off")):
         for kind, mode in (("tracking-on", "on"), ("tracking-invert", "inv")):
             recipe = next(case for case in data[key] if case["name"] == f"ch1/dual-channel-{kind}")
             checks = recipe["steps"][0]["sequence_intent"]["joint_checks"]

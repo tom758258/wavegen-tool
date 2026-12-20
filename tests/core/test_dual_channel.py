@@ -120,12 +120,18 @@ def test_voltage_coupling_group_off_and_tracking(joint):
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
 
+@pytest.mark.parametrize("model", ["keysight-33510b", MODEL])
 @pytest.mark.parametrize("reference,mode", [(1, "on"), (1, "invert"), (2, "on"), (2, "invert")])
-def test_tracking_reference_channel_readback(joint, reference, mode):
-    # The 33512B reports tracking only on the reference channel; the
-    # follower reports off. Reference polarity is preserved, so an inverted
-    # reference makes the follower normal in invert mode.
-    state, _, run = joint
+def test_tracking_reference_channel_readback(model, reference, mode):
+    # The 33510B and 33512B report tracking only on the reference channel;
+    # the follower reports off. Reference polarity is preserved, so an
+    # inverted reference makes the follower normal in invert mode.
+    state = Simulated33521BState(model_id=model)
+    options = dict(resource=state.resource_name,
+                   resource_manager_factory=SimulatedResourceManagerFactory(state))
+
+    def run(action, **arguments):
+        return run_dual_channel(action, arguments, **options)
     state.channels[reference].output_polarity = "inverted"
     result = run("configure-tracking", mode=mode, reference_channel=reference)
     expected = {str(reference): "inv" if mode == "invert" else "on",
@@ -182,23 +188,31 @@ def test_tracking_inverted_readback_normalizes(joint, monkeypatch):
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
 
+@pytest.mark.parametrize("model", ["keysight-33510b", MODEL])
 @pytest.mark.parametrize("pair", [
     ("OFF", "ON"),      # mode reported on the wrong reference channel
     ("ON", "ON"),       # both channels active
     ("ON", "INV"),      # mixed modes
     ("ON", "UNKNOWN"),  # unknown readback string
 ])
-def test_tracking_activation_rejects_unexpected_readback(joint, monkeypatch, pair):
-    state, _, run = joint
+def test_tracking_activation_rejects_unexpected_readback(model, monkeypatch, pair):
+    state = Simulated33521BState(model_id=model)
+    options = dict(resource=state.resource_name,
+                   resource_manager_factory=SimulatedResourceManagerFactory(state))
+    run = lambda action, **arguments: run_dual_channel(action, arguments, **options)  # noqa: E731
     _inject_tracking_readback(monkeypatch, pair, after_write=True)
     with pytest.raises(WaveformVerificationError):
         run("configure-tracking", mode="on", reference_channel=1)
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
 
+@pytest.mark.parametrize("model", ["keysight-33510b", MODEL])
 @pytest.mark.parametrize("pair", [("ON", "ON"), ("ON", "INV")])
-def test_group_on_rejects_dual_or_mixed_tracking_but_off_and_status_remain(joint, monkeypatch, pair):
-    state, _, run = joint
+def test_group_on_rejects_dual_or_mixed_tracking_but_off_and_status_remain(model, monkeypatch, pair):
+    state = Simulated33521BState(model_id=model)
+    options = dict(resource=state.resource_name,
+                   resource_manager_factory=SimulatedResourceManagerFactory(state))
+    run = lambda action, **arguments: run_dual_channel(action, arguments, **options)  # noqa: E731
     _inject_tracking_readback(monkeypatch, pair)
     status = run("dual-channel-status")
     assert {ch: status["channel_status"][ch]["tracking"] for ch in "12"} == {
@@ -237,11 +251,15 @@ def test_tracking_release_failure_and_conflict_release(joint, monkeypatch):
     assert {ch: state.channels[ch].output_polarity for ch in (1, 2)} == polarities
 
 
+@pytest.mark.parametrize("model", ["keysight-33510b", MODEL])
 @pytest.mark.parametrize("reference", [1, 2])
-def test_tracking_release_requires_same_reference_channel(joint, reference):
+def test_tracking_release_requires_same_reference_channel(model, reference):
     # Releasing through the follower (including the CH1 default when CH2 is
     # the reference) must not report success; the same reference releases.
-    state, _, run = joint
+    state = Simulated33521BState(model_id=model)
+    options = dict(resource=state.resource_name,
+                   resource_manager_factory=SimulatedResourceManagerFactory(state))
+    run = lambda action, **arguments: run_dual_channel(action, arguments, **options)  # noqa: E731
     run("configure-tracking", mode="invert", reference_channel=reference)
     with pytest.raises(WaveformVerificationError):
         run("configure-tracking", mode="off", reference_channel=3 - reference)
@@ -250,31 +268,6 @@ def test_tracking_release_requires_same_reference_channel(joint, reference):
     result = run("configure-tracking", mode="off", reference_channel=reference)
     assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {
         "1": "off", "2": "off"}
-
-
-def test_tracking_33510b_keeps_shared_mode_readback(monkeypatch):
-    state = Simulated33521BState(model_id="keysight-33510b")
-    options = dict(resource=state.resource_name,
-                   resource_manager_factory=SimulatedResourceManagerFactory(state))
-
-    def run(action, **arguments):
-        return run_dual_channel(action, arguments, **options)
-
-    result = run("configure-tracking", mode="invert", reference_channel=2)
-    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {
-        "1": "inv", "2": "inv"}
-    assert run("configure-tracked-waveform", waveform="sine", arguments={
-        "channel": 1, "frequency_hz": 2000, "amplitude_vpp": 0.2})["readback_verified"]
-    assert run("output", channel="all", enabled=True)["output_states"] == {"1": "on", "2": "on"}
-    run("output", channel="all", enabled=False)
-    result = run("configure-tracking", mode="off", reference_channel=2)
-    assert {ch: result["channel_status"][ch]["tracking"] for ch in "12"} == {
-        "1": "off", "2": "off"}
-    # Without 33510B evidence, a reference-only pair stays inconsistent there.
-    _inject_tracking_readback(monkeypatch, ("OFF", "INV"))
-    with pytest.raises(WaveformVerificationError):
-        run("output", channel="all", enabled=True)
-    assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
 
 def test_tracking_software_sequence_reference_channel(joint):

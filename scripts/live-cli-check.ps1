@@ -180,6 +180,59 @@ function Get-ValidationSummary {
     return ($lines -join "`n") + "`n"
 }
 
+function Get-PreflightFailureReasons {
+    # Read only the shareable report this run's Preflight just published:
+    # its failure reasons are already privacy-filtered, unlike raw stdout.
+    # Artifacts keep the established layout
+    # (_preflight/run_*/shareable/report.json). Ownership is proven two
+    # ways, neither of which enumerates the shared _preflight root (it
+    # may be traversable and creatable under but not enumerable):
+    # Preflight writes its run directory name to a pointer file inside
+    # this run's private directory, and that name must carry the unique
+    # suffix this run supplied. The report is then probed by exact path,
+    # so historical or parallel runs sharing _preflight are never cited
+    # and no directory snapshot guessing is involved. Anything unexpected
+    # returns no reasons and the caller keeps the exit-code message.
+    param(
+        [Parameter(Mandatory = $true)][string]$PreflightRoot,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$RunSuffix,
+        [Parameter(Mandatory = $true)][string]$RunPointerPath,
+        [Parameter(Mandatory = $true)][string]$ExpectedModel,
+        [string]$Resource = ''
+    )
+    try {
+        # \A/\z, not ^/$: $ also matches before a trailing newline.
+        if ($RunSuffix -notmatch '\A[A-Za-z0-9]+\z') { return @() }
+        if (-not (Test-Path -LiteralPath $RunPointerPath -PathType Leaf)) { return @() }
+        $runName = [IO.File]::ReadAllText($RunPointerPath).TrimEnd("`r", "`n")
+        if ($runName -notmatch ('\Arun_[A-Za-z0-9_]+_' + [regex]::Escape($RunSuffix) + '\z')) {
+            return @()
+        }
+        $reportPath = Join-Path (Join-Path $PreflightRoot $runName) 'shareable/report.json'
+        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { return @() }
+        $preflightReport = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json -ErrorAction Stop
+        if ($preflightReport.kind -cne 'cli-preflight' -or
+            $preflightReport.status -cne 'FAIL' -or
+            $preflightReport.target -cne $ExpectedModel) { return @() }
+        $reasons = [System.Collections.Generic.List[string]]::new()
+        foreach ($case in @($preflightReport.cases)) {
+            if ($case.status -cne 'FAIL') { continue }
+            foreach ($reason in @($case.failure_reasons)) {
+                $text = ([string]$reason).Trim()
+                if ([string]::IsNullOrWhiteSpace($text) -or $text.Length -gt 300 -or
+                    $text -match '[\x00-\x1F\x7F]' -or
+                    (-not [string]::IsNullOrWhiteSpace($Resource) -and
+                        $text.Contains($Resource))) { continue }
+                if (-not $reasons.Contains($text)) { $reasons.Add($text) }
+                if ($reasons.Count -ge 8) { return @($reasons) }
+            }
+        }
+        return @($reasons)
+    } catch {
+        return @()
+    }
+}
+
 function Publish-LiveArtifacts {
     param(
         [Parameter(Mandatory = $true)]$Report,
@@ -229,13 +282,65 @@ function Add-RemainingChannelCases {
     }
 }
 
+function Register-FullTerminationUnconfirmed {
+    # A subprocess whose termination could not be confirmed may still run
+    # and write later, so every output it could affect stays unconfirmed
+    # even if a later OFF readback succeeds. The throwing operation
+    # annotates its scope (UnconfirmedChannels / SyncUnconfirmed); without
+    # an annotation the caller's fallback scope applies.
+    param(
+        [Parameter(Mandatory = $true)]$Exception,
+        [Parameter(Mandatory = $true)][ref]$UnconfirmedChannels,
+        [Parameter(Mandatory = $true)][ref]$SyncOffUnconfirmed,
+        [int[]]$FallbackChannels = @(),
+        [bool]$FallbackSync = $false
+    )
+    if (-not $Exception.Data['TerminationUnconfirmed']) { return $false }
+    $hasScope = $Exception.Data.Contains('UnconfirmedChannels') -or
+        $Exception.Data.Contains('SyncUnconfirmed')
+    $affected = if ($hasScope) { @($Exception.Data['UnconfirmedChannels']) } else { @($FallbackChannels) }
+    $syncAffected = if ($hasScope) { [bool]$Exception.Data['SyncUnconfirmed'] } else { $FallbackSync }
+    foreach ($channel in $affected) {
+        if ($channel -gt 0 -and $channel -notin $UnconfirmedChannels.Value) {
+            $UnconfirmedChannels.Value = @($UnconfirmedChannels.Value) + $channel
+        }
+    }
+    if ($syncAffected) { $SyncOffUnconfirmed.Value = $true }
+    return $true
+}
+
 function Invoke-FullCommand {
     param([string]$Name, [string[]]$Arguments, [int]$Channel = 0)
 
     $args = @($Arguments) + $liveCommon
     if ($Channel -gt 0) { $args += @('--channel', [string]$Channel) }
-    $invocation = Invoke-WavegenJson -Name $Name -CliArguments $args `
-        -ArtifactDirectory (Join-Path $run.Private (New-SafeCaseName $Name)) -VisaLibrary $fullVisaLibrary
+    try {
+        $invocation = Invoke-WavegenJson -Name $Name -CliArguments $args `
+            -ArtifactDirectory (Join-Path $run.Private (New-SafeCaseName $Name)) -VisaLibrary $fullVisaLibrary
+    } catch {
+        if ($_.Exception.Data['TerminationUnconfirmed']) {
+            if ($Arguments[0] -eq 'sync-output') {
+                $_.Exception.Data['UnconfirmedChannels'] = @()
+                $_.Exception.Data['SyncUnconfirmed'] = $true
+            } elseif ($Channel -gt 0) {
+                $_.Exception.Data['UnconfirmedChannels'] = @($Channel)
+                $_.Exception.Data['SyncUnconfirmed'] = $false
+            } elseif ($Arguments[0] -eq 'output' -and 'all' -in $Arguments) {
+                $_.Exception.Data['UnconfirmedChannels'] = @(1, 2)
+                $_.Exception.Data['SyncUnconfirmed'] = $false
+            } elseif ($Arguments[0] -eq 'read-errors') {
+                # Error-queue reads only query and drain the queue; they
+                # never change an output, so even a subprocess that may
+                # still run cannot invalidate safe-off evidence. The
+                # explicit empty scope keeps every call site (initial,
+                # per-case, cleanup, baseline, final) on this one rule:
+                # the diagnostic fails, output evidence is untouched.
+                $_.Exception.Data['UnconfirmedChannels'] = @()
+                $_.Exception.Data['SyncUnconfirmed'] = $false
+            }
+        }
+        throw
+    }
     if ($invocation.Process.exit_code -ne 0) {
         $detail = $invocation.Process['cli_error']
         throw "$Name exited with code $($invocation.Process.exit_code). $detail".TrimEnd()
@@ -385,12 +490,21 @@ try:
 finally:
     print(json.dumps(evidence))
 '@
-    $process = Invoke-CapturedCommand -Name $Name -FilePath $Python `
-        -Arguments @('-c', $code, $Resource, $backendName, $expectedModel) `
-        -StdOutPath $stdoutPath `
-        -StdErrPath (Join-Path $artifactDirectory 'stderr.txt') `
-        -WorkingDirectory $repoRoot -CaptureInMemory:(-not $DebugArtifacts) -TimeoutSeconds 30 `
-        -VisaLibrary $fullVisaLibrary
+    try {
+        $process = Invoke-CapturedCommand -Name $Name -FilePath $Python `
+            -Arguments @('-c', $code, $Resource, $backendName, $expectedModel) `
+            -StdOutPath $stdoutPath `
+            -StdErrPath (Join-Path $artifactDirectory 'stderr.txt') `
+            -WorkingDirectory $repoRoot -CaptureInMemory:(-not $DebugArtifacts) -TimeoutSeconds 30 `
+            -VisaLibrary $fullVisaLibrary
+    } catch {
+        if ($_.Exception.Data['TerminationUnconfirmed']) {
+            # Reset affects every main output and Sync.
+            $_.Exception.Data['UnconfirmedChannels'] = @($Channels)
+            $_.Exception.Data['SyncUnconfirmed'] = $true
+        }
+        throw
+    }
     $raw = if ($DebugArtifacts) { [IO.File]::ReadAllText($stdoutPath) } else { $process.stdout_text }
     try { $payload = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $payload = $null }
     if ($payload -is [pscustomobject]) {
@@ -433,26 +547,126 @@ function Set-FullSafeOff {
         $payload = Invoke-FullCommand -Name "$Name-status" -Arguments @('status') -Channel $Channel
         Assert-FullReadback -Payload $payload -Expected @{ output_state = 'off' } -MainChannel $Channel
     } catch {
+        if ($_.Exception.Data['TerminationUnconfirmed']) {
+            $_.Exception.Data['UnconfirmedChannels'] = @($Channel)
+        }
         if ($_.Exception.Data['MainOutputOnChannel']) { throw }
-        throw "Output OFF was not confirmed for CH${Channel}. $($_.Exception.Message)"
+        $wrapped = [InvalidOperationException]::new(
+            "Output OFF was not confirmed for CH${Channel}. $($_.Exception.Message)")
+        foreach ($key in @($_.Exception.Data.Keys)) {
+            $wrapped.Data[$key] = $_.Exception.Data[$key]
+        }
+        throw $wrapped
     }
 }
 
 function Set-FullGroupSafeOff {
+    # One Group OFF covers both channels: the command readback plus a
+    # status readback per channel. Per-channel reasons ride on the thrown
+    # exception so initial/final evidence stays precise, but an
+    # unconfirmed subprocess termination marks both channels unconfirmed
+    # because the process may still write to either output.
+    # Safe-off action comes before evidence refinement: the first failure
+    # (a channel explicitly ON, a query error, an unconfirmed
+    # termination) stops further status queries so cleanup or the final
+    # Group OFF is never delayed behind another channel's query timeout.
+    # Evidence stays per-channel precise: a channel whose independent
+    # status already confirmed OFF keeps empty reasons (PASS) when the
+    # other channel fails, unless an unconfirmed termination covers it;
+    # a channel confirmed OFF only by the command readback, whose
+    # independent status was therefore not queried, is FAIL with that
+    # exact reason, never PASS and never described as unconfirmed OFF.
     param([string]$Name)
-    $payload = Invoke-FullCommand -Name "$Name-command" -Arguments @('output', '--state', 'off', '--channel', 'all')
-    if ($payload.output_states.'1' -ne 'off' -or $payload.output_states.'2' -ne 'off') {
-        throw 'Group OFF readback did not confirm both channels.'
+    $reasons = @{
+        1 = [System.Collections.Generic.List[string]]::new()
+        2 = [System.Collections.Generic.List[string]]::new()
     }
-    foreach ($ch in @(1, 2)) {
-        $state = Invoke-FullCommand -Name "$Name-ch$ch-status" -Arguments @('status') -Channel $ch
-        Assert-FullReadback -Payload $state -Expected @{output_state='off'} -MainChannel $ch
+    $commandConfirmedOff = @{ 1 = $false; 2 = $false }
+    $statusConfirmedOff = @{ 1 = $false; 2 = $false }
+    $terminationUnconfirmed = $false
+    $mainOnChannel = 0
+    $commandFailed = $false
+    try {
+        $payload = Invoke-FullCommand -Name "$Name-command" -Arguments @('output', '--state', 'off', '--channel', 'all')
+        foreach ($ch in @(1, 2)) {
+            if ($payload.output_states."$ch" -eq 'off') {
+                $commandConfirmedOff[$ch] = $true
+            } else {
+                if ($payload.output_states."$ch" -eq 'on' -and $mainOnChannel -eq 0) {
+                    $mainOnChannel = $ch
+                }
+                $reasons[$ch].Add("Group OFF readback did not confirm CH$ch OFF.")
+            }
+        }
+    } catch {
+        $commandFailed = $true
+        if ($_.Exception.Data['TerminationUnconfirmed']) { $terminationUnconfirmed = $true }
+        if ($_.Exception.Data['MainOutputOnChannel']) {
+            $mainOnChannel = [int]$_.Exception.Data['MainOutputOnChannel']
+        }
+        foreach ($ch in @(1, 2)) { $reasons[$ch].Add($_.Exception.Message) }
+    }
+    if (-not $commandFailed -and $reasons[1].Count -eq 0 -and $reasons[2].Count -eq 0) {
+        foreach ($ch in @(1, 2)) {
+            try {
+                $state = Invoke-FullCommand -Name "$Name-ch$ch-status" -Arguments @('status') -Channel $ch
+                Assert-FullReadback -Payload $state -Expected @{output_state='off'} -MainChannel $ch
+                $statusConfirmedOff[$ch] = $true
+            } catch {
+                if ($_.Exception.Data['TerminationUnconfirmed']) { $terminationUnconfirmed = $true }
+                if ($_.Exception.Data['MainOutputOnChannel']) {
+                    $mainOnChannel = [int]$_.Exception.Data['MainOutputOnChannel']
+                }
+                $reasons[$ch].Add($_.Exception.Message)
+                break
+            }
+        }
+    }
+    if ($reasons[1].Count -or $reasons[2].Count) {
+        foreach ($ch in @(1, 2)) {
+            if ($reasons[$ch].Count -gt 0 -or $statusConfirmedOff[$ch]) { continue }
+            if ($commandConfirmedOff[$ch]) {
+                $reasons[$ch].Add(
+                    "Group OFF command readback confirmed CH$ch OFF, but independent status confirmation was not run: Group OFF stopped at the first failure so further safe-off action is not delayed.")
+            } else {
+                $reasons[$ch].Add(
+                    "Safe OFF for CH$ch was not independently confirmed: Group OFF stopped at the first failure so further safe-off action is not delayed.")
+            }
+        }
+    }
+    if ($terminationUnconfirmed) {
+        # The process may still write to either output, so even a channel
+        # already confirmed OFF by status stays unconfirmed evidence.
+        foreach ($ch in @(1, 2)) {
+            if ($reasons[$ch].Count -eq 0) {
+                $reasons[$ch].Add(
+                    "Safe OFF for CH$ch remains unconfirmed after incomplete subprocess termination.")
+            }
+        }
+    }
+    if ($reasons[1].Count -or $reasons[2].Count) {
+        $messages = @($reasons[1]) + @($reasons[2]) | Select-Object -Unique
+        $failure = [InvalidOperationException]::new($messages -join ' ')
+        $failure.Data['ChannelReasons'] = @{ 1 = @($reasons[1]); 2 = @($reasons[2]) }
+        if ($terminationUnconfirmed) {
+            $failure.Data['TerminationUnconfirmed'] = $true
+            $failure.Data['UnconfirmedChannels'] = @(1, 2)
+        }
+        if ($mainOnChannel -gt 0) { $failure.Data['MainOutputOnChannel'] = $mainOnChannel }
+        throw $failure
     }
 }
 function Set-FullSyncSafeOff {
     param([string]$Name)
-    $payload = Invoke-FullCommand -Name $Name -Arguments @('sync-output', '--state', 'off')
-    Assert-FullReadback -Payload $payload -Expected @{ sync_state = 'off'; readback_verified = $true }
+    try {
+        $payload = Invoke-FullCommand -Name $Name -Arguments @('sync-output', '--state', 'off')
+        Assert-FullReadback -Payload $payload -Expected @{ sync_state = 'off'; readback_verified = $true }
+    } catch {
+        if ($_.Exception.Data['TerminationUnconfirmed']) {
+            $_.Exception.Data['SyncUnconfirmed'] = $true
+        }
+        throw
+    }
 }
 
 function Read-LiveConfirmation {
@@ -503,18 +717,97 @@ function Invoke-FullLiveCases {
         $name = 'sync/initial-safe-off'
         $reasons = @()
         try { Set-FullSyncSafeOff -Name $name }
-        catch { $reasons += "Sync OFF was not confirmed. $($_.Exception.Message)"; $CanRun = $false }
+        catch {
+            [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) -FallbackSync $true)
+            $reasons += "Sync OFF was not confirmed. $($_.Exception.Message)"; $CanRun = $false
+        }
         Add-LiveCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
-        foreach ($channel in $Channels) {
-            $name = "ch${channel}/initial-safe-off"
-            $reasons = @()
+        if ($Channels.Count -eq 2) {
+            # One Group OFF confirms both channels; record each channel's
+            # evidence from that single operation.
+            $initialReasons = @{ 1 = @(); 2 = @() }
+            foreach ($channel in $Channels) { $mainOffByChannel[$channel] = $false }
+            $initialGroupConfirmed = $false
             try {
-                Set-FullSafeOff -Name $name -Channel $channel
-                $mainOffByChannel[$channel] = $true
-                Assert-FullErrorQueue -Name "$name-errors"
+                Set-FullGroupSafeOff -Name 'group/initial-safe-off'
+                $initialGroupConfirmed = $true
+                foreach ($channel in $Channels) {
+                    $mainOffByChannel[$channel] = $channel -notin $unconfirmedChannels
+                }
+            } catch {
+                [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                    -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                    -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                    -FallbackChannels $Channels)
+                $channelReasons = $_.Exception.Data['ChannelReasons']
+                foreach ($channel in $Channels) {
+                    if ($channelReasons -and $channelReasons[$channel].Count) {
+                        $initialReasons[$channel] = @($channelReasons[$channel])
+                    } elseif ($channelReasons) {
+                        $initialReasons[$channel] = @()
+                    } else {
+                        $initialReasons[$channel] = @($_.Exception.Message)
+                    }
+                    $mainOffByChannel[$channel] =
+                        $initialReasons[$channel].Count -eq 0 -and
+                        $channel -notin $unconfirmedChannels
+                }
+                $CanRun = $false
             }
-            catch { $reasons += $_.Exception.Message; $CanRun = $false }
-            Add-LiveCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
+            if ($initialGroupConfirmed) {
+                # The error queue is a diagnostic on top of confirmed
+                # safe-off: its failure fails this stage and stops the
+                # cases, but the confirmed OFF state (and therefore the
+                # final safe-off order) is unchanged, exactly as at the
+                # cleanup, baseline, and final call sites.
+                try { Assert-FullErrorQueue -Name 'group/initial-safe-off-errors' }
+                catch {
+                    [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                        -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                        -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                        -FallbackChannels $Channels)
+                    foreach ($channel in $Channels) {
+                        $initialReasons[$channel] = @($_.Exception.Message)
+                    }
+                    $CanRun = $false
+                }
+            }
+            foreach ($channel in $Channels) {
+                Add-LiveCase -Cases $cases -Name "ch${channel}/initial-safe-off" `
+                    -Status $(if ($initialReasons[$channel].Count) { 'FAIL' } else { 'PASS' }) `
+                    -FailureReasons $initialReasons[$channel]
+            }
+        } else {
+            foreach ($channel in $Channels) {
+                $name = "ch${channel}/initial-safe-off"
+                $reasons = @()
+                $initialOffConfirmed = $false
+                try {
+                    Set-FullSafeOff -Name $name -Channel $channel
+                    $initialOffConfirmed = $true
+                    $mainOffByChannel[$channel] = $channel -notin $unconfirmedChannels
+                }
+                catch {
+                    [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                        -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                        -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                        -FallbackChannels @($channel))
+                    $reasons += $_.Exception.Message; $CanRun = $false
+                }
+                if ($initialOffConfirmed) {
+                    try { Assert-FullErrorQueue -Name "$name-errors" }
+                    catch {
+                        [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                            -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                            -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                            -FallbackChannels @($channel))
+                        $reasons += $_.Exception.Message; $CanRun = $false
+                    }
+                }
+                Add-LiveCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
+            }
         }
         foreach ($recipe in @($fullInventory)) {
             $evidence = Get-FullCaseEvidence $recipe
@@ -549,11 +842,19 @@ function Invoke-FullLiveCases {
                 )) {
                     throw 'Required external observation definition is missing or incomplete.'
                 }
-                foreach ($checked in (@($channel) + @($Channels | Where-Object { $_ -ne $channel }))) {
-                    $stage = if ($checked -eq $channel) { 'before' } else { "before-ch$checked" }
-                    $mainOffByChannel[$checked] = $false
-                    Set-FullSafeOff -Name "$($recipe.name)/$stage" -Channel $checked
-                    $mainOffByChannel[$checked] = $true
+                if ($Channels.Count -eq 2) {
+                    foreach ($checked in $Channels) { $mainOffByChannel[$checked] = $false }
+                    Set-FullGroupSafeOff -Name "$($recipe.name)/before"
+                    foreach ($checked in $Channels) {
+                        $mainOffByChannel[$checked] = $checked -notin $unconfirmedChannels
+                    }
+                } else {
+                    foreach ($checked in (@($channel) + @($Channels | Where-Object { $_ -ne $channel }))) {
+                        $stage = if ($checked -eq $channel) { 'before' } else { "before-ch$checked" }
+                        $mainOffByChannel[$checked] = $false
+                        Set-FullSafeOff -Name "$($recipe.name)/$stage" -Channel $checked
+                        $mainOffByChannel[$checked] = $checked -notin $unconfirmedChannels
+                    }
                 }
                 Assert-FullErrorQueue -Name "$($recipe.name)/before-errors"
                 $evidence.sync_reset_off = [ordered]@{
@@ -675,32 +976,72 @@ function Invoke-FullLiveCases {
             } catch {
                 $reasons += $_.Exception.Message
                 $unexpectedMainOnChannel = [int]$_.Exception.Data['MainOutputOnChannel']
-                if ($_.Exception.Data['TerminationUnconfirmed']) {
-                    $syncOffUnconfirmed = $true
-                    if (-not $syncOnInFlight) { $unconfirmedChannels += $recipeChannels }
-                }
+                [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                    -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                    -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                    -FallbackChannels $(if ($syncOnInFlight) { @() } else { $recipeChannels }) `
+                    -FallbackSync $true)
             } finally {
-                $cleanupOrder = if ($mainOnAttempted -or $unexpectedMainOnChannel -eq $channel) {
+                # Safe-off priority is the same at every stage: while a
+                # main output is known ON, not confirmed OFF, or covered
+                # by an unconfirmed termination, the next instrument
+                # operation is a main-output OFF retry. Sync OFF (which
+                # can wait out its own timeout) never queues ahead of it;
+                # a deferred Sync cleanup is recorded unconfirmed and the
+                # final stage still processes Sync after the final
+                # main-output safe-off.
+                $cleanupOrder = if ($mainOnAttempted -or $unexpectedMainOnChannel -eq $channel -or
+                    $unconfirmedChannels.Count) {
                     @($channel, 0)
                 } else { @(0, $channel) }
                 if ($unexpectedMainOnChannel -gt 0 -and $unexpectedMainOnChannel -ne $channel) {
                     $cleanupOrder = @($unexpectedMainOnChannel) + $cleanupOrder
                 }
                 $mainOffConfirmed = $true
-                if ($dualRecipe) {
-                    foreach ($affected in $recipeChannels) { $mainOffByChannel[$affected] = $false }
+                $deferSyncCleanup = $false
+                if ($Channels.Count -eq 2) {
+                    foreach ($affected in $Channels) { $mainOffByChannel[$affected] = $false }
                     try {
                         Set-FullGroupSafeOff -Name "$($recipe.name)/cleanup-group"
-                        foreach ($affected in $recipeChannels) { $mainOffByChannel[$affected] = $affected -notin $unconfirmedChannels }
-                    } catch { $mainOffConfirmed = $false; $cleanupReasons += $_.Exception.Message }
+                        foreach ($affected in $Channels) { $mainOffByChannel[$affected] = $affected -notin $unconfirmedChannels }
+                    } catch {
+                        [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                            -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                            -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                            -FallbackChannels $Channels)
+                        $mainOffConfirmed = $false; $cleanupReasons += $_.Exception.Message
+                        # Immediate retry: nothing, Sync included, runs
+                        # between a failed cleanup Group OFF and this.
+                        try {
+                            Set-FullGroupSafeOff -Name "$($recipe.name)/cleanup-group-retry"
+                            foreach ($affected in $Channels) { $mainOffByChannel[$affected] = $affected -notin $unconfirmedChannels }
+                            if (-not $unconfirmedChannels.Count) { $mainOffConfirmed = $true }
+                        } catch {
+                            [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                                -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                                -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                                -FallbackChannels $Channels)
+                            $cleanupReasons += $_.Exception.Message
+                            $deferSyncCleanup = $true
+                        }
+                    }
                     $cleanupOrder = @(0)
                 }
                 foreach ($checked in $cleanupOrder) {
                     if ($checked -eq 0) {
+                        if ($deferSyncCleanup -or $unconfirmedChannels.Count) {
+                            $evidence.sync_cleanup_status = 'unconfirmed'
+                            $cleanupReasons += 'Sync OFF cleanup was deferred until after the final main-output safe-off because main-output OFF was not confirmed.'
+                            continue
+                        }
                         try {
                             Set-FullSyncSafeOff -Name "$($recipe.name)/cleanup-sync"
                             $evidence.sync_cleanup_status = 'confirmed'
                         } catch {
+                            [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                                -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                                -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                                -FallbackSync $true)
                             $evidence.sync_cleanup_status = 'unconfirmed'
                             $cleanupReasons += "Sync OFF was not confirmed. $($_.Exception.Message)"
                         }
@@ -711,17 +1052,43 @@ function Invoke-FullLiveCases {
                             Set-FullSafeOff -Name "$($recipe.name)/$stage" -Channel $checked
                             $mainOffByChannel[$checked] = $checked -notin $unconfirmedChannels
                         } catch {
+                            [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                                -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                                -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                                -FallbackChannels @($checked))
                             $mainOffConfirmed = $false
                             $cleanupReasons += $_.Exception.Message
+                            # Same immediate-retry rule as Group OFF.
+                            try {
+                                Set-FullSafeOff -Name "$($recipe.name)/$stage-retry" -Channel $checked
+                                $mainOffByChannel[$checked] = $checked -notin $unconfirmedChannels
+                                if (-not $unconfirmedChannels.Count) { $mainOffConfirmed = $true }
+                            } catch {
+                                [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                                    -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                                    -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                                    -FallbackChannels @($checked))
+                                $cleanupReasons += $_.Exception.Message
+                                $deferSyncCleanup = $true
+                            }
                         }
                     }
                 }
-                if ($mainOffConfirmed) {
+                if ($mainOffConfirmed -and -not $deferSyncCleanup -and
+                    -not $unconfirmedChannels.Count) {
                     try { Assert-FullErrorQueue -Name "$($recipe.name)/cleanup-errors" }
-                    catch { $cleanupReasons += $_.Exception.Message }
+                    catch {
+                        [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                            -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                            -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                            -FallbackChannels $recipeChannels -FallbackSync $true)
+                        $cleanupReasons += $_.Exception.Message
+                    }
                 }
-                if ($channel -in $unconfirmedChannels) {
-                    $cleanupReasons += "Safe OFF for CH$channel remains unconfirmed after incomplete subprocess termination."
+                foreach ($affected in $Channels) {
+                    if ($affected -in $unconfirmedChannels) {
+                        $cleanupReasons += "Safe OFF for CH$affected remains unconfirmed after incomplete subprocess termination."
+                    }
                 }
                 if ($syncOffUnconfirmed) {
                     # An OFF readback cannot rule out a write from a process that may still run.
@@ -759,29 +1126,114 @@ function Invoke-FullLiveCases {
         }
     } finally {
         # Recheck unconfirmed main outputs before global Sync (channel 0).
-        $finalOffOrder = @($Channels | Where-Object { -not $mainOffByChannel[$_] }) +
-            @(0) + @($Channels | Where-Object { $mainOffByChannel[$_] })
-        foreach ($channel in $finalOffOrder) {
+        # On dual-channel instruments one Group OFF covers both channels;
+        # each channel's final evidence comes from that single operation
+        # plus any unconfirmed-termination record.
+        $runFinalSync = {
             $reasons = @()
-            if ($channel -eq 0) {
-                $name = 'sync/final-safe-off'
-                try { Set-FullSyncSafeOff -Name $name }
-                catch { $reasons += "Sync OFF was not confirmed. $($_.Exception.Message)" }
-                if ($syncOffUnconfirmed) {
-                    $reasons += 'Sync OFF remains unconfirmed after incomplete subprocess termination.'
+            try { Set-FullSyncSafeOff -Name 'sync/final-safe-off' }
+            catch {
+                [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                    -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                    -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) -FallbackSync $true)
+                $reasons += "Sync OFF was not confirmed. $($_.Exception.Message)"
+            }
+            if ($syncOffUnconfirmed) {
+                $reasons += 'Sync OFF remains unconfirmed after incomplete subprocess termination.'
+            }
+            Add-LiveCase -Cases $cases -Name 'sync/final-safe-off' `
+                -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
+        }
+        if ($Channels.Count -eq 2) {
+            $runFinalGroup = {
+                $finalReasons = @{ 1 = @(); 2 = @() }
+                try { Set-FullGroupSafeOff -Name 'group/final-safe-off' }
+                catch {
+                    [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                        -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                        -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                        -FallbackChannels $Channels)
+                    $channelReasons = $_.Exception.Data['ChannelReasons']
+                    foreach ($channel in $Channels) {
+                        if ($channelReasons -and $channelReasons[$channel].Count) {
+                            $finalReasons[$channel] = @($channelReasons[$channel])
+                        } elseif ($channelReasons) {
+                            $finalReasons[$channel] = @()
+                        } else {
+                            $finalReasons[$channel] = @($_.Exception.Message)
+                        }
+                    }
+                    # Immediate retry before Sync or any later operation;
+                    # the first failure's evidence above is retained even
+                    # when the retry confirms OFF.
+                    try { Set-FullGroupSafeOff -Name 'group/final-safe-off-retry' }
+                    catch {
+                        [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                            -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                            -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                            -FallbackChannels $Channels)
+                        $retryReasons = $_.Exception.Data['ChannelReasons']
+                        foreach ($channel in $Channels) {
+                            if ($retryReasons -and $retryReasons[$channel].Count) {
+                                $finalReasons[$channel] += @($retryReasons[$channel])
+                            } elseif (-not $retryReasons) {
+                                $finalReasons[$channel] += @($_.Exception.Message)
+                            }
+                        }
+                    }
                 }
-            } else {
-                $name = "ch${channel}/final-safe-off"
-                try {
-                    if ($dualAttempted) { Set-FullGroupSafeOff -Name $name }
-                    else { Set-FullSafeOff -Name $name -Channel $channel }
-                }
-                catch { $reasons += $_.Exception.Message }
-                if ($channel -in $unconfirmedChannels) {
-                    $reasons += "Safe OFF for CH$channel remains unconfirmed after incomplete subprocess termination."
+                foreach ($channel in $Channels) {
+                    $reasons = @($finalReasons[$channel])
+                    if ($channel -in $unconfirmedChannels) {
+                        $reasons += "Safe OFF for CH$channel remains unconfirmed after incomplete subprocess termination."
+                    }
+                    Add-LiveCase -Cases $cases -Name "ch${channel}/final-safe-off" `
+                        -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) `
+                        -FailureReasons $reasons
                 }
             }
-            Add-LiveCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
+            if (@($Channels | Where-Object { -not $mainOffByChannel[$_] }).Count) {
+                & $runFinalGroup
+                & $runFinalSync
+            } else {
+                & $runFinalSync
+                & $runFinalGroup
+            }
+        } else {
+            $finalOffOrder = @($Channels | Where-Object { -not $mainOffByChannel[$_] }) +
+                @(0) + @($Channels | Where-Object { $mainOffByChannel[$_] })
+            foreach ($channel in $finalOffOrder) {
+                if ($channel -eq 0) {
+                    & $runFinalSync
+                } else {
+                    $name = "ch${channel}/final-safe-off"
+                    $reasons = @()
+                    try { Set-FullSafeOff -Name $name -Channel $channel }
+                    catch {
+                        [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                            -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                            -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                            -FallbackChannels @($channel))
+                        $reasons += $_.Exception.Message
+                        # Immediate retry, same rule as Group OFF; the
+                        # first failure's evidence is retained.
+                        try { Set-FullSafeOff -Name "$name-retry" -Channel $channel }
+                        catch {
+                            [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                                -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                                -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                                -FallbackChannels @($channel))
+                            $reasons += $_.Exception.Message
+                        }
+                    }
+                    if ($channel -in $unconfirmedChannels) {
+                        $reasons += "Safe OFF for CH$channel remains unconfirmed after incomplete subprocess termination."
+                    }
+                    Add-LiveCase -Cases $cases -Name $name `
+                        -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) `
+                        -FailureReasons $reasons
+                }
+            }
         }
     }
 }
@@ -873,14 +1325,25 @@ $report = [pscustomobject][ordered]@{
 if ($Suite -eq 'full') { $report | Add-Member -NotePropertyName git_clean -NotePropertyValue $true }
 $powershellPath = (Get-Process -Id $PID).Path
 $preflightDirectory = Join-Path $run.Private "preflight"
+# Preflight artifacts keep the established _preflight/run_*/ layout.
+# This run passes a unique run-directory suffix and a pointer path inside
+# its own private directory; Preflight writes its run directory name
+# there, so the report can be attributed to this run alone among
+# historical or parallel runs sharing _preflight and located by exact
+# path without enumerating _preflight (which may not be enumerable).
+$preflightRoot = Join-Path $OutputRoot '_preflight'
+$preflightRunSuffix = [Guid]::NewGuid().ToString('N').Substring(0, 16)
+$preflightRunPointer = Join-Path $preflightDirectory 'run-directory.txt'
 $preflightArguments = @(
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', (Join-Path $PSScriptRoot 'preflight-cli.ps1'),
     '-Target', $expectedModel, '-Suite', $Suite, '-Python', $Python,
-    '-OutputRoot', (Join-Path $OutputRoot '_preflight')
+    '-OutputRoot', $preflightRoot, '-RunSuffix', $preflightRunSuffix,
+    '-RunPointerPath', $preflightRunPointer
 )
 if ($DebugArtifacts) { $preflightArguments += '-DebugArtifacts' }
 if ($Suite -eq 'full' -and $modesSpecified) { $preflightArguments += @('-Modes', ($selectedModes -join ',')) }
+$preflightRoot = Get-FullPath -Path $preflightRoot -BaseRoot $repoRoot
 $preflightProcess = $null
 try {
     $preflightProcess = Invoke-CapturedCommand -Name 'preflight' -FilePath $powershellPath `
@@ -892,11 +1355,17 @@ try {
     if ($preflightProcess.exit_code -eq 0) {
         Add-LiveCase -Cases $cases -Name "preflight" -Status PASS -Process $preflightProcess
     } else {
+        $preflightReasons = @(Get-PreflightFailureReasons -PreflightRoot $preflightRoot `
+            -RunSuffix $preflightRunSuffix -RunPointerPath $preflightRunPointer `
+            -ExpectedModel $expectedModel -Resource $Resource)
+        if ($preflightReasons.Count -eq 0) {
+            $preflightReasons = @("Preflight exited with code $($preflightProcess.exit_code).")
+        }
         Add-LiveCase `
             -Cases $cases `
             -Name "preflight" `
             -Status FAIL `
-            -FailureReasons "Preflight exited with code $($preflightProcess.exit_code)." `
+            -FailureReasons $preflightReasons `
             -Process $preflightProcess
     }
 } catch {
@@ -979,7 +1448,7 @@ if ($capabilityReasons.Count -eq 0) {
 $channels = @(1..$channelCount)
 try {
     $applicableModes = if ($Suite -eq 'full') {
-        @(Get-ApplicableValidationModes -Modes $selectedModes -Capabilities $payload.capabilities -RejectUnsupportedArbitrary:($modesSpecified))
+        @(Get-ApplicableValidationModes -Modes $selectedModes -Capabilities $payload.capabilities -RejectUnsupportedArbitrary:($modesSpecified) -ModelId $expectedModel)
     } else { @() }
     $fixtureDirectory = Join-Path $run.Private 'fixtures'
     $fixtures = if ($Suite -eq 'full' -and (
@@ -1071,20 +1540,26 @@ Write-Host "  - Each exercised channel is forced OFF before configuration."
 Write-Host "  - The runner commands each exercised channel OFF after validation."
 Write-Host "  - Best-effort OFF cleanup is attempted after failures."
 Write-Host "  - No resource scanning or guessing is performed."
-if ($Suite -eq 'full' -and -not $PlanOnly) {
-    Write-Host "  - Real Full resets the instrument before every independent case; all outputs are checked OFF."
-    $report | Add-Member -NotePropertyName sync_reset_safety -NotePropertyValue ([ordered]@{
-        warning = '*RST may briefly enable the front-panel Sync BNC. Check its wiring and disconnect any sensitive equipment before continuing.'
-        wiring_confirmed = $false
-    })
-    Write-Host "  - WARNING: $($report.sync_reset_safety.warning)"
-    if ('output' -in $applicableModes) {
-        Write-Host '  - The Sync control case explicitly enables Sync before turning it OFF.'
+if ($Suite -eq 'full') {
+    Write-Host "  - Real Full resets the instrument before every independent case; all outputs are checked OFF before and after reset."
+    Write-Host "  - The reset clears residual Tracking, Coupling, or Combine topology; previous instrument settings are not restored."
+    if ($channelCount -eq 2) {
+        Write-Host "  - Dual-channel safe-off uses Group OFF to confirm both outputs OFF at every stage."
+    }
+    if (-not $PlanOnly) {
+        $report | Add-Member -NotePropertyName sync_reset_safety -NotePropertyValue ([ordered]@{
+            warning = '*RST may briefly enable the front-panel Sync BNC. Check its wiring and disconnect any sensitive equipment before continuing.'
+            wiring_confirmed = $false
+        })
+        Write-Host "  - WARNING: $($report.sync_reset_safety.warning)"
+        if ('output' -in $applicableModes) {
+            Write-Host '  - The Sync control case explicitly enables Sync before turning it OFF.'
+        }
     }
 } else {
     Write-Host "  - No reset, preset or recall is performed."
+    Write-Host "  - Coupling or tracking is not changed automatically."
 }
-Write-Host "  - Coupling or tracking is not changed automatically."
 if ($Suite -eq 'full' -and 'arbitrary' -in $applicableModes) {
     Write-Host '  - Arbitrary Clear permanently removes ALL volatile waveforms and sequences on the selected channel.'
     Write-Host '  - In Real Live, each Clear case requires a separate typed CLEAR confirmation.'

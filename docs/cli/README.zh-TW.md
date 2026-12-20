@@ -1211,6 +1211,8 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 | `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`；Full 需要專案 Python |
 | `-OutputRoot` | `.tmp_tests\cli_preflight` | 驗證產物目錄 |
 | `-DebugArtifacts` | 關閉 | 預設停用；額外私人診斷及去識別化的公開證據 |
+| `-RunSuffix` | 隨機 | run 目錄後綴；live runner 傳入唯一值，以在 `_preflight/run_*/` 中辨識其內嵌 Preflight 報告 |
+| `-RunPointerPath` | 無 | live runner 私人目錄內的指標檔；Preflight 將其 run 目錄名寫入，runner 以精確路徑定位報告、不列舉 `_preflight` |
 
 #### Live runner 參數
 
@@ -1304,6 +1306,7 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - Real Full 在進入 Sequence 或基本工作流程的下一步前，回讀正弦波、方波和三角波設定。雙通道 Bus Trigger 案例在開啟輸出前，確認兩個通道的 Burst 設定及 Bus 觸發來源。
 - 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。
 - 只有 Real Live Full 執行此重設。
+- Real Full 會重新設定儀器，不保證還原驗證前的狀態。雙通道儀器在每個安全關閉階段以 Group OFF 確認兩個輸出皆 OFF，案例重設會清除殘留的 Tracking、Coupling 或 Combine 狀態；案例失敗即使清理成功仍為 FAIL。
 
 ## 疑難排解
 
