@@ -1011,7 +1011,8 @@ uv run wavegen-tool configure-sine --simulate --frequency-hz 1000 `
 
 | 命令 | 驗證項目 |
 | --- | --- |
-| `configure-square`、`configure-ramp`、`configure-triangle` | 已設定相位（`--phase-deg`） |
+| `configure-square` | 已設定相位（`--phase-deg`）及占空比（`--duty-cycle-percent`） |
+| `configure-ramp`、`configure-triangle` | 已設定相位（`--phase-deg`） |
 | `configure-prbs` | PRBS pattern 與 edge time |
 | `configure-square-sweep` | Sweep 載波占空比 |
 | `configure-ramp-sweep` | Sweep 載波對稱性 |
@@ -1184,8 +1185,9 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 | `dual-channel` | 33510B/33512B 的雙通道相位、Group Output 及 Bus 觸發、頻率／電壓耦合、追蹤、另一通道調變及 Combine |
 | `basic-workflows` | 定時輸出、雙向 Amplitude Ramp 與 Frequency Step、Output Cycle、Waveform Sequence、Sine/Square/Triangle Quick Output Preset，以及模擬 Worker 取消與停止 |
 
-- Full Static 與 Sweep 案例使用 `--verify-waveform-readback`，在輸出 OFF 時比較已設定的 Square、Ramp、Triangle 相位、PRBS pattern 及 edge time、Square Sweep 占空比及 Ramp Sweep 對稱性與讀回值。
+- Full Static 與 Sweep 案例使用 `--verify-waveform-readback`，在輸出 OFF 時讀回已設定的 Square、Ramp、Triangle 相位、Square 與 Square Sweep 占空比、PRBS pattern 及 edge time，以及 Ramp Sweep 對稱性。
 - Pulse 相位使用 Pulse 設定已內建的讀回。
+- Software Sequence 和 Basic Workflows 在每個 Sine、Square 及 Triangle 設定步驟讀回確認後才繼續。Square 也會驗證占空比。
 - Preflight 檢查模擬讀回，PlanOnly 顯示預定驗證。
 
 `-Suite full -Modes burst` 包含兩個非零 Burst 起始相位案例。這些貢獻者驗證案例保持輸出 OFF，透過讀回驗證已設定相位。量測實體波形行為需要另行授權的觀察。每當選擇 Burst，Preflight 也會檢查無效相位遭拒絕。在獲授權的 Real Live 執行前，Preflight 與 PlanOnly 使用相同模式選擇。
@@ -1194,7 +1196,7 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 - All-target Preflight 依 Core 能力選取適用案例；對單一目標明確要求不支援的 Arbitrary/Sequence 會遭拒絕。
 - 所選子集 PASS 僅證明該子集。
 - Arbitrary/Sequence 實機執行使用僅供貢獻者的 Core 途徑，而非一般 CLI 或 Worker Product Live。
-- 只有 Real Full 可在獨立案例間重設，為經授權的觀察試驗明確啟用輸出，且須獨立確認安全 OFF。
+- 只有 Real Full 可在獨立案例間重設，為經授權的案例明確啟用輸出，且須獨立確認安全 OFF。
 - 所選通道的揮發性記憶體 Clear 會刪除全部 segment 與 Sequence；PlanOnly 會指出此操作，Real Live 則要求操作人員在該步驟另外輸入 `CLEAR`。
 
 ### 腳本參數
@@ -1275,16 +1277,16 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - 拒絕重新導向輸入；按 Enter 啟動，Ctrl+C 取消。
 - Runner 不掃描、猜測或自動選擇 Resource。
 - Smoke 保持輸出 OFF。
-- Full 僅為輸出控制及經確認的觀察案例使用輸出。
-- Real Full 需要示波器及另一個 Ext Trig/Gate 來源。
-- 未確認的觀察會使 Full 失敗。
+- Full 只在明確授權的案例啟用主輸出。啟動前確認負載與接線安全。
+- PlanOnly 列出需要示波器與獨立訊號源的外部 Trigger/Gate 案例。未確認準備就緒或觀察結果，該必要案例會失敗。
+- 其他案例自動檢查指令結果、儀器回讀與安全清理。這些檢查不量測實體波形或播放時序。
 
 - 兩個腳本一般保留 `shareable/report.json` 與 `shareable/summary.md`。
 - 使用 `-DebugArtifacts` 取得詳細診斷。
 - 所有 `private/` 產物應保留在本機。
 - 產物處理、證據接收及 Product Live 決策請參閱 [Contributing](../CONTRIBUTING.md)。
 
-**Real Live Full 是需主動同意的硬體操作**，不是一般文件或 CI 檢查。僅在準備實體儀器、示波器、獨立外部 Trigger/Gate 來源、乾淨的 Git 工作樹及操作人員確認後，才可不帶 `-PlanOnly` 呼叫同一 Runner：
+**Real Live Full 是需主動同意的硬體操作**，不是一般文件或 CI 檢查。先備妥儀器與安全接線，確認 Git 工作樹乾淨並取得操作授權，再移除 `-PlanOnly` 執行。
 
 ```powershell
 .\scripts\live-cli-check.ps1 `
@@ -1298,7 +1300,8 @@ PlanOnly 需要精確預定 Resource，但不開啟 VISA、接觸硬體或傳送
 - 不同於一般 CLI/Worker 控制，明確啟動的 Real Live Full 在確認主輸出與 Sync 皆 OFF 後，於**每個獨立案例**前執行有界限的 `*RST`。
 - 等待 `*OPC?`、再次關閉 Sync、驗證安全 OFF 狀態並檢查有界限的錯誤佇列。
 - **重設可能短暫啟用 Sync BNC。** 確認 Real Full 前須檢查接線並斷開敏感設備。不安全或失敗的重設會阻止後續案例。
-- Real Full 可為允許的觀察案例明確啟用主輸出，這些案例需要示波器觀察與安全 OFF 清理。
+- 主輸出案例透過儀器狀態或 Sequence 步驟結果驗證 ON/OFF，再執行安全 OFF 清理。原生 Sequence 檢查揮發性記憶體清單、選定名稱、觸發設定及可回讀的播放設定。
+- Real Full 在進入 Sequence 或基本工作流程的下一步前，回讀正弦波、方波和三角波設定。雙通道 Bus Trigger 案例在開啟輸出前，確認兩個通道的 Burst 設定及 Bus 觸發來源。
 - 專用 Sync 控制案例透過儀器讀回檢查 Sync ON 再 OFF。
 - 只有 Real Live Full 執行此重設。
 

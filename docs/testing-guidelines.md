@@ -321,25 +321,23 @@ not full-scope Product Live admission evidence.
 on a single target without two-channel capability fails closed; all-target
 Preflight skips it for that model. Single-channel phase synchronization
 belongs to `static`: configure a primary sine and an internal Sum sine,
-synchronize their phases with output OFF, then observe the bounded summed
-signal and confirm CH1 OFF. The simulator verifies configuration, sequence
-ordering and readback, not physical phase alignment. Joint sequence cleanup
-has a representative `software-sequence` case. The dual-channel recipes share the existing inventory
-and software sequence path so simulation retains dependent channel state.
-Real Live observations require both channel connections, interactive approval
-and confirmed group OFF. They must not be executed without authorization.
+synchronize their phases with output OFF, and verify the resulting settings
+and output states. The dual-channel recipes share the software sequence path
+so simulation retains dependent channel state. Validate intermediate joint
+readbacks, explicit ON/OFF transitions, and confirmed group cleanup.
 Independent write guards and group OFF failure paths are covered with
-hardware-free tests; no simulation result extends Product Live support.
+hardware-free tests.
 
 `basic-workflows` checks expanded sequence order, scheduled waits, output
 continuity during amplitude updates, List Sweep settings, presets, and
-confirmed cleanup. Its Preflight also exercises CANCEL and graceful STOP
-on a local simulated Worker. Real Live observations apply to workflow output
-and use the existing Contributor safeguards.
-For Frequency Step, verify the configured start frequency while output is OFF
-and confirm Output ON precedes LIST initiation. Use a scope in the authorized
-Real Live case to check the frequency order, first and last dwell, absence of
-a repeated pass, and final OFF.
+confirmed cleanup. Sine, Square, and Triangle configuration is checked by
+readback at the step that applies it, including Square duty cycle. Preflight
+also exercises CANCEL and graceful STOP on a local simulated Worker.
+For Frequency Step, verify the frequency list
+and dwell settings, configured start frequency, execution completion, trigger
+restoration, and final OFF. Verify that Output ON precedes List initiation in
+the instrument command tests. Physical playback order and dwell timing are
+outside routine Full acceptance.
 
 Smoke remains a representative Sine sanity check and never enables output:
 `smoke PASS != all implemented features validated`.
@@ -358,9 +356,11 @@ confirmation immediately before its Real Live command. No unattended Clear.
 Full includes `software-sequence` by default. To check only its feature
 cases, pass `-Suite full -Modes software-sequence`. The mode uses one CLI
 invocation per sequence, with hardware-free dry-run and simulation checks,
-a PlanOnly inventory, and operator-confirmed Real Full observation when an
-output is enabled. Arbitrary cases apply only to models that support Arbitrary
-and use the contributor live route. The existing `sequence` mode covers native
+a PlanOnly inventory, and automatic Real Full verification of the applicable
+settings, output states, and cleanup. Product Live and Contributor Validation
+use the same required configuration readback for equivalent steps. Arbitrary
+cases apply only to models that support Arbitrary and use the contributor live
+route. The existing `sequence` mode covers native
 Arbitrary sequences. Software Sequence execution does not reset the instrument.
 The bounded Real Live Full reset is performed by the runner before each
 independent case, including cases selected through `-Modes software-sequence`.
@@ -396,11 +396,15 @@ child without changing the parent environment. PlanOnly does not load it.
 Evidence from one backend/transport combination does not establish another.
 Required FAIL/N/A, missing cases, cleanup errors, unconfirmed OFF, dirty or
 unbounded final queue, and shareable generation failure must fail the gate.
-Only output-control and operator-confirmed observation cases may enable output.
-Real Live Full resets before each independent case (not between its steps);
-reset or safe-off failure fails that case and blocks subsequent cases.
-Verify best-effort OFF after a failure after ON, and require an affirmative
-observation for a functional pass. Keep the List-to-List-to-CW transition intact.
+Main output requires explicit case authorization and initial operator
+approval. Real Live Full resets before each independent case. Reset or safe-off
+failure fails the case and blocks subsequent cases. Verify best-effort OFF
+after a failure after ON. Require preparation and affirmative observation for
+External Trigger and External Gate cases. Keep the List-to-List-to-CW
+transition intact. Native Sequence acceptance includes independent catalog,
+selection, trigger, and playback-setting checks. Verify the descriptor in
+hardware-free tests and fail Live cases when applicable readback is missing
+or incorrect.
 
 ### Evidence
 

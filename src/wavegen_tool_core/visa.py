@@ -5839,7 +5839,8 @@ def configure_square(
         independent_channel_guard=True,
         verify_readback=verify_readback,
         waveform_readback_headers=(
-            _PHASE_READBACK_HEADERS if verify_waveform_readback else ()
+            (*_PHASE_READBACK_HEADERS, "SOURce1:FUNCtion:SQUare:DCYCle")
+            if verify_waveform_readback else ()
         ),
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,

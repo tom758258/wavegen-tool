@@ -468,20 +468,23 @@ function Read-LiveConfirmation {
 function Get-FullCaseEvidence {
     param($Recipe)
 
+    $observation = if ($Recipe.PSObject.Properties['observation']) { $Recipe.observation }
+    $requiresObservation = $null -ne $observation -or
+        ($Recipe.PSObject.Properties['observation_required'] -and $Recipe.observation_required)
     return [ordered]@{
         channel = $Recipe.channel
         family = $Recipe.family
         required = $Recipe.required
-        verification_method = if ($Recipe.observation) { 'operator-observed-output' }
+        verification_method = if ($requiresObservation) { 'operator-observed-output' }
             elseif ($Recipe.family -in @('sync-configuration', 'sync-control')) { 'sync-readback-and-main-output-status' }
             else { 'cli-result-and-instrument-status' }
         evidence_level = $null
         cleanup_status = 'not-run'
         sync_reset_off = $null
         sync_cleanup_status = $null
-        manual_observation = if ($Recipe.observation) {
+        manual_observation = if ($requiresObservation) {
             [ordered]@{
-                expected = $Recipe.observation.expected
+                expected = if ($observation -is [System.Collections.IDictionary]) { $observation['expected'] } else { $null }
                 response = 'not-completed'
             }
         } else { $null }
@@ -525,14 +528,27 @@ function Invoke-FullLiveCases {
             $recipeChannels = if ($dualRecipe) { @(1, 2) } else { @($channel) }
             foreach ($tested in $recipeChannels) { if ($tested -notin $channelsTested) { [void]$channelsTested.Add($tested) } }
             if ($dualRecipe) { $dualAttempted = $true }
-            $observation = $recipe.observation
-            $externalInput = if ($observation) { $observation['input'] }
+            $observation = if ($recipe.PSObject.Properties['observation']) { $recipe.observation }
+            $requiresObservation = $null -ne $evidence.manual_observation
+            $allowOutputOn = $recipe.PSObject.Properties['allow_output_on'] -and
+                $recipe.allow_output_on -is [bool] -and $recipe.allow_output_on
+            $holdSeconds = if ($recipe.PSObject.Properties['hold_seconds']) { $recipe.hold_seconds } else { 0 }
             $reasons = @()
             $cleanupReasons = @()
             $mainOnAttempted = $false
             $unexpectedMainOnChannel = 0
             $syncOnInFlight = $false
             try {
+                if ($requiresObservation -and (
+                    $observation -isnot [System.Collections.IDictionary] -or
+                    $observation['input'] -notin @('external-trigger', 'external-gate') -or
+                    $observation['idle'] -notin @('low', 'high') -or
+                    [string]::IsNullOrWhiteSpace($observation['action']) -or
+                    [string]::IsNullOrWhiteSpace($observation['expected']) -or
+                    $observation['seconds'] -isnot [int] -or $observation['seconds'] -le 0
+                )) {
+                    throw 'Required external observation definition is missing or incomplete.'
+                }
                 foreach ($checked in (@($channel) + @($Channels | Where-Object { $_ -ne $channel }))) {
                     $stage = if ($checked -eq $channel) { 'before' } else { "before-ch$checked" }
                     $mainOffByChannel[$checked] = $false
@@ -553,16 +569,13 @@ function Invoke-FullLiveCases {
                     $mainOffByChannel[$checked] = $true
                 }
                 Assert-FullErrorQueue -Name "$($recipe.name)/reset-errors"
-                if ($observation) {
+                if ($requiresObservation) {
                     Write-Host ""
                     Write-Host "$targetCapabilityModel CH${channel} - $($recipe.name)"
-                    if ($dualRecipe) { Write-Host "Connect both CH1 and CH2 Output BNCs to separate scope channels with 50-ohm termination." }
-                    else { Write-Host "Connect the front-panel CH$channel Output BNC to a scope with a 50-ohm termination." }
-                    if ($externalInput) {
-                        Write-Host 'Use the chassis-referenced rear-panel Ext Trig BNC. Confirm Trigger Out is disabled before connecting the external source.'
-                        Write-Host "Check grounding and the Ext Trig input limits in the $targetCapabilityModel manual."
-                        Write-Host "Set the source to $($observation.idle) and hold that level until prompted."
-                    }
+                    Write-Host "Connect the front-panel CH$channel Output BNC to a scope with a 50-ohm termination."
+                    Write-Host 'Use the chassis-referenced rear-panel Ext Trig BNC. Confirm Trigger Out is disabled before connecting the external source.'
+                    Write-Host "Check grounding and the Ext Trig input limits in the $targetCapabilityModel manual."
+                    Write-Host "Set the source to $($observation.idle) and hold that level until prompted."
                     Write-Host "Configuration: $($recipe.steps[0].arguments -join ' ')"
                     Write-Host "Expected: $($observation.expected)"
                     if (-not (Read-LiveConfirmation 'Press Enter when ready, type Skip if equipment is unavailable, or Ctrl+C to cancel')) {
@@ -591,14 +604,14 @@ function Invoke-FullLiveCases {
                     } elseif ($recipe.family -eq 'basic-workflows') {
                         $turningOn = $step.workflow_intent.output_on
                     }
-                    if ($turningOn -and -not $observation -and $recipe.family -cne 'output-control') {
-                        throw 'Output ON is restricted to output-control and confirmed observation cases.'
+                    if ($turningOn -and -not $allowOutputOn) {
+                        throw 'Output ON requires explicit authorization in the validation case.'
                     }
                     $turningSyncOn = $command -eq 'sync-output' -and $step.arguments[2] -eq 'on'
                     if ($turningSyncOn -and $recipe.family -cne 'sync-control') {
                         throw 'Sync ON is restricted to its dedicated control case.'
                     }
-                    if ($command -eq 'trigger' -and $observation) {
+                    if ($command -eq 'trigger' -and $holdSeconds -gt 0) {
                         Start-Sleep -Seconds 2
                         Write-Host 'Sending Bus trigger.'
                     }
@@ -606,11 +619,6 @@ function Invoke-FullLiveCases {
                     if ($turningOn) {
                         $mainOnAttempted = $true
                         foreach ($affected in $recipeChannels) { $mainOffByChannel[$affected] = $false }
-                    }
-                    if ($command -eq 'run-software-sequence' -and $turningOn) {
-                        Write-Host "Observe channel(s) $($recipeChannels -join ', ') now. The software sequence will turn output OFF."
-                    } elseif ($recipe.family -eq 'basic-workflows' -and $turningOn) {
-                        Write-Host "Observe CH$channel now. The workflow will turn output OFF."
                     }
                     $syncOnInFlight = $turningSyncOn
                     $result = Invoke-FullCommand -Name $name -Arguments $step.arguments -Channel $commandChannel
@@ -657,10 +665,12 @@ function Invoke-FullLiveCases {
                     }
                     Assert-FullErrorQueue -Name "$name-errors"
                 }
-                if ($observation -and $recipe.family -ne 'basic-workflows' -and $recipe.steps[0].arguments[0] -ne 'run-software-sequence') {
-                    if ($externalInput) { Write-Host $observation.action }
+                if ($requiresObservation) {
+                    Write-Host $observation.action
                     Write-Host "Observe CH$channel for $($observation.seconds) seconds. Output will then turn off."
                     Start-Sleep -Seconds $observation.seconds
+                } elseif ($holdSeconds -gt 0) {
+                    Start-Sleep -Seconds $holdSeconds
                 }
             } catch {
                 $reasons += $_.Exception.Message
@@ -721,8 +731,8 @@ function Invoke-FullLiveCases {
                 $evidence.cleanup_status = if ($cleanupReasons.Count) { 'FAIL' } else { 'PASS' }
                 $reasons += $cleanupReasons | ForEach-Object { "Cleanup: $_" }
             }
-            if ($observation -and -not $reasons.Count) {
-                if ($externalInput) { Write-Host 'Disable and disconnect the external source before answering.' }
+            if ($requiresObservation -and -not $reasons.Count) {
+                Write-Host 'Disable and disconnect the external source before answering.'
                 $answer = $null
                 try { $answer = Read-Host 'Did you observe the expected behavior? Enter Yes or No' }
                 catch { $reasons += 'Operator observation was interrupted.' }
@@ -736,7 +746,7 @@ function Invoke-FullLiveCases {
                 }
             }
             if (-not $reasons.Count) {
-                $evidence.evidence_level = if ($observation -or $recipe.family -in @('output-control', 'sync-control')) { 'live-functional' } else { 'live-config' }
+                $evidence.evidence_level = if ($requiresObservation -or $mainOnAttempted -or $recipe.family -eq 'sync-control') { 'live-functional' } else { 'live-config' }
             }
             Add-LiveCase -Cases $cases -Name $recipe.name -Evidence $evidence `
                 -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
@@ -1021,6 +1031,10 @@ foreach ($caseName in $plannedCases) {
     Write-Host "  $caseName"
 }
 if ($Suite -eq 'full') {
+    $observedCases = @($fullInventory | Where-Object { (Get-FullCaseEvidence $_).manual_observation } | ForEach-Object name)
+    if ($observedCases.Count) {
+        Write-Host "  External Trigger/Gate observations: $($observedCases -join ', ')"
+    }
     foreach ($recipe in @($fullInventory | Where-Object { $_.steps[0].arguments[0] -eq 'run-software-sequence' })) {
         $intent = $recipe.steps[0].sequence_intent
         Write-Host "  $($recipe.name) intent - Output ON: $($intent.output_on), waveform uploads: $($intent.upload_count)"
@@ -1044,10 +1058,12 @@ if ($Suite -eq 'full' -and 'burst' -in $applicableModes) {
     Write-Host '  - Nonzero Burst start phase cases use Contributor Validation and keep the output OFF.'
 }
 if ($Suite -eq 'full') {
-    Write-Host "  - Only output-control and confirmed observation cases use Output ON."
-    Write-Host "  - Prepare a scope with a 50-ohm termination and a separate Ext Trig/Gate source for CH1 observations."
-    Write-Host "  - The rear-panel Ext Trig BNC is chassis-referenced. Follow the target model's input limits and grounding instructions."
-    Write-Host "  - Every observation is required for a Real Full PASS."
+    Write-Host "  - Main output is enabled only in explicitly authorized validation cases. Check that all connected loads and wiring are safe."
+    if ($observedCases.Count) {
+        Write-Host "  - Prepare a scope with a 50-ohm termination and a separate Ext Trig/Gate source for the listed CH1 cases."
+        Write-Host "  - The rear-panel Ext Trig BNC is chassis-referenced. Follow the target model's input limits and grounding instructions."
+        Write-Host "  - External Trigger/Gate cases require preparation and result confirmation."
+    }
 } else {
     Write-Host "  - Output ON will not be used."
 }
@@ -1098,7 +1114,7 @@ Write-Host ""
 $confirmed = $false
 try {
     $prompt = if ($Suite -eq 'full') {
-        'Press Enter to confirm the Sync BNC wiring is safe for reset and Sync ON, or Ctrl+C to cancel'
+        'Press Enter to authorize Real Full and confirm main output loads and Sync BNC wiring are safe, or Ctrl+C to cancel'
     } else { 'Press Enter to begin Live validation, or Ctrl+C to cancel' }
     $confirmed = Read-LiveConfirmation $prompt
 } catch {

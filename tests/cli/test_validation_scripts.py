@@ -615,29 +615,26 @@ def _assert_full_inventory(inventory, model, channels):
             args = case["steps"][0]["arguments"]
             assert args[args.index("--start-frequency-hz") + 1] == "2"
             assert args[args.index("--stop-frequency-hz") + 1] == "8"
+    holds = {
+        "ch1/burst-bus": 5, "ch1/burst-timer": 14,
+        "ch1/sweep-sine-bus": 7, "ch1/sweep-sine-timer": 7, "ch1/list-bus-trigger": 4,
+    }
+    if model != "33510b":
+        holds["ch1/sequence-bus-functional"] = 8
+    assert {case["name"]: case["hold_seconds"] for case in inventory if case.get("hold_seconds")} == holds
     for case in inventory:
-        for step in case["steps"]:
-            if step["arguments"][:3] == ["output", "--state", "on"]:
-                assert case["family"] == "output-control" or case["observation"]
-    observed = {case["name"] for case in primary if case["observation"]}
+        turns_on = any(
+            step["arguments"][:3] == ["output", "--state", "on"]
+            or step.get("sequence_intent", {}).get("output_on") is True
+            or step.get("workflow_intent", {}).get("output_on") is True
+            for step in case["steps"]
+        )
+        assert case["allow_output_on"] is turns_on
+    observed = {case["name"] for case in inventory if case["observation"]}
     assert observed == {
-        "ch1/burst-bus", "ch1/burst-timer", "ch1/burst-external", "ch1/burst-external-negative",
-        "ch1/burst-gated", "ch1/burst-gated-inverted", "ch1/sweep-sine-bus",
-        "ch1/sweep-sine-timer", "ch1/sweep-external-positive",
-        "ch1/sweep-external-negative", "ch1/list-bus-trigger", "ch1/software-sequence-basic",
-        "ch1/timed-output", "ch1/amplitude-ramp", "ch1/output-cycle",
-        "ch1/waveform-sequence", "ch1/frequency-step", "ch1/amplitude-ramp-descending",
-        "ch1/frequency-step-descending",
-    } | ({
-        "ch1/sequence-bus-functional", "ch1/sequence-external", "ch1/sequence-external-negative",
-    } if model != "33510b" else set()) | ({
-        "ch1/software-sequence-dual-channel",
-        *(f"ch1/dual-channel-{name}" for name in (
-            "phase-output", "bus-trigger", "frequency-ratio-offset", "voltage-coupling",
-            "tracking-on", "tracking-invert", "modulation-am", "modulation-fm",
-            "modulation-pm", "modulation-pwm", "modulation-sum", "combine-ch1", "combine-ch2",
-        )),
-    } if 2 in channels else {"ch1/static-phase-sync"})
+        "ch1/burst-external", "ch1/burst-external-negative", "ch1/burst-gated",
+        "ch1/burst-gated-inverted", "ch1/sweep-external-positive", "ch1/sweep-external-negative",
+    } | ({"ch1/sequence-external", "ch1/sequence-external-negative"} if model != "33510b" else set())
 
 
 def test_full_inventory_for_other_capability_profiles(artifact_root):
@@ -753,7 +750,8 @@ def _assert_full_recipe_details(report, readiness):
         assert step["arguments"][:2] == ["run-software-sequence", "--file"]
     basic, = recipes["ch1/software-sequence-basic"]["steps"]
     assert basic["sequence_intent"]["output_on"] is True
-    assert recipes["ch1/software-sequence-basic"]["observation"]
+    assert recipes["ch1/software-sequence-basic"]["observation"] is None
+    assert recipes["ch1/software-sequence-basic"]["allow_output_on"]
     arbitrary, = recipes["ch1/software-sequence-arbitrary"]["steps"]
     assert arbitrary["sequence_intent"]["upload_count"] == 1
     assert arbitrary["sequence_intent"]["output_on"] is False
@@ -816,7 +814,8 @@ def _assert_basic_workflow_details(report, readiness):
         step, = recipe["steps"]
         turns_on = not name.startswith("ch1/quick-output-preset")
         assert step["workflow_intent"]["output_on"] is turns_on
-        assert bool(recipe["observation"]) is turns_on
+        assert recipe["observation"] is None
+        assert recipe["allow_output_on"] is turns_on
     cases = {case["name"]: case["status"] for case in readiness["cases"]}
     for name in recipes:
         for execution_mode in ("dry-run", "simulate"):
@@ -1423,8 +1422,14 @@ def test_full_failure_gate_and_best_effort_off(artifact_root, monkeypatch, failu
 
 
 EXTERNAL_CASES = [
-    *[(answer, "burst-external") for answer in ("Yes", "No", "", "skip", "interrupted", "status-timeout")],
+    *[(answer, "burst-external") for answer in ("Yes", "No", "", "skip", "interrupted", "status-timeout", "missing-definition")],
     ("Yes", "sweep-external-negative"),
+    ("Yes", "burst-gated"),
+    ("Yes", "sequence-external"),
+    ("missing-definition", "burst-gated"),
+    ("missing-definition", "sweep-external-negative"),
+    ("removed-definition", "sequence-external"),
+    ("incomplete-definition", "burst-gated"),
 ]
 
 
@@ -1440,7 +1445,14 @@ $script:outputOnCalls = 0
 $script:mainOffAtSyncCleanup = $false
 $recipeName = 'ch1/RECIPE'
 $isSweep = $recipeName -like '*/sweep-*'
-$fullInventory = @(Get-FullValidationInventory -Channels @(1, 2) | Where-Object name -eq $recipeName)
+$isGate = $recipeName -like '*/burst-gated*'
+$isNative = $recipeName -like '*/sequence-*'
+$fixtures = New-ArbitraryValidationFixtures -Directory (Join-Path $PSScriptRoot 'fixtures')
+$fullInventory = @(Get-FullValidationInventory -Channels @(1, 2) -ArbitraryFixtures $fixtures | Where-Object name -eq $recipeName)
+if ($script:operatorAnswer -eq 'missing-definition') { $fullInventory[0].observation = $null }
+if ($script:operatorAnswer -eq 'removed-definition') { $fullInventory[0].PSObject.Properties.Remove('observation') }
+if ($script:operatorAnswer -eq 'incomplete-definition') { $fullInventory[0].observation.Remove('action') }
+$fullInventory += @(Get-FullValidationInventory -Channels @(1) -Modes output | Where-Object name -eq 'ch1/status')
 function Read-LiveConfirmation {
     if ($script:outputs[1] -ne 'off') { throw 'Output must be off during preparation' }
     return $script:operatorAnswer -ne 'skip'
@@ -1462,6 +1474,7 @@ function Invoke-FullCommand {
         return [pscustomobject]@{ sync_state = 'off'; readback_verified = $true }
     }
     if ($command -eq 'trigger') { throw 'External case must use a physical trigger' }
+    if ($command -eq 'upload-arbitrary') { return [pscustomobject]@{ sample_count = 16; output_state = 'off' } }
     if ($command -eq 'readback-advanced') {
         if ($isSweep) {
             return [pscustomobject]@{
@@ -1471,6 +1484,12 @@ function Invoke-FullCommand {
                     sweep_time_s = 1; hold_time_s = 0.2; return_time_s = 0.2
                     trigger_source = 'external'; trigger_slope = 'negative'
                 }
+            }
+        }
+        if ($isGate) {
+            return [pscustomobject]@{
+                advanced_mode = 'BURST'
+                settings = [pscustomobject]@{ burst_mode = 'gated'; gate_polarity = 'normal'; phase_deg = 0 }
             }
         }
         return [pscustomobject]@{
@@ -1493,11 +1512,14 @@ function Invoke-FullCommand {
     }
     return [pscustomobject]@{
         output_state = $script:outputs[$Channel]
-        function = if ($isSweep) { 'SIN' } else { 'PULS' }
+        function = if ($isNative) { 'ARB' } elseif ($isSweep) { 'SIN' } else { 'PULS' }
         frequency_hz = 1
         amplitude = 0.1; amplitude_unit = 'VPP'; offset_v = 0; load = '50'
-        burst_mode = 'counted'; burst_count = 3; burst_trigger_source = 'external'; burst_trigger_slope = 'positive'
-        spacing = 'linear'; trigger_source = 'external'; trigger_slope = 'negative'
+        sample_rate_hz = 1600; step_count = 2
+        burst_mode = if ($isGate) { 'gated' } else { 'counted' }
+        burst_count = 3; burst_trigger_source = 'external'; burst_trigger_slope = 'positive'; burst_gate_polarity = 'normal'
+        spacing = 'linear'; trigger_source = 'external'
+        trigger_slope = if ($isSweep) { 'negative' } else { 'positive' }
         readback_verified = $true
         has_errors = $false; empty_confirmed = $true; limit_reached = $false
     }
@@ -1513,6 +1535,7 @@ $case = $cases | Where-Object name -eq $recipeName
 $pass = Test-FullValidationPass -Cases @($cases) -RequiredNames @($recipeName)
 Write-Output ('RESULT:' + (@{
     pass = $pass; case = $case; outputOnCalls = $script:outputOnCalls
+    next = ($cases | Where-Object name -eq 'ch1/status').status
     mainOffAtSyncCleanup = $script:mainOffAtSyncCleanup
     ch1 = $script:outputs[1]; ch2 = $script:outputs[2]
 } | ConvertTo-Json -Depth 8 -Compress))
@@ -1530,8 +1553,14 @@ def test_full_external_observation_requires_confirmation_and_safe_off(external_o
     assert result["pass"] is (answer == "Yes"), result["case"]
     assert result["ch1"] == result["ch2"] == "off"
     assert result["mainOffAtSyncCleanup"] is True
-    assert result["outputOnCalls"] == (0 if answer == "skip" else 1)
+    definition_invalid = answer.endswith("-definition")
+    assert result["outputOnCalls"] == (0 if answer == "skip" or definition_invalid else 1)
     case = result["case"]
+    if definition_invalid:
+        assert result["next"] == "N/A"
+        assert case["verification_method"] == "operator-observed-output"
+        assert case["status"] == "FAIL"
+        assert any("observation definition" in reason for reason in case["failure_reasons"])
     assert case["cleanup_status"] == "PASS"
     assert case["manual_observation"]["response"] == (
         answer.lower() if answer in {"Yes", "No"} else "not-completed"
@@ -1836,14 +1865,14 @@ Write-Output ('RESULT:' + (@{
     assert result["cleanup_status"] == "PASS"
 
 
-SEQUENCE_OBSERVATIONS = ["confirmed", "declined", "missing"]
+SEQUENCE_OUTPUT_CASES = ["authorized", "unauthorized", "wrong-state"]
 
 
 @pytest.fixture(scope="module")
-def sequence_observation_results(batched_harness_root):
+def sequence_output_results(batched_harness_root):
     template = r'''
 Set-StrictMode -Version Latest
-$script:observation = 'OBSERVATION'
+$script:scenario = 'SCENARIO'
 $script:sequenceCalls = 0
 $script:cleanupCalled = $false
 $cases = [System.Collections.ArrayList]::new()
@@ -1851,9 +1880,9 @@ $channelsTested = [System.Collections.ArrayList]::new()
 $targetCapabilityModel = '33521B'
 $recipeName = 'ch1/software-sequence-basic'
 $fullInventory = @(Get-FullValidationInventory -Channels @(1) -Modes software-sequence -SequenceFixtureDirectory $PSScriptRoot | Where-Object name -eq $recipeName)
-if ($script:observation -eq 'missing') { $fullInventory[0].observation = $null }
-function Read-LiveConfirmation { return $script:observation -eq 'confirmed' }
-function Read-Host { return 'Yes' }
+if ($script:scenario -eq 'unauthorized') { $fullInventory[0].allow_output_on = $false }
+function Read-LiveConfirmation { throw 'Automatic sequence prompted for preparation.' }
+function Read-Host { throw 'Automatic sequence prompted for observation.' }
 function Invoke-FullValidationReset {
     param($Name, $SyncOff, $Channels)
     $SyncOff.before_reset = 'confirmed'
@@ -1868,9 +1897,12 @@ function Invoke-FullCommand {
             executed = $true; status = 'completed'; channels = @(1); step_count = 4
             loop_count = 1; execution_units = 4; completed_loops = 1
             completed_step_executions = 4; total_wait_seconds = 3
-            results = @('configure-sine', 'output', 'wait', 'output' | ForEach-Object {
-                [pscustomobject]@{ action = $_ }
-            })
+            results = @(
+                [pscustomobject]@{ action = 'configure-sine' }
+                [pscustomobject]@{ action = 'output'; output_state = $(if ($script:scenario -eq 'wrong-state') { 'off' } else { 'on' }) }
+                [pscustomobject]@{ action = 'wait'; seconds = 3 }
+                [pscustomobject]@{ action = 'output'; output_state = 'off' }
+            )
             cleanup = @{ attempted_channels = @(1); confirmed_off_channels = @(1); errors = @() }
         }
     }
@@ -1878,7 +1910,8 @@ function Invoke-FullCommand {
         $script:cleanupCalled = $Arguments[0] -eq 'output' -and $Arguments[2] -eq 'off'
     }
     return [pscustomobject]@{
-        output_state = 'off'; function = 'SIN'; sync_state = 'off'; readback_verified = $true
+        output_state = 'off'; function = 'SIN'; frequency_hz = 1000; amplitude = 0.1; load = '50'
+        sync_state = 'off'; readback_verified = $true
         has_errors = $false; empty_confirmed = $true; limit_reached = $false
     }
 }
@@ -1888,18 +1921,23 @@ Write-Output ('RESULT:' + (@{
     case = $case; sequenceCalls = $script:sequenceCalls; cleanupCalled = $script:cleanupCalled
 } | ConvertTo-Json -Depth 8 -Compress))
 '''
-    bodies = [template.replace("OBSERVATION", observation) for observation in SEQUENCE_OBSERVATIONS]
-    return dict(zip(SEQUENCE_OBSERVATIONS, _run_powershell_cases(
-        batched_harness_root / "sequence_observation_results", bodies,
+    bodies = [template.replace("SCENARIO", scenario) for scenario in SEQUENCE_OUTPUT_CASES]
+    return dict(zip(SEQUENCE_OUTPUT_CASES, _run_powershell_cases(
+        batched_harness_root / "sequence_output_results", bodies,
     ), strict=True))
 
 
-@pytest.mark.parametrize("observation", SEQUENCE_OBSERVATIONS)
-def test_full_software_sequence_requires_observation_for_nested_output(sequence_observation_results, observation):
-    result = sequence_observation_results[observation]
+@pytest.mark.parametrize("scenario", SEQUENCE_OUTPUT_CASES)
+def test_full_software_sequence_checks_authorization_and_output_readback(sequence_output_results, scenario):
+    result = sequence_output_results[scenario]
     assert result["cleanupCalled"] is True
-    assert result["sequenceCalls"] == (1 if observation == "confirmed" else 0)
-    assert result["case"]["status"] == ("PASS" if observation == "confirmed" else "FAIL")
+    assert result["sequenceCalls"] == (0 if scenario == "unauthorized" else 1)
+    case = result["case"]
+    assert case["status"] == ("PASS" if scenario == "authorized" else "FAIL")
+    assert case["manual_observation"] is None
+    assert case["verification_method"] == "cli-result-and-instrument-status"
+    assert case["evidence_level"] == ("live-functional" if scenario == "authorized" else None)
+    assert case["cleanup_status"] == "PASS"
 
 
 @pytest.mark.parametrize("expected_low,success", [(-1, True), (-2, False)])

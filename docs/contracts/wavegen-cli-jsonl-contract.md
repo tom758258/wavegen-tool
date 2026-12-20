@@ -116,11 +116,12 @@ requested values and must not be mistaken for independent observations.
 Configuration verification queries Trigger Delay only when explicitly supplied.
 
 Successful Direct CLI execution with `--verify-waveform-readback` adds
-`waveform_readback_verified: true`. This verifies phase for Square, Ramp, and
-Triangle configuration, pattern and edge time for PRBS, duty cycle for Square
-Sweep, or symmetry for Ramp Sweep. A mismatch or failed query uses the existing
-waveform verification error category (exit 29). Dry-run and default execution
-omit this field. Sweep commands can opt into both types of verification.
+`waveform_readback_verified: true`. This verifies phase and duty cycle for
+Square configuration, phase for Ramp and Triangle, pattern and edge time for
+PRBS, duty cycle for Square Sweep, or symmetry for Ramp Sweep. A mismatch or
+failed query uses the existing waveform verification error category (exit 29).
+Dry-run and default execution omit this field. Sweep commands can opt into both
+types of verification.
 
 ### Dual-channel results
 
@@ -153,10 +154,13 @@ report numeric error codes and bounded-read status. Sequence results omit
 raw instrument identity, local CSV paths, and waveform samples.
 
 Executed runs report `cleanup.attempted_channels`, `confirmed_off_channels`,
-and `errors`. Cleanup errors fail the command. Failure can include a
-`sequence` object with completed counts, cleanup details, and a `failed_step`
-with one-based `loop` and `step`, the `action`, and the Core `error`. For a
-step rejected before execution, `loop` is 1 and the completed counts are zero.
+and `errors`. If a Sine, Square, or Triangle configuration step fails during
+execution, cleanup attempts OFF and independently checks the channel state,
+even if the sequence has yet to attempt an ON step. Cleanup errors fail the
+command. Failure can include a `sequence` object with completed counts,
+cleanup details, and a `failed_step` with one-based `loop` and `step`, the
+`action`, and the Core `error`. For a step rejected before execution, `loop`
+is 1 and the completed counts are zero.
 `action` is null when the step has no well-formed command identifier.
 Document-level validation errors have no step location. A controllable
 interruption exits with code 130 after attempting output cleanup. Step failures

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -87,6 +88,11 @@ _READ_OPERATIONS = {
     "status": visa.query_status,
     "read-errors": visa.read_error_queue,
     "readback-advanced": visa.query_advanced_mode,
+}
+_STATIC_READBACK_FUNCTIONS = {
+    "configure-sine": "SIN",
+    "configure-square": "SQU",
+    "configure-triangle": "TRI",
 }
 _MAX_RESULTS = 200
 _TEXT_FIELDS = {
@@ -454,9 +460,33 @@ def _wait(seconds: float, cancel_event: Event | None) -> None:
         _check_cancellation(cancel_event)
 
 
+def _verify_static_sequence_step(
+    resource: str, backend: str | None, function: str, configured, options: dict,
+) -> None:
+    observed = visa.query_status(resource, backend, channel=configured.channel, **options)
+    expected = {
+        "function": function, "output_state": "off", "amplitude_unit": "VPP",
+        "load": configured.load, "frequency_hz": configured.frequency_hz,
+        "amplitude": configured.amplitude_vpp, "offset_v": configured.offset_v,
+    }
+    for field, wanted in expected.items():
+        actual = getattr(observed, field)
+        if field == "function":
+            actual = visa._BASIC_READBACK_FUNCTIONS.get(actual)
+        matches = actual == wanted if isinstance(wanted, str) else (
+            actual is not None and math.isclose(actual, wanted, rel_tol=1e-4, abs_tol=1e-12)
+        )
+        if not matches:
+            raise WaveformVerificationError(
+                f"Waveform setting readback mismatch for CH{configured.channel} {field}.",
+                backend=observed.backend, transport=observed.transport,
+                identity=observed.identity, output_state=observed.output_state,
+            )
+
+
 def _execute_step(
     step: _Step, resource: str, backend: str | None, options: dict,
-    cancel_event: Event | None,
+    cancel_event: Event | None, cleanup_channels: set[int],
 ) -> object:
     action = step.action
     args = step.arguments
@@ -491,9 +521,21 @@ def _execute_step(
     operation = (
         visa.configure_output if action == "configure-output" else _WAVEFORM_OPERATIONS[action][1]
     )
-    return operation(
-        resource, backend=backend, **_waveform_arguments(step, readback=True), **options
-    )
+    waveform_arguments = _waveform_arguments(step, readback=True)
+    if action == "configure-square":
+        waveform_arguments["verify_waveform_readback"] = True
+    function = _STATIC_READBACK_FUNCTIONS.get(action)
+    try:
+        configured = operation(resource, backend=backend, **waveform_arguments, **options)
+        if function is not None:
+            # Verify the configuration before a later step overwrites or uses it.
+            _verify_static_sequence_step(resource, backend, function, configured, options)
+    except (Exception, KeyboardInterrupt):
+        if function is not None:
+            # A configuration failure can leave output ON, even before an ON step.
+            cleanup_channels.add(args["channel"])
+        raise
+    return configured
 
 
 def _step_summary(result: object, *, preview: bool) -> dict[str, object]:
@@ -785,7 +827,7 @@ def run_software_sequence(
                     else:
                         attempted.add(step.arguments["channel"])
                 if output_observer is None:
-                    result = _execute_step(step, resource, backend, options, cancel_event)
+                    result = _execute_step(step, resource, backend, options, cancel_event, attempted)
                 else:
                     targets = (
                         all_channels if (
@@ -797,7 +839,7 @@ def run_software_sequence(
                     )
                     try:
                         with _observe_output_targets(output_observer, targets):
-                            result = _execute_step(step, resource, backend, options, cancel_event)
+                            result = _execute_step(step, resource, backend, options, cancel_event, attempted)
                     except WavegenError as exc:
                         # Status uses its own read session, not the write
                         # identity hook. Preserve failed read evidence too.

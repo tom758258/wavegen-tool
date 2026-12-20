@@ -834,13 +834,13 @@ def test_native_sequence_points_query_uses_catalog_name_format(fake_visa):
     assert "SOURce2:DATA:ATTRibute:POINts? SHORT" in commands
 
 
-@pytest.mark.parametrize("trigger_source", ["bus", "external"])
-def test_native_sequence_descriptor_and_trigger_routing(csv_path, fake_visa, trigger_source):
+@pytest.mark.parametrize("trigger_source,slope", [("bus", None), ("external", "negative")])
+def test_native_sequence_descriptor_and_trigger_routing(csv_path, fake_visa, trigger_source, slope):
     state, commands, sessions, run = fake_visa
     run("upload-arbitrary", name="WAVE", path=csv_path, channel=2)
     document = _sequence(trigger_source=trigger_source)
-    if trigger_source == "external":
-        document["trigger_slope"] = "negative"
+    if slope is not None:
+        document["trigger_slope"] = slope
 
     result = run("configure-arbitrary-sequence", document=document, channel=2)
     descriptor = (
@@ -859,6 +859,9 @@ def test_native_sequence_descriptor_and_trigger_routing(csv_path, fake_visa, tri
         f"TRIGger2:SOURce {'BUS' if trigger_source == 'bus' else 'EXTernal'}"
     )
     assert ("TRIGger2:SLOPe NEGative" in writes) == (trigger_source == "external")
+    assert "SOURce2:FUNCtion:ARBitrary?" in commands
+    assert "TRIGger2:SOURce?" in commands
+    assert ("TRIGger2:SLOPe?" in commands) == (slope is not None)
     assert not any(
         "FILTer" in write or "SYNC" in write.upper() or " ON" in write for write in writes
     )
@@ -871,6 +874,64 @@ def test_native_sequence_descriptor_and_trigger_routing(csv_path, fake_visa, tri
     assert state.ch2.arbitrary_bus_triggers == (1 if trigger_source == "bus" else 0)
     run("clear-arbitrary-memory", channel=2, confirm_clear=True)
     assert not state.ch2.arbitrary_sequences
+
+
+@pytest.mark.parametrize("header,response,message", [
+    ("SOURce2:FUNCtion:ARBitrary?", '"WAVE"', "did not match the requested name"),
+    ("TRIGger2:SOURce?", "BUS", "readback mismatch"),
+    ("TRIGger2:SLOPe?", "POS", "readback mismatch"),
+    ("TRIGger2:SLOPe?", None, "query error or timeout"),
+    ("SOURce2:DATA:VOLatile:CATalog?", '"WAVE"', "missing from the Arbitrary catalog"),
+])
+def test_native_sequence_rejects_unconfirmed_readback(
+    csv_path, fake_visa, monkeypatch, header, response, message,
+):
+    state, _, sessions, run = fake_visa
+    run("upload-arbitrary", name="WAVE", path=csv_path, channel=2)
+    query = SimulatedResource.query
+
+    def bad_readback(self, command):
+        if command == header and "SEQ" in state.ch2.arbitrary_sequences:
+            if response is None:
+                raise TimeoutError
+            return response
+        return query(self, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", bad_readback)
+    with pytest.raises(WaveformVerificationError, match=message):
+        run("configure-arbitrary-sequence", channel=2,
+            document=_sequence(trigger_source="external", trigger_slope="negative"))
+    assert not state.ch2.output_enabled and sessions[-1].closed
+
+
+@pytest.mark.parametrize(("catalog_entry", "selection", "accepted"), [
+    (r"INT:\FIRST\SEQ.seq", r"INT:\SECOND\SEQ.seq", False),
+    (r"INT:\FIRST\SEQ.SEQ", "int:/first/seq.seq", True),
+    (r"INT:\FIRST\SEQ.seq", "seq", True),
+    ("SEQ", r"INT:\FIRST\SEQ.seq", True),
+])
+def test_native_sequence_checks_catalog_and_selection_path(
+    csv_path, fake_visa, monkeypatch, catalog_entry, selection, accepted,
+):
+    state, _, _, run = fake_visa
+    run("upload-arbitrary", name="WAVE", path=csv_path, channel=2)
+    query = SimulatedResource.query
+
+    def instrument_paths(self, command):
+        if "SEQ" in state.ch2.arbitrary_sequences:
+            if command == "SOURce2:DATA:VOLatile:CATalog?":
+                return f'"WAVE","{catalog_entry}"'
+            if command == "SOURce2:FUNCtion:ARBitrary?":
+                return f'"{selection}"'
+        return query(self, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", instrument_paths)
+    if accepted:
+        assert run("configure-arbitrary-sequence", channel=2, document=_sequence())["step_count"] == 4
+    else:
+        with pytest.raises(WaveformVerificationError, match="path did not match the catalog"):
+            run("configure-arbitrary-sequence", channel=2, document=_sequence())
+    assert not state.ch2.output_enabled
 
 
 def test_sequence_model_and_memory_errors_fail_before_writes(csv_path, fake_visa):

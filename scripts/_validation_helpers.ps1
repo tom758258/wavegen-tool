@@ -621,6 +621,15 @@ function Get-SoftwareSequenceIntent {
     $steps = @($Document.steps)
     return [ordered]@{
         actions = @($steps | ForEach-Object { $_.action })
+        step_checks = @(for ($i = 0; $i -lt $steps.Count; $i++) {
+            $step = $steps[$i]
+            if ($step.action -ceq 'output' -and $step.arguments.channel -cne 'all') {
+                $state = if ($step.arguments.enabled) { 'on' } else { 'off' }
+                @{ index = $i; field = 'output_state'; value = $state }
+            } elseif ($step.action -ceq 'wait') {
+                @{ index = $i; field = 'seconds'; value = [double]$step.arguments.seconds }
+            }
+        })
         output_on = @($steps | Where-Object { $_.action -ceq 'output' -and $_.arguments.enabled -eq $true }).Count -gt 0
         upload_count = @($steps | Where-Object action -CEQ 'upload-arbitrary').Count
         wait_seconds = [double](($steps | Where-Object action -CEQ 'wait' | ForEach-Object { $_.arguments.seconds } | Measure-Object -Sum).Sum)
@@ -653,7 +662,16 @@ function Assert-SoftwareSequenceResult {
         (@($Payload.cleanup.confirmed_off_channels) -join ',') -cne $expectedCleanupChannel) {
         throw 'Software sequence did not complete in order with confirmed safe cleanup.'
     }
-    if ($Intent -is [System.Collections.IDictionary] -and $Intent.Contains('joint_checks')) {
+    if ($Intent.Contains('step_checks')) {
+        foreach ($check in $Intent.step_checks) {
+            $result = $Payload.results[$check.index]
+            $property = $result.PSObject.Properties[$check.field]
+            if ($null -eq $property -or $null -eq $property.Value -or $property.Value -cne $check.value) {
+                throw "Software sequence step $($check.index + 1) returned unexpected $($check.field)."
+            }
+        }
+    }
+    if ($Intent.Contains('joint_checks')) {
         foreach ($check in $Intent.joint_checks) {
             $actual = $Payload.results[$check.index]
             foreach ($field in $check.path) {
@@ -700,15 +718,15 @@ function Get-BasicWorkflowValidationRecipes {
     }
 
     function New-BasicRecipe {
-        param($Name, $Arguments, $Actions, $Wait, $Readback, $Observe = $null, [int]$Loops = 1, $Values = @{})
-        $observation = if ($Observe) { @{ expected = $Observe } }
+        param($Name, $Arguments, $Actions, $Wait, $Readback, [switch]$AllowOutputOn,
+            [int]$Loops = 1, $Values = @{}, [double[]]$Waits = @())
         [pscustomobject]@{
             name = "ch$Channel/$Name"; family = 'basic-workflows'; channel = $Channel
-            required = $true; observation = $observation
+            required = $true; observation = $null; allow_output_on = [bool]$AllowOutputOn
             steps = @([pscustomobject]@{
                 arguments = @($Arguments); readback = $Readback; result = @{}
                 workflow_intent = @{
-                    actions = @($Actions); wait_seconds = $Wait; loop_count = $Loops
+                    actions = @($Actions); wait_seconds = $Wait; waits = $Waits; loop_count = $Loops
                     output_on = 'output' -in $Actions -or 'run-sine-list-sweep-once' -in $Actions; values = $Values
                 }
             })
@@ -716,29 +734,27 @@ function Get-BasicWorkflowValidationRecipes {
     }
 
     New-BasicRecipe 'timed-output' @('run-timed-output', '--file', $sineFile, '--duration-s', '2') `
-        @('configure-sine', 'output', 'wait', 'output') 2 @{ function = 'SIN' } `
-        'Observe a 1 kHz sine for about two seconds, followed by output OFF.'
+        @('configure-sine', 'output', 'wait', 'output') 2 @{ function = 'SIN'; frequency_hz = 1000; amplitude = 0.1 } -AllowOutputOn -Waits @(2)
     New-BasicRecipe 'amplitude-ramp' @('run-amplitude-ramp', '--start-vpp', '0.1', '--stop-vpp', '0.25', '--step-vpp', '0.1', '--dwell-s', '1') `
         @('configure-sine', 'output', 'wait', 'update-sine-amplitude', 'wait', 'update-sine-amplitude', 'wait', 'output') 3 `
-        @{ function = 'SIN'; amplitude = 0.25 } 'Observe the sine amplitude step from 0.1 to 0.2 to 0.25 Vpp, followed by output OFF.' `
+        @{ function = 'SIN'; amplitude = 0.25 } -AllowOutputOn -Waits @(1, 1, 1) `
         -Values @{ ramp_points = @(0.1, 0.2, 0.25) }
     New-BasicRecipe 'amplitude-ramp-descending' @('run-amplitude-ramp', '--start-vpp', '0.25', '--stop-vpp', '0.1', '--step-vpp', '0.1', '--dwell-s', '1') `
         @('configure-sine', 'output', 'wait', 'update-sine-amplitude', 'wait', 'update-sine-amplitude', 'wait', 'output') 3 `
-        @{ function = 'SIN'; amplitude = 0.1 } 'Observe the sine amplitude step from 0.25 to 0.15 to 0.1 Vpp, followed by output OFF.' `
+        @{ function = 'SIN'; amplitude = 0.1 } -AllowOutputOn -Waits @(1, 1, 1) `
         -Values @{ ramp_points = @(0.25, 0.15, 0.1) }
     New-BasicRecipe 'output-cycle' @('run-output-cycle', '--on-s', '1', '--off-s', '1', '--cycles', '2') `
-        @('output', 'wait', 'output', 'wait') 4 @{} 'Observe two one-second ON periods separated by a one-second OFF period.' -Loops 2
+        @('output', 'wait', 'output', 'wait') 4 @{} -AllowOutputOn -Loops 2 -Waits @(1, 1)
     New-BasicRecipe 'waveform-sequence' @('run-waveform-sequence', '--file', $waveformsFile) `
-        @('configure-sine', 'output', 'wait', 'output', 'configure-square', 'output', 'wait', 'output') 2 @{ function = 'SQU'; frequency_hz = 2000 } `
-        'Observe a one-second sine followed by a one-second square and output OFF.'
+        @('configure-sine', 'output', 'wait', 'output', 'configure-square', 'output', 'wait', 'output') 2 @{ function = 'SQU'; frequency_hz = 2000; amplitude = 0.1 } -AllowOutputOn -Waits @(1, 1)
     New-BasicRecipe 'frequency-step' @('run-frequency-step', '--start-frequency-hz', '1000', '--stop-frequency-hz', '3000', '--frequency-step-hz', '1000', '--dwell-s', '1') `
         @('run-sine-list-sweep-once') 3 @{ function = 'SIN'; frequency_hz = 1000 } `
-        'Use a scope to confirm a 1 kHz start, then 2 kHz and 3 kHz once each, with a full one-second dwell at each point and output OFF after 3 kHz. Check for any return to 1 kHz before OFF.' `
-        -Values @{ frequencies_hz = @(1000, 2000, 3000); dwell_s = 1; trigger_source = 'immediate' }
+        -AllowOutputOn `
+        -Values @{ frequencies_hz = @(1000, 2000, 3000); dwell_s = 1; trigger_source = 'immediate'; seconds = 3; output_state = 'off' }
     New-BasicRecipe 'frequency-step-descending' @('run-frequency-step', '--start-frequency-hz', '3000', '--stop-frequency-hz', '1000', '--frequency-step-hz', '1000', '--dwell-s', '1') `
         @('run-sine-list-sweep-once') 3 @{ function = 'SIN'; frequency_hz = 3000 } `
-        'Use a scope to confirm a 3 kHz start, then 2 kHz and 1 kHz once each, with a full one-second dwell per point and output OFF after 1 kHz. Check for any return to 3 kHz before OFF.' `
-        -Values @{ frequencies_hz = @(3000, 2000, 1000); dwell_s = 1; trigger_source = 'immediate' }
+        -AllowOutputOn `
+        -Values @{ frequencies_hz = @(3000, 2000, 1000); dwell_s = 1; trigger_source = 'immediate'; seconds = 3; output_state = 'off' }
     $presetFunctions = [ordered]@{ square = 'SQU'; sine = 'SIN'; triangle = 'TRI' }
     foreach ($preset in $presetFunctions.Keys) {
         $name = if ($preset -eq 'square') { 'quick-output-preset' } else { "quick-output-preset-$preset" }
@@ -775,6 +791,13 @@ function Assert-BasicWorkflowResult {
         $actions = @($Intent.actions) * $Intent.loop_count
     }
     if (($steps.action -join ',') -cne ($actions -join ',')) { throw 'Unexpected workflow step order.' }
+
+    $expectedWaits = @($Intent.waits) * $(if ($DryRun) { 1 } else { $Intent.loop_count })
+    $waitSteps = @($steps | Where-Object action -CEQ 'wait')
+    if ($waitSteps.Count -ne $expectedWaits.Count) { throw 'Unexpected workflow wait count.' }
+    for ($i = 0; $i -lt $waitSteps.Count; $i++) {
+        if ($waitSteps[$i].seconds -ne $expectedWaits[$i]) { throw 'Unexpected workflow wait duration.' }
+    }
 
     $index = 0
     foreach ($outputStep in @($steps | Where-Object action -CEQ 'output')) {
@@ -829,9 +852,12 @@ function Get-FullValidationInventory {
     $pulseIndependentEdges = @('configure-pulse', '--frequency-hz', '1000', '--pulse-width-s', '0.0001', '--leading-edge-s', '0.00000004', '--trailing-edge-s', '0.00000006') + $voltage
     $recipes = [System.Collections.ArrayList]::new()
     function Add-Recipe {
-        param($Name, $Family, $Steps, [bool]$Parity = $false, $Observation = $null)
+        param($Name, $Family, $Steps, [bool]$Parity = $false, $Observation = $null,
+            [switch]$ObservationRequired, [switch]$AllowOutputOn, [int]$HoldSeconds = 0)
         [void]$recipes.Add([pscustomobject]@{
             name = $Name; family = $Family; steps = @($Steps); parity = $Parity; observation = $Observation
+            observation_required = [bool]$ObservationRequired
+            allow_output_on = [bool]$AllowOutputOn; hold_seconds = $HoldSeconds
         })
     }
     function New-Step {
@@ -847,8 +873,8 @@ function Get-FullValidationInventory {
         return $Mode
     }
     function New-SequenceCase {
-        param([int]$Channel, [string]$Kind, [object[]]$Actions, [hashtable]$Readback, $Observation,
-            [string]$Family = 'software-sequence', [bool]$Dual = $false)
+        param([int]$Channel, [string]$Kind, [object[]]$Actions, [hashtable]$Readback,
+            [string]$Family = 'software-sequence', [switch]$Dual, [switch]$AllowOutputOn)
         $name = "$Family-$Kind"
         $document = @{ version = 1; steps = @($Actions) }
         $args = @('run-software-sequence')
@@ -892,7 +918,11 @@ function Get-FullValidationInventory {
                 } elseif ($action.action -eq 'configure-combine') {
                     Add-JointCheck $i @('channel_status',([string]$action.arguments.channel),'combine_source') $action.arguments.source
                 } elseif ($action.action -eq 'readback-advanced') {
-                    Add-JointCheck $i @('settings','source') "ch$(3 - $action.arguments.channel)"
+                    $modulation = $Kind -replace '^modulation-'
+                    Add-JointCheck $i @('advanced_mode') $modulation.ToUpperInvariant()
+                    foreach ($key in $modulations[$modulation].Keys) {
+                        Add-JointCheck $i @('settings', $key) $modulations[$modulation][$key]
+                    }
                 }
             })
             if ($Kind -eq 'phase-output') {
@@ -942,8 +972,6 @@ function Get-FullValidationInventory {
             $intent['joint_checks'] = @(
                 @{index=1;path=@('phase_settings_preserved');value=$true},
                 @{index=1;path=@('output_state');value='off'},
-                @{index=2;path=@('output_state');value='on'},
-                @{index=4;path=@('output_state');value='off'},
                 @{index=5;path=@('advanced_mode');value='SUM'},
                 @{index=5;path=@('settings','source');value='internal'},
                 @{index=5;path=@('settings','shape');value='sine'},
@@ -954,7 +982,7 @@ function Get-FullValidationInventory {
         $step | Add-Member -NotePropertyName sequence_intent -NotePropertyValue $intent
         $recipe = [pscustomobject]@{
             name = "ch$Channel/$name"; family = $Family
-            channel = $Channel; required = $true; steps = @($step); observation = $Observation
+            channel = $Channel; required = $true; steps = @($step); observation = $null; allow_output_on = [bool]$AllowOutputOn
         }
         if ($Dual) { $recipe | Add-Member -NotePropertyName dual_channel -NotePropertyValue $true }
         return $recipe
@@ -968,7 +996,7 @@ function Get-FullValidationInventory {
             @{action='wait';arguments=@{seconds=3}},
             @{action='output';arguments=@{channel=1;enabled=$false}},
             @{action='readback-advanced';arguments=@{channel=1}}
-        ) @{} @{seconds=3;expected='Observe a stable 1 kHz sine of approximately 0.15 Vpp (0.1 Vpp carrier plus the in-phase 50% internal Sum) into 50 ohms, followed by output OFF.'} 'static'
+        ) @{} -Family 'static' -AllowOutputOn
     }
     if ($Channels.Count -eq 2 -and ('dual-channel' -in $Modes -or 'software-sequence' -in $Modes)) {
         # One sequence preserves simulator state across dependent operations.
@@ -987,11 +1015,14 @@ function Get-FullValidationInventory {
         $status = Joint-Step 'dual-channel-status'
         $phase = Joint-Step 'phase-sync'
         if ('dual-channel' -in $Modes) {
-            New-SequenceCase 1 'phase-output' @((Joint-Sine 1), (Joint-Sine 2 1000 90), $phase, $on, $wait, $off, $status) @{} @{seconds=3; expected='Both channels produce 1 kHz sine waves with 90 degree relative phase; both turn OFF.'} 'dual-channel' $true
+            New-SequenceCase 1 'phase-output' @((Joint-Sine 1), (Joint-Sine 2 1000 90), $phase, $on, $wait, $off, $status) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             $burstSteps = @(foreach ($ch in @(1, 2)) {
-                Joint-Step 'configure-sine' @{channel=$ch; frequency_hz=1000; amplitude_vpp=0.1; burst=@{mode='counted'; count=5; trigger_source='bus'}}
+                Joint-Step 'configure-sine' @{
+                    channel=$ch; frequency_hz=1000; amplitude_vpp=0.1; verify_readback=$true
+                    burst=@{mode='counted'; count=5; trigger_source='bus'}
+                }
             })
-            New-SequenceCase 1 'bus-trigger' @($burstSteps + @($on, (Joint-Step 'trigger'), $wait, $off)) @{} @{seconds=3; expected='One Bus trigger releases both five-cycle bursts; both outputs turn OFF.'} 'dual-channel' $true
+            New-SequenceCase 1 'bus-trigger' @($burstSteps + @($on, (Joint-Step 'trigger'), $wait, $off)) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             New-SequenceCase 1 'frequency-ratio-offset' @($base + @(
                 (Joint-Step 'configure-frequency-coupling' @{state='on';mode='ratio';ratio=2;reference_channel=1}),
                 (Joint-Step 'update-coupled-frequency' @{channel=2;frequency_hz=4000}),
@@ -999,18 +1030,18 @@ function Get-FullValidationInventory {
                 (Joint-Step 'configure-frequency-coupling' @{state='on';mode='offset';offset_hz=500;reference_channel=1}),
                 (Joint-Step 'update-coupled-frequency' @{channel=1;frequency_hz=1500}),
                 $on,$wait,$off,$status, (Joint-Step 'configure-frequency-coupling' @{state='off'})
-            )) @{} @{seconds=6;expected='First CH1/CH2 show 2/4 kHz, then 1.5/2 kHz; both turn OFF after each pair.'} 'dual-channel' $true
+            )) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             New-SequenceCase 1 'voltage-coupling' @($base + @(
                 (Joint-Step 'configure-voltage-coupling' @{state='on'}),
                 (Joint-Step 'update-coupled-voltage' @{channel=2;amplitude_vpp=0.2;offset_v=0.05}),
                 $on,$wait,$off,$status,(Joint-Step 'configure-voltage-coupling' @{state='off'})
-            )) @{} @{seconds=3; expected='Both channels show 0.2 Vpp with +0.05 V offset; both turn OFF.'} 'dual-channel' $true
+            )) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             foreach ($trackingMode in @('on','invert')) {
                 New-SequenceCase 1 "tracking-$trackingMode" @($base + @(
                     (Joint-Step 'configure-tracking' @{mode=$trackingMode;reference_channel=1}),
                     (Joint-Step 'configure-tracked-waveform' @{waveform='sine';arguments=@{channel=1;frequency_hz=2000;amplitude_vpp=0.2;offset_v=0.05}}),
                     $phase,$on,$wait,$off,$status,(Joint-Step 'configure-tracking' @{mode='off';reference_channel=1})
-                )) @{} @{seconds=3; expected="Both channels show 2 kHz, 0.2 Vpp with $trackingMode tracking polarity and common +0.05 V offset; both turn OFF."} 'dual-channel' $true
+                )) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             }
             $modulations = [ordered]@{
                 am=@{depth_percent=40}; fm=@{deviation_hz=50}; pm=@{deviation_deg=30};
@@ -1027,7 +1058,7 @@ function Get-FullValidationInventory {
                     (Joint-Sine $source 100), (Joint-Step "configure-$waveform" $args),
                     $on,$wait,$off,(Joint-Step 'readback-advanced' @{channel=$receiver}),
                     (Joint-Sine $receiver),$status
-                ) @{} @{seconds=3;expected="CH$receiver shows $kind modulation from the 100 Hz CH$source waveform; both outputs turn OFF."} 'dual-channel' $true
+                ) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             }
             foreach ($receiver in @(1,2)) {
                 $source = 3 - $receiver
@@ -1036,11 +1067,11 @@ function Get-FullValidationInventory {
                     (Joint-Step 'configure-combine' @{channel=$receiver;source="ch$source"}),
                     $on,$wait,$off,$status,
                     (Joint-Step 'configure-combine' @{channel=$receiver;source='none'}),(Joint-Sine $receiver)
-                ) @{} @{seconds=3;expected="CH$receiver contains combined 1 kHz and 2 kHz signals, CH$source retains its own 2 kHz signal; both turn OFF."} 'dual-channel' $true
+                ) @{} -Family 'dual-channel' -Dual -AllowOutputOn
             }
         }
         if ('software-sequence' -in $Modes) {
-            New-SequenceCase 1 'dual-channel' @($base + @($phase,$on,$wait,$off,$status)) @{} @{seconds=3;expected='Both channels are ON during the observation and the sequence finishes with both outputs OFF.'} 'software-sequence' $true
+            New-SequenceCase 1 'dual-channel' @($base + @($phase,$on,$wait,$off,$status)) @{} -Family 'software-sequence' -Dual -AllowOutputOn
         }
     }
     Add-Recipe 'status' 'inspection' @((New-Step @('status'))) $true
@@ -1181,20 +1212,21 @@ function Get-FullValidationInventory {
         }
         if ($source -eq 'external') { $result.burst_trigger_slope = 'positive' }
         $steps = @((New-Step $args $readback $result))
-        $observation = switch ($source) {
-            'bus' { @{ expected = 'No pulses before the Bus trigger, then exactly three pulses followed by idle.'; seconds = 5 } }
-            'timer' { @{ expected = 'Repeated groups of exactly three pulses with idle gaps between groups.'; seconds = 14 } }
-            'external' { @{ input = 'external-trigger'; idle = 'low'; action = 'Send one rising-edge trigger, then wait for the burst to finish.'; expected = 'No pulses before the external edge, then exactly three pulses followed by idle.'; seconds = 20 } }
+        $allowOutputOn = $source -in @('bus', 'timer', 'external')
+        $observation = if ($source -eq 'external') {
+            @{ input = 'external-trigger'; idle = 'low'; action = 'Send one rising-edge trigger, then wait for the burst to finish.'; expected = 'No pulses before the external edge, then exactly three pulses followed by idle.'; seconds = 20 }
         }
-        if ($null -ne $observation) { $steps += $outputOn }
+        $holdSeconds = switch ($source) { 'bus' { 5 }; 'timer' { 14 }; default { 0 } }
+        if ($allowOutputOn) { $steps += $outputOn }
         if ($source -eq 'bus') { $steps += New-Step @('trigger') @{ output_state = 'on' } }
-        Add-Recipe "burst-$source" 'burst' $steps ($source -eq 'immediate') -Observation $observation
+        Add-Recipe "burst-$source" 'burst' $steps ($source -eq 'immediate') -Observation $observation `
+            -ObservationRequired:($source -eq 'external') -AllowOutputOn:$allowOutputOn -HoldSeconds $holdSeconds
     }
     $fallingEdge = $burstPulse + @('--burst-count', '3', '--burst-trigger-source', 'external', '--burst-trigger-slope', 'negative')
     Add-Recipe 'burst-external-negative' 'burst' @(
         (New-Step $fallingEdge $pulseReadback @{ burst_mode = 'counted'; burst_count = 3; burst_trigger_slope = 'negative' }),
         $outputOn
-    ) -Observation @{
+    ) -AllowOutputOn -ObservationRequired -Observation @{
         input = 'external-trigger'
         idle = 'high'
         action = 'Send one falling-edge trigger, then wait for the burst to finish.'
@@ -1207,7 +1239,7 @@ function Get-FullValidationInventory {
         Add-Recipe $name 'burst' @(
             (New-Step ($burstPulse + @('--gated-burst', '--gate-polarity', $polarity)) $pulseReadback @{ burst_mode = 'gated'; burst_gate_polarity = $polarity }),
             $outputOn
-        ) -Observation @{
+        ) -AllowOutputOn -ObservationRequired -Observation @{
             input = 'external-gate'
             idle = if ($polarity -eq 'normal') { 'low' } else { 'high' }
             action = "Switch the gate $levels, holding the active level for several seconds."
@@ -1273,16 +1305,14 @@ function Get-FullValidationInventory {
             }
         }
         $steps = @((New-Step $args $readback $result))
-        $observation = $null
+        $holdSeconds = 0
         if ($triggered) {
             $steps += $outputOn
-            $expected = if ($option -eq 'bus') {
-                $steps += New-Step @('trigger') @{ output_state = 'on' }
-                'The frequency holds at the start until the Bus trigger, then makes one sweep, holds at the stop frequency, and returns.'
-            } else { 'The Timer repeatedly starts sweeps, with a hold at the stop frequency and a return each time.' }
-            $observation = @{ expected = $expected; seconds = 7 }
+            if ($option -eq 'bus') { $steps += New-Step @('trigger') @{ output_state = 'on' } }
+            $holdSeconds = 7
         }
-        Add-Recipe "sweep-$variant" 'sweep' $steps ($variant -eq 'sine-linear') -Observation $observation
+        Add-Recipe "sweep-$variant" 'sweep' $steps ($variant -eq 'sine-linear') `
+            -AllowOutputOn:$triggered -HoldSeconds $holdSeconds
     }
     $externalSweep = @(
         'configure-sine-sweep', '--start-frequency-hz', '2', '--stop-frequency-hz', '8',
@@ -1297,7 +1327,7 @@ function Get-FullValidationInventory {
         Add-Recipe "sweep-external-$slope" 'sweep' @(
             (New-Step $args $sweepReadback @{ spacing = 'linear'; trigger_source = 'external'; trigger_slope = $slope }),
             $outputOn
-        ) -Observation @{
+        ) -AllowOutputOn -ObservationRequired -Observation @{
             input = 'external-trigger'
             idle = if ($slope -eq 'positive') { 'low' } else { 'high' }
             action = "Observe the start frequency for several seconds, then send one $edge edge. After the sweep returns, restore the idle level to check the opposite edge."
@@ -1315,15 +1345,12 @@ function Get-FullValidationInventory {
     Add-Recipe 'list-bus-trigger' 'list-sweep' @(
         (New-Step (@('configure-sine-list-sweep', '--frequencies-hz', '2,5,8', '--trigger-source', 'bus') + $voltage) @{} @{ trigger_source = 'bus' }),
         $outputOn, $listTrigger, $listTrigger, $listTrigger
-    ) -Observation @{
-        expected = 'The output advances through distinct frequency plateaus after the individual Bus triggers.'
-        seconds = 4
-    }
+    ) -AllowOutputOn -HoldSeconds 4
     Add-Recipe 'output-control' 'output-control' @(
         (New-Step $sine @{ function = 'SIN'; frequency_hz = 1000; amplitude = 0.1; amplitude_unit = 'VPP'; offset_v = 0; load = '50' }),
         (New-Step @('output', '--state', 'on') @{ output_state = 'on' }),
         (New-Step @('output', '--state', 'off') @{ output_state = 'off' })
-    ) $true
+    ) $true -AllowOutputOn
 
     # Source-specific Sync configuration steps are filled in per channel below.
     Add-Recipe 'sync-configuration' 'sync-configuration' @() $true
@@ -1367,16 +1394,19 @@ function Get-FullValidationInventory {
                 (New-Step @('list-arbitrary-memory') @{} @{ builtin_catalog = @{ name = $name; path = "INT:\BUILTIN\$name.ARB" } })
             )
         }
+        $sequenceReadback = $builtinReadback.Clone()
+        $triggeredSequenceReadback = $sequenceReadback.Clone()
+        $triggeredSequenceReadback.sample_rate_hz = 1600
         Add-Recipe 'sequence-bus' 'sequence' @(
             $uploadB, $uploadC,
-            (New-Step @('configure-arbitrary-sequence', '--file', $fixture.bus) @{ function = 'ARB'; output_state = 'off' } @{ step_count = 4; trigger_source = 'bus'; output_state = 'off' })
+            (New-Step @('configure-arbitrary-sequence', '--file', $fixture.bus) $sequenceReadback @{ step_count = 4; trigger_source = 'bus'; output_state = 'off' })
         ) $true
         Add-Recipe 'sequence-bus-functional' 'sequence' @(
             $uploadG, $uploadF,
-            (New-Step @('configure-arbitrary-sequence', '--file', $fixture.busFunctional) @{ function = 'ARB'; output_state = 'off' } @{ step_count = 2; trigger_source = 'bus'; output_state = 'off' }),
+            (New-Step @('configure-arbitrary-sequence', '--file', $fixture.busFunctional) $triggeredSequenceReadback @{ step_count = 2; trigger_source = 'bus'; output_state = 'off' }),
             $outputOn,
             (New-Step @('trigger') @{ output_state = 'on' })
-        ) -Observation @{ expected = 'Only idle is present before the Bus trigger; after triggering, capture the approximately 200 Hz waveform for about 2 seconds on the scope.'; seconds = 8 }
+        ) -AllowOutputOn -HoldSeconds 8
         foreach ($slope in @('positive', 'negative')) {
             $name, $document, $idle, $edge = if ($slope -eq 'positive') {
                 'sequence-external', $fixture.external, 'low', 'rising'
@@ -1385,11 +1415,11 @@ function Get-FullValidationInventory {
             }
             Add-Recipe $name 'sequence' @(
                 $uploadH, $uploadD,
-                (New-Step @('configure-arbitrary-sequence', '--file', $document) @{ function = 'ARB'; output_state = 'off' } @{
+                (New-Step @('configure-arbitrary-sequence', '--file', $document) $triggeredSequenceReadback @{
                     step_count = 2; trigger_source = 'external'; trigger_slope = $slope; output_state = 'off'
                 }),
                 $outputOn
-            ) -Observation @{
+            ) -AllowOutputOn -ObservationRequired -Observation @{
                 input = 'external-trigger'; idle = $idle
                 action = "Send one $edge edge; use a scope single-shot capture for the active waveform."
                 expected = 'Only idle is present before the external edge; after triggering, capture the approximately 200 Hz waveform for about 2 seconds.'
@@ -1449,9 +1479,7 @@ function Get-FullValidationInventory {
                     @{ action = 'output'; arguments = @{ channel = $channel; enabled = $true } },
                     @{ action = 'wait'; arguments = @{ seconds = 3 } },
                     @{ action = 'output'; arguments = @{ channel = $channel; enabled = $false } }
-                ) @{ function = 'SIN'; output_state = 'off' } @{
-                    expected = 'Observe a 1 kHz, 0.1 Vpp sine wave for about 3 seconds during the sequence, followed by output OFF.'
-                }
+                ) @{ function = 'SIN'; frequency_hz = 1000; amplitude = 0.1; load = '50'; output_state = 'off' } -AllowOutputOn
                 $modulated = @{
                     action = 'configure-sine'
                     arguments = $sineStep.arguments.Clone()
@@ -1481,7 +1509,7 @@ function Get-FullValidationInventory {
                         @{ action = 'configure-arbitrary'; arguments = $configure },
                         @{ action = 'configure-arbitrary-sequence'; arguments = @{ channel = $channel; document = $native } },
                         @{ action = 'list-arbitrary-memory'; arguments = @{ channel = $channel } }
-                    ) @{ function = 'ARB'; output_state = 'off' }
+                    ) $sequenceReadback
                 }
             } else {
                 New-SequenceCase $channel 'advanced' @(
@@ -1523,7 +1551,9 @@ function Get-FullValidationInventory {
             [pscustomobject]@{
                 name = "ch${channel}/$($recipe.name)"; family = $recipe.family
                 channel = $channel; required = $true; steps = $steps
-                observation = $recipe.observation
+                observation = $recipe.observation; observation_required = $recipe.observation_required
+                allow_output_on = $recipe.allow_output_on
+                hold_seconds = $recipe.hold_seconds
             }
         }
     }

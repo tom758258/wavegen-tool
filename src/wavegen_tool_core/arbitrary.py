@@ -40,6 +40,7 @@ from wavegen_tool_core.visa import (
     _run_on_supported_instrument,
     _validate_channel,
     _validate_vpp_levels,
+    _verify_configuration_readback,
 )
 
 _MIN_POINTS = 8
@@ -571,6 +572,7 @@ def _upload(
 
 def _apply_playback(
     session: VisaSession,
+    context: IdentificationResult,
     source: str,
     channel: int,
     catalog: tuple[str, ...],
@@ -649,6 +651,43 @@ def _apply_playback(
         selected = session.query(f"{source}:FUNCtion:ARBitrary?").strip().casefold()
         if selected != f'"{builtin_path}"'.casefold():
             raise WaveformVerificationError("Selected Arbitrary waveform did not match the built-in.")
+        _require_no_error(session)
+    elif sequence is not None:
+        catalog = _catalog(session, source)
+        entry = _lookup(catalog, name)
+        if entry is None or any(
+            _lookup(catalog, waveform, waveform_only=True) is None for waveform in waveforms
+        ):
+            raise WaveformVerificationError(
+                "Sequence or its waveform is missing from the Arbitrary catalog."
+            )
+        try:
+            selected = session.query(f"{source}:FUNCtion:ARBitrary?").strip()
+            if selected.startswith('"') and selected.endswith('"'):
+                selected = selected[1:-1]
+        except Exception as exc:
+            raise WaveformVerificationError("Could not read the selected Arbitrary sequence.") from exc
+        sequence_names = {name.casefold(), name.casefold() + ".seq"}
+        if any(
+            re.split(r"[:/\\]", value)[-1].casefold() not in sequence_names
+            for value in (entry, selected)
+        ):
+            raise WaveformVerificationError(
+                "Selected Arbitrary sequence did not match the requested name."
+            )
+        # Firmware may omit the path from either reply. When both replies
+        # include it, the name alone cannot establish which sequence is selected.
+        if all(re.search(r"[:/\\]", value) for value in (entry, selected)):
+            catalog_path = entry.replace("\\", "/").casefold().removesuffix(".seq")
+            selected_path = selected.replace("\\", "/").casefold().removesuffix(".seq")
+            if catalog_path != selected_path:
+                raise WaveformVerificationError(
+                    "Selected Arbitrary sequence path did not match the catalog."
+                )
+        trigger = {f"TRIGger{channel}:SOURce": sequence.source}
+        if sequence.slope is not None:
+            trigger[f"TRIGger{channel}:SLOPe"] = sequence.slope
+        _verify_configuration_readback(session, context, trigger, label="Arbitrary sequence")
         _require_no_error(session)
     return loaded_builtin
 
@@ -776,7 +815,8 @@ def run_arbitrary(
             result["output_state"] = "off"
         else:
             loaded_builtin = _apply_playback(
-                session, source, channel, catalog, playback, sequence, builtin_path=builtin_path
+                session, context, source, channel, catalog, playback, sequence,
+                builtin_path=builtin_path,
             )
             if builtin_path is not None:
                 result["builtin_loaded"] = loaded_builtin

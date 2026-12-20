@@ -1213,7 +1213,8 @@ remaining OFF, and compares it with the request:
 
 | Command | Verified setting |
 | --- | --- |
-| `configure-square`, `configure-ramp`, `configure-triangle` | Programmed phase (`--phase-deg`) |
+| `configure-square` | Programmed phase (`--phase-deg`) and duty cycle (`--duty-cycle-percent`) |
+| `configure-ramp`, `configure-triangle` | Programmed phase (`--phase-deg`) |
 | `configure-prbs` | PRBS pattern and edge time |
 | `configure-square-sweep` | Sweep carrier duty cycle |
 | `configure-ramp-sweep` | Sweep carrier symmetry |
@@ -1466,10 +1467,12 @@ identity and final error-queue cases remain mandatory regardless of selection.
 | `dual-channel` | Dual-channel phase, group output and Bus trigger, frequency/voltage coupling, tracking, other-channel modulation and Combine on 33510B/33512B |
 | `basic-workflows` | Timed output, both directions of Amplitude Ramp and Frequency Step, Output Cycle, Waveform Sequence, Sine/Square/Triangle Quick Output Presets and simulated Worker cancellation and stop |
 
-The Full Static and Sweep recipes use `--verify-waveform-readback` to compare
-the programmed Square, Ramp, and Triangle phase, PRBS pattern and edge time,
-Square Sweep duty cycle, and Ramp Sweep symmetry with readback while output
-is OFF. Pulse phase uses the readback already built into Pulse configuration.
+The Full Static and Sweep recipes use `--verify-waveform-readback` to check
+Square, Ramp, and Triangle phase, Square and Square Sweep duty cycle, PRBS
+pattern and edge time, and Ramp Sweep symmetry while output is OFF. Pulse
+phase uses the readback already built into Pulse configuration. Software
+Sequence and Basic Workflows check Sine, Square, and Triangle configuration at
+each step before proceeding. Square verification includes duty cycle.
 Preflight checks simulated readback, and PlanOnly shows the intended verification.
 
 `-Suite full -Modes burst` includes both nonzero Burst start phase cases.
@@ -1483,7 +1486,7 @@ Preflight and PlanOnly before an authorized Real Live run.
 - All-target Preflight selects applicable recipes per Core capabilities; explicitly requesting unsupported Arbitrary/Sequence on one target is refused.
 - A selected subset PASS only proves that subset.
 - Arbitrary/Sequence physical execution uses the contributor-only Core path, not ordinary CLI or Worker Product Live.
-- Real Full alone can reset between independent cases, explicitly enable output for authorized observed trials, and must independently confirm safe OFF.
+- Real Full alone can reset between independent cases, explicitly enable output for authorized cases, and must independently confirm safe OFF.
 - The selected-channel volatile Clear erases ALL segments and sequences: PlanOnly identifies it, and Real Live requires the operator to type `CLEAR` separately at that exact step.
 
 ### Script Parameters
@@ -1592,9 +1595,9 @@ hardware, or send live SCPI. Console and shareable output redact the resource;
 - Ctrl+C cancels.
 - The runner does not scan, guess, or auto-select a resource.
 - Smoke keeps output off.
-- Full uses output only for output control and confirmed observation cases.
-- Real Full requires a scope and a separate Ext Trig/Gate source.
-- An unconfirmed observation fails Full.
+- Full uses main output only in explicitly authorized cases. Confirm safe output loads and wiring before starting.
+- PlanOnly lists the External Trigger/Gate cases that require a scope and a separate external source. Missing preparation or an unconfirmed result fails the required case.
+- Other cases use automatic checks of command results, instrument readback, and safe cleanup. These checks do not measure physical waveform shape or timing.
 
 Both scripts normally retain `shareable/report.json` and
 `shareable/summary.md`. Use `-DebugArtifacts` for detailed diagnostics.
@@ -1602,9 +1605,8 @@ Keep any `private/` artifacts local. See [Contributing](../CONTRIBUTING.md)
 for artifact handling, evidence acceptance, and Product Live decisions.
 
 **Real Live Full is an opt-in hardware operation**, not a normal documentation
-or CI check. Only after preparing the physical instrument, oscilloscope,
-separate external Trigger/Gate source, clean Git tree, and operator confirmation,
-the same runner can be invoked without `-PlanOnly`:
+or CI check. Prepare the instrument and safe connections, check that the Git
+tree is clean, and confirm authorization before running without `-PlanOnly`.
 
 ```powershell
 .\scripts\live-cli-check.ps1 `
@@ -1617,7 +1619,8 @@ the same runner can be invoked without `-PlanOnly`:
 
 - Unlike normal CLI/Worker control, explicitly initiated Real Live Full performs a bounded `*RST` before **each independent case**, after confirming the main outputs and Sync are OFF.
 - It waits for `*OPC?`, turns Sync OFF again, verifies safe-off state and checks the bounded error queue. **Reset may briefly enable the Sync BNC.** Check its wiring and disconnect sensitive equipment before confirming Real Full. An unsafe or failed reset blocks subsequent cases.
-- Real Full can explicitly turn main output on for permitted observation cases, which require a scope observation and safe-off cleanup.
+- Main output cases verify ON/OFF through instrument status or sequence step results, followed by safe-off cleanup. Native Sequence checks the volatile catalog, selected name, trigger configuration, and readable playback settings.
+- Real Full checks the configured Sine, Square, and Triangle settings before the next Sequence or Basic Workflow step. The dual-channel Bus Trigger case verifies Burst settings and the Bus source on both channels before enabling output.
 - The dedicated Sync control case checks Sync ON then OFF by instrument readback.
 - Only Real Live Full performs this reset.
 

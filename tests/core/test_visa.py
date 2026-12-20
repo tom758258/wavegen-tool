@@ -6086,6 +6086,8 @@ class EchoAdvancedReadbackSession(FakeSession):
     [
         pytest.param(configure_square, (1000, 0.1), {"phase_deg": 45},
                      "SOURce1:PHASe?", "0", id="square-phase"),
+        pytest.param(configure_square, (1000, 0.1), {"channel": 2, "duty_cycle_percent": 30},
+                     "SOURce2:FUNCtion:SQUare:DCYCle?", "35", id="square-duty"),
         pytest.param(configure_ramp, (1000, 0.1), {"phase_deg": 45},
                      "SOURce1:PHASe?", "0", id="ramp-phase"),
         pytest.param(configure_triangle, (1000, 0.1), {"phase_deg": 45},
