@@ -5,7 +5,10 @@ param(
     [string]$Target = "all",
     [string]$Python = ".\.venv\Scripts\python.exe",
     [switch]$DebugArtifacts,
-    [string]$OutputRoot = ".tmp_tests\cli_preflight"
+    [string]$OutputRoot = ".tmp_tests\cli_preflight",
+    # Unique run-directory suffix supplied by the live runner so it can
+    # attribute this run's report within the shared _preflight root.
+    [string]$RunSuffix = ""
 )
 
 Set-StrictMode -Version Latest
@@ -104,7 +107,7 @@ try {
         throw 'Full requires the project Python environment (.venv/Scripts/python.exe).'
     }
     if ($Suite -eq 'full') { $gitHead = Assert-FullGitRevision -ProjectRoot $repoRoot }
-    $run = New-ValidationRunDirectory -RepoRoot $repoRoot -BaseRoot $OutputRoot
+    $run = New-ValidationRunDirectory -RepoRoot $repoRoot -BaseRoot $OutputRoot -RunSuffix $RunSuffix
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
     exit 2

@@ -1501,6 +1501,7 @@ Preflight and PlanOnly before an authorized Real Live run.
 | `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`; Full requires project Python |
 | `-OutputRoot` | `.tmp_tests\cli_preflight` | Validation artifact directory |
 | `-DebugArtifacts` | Off | Off; additional private diagnostics, sanitized public evidence |
+| `-RunSuffix` | Random | Run-directory suffix; the live runner passes a unique value to attribute its embedded Preflight report within `_preflight/run_*/` |
 
 #### Live Runner Parameters
 

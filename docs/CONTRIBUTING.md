@@ -116,6 +116,7 @@ The existing parameters are:
 | `-Python` | Python executable; defaults to `.\.venv\Scripts\python.exe` |
 | `-DebugArtifacts` | Also retain detailed raw artifacts in `private/` and sanitized command artifacts in `shareable/` (see Artifact Privacy) |
 | `-OutputRoot` | Artifact root; defaults to `.tmp_tests\cli_preflight` |
+| `-RunSuffix` | Run-directory suffix; the live runner passes a unique value to attribute its embedded Preflight report within `_preflight/run_*/` |
 
 Preflight performs offline capability checks and per-channel dry-run and
 simulator cases. It does not need a VISA resource and does not open hardware.

@@ -1211,6 +1211,7 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 | `-Python` | `.\.venv\Scripts\python.exe` | `.\.venv\Scripts\python.exe`；Full 需要專案 Python |
 | `-OutputRoot` | `.tmp_tests\cli_preflight` | 驗證產物目錄 |
 | `-DebugArtifacts` | 關閉 | 預設停用；額外私人診斷及去識別化的公開證據 |
+| `-RunSuffix` | 隨機 | run 目錄後綴；live runner 傳入唯一值，以在 `_preflight/run_*/` 中辨識其內嵌 Preflight 報告 |
 
 #### Live runner 參數
 

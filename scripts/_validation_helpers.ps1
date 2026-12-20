@@ -403,7 +403,12 @@ function Invoke-WavegenJson {
 function New-ValidationRunDirectory {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
-        [Parameter(Mandatory = $true)][string]$BaseRoot
+        [Parameter(Mandatory = $true)][string]$BaseRoot,
+        # Optional caller-chosen run-directory suffix. The live runner
+        # passes a unique value for its embedded Preflight so the report
+        # can be attributed to that run within the shared artifact root;
+        # the run_*/private|shareable layout is unchanged.
+        [string]$RunSuffix = ''
     )
 
     $repoFull = Get-FullPath -Path $RepoRoot
@@ -414,8 +419,11 @@ function New-ValidationRunDirectory {
         -Path $baseFull `
         -Message "Validation artifact path is outside .tmp_tests: '{0}'."
 
+    if ($RunSuffix -and $RunSuffix -notmatch '^[A-Za-z0-9]+$') {
+        throw "Run suffix must be alphanumeric: '$RunSuffix'."
+    }
     New-Item -ItemType Directory -Force -Path $baseFull | Out-Null
-    $suffix = [Guid]::NewGuid().ToString("N").Substring(0, 8)
+    $suffix = if ($RunSuffix) { $RunSuffix } else { [Guid]::NewGuid().ToString("N").Substring(0, 8) }
     $root = Join-Path $baseFull ("run_" + (Get-Date -Format "yyyyMMdd_HHmmss_fff") + "_${suffix}")
     $private = Join-Path $root "private"
     $shareable = Join-Path $root "shareable"

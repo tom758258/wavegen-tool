@@ -183,20 +183,24 @@ function Get-ValidationSummary {
 function Get-PreflightFailureReasons {
     # Read only the shareable report this run's Preflight just published:
     # its failure reasons are already privacy-filtered, unlike raw stdout.
-    # The caller passes an output root created exclusively for this run's
-    # Preflight subprocess, so a report found there belongs to this run;
-    # reports from other runs sharing the parent directory are never seen.
-    # Anything unexpected returns no reasons and the caller keeps the
-    # exit-code message.
+    # Artifacts keep the established layout
+    # (_preflight/run_*/shareable/report.json); ownership is proven by the
+    # unique suffix this run asked Preflight to put in its run directory
+    # name, so historical or parallel runs sharing _preflight are never
+    # cited and no directory snapshot guessing is involved. Anything
+    # unexpected returns no reasons and the caller keeps the exit-code
+    # message.
     param(
         [Parameter(Mandatory = $true)][string]$PreflightRoot,
+        [Parameter(Mandatory = $true)][string]$RunSuffix,
         [Parameter(Mandatory = $true)][string]$ExpectedModel,
         [string]$Resource = ''
     )
     try {
+        if ($RunSuffix -notmatch '^[A-Za-z0-9]+$') { return @() }
         if (-not (Test-Path -LiteralPath $PreflightRoot -PathType Container)) { return @() }
         $newRuns = @(Get-ChildItem -LiteralPath $PreflightRoot -Directory -ErrorAction Stop |
-            Where-Object { $_.Name -like 'run_*' })
+            Where-Object { $_.Name -like "run_*_$RunSuffix" })
         if ($newRuns.Count -ne 1) { return @() }
         $reportPath = Join-Path $newRuns[0].FullName 'shareable/report.json'
         if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { return @() }
@@ -310,16 +314,23 @@ function Invoke-FullCommand {
     } catch {
         if ($_.Exception.Data['TerminationUnconfirmed']) {
             if ($Arguments[0] -eq 'sync-output') {
+                $_.Exception.Data['UnconfirmedChannels'] = @()
                 $_.Exception.Data['SyncUnconfirmed'] = $true
             } elseif ($Channel -gt 0) {
                 $_.Exception.Data['UnconfirmedChannels'] = @($Channel)
+                $_.Exception.Data['SyncUnconfirmed'] = $false
             } elseif ($Arguments[0] -eq 'output' -and 'all' -in $Arguments) {
                 $_.Exception.Data['UnconfirmedChannels'] = @(1, 2)
+                $_.Exception.Data['SyncUnconfirmed'] = $false
             } elseif ($Arguments[0] -eq 'read-errors') {
-                # Global instrument command: no output is provably safe
-                # while its subprocess may still run.
-                $_.Exception.Data['UnconfirmedChannels'] = @(1, 2)
-                $_.Exception.Data['SyncUnconfirmed'] = $true
+                # Error-queue reads only query and drain the queue; they
+                # never change an output, so even a subprocess that may
+                # still run cannot invalidate safe-off evidence. The
+                # explicit empty scope keeps every call site (initial,
+                # per-case, cleanup, baseline, final) on this one rule:
+                # the diagnostic fails, output evidence is untouched.
+                $_.Exception.Data['UnconfirmedChannels'] = @()
+                $_.Exception.Data['SyncUnconfirmed'] = $false
             }
         }
         throw
@@ -549,6 +560,12 @@ function Set-FullGroupSafeOff {
     # exception so initial/final evidence stays precise, but an
     # unconfirmed subprocess termination marks both channels unconfirmed
     # because the process may still write to either output.
+    # Safe-off action comes before evidence refinement: the first failure
+    # (a channel explicitly ON, a query error, an unconfirmed
+    # termination) stops further status queries so cleanup or the final
+    # Group OFF is never delayed behind another channel's query timeout.
+    # A channel whose independent status was therefore not queried is
+    # recorded unconfirmed, never PASS.
     param([string]$Name)
     $reasons = @{
         1 = [System.Collections.Generic.List[string]]::new()
@@ -561,6 +578,9 @@ function Set-FullGroupSafeOff {
         $payload = Invoke-FullCommand -Name "$Name-command" -Arguments @('output', '--state', 'off', '--channel', 'all')
         foreach ($ch in @(1, 2)) {
             if ($payload.output_states."$ch" -ne 'off') {
+                if ($payload.output_states."$ch" -eq 'on' -and $mainOnChannel -eq 0) {
+                    $mainOnChannel = $ch
+                }
                 $reasons[$ch].Add("Group OFF readback did not confirm CH$ch OFF.")
             }
         }
@@ -572,7 +592,7 @@ function Set-FullGroupSafeOff {
         }
         foreach ($ch in @(1, 2)) { $reasons[$ch].Add($_.Exception.Message) }
     }
-    if (-not $commandFailed) {
+    if (-not $commandFailed -and $reasons[1].Count -eq 0 -and $reasons[2].Count -eq 0) {
         foreach ($ch in @(1, 2)) {
             try {
                 $state = Invoke-FullCommand -Name "$Name-ch$ch-status" -Arguments @('status') -Channel $ch
@@ -583,6 +603,15 @@ function Set-FullGroupSafeOff {
                     $mainOnChannel = [int]$_.Exception.Data['MainOutputOnChannel']
                 }
                 $reasons[$ch].Add($_.Exception.Message)
+                break
+            }
+        }
+    }
+    if ($reasons[1].Count -or $reasons[2].Count) {
+        foreach ($ch in @(1, 2)) {
+            if ($reasons[$ch].Count -eq 0) {
+                $reasons[$ch].Add(
+                    "Safe OFF for CH$ch was not independently confirmed: Group OFF stopped at the first failure so further safe-off action is not delayed.")
             }
         }
     }
@@ -679,12 +708,13 @@ function Invoke-FullLiveCases {
             # evidence from that single operation.
             $initialReasons = @{ 1 = @(); 2 = @() }
             foreach ($channel in $Channels) { $mainOffByChannel[$channel] = $false }
+            $initialGroupConfirmed = $false
             try {
                 Set-FullGroupSafeOff -Name 'group/initial-safe-off'
+                $initialGroupConfirmed = $true
                 foreach ($channel in $Channels) {
                     $mainOffByChannel[$channel] = $channel -notin $unconfirmedChannels
                 }
-                Assert-FullErrorQueue -Name 'group/initial-safe-off-errors'
             } catch {
                 [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
                     -UnconfirmedChannels ([ref]$unconfirmedChannels) `
@@ -705,6 +735,24 @@ function Invoke-FullLiveCases {
                 }
                 $CanRun = $false
             }
+            if ($initialGroupConfirmed) {
+                # The error queue is a diagnostic on top of confirmed
+                # safe-off: its failure fails this stage and stops the
+                # cases, but the confirmed OFF state (and therefore the
+                # final safe-off order) is unchanged, exactly as at the
+                # cleanup, baseline, and final call sites.
+                try { Assert-FullErrorQueue -Name 'group/initial-safe-off-errors' }
+                catch {
+                    [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                        -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                        -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                        -FallbackChannels $Channels)
+                    foreach ($channel in $Channels) {
+                        $initialReasons[$channel] = @($_.Exception.Message)
+                    }
+                    $CanRun = $false
+                }
+            }
             foreach ($channel in $Channels) {
                 Add-LiveCase -Cases $cases -Name "ch${channel}/initial-safe-off" `
                     -Status $(if ($initialReasons[$channel].Count) { 'FAIL' } else { 'PASS' }) `
@@ -714,10 +762,11 @@ function Invoke-FullLiveCases {
             foreach ($channel in $Channels) {
                 $name = "ch${channel}/initial-safe-off"
                 $reasons = @()
+                $initialOffConfirmed = $false
                 try {
                     Set-FullSafeOff -Name $name -Channel $channel
+                    $initialOffConfirmed = $true
                     $mainOffByChannel[$channel] = $channel -notin $unconfirmedChannels
-                    Assert-FullErrorQueue -Name "$name-errors"
                 }
                 catch {
                     [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
@@ -725,6 +774,16 @@ function Invoke-FullLiveCases {
                         -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
                         -FallbackChannels @($channel))
                     $reasons += $_.Exception.Message; $CanRun = $false
+                }
+                if ($initialOffConfirmed) {
+                    try { Assert-FullErrorQueue -Name "$name-errors" }
+                    catch {
+                        [void](Register-FullTerminationUnconfirmed -Exception $_.Exception `
+                            -UnconfirmedChannels ([ref]$unconfirmedChannels) `
+                            -SyncOffUnconfirmed ([ref]$syncOffUnconfirmed) `
+                            -FallbackChannels @($channel))
+                        $reasons += $_.Exception.Message; $CanRun = $false
+                    }
                 }
                 Add-LiveCase -Cases $cases -Name $name -Status $(if ($reasons.Count) { 'FAIL' } else { 'PASS' }) -FailureReasons $reasons
             }
@@ -1174,15 +1233,17 @@ $report = [pscustomobject][ordered]@{
 if ($Suite -eq 'full') { $report | Add-Member -NotePropertyName git_clean -NotePropertyValue $true }
 $powershellPath = (Get-Process -Id $PID).Path
 $preflightDirectory = Join-Path $run.Private "preflight"
-# This run's Preflight gets an exclusive output root under the shared
-# _preflight directory, so its report can be attributed to this run alone
-# and no snapshot of other runs is needed.
-$preflightRoot = Join-Path $OutputRoot (Join-Path '_preflight' ([Guid]::NewGuid().ToString('N').Substring(0, 16)))
+# Preflight artifacts keep the established _preflight/run_*/ layout.
+# This run passes a unique run-directory suffix, so its report can be
+# attributed to this run alone among historical or parallel runs sharing
+# _preflight, with no snapshot of other runs needed.
+$preflightRoot = Join-Path $OutputRoot '_preflight'
+$preflightRunSuffix = [Guid]::NewGuid().ToString('N').Substring(0, 16)
 $preflightArguments = @(
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', (Join-Path $PSScriptRoot 'preflight-cli.ps1'),
     '-Target', $expectedModel, '-Suite', $Suite, '-Python', $Python,
-    '-OutputRoot', $preflightRoot
+    '-OutputRoot', $preflightRoot, '-RunSuffix', $preflightRunSuffix
 )
 if ($DebugArtifacts) { $preflightArguments += '-DebugArtifacts' }
 if ($Suite -eq 'full' -and $modesSpecified) { $preflightArguments += @('-Modes', ($selectedModes -join ',')) }
@@ -1199,7 +1260,7 @@ try {
         Add-LiveCase -Cases $cases -Name "preflight" -Status PASS -Process $preflightProcess
     } else {
         $preflightReasons = @(Get-PreflightFailureReasons -PreflightRoot $preflightRoot `
-            -ExpectedModel $expectedModel -Resource $Resource)
+            -RunSuffix $preflightRunSuffix -ExpectedModel $expectedModel -Resource $Resource)
         if ($preflightReasons.Count -eq 0) {
             $preflightReasons = @("Preflight exited with code $($preflightProcess.exit_code).")
         }

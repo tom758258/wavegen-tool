@@ -146,6 +146,29 @@ def test_run_directory_layout_and_path_safety(artifact_root: Path) -> None:
     assert "outside .tmp_tests" in data["outside_error"]
     assert not outside.exists()
 
+    # A caller-chosen suffix lands in the run directory name without
+    # changing the run_*/private|shareable layout; a non-alphanumeric
+    # suffix is rejected before anything is created.
+    result = _run_powershell(
+        _dot_source(HELPERS_PATH)
+        + f"$paths = New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
+        + f"-BaseRoot {_ps_quote(artifact_root)} -RunSuffix 'abc123def4567890'; "
+        + "$suffixError = $null; "
+        + f"try {{ New-ValidationRunDirectory -RepoRoot {_ps_quote(REPO_ROOT)} "
+        + f"-BaseRoot {_ps_quote(artifact_root)} -RunSuffix '../escape' | Out-Null }} "
+        + "catch { $suffixError = $_.Exception.Message }; "
+        + "@{ paths = $paths; suffix_error = $suffixError } | ConvertTo-Json -Depth 5 -Compress"
+    )
+    data = json.loads(result.stdout)
+    run_root = Path(data["paths"]["Root"])
+    assert run_root.name.startswith("run_")
+    assert run_root.name.endswith("_abc123def4567890")
+    assert run_root.parent == artifact_root
+    assert Path(data["paths"]["Private"]).is_dir()
+    assert Path(data["paths"]["Shareable"]).is_dir()
+    assert data["suffix_error"] is not None
+    assert "alphanumeric" in data["suffix_error"]
+
 
 def test_case_status_formats_pass_fail_and_na() -> None:
     result = _run_powershell(
