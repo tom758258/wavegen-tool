@@ -89,7 +89,7 @@ _READ_OPERATIONS = {
     "read-errors": visa.read_error_queue,
     "readback-advanced": visa.query_advanced_mode,
 }
-_STATIC_VALIDATION_FUNCTIONS = {
+_STATIC_READBACK_FUNCTIONS = {
     "configure-sine": "SIN",
     "configure-square": "SQU",
     "configure-triangle": "TRI",
@@ -521,14 +521,12 @@ def _execute_step(
     operation = (
         visa.configure_output if action == "configure-output" else _WAVEFORM_OPERATIONS[action][1]
     )
-    configured = operation(
-        resource, backend=backend, **_waveform_arguments(step, readback=True), **options
-    )
-    function = _STATIC_VALIDATION_FUNCTIONS.get(action)
-    if function is not None and (
-        options["support_policy_mode"] == SUPPORT_POLICY_MODE_VALIDATION
-        or isinstance(options["resource_manager_factory"], SimulatedResourceManagerFactory)
-    ):
+    waveform_arguments = _waveform_arguments(step, readback=True)
+    if action == "configure-square":
+        waveform_arguments["verify_waveform_readback"] = True
+    configured = operation(resource, backend=backend, **waveform_arguments, **options)
+    function = _STATIC_READBACK_FUNCTIONS.get(action)
+    if function is not None:
         # Verify this configuration while it is still active, before a later
         # step can overwrite it or enable output using the wrong settings.
         _verify_static_sequence_step(resource, backend, function, configured, options)

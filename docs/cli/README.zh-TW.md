@@ -1011,7 +1011,8 @@ uv run wavegen-tool configure-sine --simulate --frequency-hz 1000 `
 
 | 命令 | 驗證項目 |
 | --- | --- |
-| `configure-square`、`configure-ramp`、`configure-triangle` | 已設定相位（`--phase-deg`） |
+| `configure-square` | 已設定相位（`--phase-deg`）及占空比（`--duty-cycle-percent`） |
+| `configure-ramp`、`configure-triangle` | 已設定相位（`--phase-deg`） |
 | `configure-prbs` | PRBS pattern 與 edge time |
 | `configure-square-sweep` | Sweep 載波占空比 |
 | `configure-ramp-sweep` | Sweep 載波對稱性 |
@@ -1184,8 +1185,9 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 | `dual-channel` | 33510B/33512B 的雙通道相位、Group Output 及 Bus 觸發、頻率／電壓耦合、追蹤、另一通道調變及 Combine |
 | `basic-workflows` | 定時輸出、雙向 Amplitude Ramp 與 Frequency Step、Output Cycle、Waveform Sequence、Sine/Square/Triangle Quick Output Preset，以及模擬 Worker 取消與停止 |
 
-- Full Static 與 Sweep 案例使用 `--verify-waveform-readback`，在輸出 OFF 時比較已設定的 Square、Ramp、Triangle 相位、PRBS pattern 及 edge time、Square Sweep 占空比及 Ramp Sweep 對稱性與讀回值。
+- Full Static 與 Sweep 案例使用 `--verify-waveform-readback`，在輸出 OFF 時讀回已設定的 Square、Ramp、Triangle 相位、Square 與 Square Sweep 占空比、PRBS pattern 及 edge time，以及 Ramp Sweep 對稱性。
 - Pulse 相位使用 Pulse 設定已內建的讀回。
+- Software Sequence 和 Basic Workflows 在每個 Sine、Square 及 Triangle 設定步驟讀回確認後才繼續。Square 也會驗證占空比。
 - Preflight 檢查模擬讀回，PlanOnly 顯示預定驗證。
 
 `-Suite full -Modes burst` 包含兩個非零 Burst 起始相位案例。這些貢獻者驗證案例保持輸出 OFF，透過讀回驗證已設定相位。量測實體波形行為需要另行授權的觀察。每當選擇 Burst，Preflight 也會檢查無效相位遭拒絕。在獲授權的 Real Live 執行前，Preflight 與 PlanOnly 使用相同模式選擇。

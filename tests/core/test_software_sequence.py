@@ -13,7 +13,7 @@ from wavegen_tool_core import (
 )
 from wavegen_tool_core import visa
 from wavegen_tool_core.errors import SoftwareSequenceCancelled, WavegenError
-from wavegen_tool_core.identity import SUPPORT_POLICY_MODE_VALIDATION
+from wavegen_tool_core.identity import SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION
 from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 from wavegen_tool_core.software_sequence import SoftwareSequenceError
 
@@ -448,7 +448,8 @@ def test_amplitude_ramp_error_attempts_safe_off(fake_instrument, monkeypatch):
     assert not state.ch1.output_enabled
 
 
-def test_basic_workflows_schedule_existing_operations(fake_instrument, monkeypatch):
+@pytest.mark.parametrize("policy", [SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION])
+def test_basic_workflows_schedule_existing_operations(fake_instrument, monkeypatch, policy):
     from wavegen_tool_core import run_basic_workflow
 
     state, writes, _ = fake_instrument
@@ -459,11 +460,12 @@ def test_basic_workflows_schedule_existing_operations(fake_instrument, monkeypat
     )
     sine = {"action": "configure-sine", "arguments": {"frequency_hz": 1000, "amplitude_vpp": 0.1}}
     square = {"action": "configure-square", "arguments": sine["arguments"]}
-    run_basic_workflow("run-timed-output", {"waveform": sine, "duration_s": 2}, resource=state.resource_name)
-    run_basic_workflow("run-output-cycle", {"on_s": 3, "off_s": 4, "cycles": 2}, resource=state.resource_name)
+    options = dict(resource=state.resource_name, support_policy_mode=policy, expected_model_id=MODEL)
+    run_basic_workflow("run-timed-output", {"waveform": sine, "duration_s": 2}, **options)
+    run_basic_workflow("run-output-cycle", {"on_s": 3, "off_s": 4, "cycles": 2}, **options)
     switch = run_basic_workflow("run-waveform-sequence", {"waveforms": [
         {"waveform": sine, "duration_s": 5}, {"waveform": square, "duration_s": 6},
-    ]}, resource=state.resource_name)
+    ]}, **options)
     assert observed == [
         (2, True, "SIN"), (3, True, "SIN"), (4, False, "SIN"),
         (3, True, "SIN"), (4, False, "SIN"), (5, True, "SIN"), (6, True, "SQUARE"),
@@ -473,17 +475,25 @@ def test_basic_workflows_schedule_existing_operations(fake_instrument, monkeypat
     ]
     assert switch["cleanup"]["confirmed_off_channels"] == [1]
     assert writes[-1] == "OUTPut1 OFF"
+    on_count = writes.count("OUTPut1 ON")
+    state.ch1.square_duty_cycle_percent = 35
+    preset = run_basic_workflow("apply-quick-output-preset", {"preset": "square"}, **options)
+    assert preset["cleanup"]["confirmed_off_channels"] == [1]
+    assert state.ch1.square_duty_cycle_percent == 50
+    assert writes.count("OUTPut1 ON") == on_count
 
 
-@pytest.mark.parametrize(("action", "query_header", "reply"), [
-    ("run-timed-output", "SOURce1:FREQuency?", "500"),
-    ("run-waveform-sequence", "SOURce1:FREQuency?", "500"),
-    ("run-amplitude-ramp", "SOURce1:VOLTage?", "0.08"),
-    ("run-amplitude-ramp-descending", "SOURce1:VOLTage?", "0.20"),
-    ("run-software-sequence", "SOURce1:FREQuency?", "500"),
+@pytest.mark.parametrize(("action", "query_header", "reply", "policy"), [
+    ("run-timed-output", "SOURce1:FREQuency?", "500", SUPPORT_POLICY_MODE_VALIDATION),
+    ("run-timed-output", "SOURce1:FREQuency?", "500", SUPPORT_POLICY_MODE_PRODUCT),
+    ("run-waveform-sequence", "SOURce1:FREQuency?", "500", SUPPORT_POLICY_MODE_VALIDATION),
+    ("run-amplitude-ramp", "SOURce1:VOLTage?", "0.08", SUPPORT_POLICY_MODE_VALIDATION),
+    ("run-amplitude-ramp-descending", "SOURce1:VOLTage?", "0.20", SUPPORT_POLICY_MODE_VALIDATION),
+    ("run-software-sequence", "SOURce1:FREQuency?", "500", SUPPORT_POLICY_MODE_VALIDATION),
+    ("run-software-sequence", "SOURce1:FREQuency?", "500", SUPPORT_POLICY_MODE_PRODUCT),
 ])
-def test_validation_rejects_first_waveform_mismatch_before_enabling_output(
-    fake_instrument, monkeypatch, action, query_header, reply,
+def test_sequence_rejects_first_waveform_mismatch_before_enabling_output(
+    fake_instrument, monkeypatch, action, query_header, reply, policy,
 ):
     from wavegen_tool_core import run_basic_workflow
 
@@ -497,7 +507,7 @@ def test_validation_rejects_first_waveform_mismatch_before_enabling_output(
 
     monkeypatch.setattr(SimulatedResource, "query", bad_first_readback)
     monkeypatch.setattr("wavegen_tool_core.software_sequence.time.sleep", lambda _: None)
-    options = dict(resource=state.resource_name, support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+    options = dict(resource=state.resource_name, support_policy_mode=policy,
                    expected_model_id=MODEL)
     with pytest.raises(SoftwareSequenceError, match="Waveform setting readback mismatch") as failure:
         if action == "run-software-sequence":
@@ -516,6 +526,39 @@ def test_validation_rejects_first_waveform_mismatch_before_enabling_output(
             }, **options)
     assert failure.value.details["completed_step_executions"] == 0
     assert "OUTPut1 ON" not in writes
+    assert not state.ch1.output_enabled
+
+
+@pytest.mark.parametrize("policy", [SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION])
+@pytest.mark.parametrize("preset", [False, True], ids=["waveform-sequence", "quick-preset"])
+def test_square_workflow_requires_duty_cycle_readback(fake_instrument, monkeypatch, policy, preset):
+    from wavegen_tool_core import run_basic_workflow
+
+    state, writes, _ = fake_instrument
+    write = SimulatedResource.write
+
+    def wrong_duty_cycle(session, command):
+        if command == "SOURce1:FUNCtion:SQUare:DCYCle 50":
+            command = "SOURce1:FUNCtion:SQUare:DCYCle 35"
+        return write(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "write", wrong_duty_cycle)
+    monkeypatch.setattr("wavegen_tool_core.software_sequence.time.sleep", lambda _: None)
+    square = _step("configure-square", frequency_hz=2000, amplitude_vpp=0.1)
+    action, arguments = ("apply-quick-output-preset", {"preset": "square"}) if preset else (
+        "run-waveform-sequence", {"waveforms": [
+            {"waveform": SINE, "duration_s": 1}, {"waveform": square, "duration_s": 1},
+        ]},
+    )
+    with pytest.raises(SoftwareSequenceError, match="Waveform setting readback mismatch") as failure:
+        run_basic_workflow(action, arguments, resource=state.resource_name,
+                           support_policy_mode=policy, expected_model_id=MODEL)
+
+    assert failure.value.details["failed_step"]["action"] == "configure-square"
+    assert failure.value.details["completed_step_executions"] == (0 if preset else 4)
+    assert failure.value.details["cleanup"]["confirmed_off_channels"] == [1]
+    assert writes.count("OUTPut1 ON") == (0 if preset else 1)
+    assert state.ch1.square_duty_cycle_percent == 35
     assert not state.ch1.output_enabled
 
 

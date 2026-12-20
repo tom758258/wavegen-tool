@@ -1213,7 +1213,8 @@ remaining OFF, and compares it with the request:
 
 | Command | Verified setting |
 | --- | --- |
-| `configure-square`, `configure-ramp`, `configure-triangle` | Programmed phase (`--phase-deg`) |
+| `configure-square` | Programmed phase (`--phase-deg`) and duty cycle (`--duty-cycle-percent`) |
+| `configure-ramp`, `configure-triangle` | Programmed phase (`--phase-deg`) |
 | `configure-prbs` | PRBS pattern and edge time |
 | `configure-square-sweep` | Sweep carrier duty cycle |
 | `configure-ramp-sweep` | Sweep carrier symmetry |
@@ -1466,10 +1467,12 @@ identity and final error-queue cases remain mandatory regardless of selection.
 | `dual-channel` | Dual-channel phase, group output and Bus trigger, frequency/voltage coupling, tracking, other-channel modulation and Combine on 33510B/33512B |
 | `basic-workflows` | Timed output, both directions of Amplitude Ramp and Frequency Step, Output Cycle, Waveform Sequence, Sine/Square/Triangle Quick Output Presets and simulated Worker cancellation and stop |
 
-The Full Static and Sweep recipes use `--verify-waveform-readback` to compare
-the programmed Square, Ramp, and Triangle phase, PRBS pattern and edge time,
-Square Sweep duty cycle, and Ramp Sweep symmetry with readback while output
-is OFF. Pulse phase uses the readback already built into Pulse configuration.
+The Full Static and Sweep recipes use `--verify-waveform-readback` to check
+Square, Ramp, and Triangle phase, Square and Square Sweep duty cycle, PRBS
+pattern and edge time, and Ramp Sweep symmetry while output is OFF. Pulse
+phase uses the readback already built into Pulse configuration. Software
+Sequence and Basic Workflows check Sine, Square, and Triangle configuration at
+each step before proceeding. Square verification includes duty cycle.
 Preflight checks simulated readback, and PlanOnly shows the intended verification.
 
 `-Suite full -Modes burst` includes both nonzero Burst start phase cases.

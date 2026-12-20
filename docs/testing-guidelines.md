@@ -330,8 +330,10 @@ hardware-free tests.
 
 `basic-workflows` checks expanded sequence order, scheduled waits, output
 continuity during amplitude updates, List Sweep settings, presets, and
-confirmed cleanup. Its Preflight also exercises CANCEL and graceful STOP
-on a local simulated Worker. For Frequency Step, verify the frequency list
+confirmed cleanup. Sine, Square, and Triangle configuration is checked by
+readback at the step that applies it, including Square duty cycle. Preflight
+also exercises CANCEL and graceful STOP on a local simulated Worker.
+For Frequency Step, verify the frequency list
 and dwell settings, configured start frequency, execution completion, trigger
 restoration, and final OFF. Verify that Output ON precedes List initiation in
 the instrument command tests. Physical playback order and dwell timing are
@@ -354,9 +356,11 @@ confirmation immediately before its Real Live command. No unattended Clear.
 Full includes `software-sequence` by default. To check only its feature
 cases, pass `-Suite full -Modes software-sequence`. The mode uses one CLI
 invocation per sequence, with hardware-free dry-run and simulation checks,
-a PlanOnly inventory, and operator-confirmed Real Full observation when an
-output is enabled. Arbitrary cases apply only to models that support Arbitrary
-and use the contributor live route. The existing `sequence` mode covers native
+a PlanOnly inventory, and automatic Real Full verification of the applicable
+settings, output states, and cleanup. Product Live and Contributor Validation
+use the same required configuration readback for equivalent steps. Arbitrary
+cases apply only to models that support Arbitrary and use the contributor live
+route. The existing `sequence` mode covers native
 Arbitrary sequences. Software Sequence execution does not reset the instrument.
 The bounded Real Live Full reset is performed by the runner before each
 independent case, including cases selected through `-Modes software-sequence`.
