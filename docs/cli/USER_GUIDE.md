@@ -44,7 +44,7 @@ Use `<command> --help` for the exact options of each command.
 | Dry-run | `--dry-run` | Inspect SCPI plans without connection |
 | Live | `--resource <exact resource>` | Explicit resource, subject to model and operation admission |
 
-Dry-run and Simulate use a registered `--model` (default `keysight-33521b` when `--model` is omitted). Live uses detected IDN, not a model override; omit `--model` for live commands (waveform commands also accept the explicit former default `keysight-33521b` for compatibility, and other live commands reject an explicit `--model`). Offline results are not physical validation.
+Dry-run and Simulate use a registered `--model` (default `keysight-33521b` when `--model` is omitted). Live uses detected IDN, not a model override; omit `--model` for live commands. For compatibility, waveform, Arbitrary, `configure-output` and `configure-sync` commands also accept the explicit former default `keysight-33521b` in Live; direct, dual-channel, workflow and software-sequence live commands reject an explicit `--model` before VISA access. See [Common Direct CLI Options](README.md#common-direct-cli-options) for the complete boundary. Offline results are not physical validation.
 
 ## First Simulated Run
 
@@ -88,7 +88,7 @@ Choose one of the two identify examples; `@py` is TCPIP only.
 
 Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test.
 
-Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.
+Select the exact resource; confirm a supported Live model (33510B, 33512B or 33521B) and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.
 
 ```powershell
 $env:WAVEGEN_TOOL_RESOURCE = "<your exact VISA resource>"
@@ -122,7 +122,7 @@ Do not continue to Output ON after a failed step. If communication fails or OFF 
 
 ## System Information And Readback
 
-`capabilities` describes planning capabilities; `status` and `readback-advanced` read current state. Independent waveform/output/sync reads are available in simulation in the normal product interface. `read-errors` consumes error-queue entries.
+`capabilities` describes planning capabilities; `status` and `readback-advanced` read current state. Independent waveform, output and sync readbacks (`readback-waveform`, `readback-output`, `readback-sync`) are available in Live within the model and connection scope, as well as in simulation; readbacks never change settings or output. `read-errors` consumes error-queue entries.
 
 ```powershell
 .\wavegen-tool.exe capabilities --model keysight-33512b --json
@@ -134,7 +134,7 @@ Do not continue to Output ON after a failed step. If communication fails or OFF 
 
 ## Basic Waveform Configuration
 
-Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported. Use each `configure-* --help` for options. Channel defaults to 1, amplitude uses Vpp; match the load setting to the actual termination.
+Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported in Live within the model and connection scope, as well as in Dry-run and Simulate. Use each `configure-* --help` for options. Channel defaults to 1, amplitude uses Vpp; match the load setting to the actual termination.
 
 ```powershell
 .\wavegen-tool.exe configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
@@ -143,7 +143,7 @@ Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported. Use each 
 
 ## Modulation, Sum And Burst
 
-AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups; consult Supported Models for model capabilities.
+AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model and are supported in Live within that scope, including non-sine modulation shapes, other-channel modulation on dual-channel models, nonzero Burst start phase and explicit Trigger Delay. Supply complete option groups; consult Supported Models for model capabilities.
 
 ```powershell
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
@@ -152,7 +152,7 @@ AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and mo
 
 ## Frequency Sweep And List Sweep
 
-Linear/logarithmic sweep uses start/stop frequencies and time. List Sweep accepts up to 128 frequencies; Immediate uses a shared dwell, Bus omits dwell and advances with a separate trigger.
+Linear/logarithmic sweep uses start/stop frequencies and time and is supported in Live within the model and connection scope, including External triggering and explicit Trigger Delay. List Sweep accepts up to 128 frequencies; Immediate uses a shared dwell, Bus omits dwell and advances with a separate trigger.
 
 ```powershell
 .\wavegen-tool.exe configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
@@ -171,7 +171,7 @@ Linear/logarithmic sweep uses start/stop frequencies and time. List Sweep accept
 
 ## Dual-Channel Operations
 
-Dual-channel models support applicable offline coupling, tracking, combine, group output and other-channel modulation. Single-channel 33521B has no second channel. Confirm affected outputs OFF before configuring shared topology.
+Dual-channel models (33510B and 33512B) support applicable coupling, tracking, combine, group output, phase sync, dual-channel status and other-channel modulation in Live within the connection scope, as well as offline. Single-channel 33521B has no second channel. Confirm affected outputs OFF before configuring shared topology.
 
 ```powershell
 .\wavegen-tool.exe configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
@@ -180,9 +180,9 @@ Dual-channel models support applicable offline coupling, tracking, combine, grou
 
 ## Arbitrary And Sequences
 
-33512B and 33521B support applicable offline Arbitrary operations. CSV upload is not playback; configuration and output enabling are separate.
+33512B and 33521B support applicable Arbitrary operations in Live within the connection scope (33512B requires the `system` backend), as well as offline; the 33510B does not support Arbitrary. CSV upload is not playback; configuration and output enabling are separate, and playback configuration leaves output OFF.
 
-Native Sequence differs from Software Sequence, which executes host-side JSON steps.
+Native Sequence differs from Software Sequence, which executes host-side JSON steps; both are supported in Live within the model and connection scope (native Sequence only on Arbitrary models).
 
 ```powershell
 .\wavegen-tool.exe configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
@@ -230,7 +230,7 @@ Save the following UTF-8 document as `sequence.json`, then run the Dry-run comma
 
 ## Basic Workflows
 
-Inspect the plan with Dry-run; use `--simulate` for offline execution. Affected outputs must start OFF; inspect cleanup at completion.
+Inspect the plan with Dry-run; use `--simulate` for offline execution, or an explicit resource for Live execution within the model and connection scope, including Amplitude Ramp. Affected outputs must start OFF; inspect cleanup at completion.
 
 | Command | Example arguments |
 | --- | --- |
@@ -286,7 +286,7 @@ Save the following JSON as `waveforms.json` to plan two timed waveforms. The exp
 
 ## Worker Automation
 
-Worker command exposure differs from Direct CLI. Check job results and output safety before shutdown.
+Worker command exposure differs from Direct CLI. The Worker also supports Live operation with an explicit resource and write authorization; check job results and output safety before shutdown.
 
 Terminal 1: start the simulated Worker and leave it running.
 

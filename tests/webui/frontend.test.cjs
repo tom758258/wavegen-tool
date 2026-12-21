@@ -23,7 +23,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, nativeDisabledFocus = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
   invalidDiscardTokens = [], initialRead = null, acceptReads = false,
-  originStorage = new Map(), cookies = new Map(), desktop = false, userAgent = "Chromium" } = {}) {
+  originStorage = new Map(), cookies = new Map(), desktop = false, userAgent = "Chromium", acceptJobs = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -319,6 +319,19 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       context.active_job=accepted;
       currentJobs=[accepted,...currentJobs]; payload=accepted;
     }
+    else if (url === "/api/authorization" && options.method === "POST") {
+      context.authorized = JSON.parse(options.body).authorized;
+      context.revision++;
+      payload = { ...context };
+    }
+    else if (url === "/api/jobs" && options.method === "POST" && acceptJobs) {
+      const body = JSON.parse(options.body);
+      const accepted = {job_id:"accepted-"+(++readCounter),action:body.action,
+        channel:body.arguments?.channel ?? null,mode:context.mode,
+        context_revision:context.revision,status:"running",revision:1,cancellable:false};
+      context.active_job=accepted;
+      currentJobs=[accepted,...currentJobs]; payload=accepted;
+    }
     else if (url === "/api/jobs") payload = currentJobs;
     else if (url === "/api/context" && options.method === "POST") {
       const selection = JSON.parse(options.body);
@@ -354,7 +367,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", "Blob", "URL", "crypto", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, watch });")(
+    "window", "BroadcastChannel", "FormData", "navigator", "Blob", "URL", "crypto", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, updateButtons, watch });")(
     document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator, Blob, URL,
     {randomUUID: (()=>{let n=0;return ()=>String(++n).padStart(32,"0");})()}
   );
@@ -1570,7 +1583,7 @@ test("confirmed channel relationships guide independent operations without repla
     }}});
   await settled();
   assert.equal(partial.get("relationship-guidance").hidden, false);
-  assert.ok(partial.get("relationship-status").textContent.includes("Unavailable"));
+  assert.equal(partial.get("relationship-status").textContent, "CH2 → CH1 Other-channel modulation · Partial");
   assert.equal(partial.get("workspace-off").disabled, false);
   assert.equal(partial.get("workspace-on").disabled, true);
   assert.ok(partial.requests.every(r => r.method === "GET"));
@@ -3242,6 +3255,117 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
   }
 });
 
+
+test("Live CSV playback eligibility follows the explicit upload, not simulator provenance", async () => {
+  const descendants = n => [n,...(n.children??[]).flatMap(descendants)];
+  const inspection={source_id:"live-source-a",sample_count:8,min_sample:-1,max_sample:1,
+    preview_representation:"samples",preview:[[0,-1],[7,1]]};
+  const entry=data=>({state:"available",data});
+  const catalog=entry({names:[],known_segments:{},free_points:100,catalog_truncated:false});
+  const basic=entry({function:"SIN",output_state:"off"});
+  const advanced=entry({advanced_mode:"CW",settings:{}});
+  const topology=entry({frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{tracking:"off",combine_source:"none",output_state:"off"},
+      "2":{tracking:"off",combine_source:"none",output_state:"off"}}});
+  const ui=browser({selection:{mode:"live",resource:"fixture",backend:"system",
+    detected_model:"keysight-33512b",authorized:true,readback:{
+      "1:basic":basic,"2:basic":basic,"1:advanced":advanced,"2:advanced":advanced,
+      topology,"1:catalog":catalog}},
+    stagedFile:{file_token:"live-token",inspection},acceptJobs:true});
+  await settled();
+  ui.get("category-arbitrary").listeners.get("click")();
+  ui.get("command-list").children.flatMap(p=>p.children)
+    .find(b=>b.id==="command-arbitrary-waveform").listeners.get("click")();
+  const button=label=>[...descendants(ui.get("workspace-info")),
+    ...descendants(ui.get("workspace-extra-actions"))]
+    .find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const poke=()=>{ui.inspect().refresh(); ui.inspect().updateButtons();};
+  const input=ui.get("stage4-file-csv");
+  input.files=[{name:"live.csv"}];
+  await input.listeners.get("change")(); await settled();
+  assert.equal(button("Upload CSV").disabled,false,"upload enabled");
+  assert.equal(button("Apply playback").disabled,true,"staged not uploaded");
+  catalog.data.names=["WAVE_A"];
+  poke();
+  assert.equal(button("Apply playback").disabled,true,"same-name catalog not proof");
+  catalog.data.names=[];
+  poke();
+  await button("Upload CSV").listeners.get("click")(); await settled();
+  const job=ui.context.active_job;
+  assert.equal(job.action,"upload-arbitrary");
+  assert.equal(button("Apply playback").disabled,true,"upload running");
+  catalog.data.names=["WAVE_A"];
+  const done={...job,status:"finished",revision:2,result:{name:"WAVE_A",channel:1}};
+  ui.context.active_job=null; ui.setJobs([done]); ui.setDetail(job.job_id,done);
+  ui.sources.at(-1).emit("finished",done); await settled();
+  assert.deepEqual(catalog.data.known_segments,{});
+  assert.equal(button("Apply playback").disabled,false,"uploaded live segment applies");
+  const name=ui.get("stage4-csv-name");
+  name.value="WAVE_B"; name.listeners.get("input")();
+  assert.equal(button("Apply playback").disabled,true,"renamed away");
+  name.value="WAVE_A"; name.listeners.get("input")();
+  assert.equal(button("Apply playback").disabled,false,"renamed back");
+  catalog.data.names=[]; poke();
+  assert.equal(button("Apply playback").disabled,true,"segment disappeared");
+  catalog.data.catalog_truncated=true; catalog.data.names=["OTHER"];
+  poke();
+  assert.equal(button("Apply playback").disabled,false,"truncated cannot disprove");
+  catalog.data.catalog_truncated=false; catalog.data.names=["WAVE_A"];
+  poke();
+  assert.equal(button("Apply playback").disabled,false,"catalog restored");
+  catalog.state="stale"; poke();
+  assert.equal(button("Apply playback").disabled,true,"stale catalog");
+  catalog.state="available"; poke();
+  assert.equal(button("Apply playback").disabled,false,"catalog current again");
+  const source=ui.get("stage4-source");
+  source.value="memory"; source.listeners.get("change")();
+  const memory=ui.get("stage4-memory");
+  memory.value="WAVE_A"; memory.listeners.get("change")();
+  assert.equal(button("Apply playback").disabled,false,"memory source by name");
+  // Removing Live write authorization blocks playback again.
+  const authorized=ui.get("authorized");
+  authorized.checked=false; await authorized.listeners.get("change")(); await settled();
+  assert.equal(button("Apply playback").disabled,true,"authorization missing");
+});
+
+test("relationship area state matches the overview for partial topology failures", async () => {
+  const entry=data=>({state:"available",data});
+  const basic=entry({function:"SIN",output_state:"off"});
+  const advanced=entry({advanced_mode:"CW",settings:{}});
+  const topologyData={frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{tracking:"off",combine_source:"none"},
+      "2":{tracking:"off",combine_source:"none"}}};
+  const cases=[
+    ["live",{state:"error",data:topologyData},advanced,advanced,"Partial · Stale","Partial"],
+    ["live",{state:"error"},advanced,advanced,"Partial","Partial"],
+    ["live",entry(topologyData),{state:"error"},advanced,"Partial","Partial"],
+    ["live",{state:"stale",data:topologyData},{state:"stale",data:advanced.data},
+      {state:"stale",data:advanced.data},"Stale",null],
+    ["live",{state:"error"},{state:"error"},{state:"error"},"Unavailable",null],
+    ["live",undefined,undefined,undefined,"Unavailable",null],
+    ["simulate",{state:"error"},advanced,advanced,"Partial","Simulate · Partial"],
+    ["simulate",undefined,undefined,undefined,"Unknown",null],
+    ["dry-run",undefined,undefined,undefined,"Unavailable","Dry-run"],
+  ];
+  for (const [mode,topology,adv1,adv2,expected,overview] of cases) {
+    const readback={"1:basic":basic,"2:basic":basic};
+    if (topology) readback.topology=topology;
+    if (adv1) readback["1:advanced"]=adv1;
+    if (adv2) readback["2:advanced"]=adv2;
+    const ui=browser({selection:{mode,resource:"fixture",detected_model:"keysight-33512b",
+      planning_model:"keysight-33512b",authorized:true,readback}});
+    await settled();
+    assert.equal(ui.get("relationship-status").textContent,expected,mode+" "+expected);
+    if (overview) assert.equal(ui.get("live-state").textContent,overview,mode+" overview");
+  }
+  const complete=browser({selection:{mode:"live",resource:"fixture",
+    detected_model:"keysight-33512b",authorized:true,readback:{
+      "1:basic":basic,"2:basic":basic,"1:advanced":advanced,"2:advanced":advanced,
+      topology:entry(topologyData)}}});
+  await settled();
+  assert.equal(complete.get("relationship-status").textContent,"Independent");
+  assert.equal(complete.get("live-state").textContent,"Available");
+});
 
 test("Stage 4 readback transitions preserve the visible memory draft and current evidence", async () => {
   const descendants = n => [n,...(n.children??[]).flatMap(descendants)];

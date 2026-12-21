@@ -1919,12 +1919,15 @@ function renderRelationship(count) {
   const hasStale = relationshipSources.some(([key, entry]) => entry?.data && !sourceCurrent(entry, key));
   const qualifiers = [];
   if (!complete) {
-    if (context?.mode !== "dry-run") {
-      if (hasCurrent) qualifiers.push(t("partial"));
+    // One coherent state, matching the overview: some current relationship
+    // sources are Partial (plus Stale when retained data is also shown);
+    // only no current and no retained source is Unavailable/Unknown.
+    if (context?.mode === "dry-run") qualifiers.push(t("unavailable"));
+    else if (hasCurrent) {
+      qualifiers.push(t("partial"));
       if (hasStale) qualifiers.push(t("stale"));
-      if (!hasCurrent && !hasStale && context?.mode !== "live") qualifiers.push(t("unknown"));
-    }
-    if (context?.mode === "live" || context?.mode === "dry-run") qualifiers.push(t("unavailable"));
+    } else if (hasStale) qualifiers.push(t("stale"));
+    else qualifiers.push(t(context?.mode === "live" ? "unavailable" : "unknown"));
   }
   const qualifier = qualifiers.join(" · ");
   $("relationship-status").textContent = relations.length
@@ -3061,7 +3064,7 @@ function s4Defaults(entry) {
     mode: "ratio", ratio: 1, offset_hz: 0, reference_channel: 1, update_channel: 1, frequency_hz: 1000,
     amplitude_vpp: .1, offset_v: 0, receiver: 1, combine: "none", tracking: "on",
     source: "csv", playback: s4Playback(), builtin: "EXP_RISE", memory: "",
-    file:null,confirmClear:false,clearExpanded:false,previewOperation:entry.key==="voltage-coupling"?"update":"enable",
+    file:null,uploaded:null,confirmClear:false,clearExpanded:false,previewOperation:entry.key==="voltage-coupling"?"update":"enable",
     document: {version: 1, ...s4Playback("TEST_SEQ"), trigger_source: "bus",
       steps: [{waveform: "", play_control: "once"}]}, expanded: new Set(),
     preview: {source: s4ReadbackOnly(entry) ? "readback" : "draft",
@@ -3729,10 +3732,12 @@ function renderStage4(entry) {
       if (d.source==="csv") {
         s4File(fields,s4("Select and inspect CSV","選擇並檢查 CSV"),"csv",channel,(result,name,revision)=>{
           d.file={...result,name,revision};
+          d.uploaded=null;
         },()=>{
           // Selecting new bytes is never permission to upload the old file.
           // A rejected or ambiguous response must not restore its token.
           d.file=null;
+          d.uploaded=null;
         });
         s4Field(fields,d.playback,"name",s4("Segment name","波形名稱"),{id:"stage4-csv-name"});
         if (fileCurrent()) {
@@ -3749,25 +3754,44 @@ function renderStage4(entry) {
               } catch (error) {
                 // Discard may have revoked the input even when deletion failed.
                 if (error.ambiguous || ["invalid_file_token","file_cleanup_error","stale_host"].includes(error.message))
-                  d.file=null;
+                  { d.file=null; d.uploaded=null; }
                 throw error;
               }
-              d.file=null; renderWorkspace();
+              d.file=null; d.uploaded=null; renderWorkspace();
             }));
         }
         const uploadArgs=()=>({channel,name:d.playback.name,file_token:d.file?.file_token});
         s4Button(s4Actions(part),s4("Upload CSV","上傳 CSV"),"upload-arbitrary",uploadArgs,
           ()=>fileCurrent()&&Boolean(d.file.file_token)&&s4Name(d.playback.name),"primary",()=>perform(async()=>{
             const args=uploadArgs();
+            const sourceId=d.file?.inspection?.source_id;
+            const mode=context.mode, revision=context.revision;
+            d.uploaded=null;
             d.file.file_token=null;
             try {
-              await startJob("upload-arbitrary",args);
+              await startJob("upload-arbitrary",args,job=>{
+                // Live catalogs intentionally carry no simulator provenance
+                // (known_segments stays empty), so playback eligibility for
+                // the just-uploaded CSV comes from this explicit Live upload
+                // completion in the same context, reconciled against the
+                // current catalog below. Simulator provenance is never used
+                // as live memory evidence, and vice versa.
+                if (job?.status==="finished" && !job.error && job.action==="upload-arbitrary"
+                    && job.mode===mode && job.channel===channel
+                    && job.result?.name===args.name && sourceId
+                    && d.file?.inspection?.source_id===sourceId
+                    && d.file?.revision===revision && context?.revision===revision) {
+                  d.uploaded={name:args.name,channel,mode,revision,source_id:sourceId};
+                  updateButtons();
+                }
+              });
             } catch (error) {
               // A definite invalid token is no longer usable (including a
               // replacement by another tab). Only retry a still-valid input
               // after a definite admission rejection; never replay ambiguity.
-              if (error.message === "invalid_file_token" || error.message === "stale_host")
-                d.file=null;
+              if (error.message === "invalid_file_token" || error.message === "stale_host") {
+                d.file=null; d.uploaded=null;
+              }
               else if (!error.ambiguous && d.file?.revision===context?.revision)
                 d.file.file_token=args.file_token;
               throw error;
@@ -3791,9 +3815,23 @@ function renderStage4(entry) {
         const catalog=s4Catalog(channel);
         if(d.source==="csv"){
           // A matching catalog name or bounded history entry is not proof of
-          // this exact staged input. Reconcile confirmed upload provenance.
+          // this exact staged input. Simulate reconciles simulator catalog
+          // provenance; Live reconciles this context's explicit upload
+          // completion (above) against the current live catalog, because
+          // live known_segments never carries simulator provenance.
           const id=d.file?.inspection?.source_id;
-          if (!fileCurrent() || !id || s4Segment(catalog,args().name)?.source_id!==id) return false;
+          if (!fileCurrent() || !id) return false;
+          if (context.mode==="live") {
+            const up=d.uploaded;
+            if (!catalog || up?.mode!=="live" || up.channel!==channel
+                || up.revision!==context.revision || up.source_id!==id
+                || up.name!==args().name) return false;
+            // A complete current catalog without the segment (cleared or
+            // removed) withdraws eligibility; a truncated catalog cannot
+            // disprove the confirmed upload, and Core rechecks existence.
+            return Boolean(s4Match(catalog,args().name) || catalog.catalog_truncated);
+          }
+          if (s4Segment(catalog,args().name)?.source_id!==id) return false;
         }
         return Boolean(s4Match(catalog,args().name));
       },"primary");

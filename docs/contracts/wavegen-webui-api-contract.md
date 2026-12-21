@@ -341,8 +341,11 @@ mutation-epoch and context gates before and after bounded reception and
 Core inspection. The response includes an opaque `file_token` and
 `inspection` (sample count, min/max, allocation points, indexed bounded
 preview and non-authorizing `source_id`). The source identifier is distinct
-from the file token and is retained with the verified upload's bounded catalog
-provenance; it cannot authorize file access. It does not establish instrument
+from the file token and is retained only with a verified simulator upload's
+bounded catalog provenance; live catalogs never retain it (live
+`known_segments` stays empty, so simulator provenance is never presented as
+live memory evidence, and live uploads never write simulator records). It
+cannot authorize file access. It does not establish instrument
 capacity. There is at most one
 staged CSV per channel and one incoming file request per host. Browser
 paths are never accepted or returned. Upload arguments are exactly
@@ -380,7 +383,8 @@ channel. File inspection is not a playback operation.
 
 Readback adds the selected-channel `{channel}:catalog` source. It includes
 Core catalog names, free points and truncation; only verified uploads in
-the same simulator model and channel can contribute sample provenance.
+the same simulator model and channel can contribute sample provenance. A
+live catalog contributes names, free points and truncation only.
 Compact verified upload identifiers and sample counts are bounded by the
 simulator's finite segment memory, independently of the bounded preview arrays
 (which may be evicted without removing verified upload evidence). When the Core
@@ -390,9 +394,17 @@ A complete catalog removes absent provenance; successful or uncertain Clear
 invalidates it, while confirmed pre-write guard rejection retains it. The UI identifies these supplemental entries as
 verified uploads, not a complete memory listing. Core still checks the full
 catalog for existence and ambiguity on playback or sequence application.
-CSV playback eligibility uses matching current catalog provenance,
-not retained job history; a missing or different source identifier is not
-proof of the staged input. Successful operations refresh affected sources within the
+CSV playback eligibility uses matching current catalog provenance in
+Simulate, not retained job history; a missing or different source
+identifier is not proof of the staged input. In Live, where the catalog
+carries no provenance, eligibility instead requires the explicit upload
+job for that staged CSV to have finished successfully in the same context
+(same channel, segment name and staged source identifier), reconciled
+against the current live catalog: a complete catalog that no longer lists
+the segment withdraws eligibility, while a truncated catalog cannot
+disprove the confirmed upload and Core rechecks existence on playback.
+Selecting the segment through the Memory source remains available from the
+live catalog names alone. Successful operations refresh affected sources within the
 same job; uncertain state is invalidated rather than synthesized. Dry-run
 returns plans only and does not change simulator, readback or catalog.
 

@@ -103,7 +103,7 @@
 </tr>
 </tbody>
 </table>
-<p>Dry-run and Simulate use a registered <code>--model</code> (default <code>keysight-33521b</code> when <code>--model</code> is omitted). Live uses detected IDN, not a model override; omit <code>--model</code> for live commands (waveform commands also accept the explicit former default <code>keysight-33521b</code> for compatibility, and other live commands reject an explicit <code>--model</code>). Offline results are not physical validation.</p>
+<p>Dry-run and Simulate use a registered <code>--model</code> (default <code>keysight-33521b</code> when <code>--model</code> is omitted). Live uses detected IDN, not a model override; omit <code>--model</code> for live commands. For compatibility, waveform, Arbitrary, <code>configure-output</code> and <code>configure-sync</code> commands also accept the explicit former default <code>keysight-33521b</code> in Live; direct, dual-channel, workflow and software-sequence live commands reject an explicit <code>--model</code> before VISA access. See <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.md#common-direct-cli-options">Common Direct CLI Options</a> for the complete boundary. Offline results are not physical validation.</p>
 <h2 id="first-simulated-run">First Simulated Run</h2>
 <p>Configure a 1 kHz, 0.1 Vpp sine; output remains OFF. One-shot simulated CLI invocations do not persist state across processes; use Worker for persistent simulation.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
@@ -157,7 +157,7 @@
 </ul>
 <h3 id="explicitly-authorized-live-sine-example">Explicitly Authorized Live Sine Example</h3>
 <p>Run this example one stage at a time only after verifying safe wiring, grounding, termination and channel. It is not a default test.</p>
-<p>Select the exact resource; confirm a supported Live 33512B or 33521B and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.</p>
+<p>Select the exact resource; confirm a supported Live model (33510B, 33512B or 33521B) and admitted CH1 operation. The example assumes an actual 50-ohm termination; select safe values for the real load.</p>
 <pre><code class="language-powershell">$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
 $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --json
@@ -177,7 +177,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 </code></pre>
 <p>Do not continue to Output ON after a failed step. If communication fails or OFF cannot be confirmed, use the instrument's physical safety controls and verify directly. An interrupted process does not guarantee OFF.</p>
 <h2 id="system-information-and-readback">System Information And Readback</h2>
-<p><code>capabilities</code> describes planning capabilities; <code>status</code> and <code>readback-advanced</code> read current state. Independent waveform/output/sync reads are available in simulation in the normal product interface. <code>read-errors</code> consumes error-queue entries.</p>
+<p><code>capabilities</code> describes planning capabilities; <code>status</code> and <code>readback-advanced</code> read current state. Independent waveform, output and sync readbacks (<code>readback-waveform</code>, <code>readback-output</code>, <code>readback-sync</code>) are available in Live within the model and connection scope, as well as in simulation; readbacks never change settings or output. <code>read-errors</code> consumes error-queue entries.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe capabilities --model keysight-33512b --json
 .\wavegen-tool.exe status --simulate --model keysight-33512b --channel 2 --json
 .\wavegen-tool.exe readback-waveform --simulate --model keysight-33512b --channel 2 --json
@@ -185,17 +185,17 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe readback-sync --simulate --model keysight-33512b --json
 </code></pre>
 <h2 id="basic-waveform-configuration">Basic Waveform Configuration</h2>
-<p>Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported. Use each <code>configure-* --help</code> for options. Channel defaults to 1, amplitude uses Vpp; match the load setting to the actual termination.</p>
+<p>Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported in Live within the model and connection scope, as well as in Dry-run and Simulate. Use each <code>configure-* --help</code> for options. Channel defaults to 1, amplitude uses Vpp; match the load setting to the actual termination.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
 .\wavegen-tool.exe configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
 </code></pre>
 <h2 id="modulation-sum-and-burst">Modulation, Sum And Burst</h2>
-<p>AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups; consult Supported Models for model capabilities.</p>
+<p>AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model and are supported in Live within that scope, including non-sine modulation shapes, other-channel modulation on dual-channel models, nonzero Burst start phase and explicit Trigger Delay. Supply complete option groups; consult Supported Models for model capabilities.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
 </code></pre>
 <h2 id="frequency-sweep-and-list-sweep">Frequency Sweep And List Sweep</h2>
-<p>Linear/logarithmic sweep uses start/stop frequencies and time. List Sweep accepts up to 128 frequencies; Immediate uses a shared dwell, Bus omits dwell and advances with a separate trigger.</p>
+<p>Linear/logarithmic sweep uses start/stop frequencies and time and is supported in Live within the model and connection scope, including External triggering and explicit Trigger Delay. List Sweep accepts up to 128 frequencies; Immediate uses a shared dwell, Bus omits dwell and advances with a separate trigger.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
 .\wavegen-tool.exe configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
 </code></pre>
@@ -206,13 +206,13 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --channel 1 --state off
 </code></pre>
 <h2 id="dual-channel-operations">Dual-Channel Operations</h2>
-<p>Dual-channel models support applicable offline coupling, tracking, combine, group output and other-channel modulation. Single-channel 33521B has no second channel. Confirm affected outputs OFF before configuring shared topology.</p>
+<p>Dual-channel models (33510B and 33512B) support applicable coupling, tracking, combine, group output, phase sync, dual-channel status and other-channel modulation in Live within the connection scope, as well as offline. Single-channel 33521B has no second channel. Confirm affected outputs OFF before configuring shared topology.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
 .\wavegen-tool.exe output --model keysight-33512b --simulate --channel all --state off --json
 </code></pre>
 <h2 id="arbitrary-and-sequences">Arbitrary And Sequences</h2>
-<p>33512B and 33521B support applicable offline Arbitrary operations. CSV upload is not playback; configuration and output enabling are separate.</p>
-<p>Native Sequence differs from Software Sequence, which executes host-side JSON steps.</p>
+<p>33512B and 33521B support applicable Arbitrary operations in Live within the connection scope (33512B requires the <code>system</code> backend), as well as offline; the 33510B does not support Arbitrary. CSV upload is not playback; configuration and output enabling are separate, and playback configuration leaves output OFF.</p>
+<p>Native Sequence differs from Software Sequence, which executes host-side JSON steps; both are supported in Live within the model and connection scope (native Sequence only on Arbitrary models).</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 .\wavegen-tool.exe run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 </code></pre>
@@ -253,7 +253,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 }
 </code></pre>
 <h2 id="basic-workflows">Basic Workflows</h2>
-<p>Inspect the plan with Dry-run; use <code>--simulate</code> for offline execution. Affected outputs must start OFF; inspect cleanup at completion.</p>
+<p>Inspect the plan with Dry-run; use <code>--simulate</code> for offline execution, or an explicit resource for Live execution within the model and connection scope, including Amplitude Ramp. Affected outputs must start OFF; inspect cleanup at completion.</p>
 <table>
 <thead>
 <tr>
@@ -325,7 +325,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe run-waveform-sequence --file waveforms.json --dry-run --json
 </code></pre>
 <h2 id="worker-automation">Worker Automation</h2>
-<p>Worker command exposure differs from Direct CLI. Check job results and output safety before shutdown.</p>
+<p>Worker command exposure differs from Direct CLI. The Worker also supports Live operation with an explicit resource and write authorization; check job results and output safety before shutdown.</p>
 <p>Terminal 1: start the simulated Worker and leave it running.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe worker --mode simulate --control-port 8765
 </code></pre>

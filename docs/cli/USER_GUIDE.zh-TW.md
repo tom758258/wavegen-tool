@@ -44,7 +44,7 @@ Windows 發行包提供三種操作入口，皆共用相同的波形產生器 Co
 | 僅規劃（Dry-run） | `--dry-run` | 檢查 SCPI 計畫，不連線 |
 | 實機（Live） | `--resource <exact resource>` | 明確選取 Resource，依型號及功能支援範圍操作 |
 
-僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 `--model`（省略 `--model` 時預設 `keysight-33521b`）。實機（Live）以實際 IDN 為準，不能覆寫型號；實機命令請省略 `--model`（波形命令亦接受明確提供的原預設值 `keysight-33521b` 以維持相容，其他實機命令拒絕明確提供的 `--model`）。離線結果不代表實機驗證。
+僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 `--model`（省略 `--model` 時預設 `keysight-33521b`）。實機（Live）以實際 IDN 為準，不能覆寫型號；實機命令請省略 `--model`。為維持相容，波形、任意波形（Arbitrary）、`configure-output` 與 `configure-sync` 命令在實機亦接受明確提供的原預設值 `keysight-33521b`；直接、雙通道、工作流程與軟體序列實機命令在存取 VISA 前拒絕明確提供的 `--model`。完整界線見 [Direct CLI 共用選項](README.zh-TW.md#direct-cli-共用選項)。離線結果不代表實機驗證。
 
 ## 第一次模擬操作（First Simulated Run）
 
@@ -88,7 +88,7 @@ Windows 發行包提供三種操作入口，皆共用相同的波形產生器 Co
 
 此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。
 
-先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。
+先選取確切 Resource；確認偵測型號為支援實機的 33510B、33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。
 
 ```powershell
 $env:WAVEGEN_TOOL_RESOURCE = "<your exact VISA resource>"
@@ -122,7 +122,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 系統資訊與讀回（System Information And Readback）
 
-`capabilities` 顯示規劃能力，`status` 及 `readback-advanced` 讀取目前狀態；獨立波形（Waveform）、輸出（Output）及同步（Sync）讀回在一般產品介面僅供模擬。`read-errors` 會消耗錯誤佇列。
+`capabilities` 顯示規劃能力，`status` 及 `readback-advanced` 讀取目前狀態；獨立波形（Waveform）、輸出（Output）及同步（Sync）讀回（`readback-waveform`、`readback-output`、`readback-sync`）在型號與連線支援範圍內支援實機，亦可模擬；讀回不改變設定或輸出。`read-errors` 會消耗錯誤佇列。
 
 ```powershell
 .\wavegen-tool.exe capabilities --model keysight-33512b --json
@@ -134,7 +134,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 基本波形設定（Basic Waveform Configuration）
 
-支援正弦波（Sine）、方波（Square）、斜坡波（Ramp）、三角波（Triangle）、脈衝波（Pulse）、直流（DC）、雜訊（Noise）、PRBS。使用對應的 `configure-* --help` 查詢參數。通道預設 1，振幅使用 Vpp；負載與實際終端必須一致。
+在型號與連線支援範圍內，實機支援正弦波（Sine）、方波（Square）、斜坡波（Ramp）、三角波（Triangle）、脈衝波（Pulse）、直流（DC）、雜訊（Noise）、PRBS，亦可僅規劃（Dry-run）與模擬。使用對應的 `configure-* --help` 查詢參數。通道預設 1，振幅使用 Vpp；負載與實際終端必須一致。
 
 ```powershell
 .\wavegen-tool.exe configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
@@ -143,7 +143,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 調變、訊號相加與突發（Modulation, Sum And Burst）
 
-依載波與型號支援 AM、FM、PM、FSK、BPSK、PWM、訊號相加（Sum），以及計數突發（Counted Burst）與閘控突發（Gated Burst）。使用完整參數組；型號能力見支援型號。
+依載波與型號，在支援範圍內實機支援 AM、FM、PM、FSK、BPSK、PWM、訊號相加（Sum），以及計數突發（Counted Burst）與閘控突發（Gated Burst），包含非正弦調變波形、雙通道型號的另一通道調變、非零 Burst 起始相位與明確的觸發延遲（Trigger Delay）。使用完整參數組；型號能力見支援型號。
 
 ```powershell
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
@@ -152,7 +152,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 掃頻與頻率清單掃頻（Frequency Sweep And List Sweep）
 
-線性與對數掃頻使用起止頻率與時間。清單掃頻（List Sweep）最多 128 個頻率；立即（Immediate）觸發使用共用停留時間（Dwell time），匯流排（Bus）模式省略停留時間並另行觸發。
+線性與對數掃頻使用起止頻率與時間，在型號與連線支援範圍內支援實機，包含外部觸發（External）與明確的觸發延遲（Trigger Delay）。清單掃頻（List Sweep）最多 128 個頻率；立即（Immediate）觸發使用共用停留時間（Dwell time），匯流排（Bus）模式省略停留時間並另行觸發。
 
 ```powershell
 .\wavegen-tool.exe configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
@@ -171,7 +171,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 雙通道操作（Dual-Channel Operations）
 
-雙通道型號支援適用的耦合（Coupling）、追蹤（Tracking）、合併（Combine）、群組輸出（Group Output）及另一通道調變（Other-channel modulation）的離線操作；單通道 33521B 不提供第二通道。設定聯合拓撲時先確認所有相關輸出 OFF。
+雙通道型號（33510B 與 33512B）在連線支援範圍內，實機支援適用的耦合（Coupling）、追蹤（Tracking）、合併（Combine）、群組輸出（Group Output）、相位同步（Phase Sync）、雙通道狀態及另一通道調變（Other-channel modulation），亦可離線操作；單通道 33521B 不提供第二通道。設定聯合拓撲時先確認所有相關輸出 OFF。
 
 ```powershell
 .\wavegen-tool.exe configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
@@ -180,9 +180,9 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 任意波形與序列（Arbitrary And Sequences）
 
-33512B 與 33521B 支援適用的任意波形（Arbitrary）離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。
+33512B 與 33521B 在連線支援範圍內，實機支援適用的任意波形（Arbitrary）操作（33512B 須使用 `system` Backend），亦可離線操作；33510B 不支援任意波形。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作，設定播放使輸出保持 OFF。
 
-原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行。
+原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行；兩者在型號與連線支援範圍內皆支援實機（原生序列僅限支援任意波形的型號）。
 
 ```powershell
 .\wavegen-tool.exe configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
@@ -230,7 +230,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 基本工作流程（Basic Workflows）
 
-先用 Dry-run 檢查計畫；需執行時改成 `--simulate`。受影響通道須於開始時 OFF，完成後確認清理結果。
+先用 Dry-run 檢查計畫；需離線執行時改成 `--simulate`，或在型號與連線支援範圍內以明確 Resource 實機執行，包含振幅斜坡（Amplitude Ramp）。受影響通道須於開始時 OFF，完成後確認清理結果。
 
 | 指令 | 範例參數 |
 | --- | --- |
@@ -286,7 +286,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## Worker 自動化（Worker Automation）
 
-Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。
+Worker 指令支援範圍不等同 Direct CLI。Worker 亦支援以明確 Resource 與寫入授權實機操作；結束前確認工作結果與輸出安全。
 
 終端機 1：啟動模擬 Worker，讓它持續執行。
 
