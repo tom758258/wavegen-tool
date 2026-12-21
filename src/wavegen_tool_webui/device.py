@@ -217,7 +217,12 @@ def capture_output_observations(operation, *args) -> Outcome:
             if not preflight:
                 # Direct failures may still carry the actual Core identity.
                 # Preserve it before public_error removes private fields.
-                related = action in WAVEFORM_ACTIONS | {"output", "configure-output", "status"}
+                # A joint waveform guard observes each actual output. A generic
+                # failure on the requested channel would overwrite its verified
+                # OFF when only the peer failed.
+                related = action in {"output", "configure-output", "status"} or (
+                    action in WAVEFORM_ACTIONS and not observations
+                )
                 record_output_failure(exc, channel=channel if related else None,
                                       output_related=related or action == "identify")
             outcome = Outcome(error=public_error(exc, channel=channel),
