@@ -171,6 +171,28 @@ class SoftwareSequence:
     def enables_output(self) -> bool:
         return any(step.enables_output for step in self.steps)
 
+    @property
+    def has_joint_writes(self) -> bool:
+        return any(
+            step.action != "dual-channel-status" and (
+                is_dual_action(step.action, step.arguments) or uses_other_channel_modulation(step.arguments)
+            )
+            for step in self.steps
+        )
+
+    @property
+    def controlled_channels(self) -> set[int]:
+        return {
+            step.arguments["channel"] for step in self.steps
+            if step.action in _CHANNEL_WRITE_ACTIONS and not is_dual_action(step.action, step.arguments)
+        }
+
+    def guarded_channels(self, channels: set[int]) -> set[int]:
+        """Initial OFF checks can cover more than the individually controlled channels."""
+        if self.has_joint_writes or any(step.action == "trigger" for step in self.steps):
+            return channels
+        return self.controlled_channels
+
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
@@ -722,22 +744,13 @@ def run_software_sequence(
         model = options["expected_model_id"] = identity.canonical_model_id
     model_info, capabilities = visa._require_hardware_free_model(model, "software sequence")
     all_channels = set(range(1, capabilities.channel_count + 1))
-    dual_steps = [step for step in sequence.steps if is_dual_action(step.action, step.arguments) or uses_other_channel_modulation(step.arguments)]
-    dual_writes = any(step.action != "dual-channel-status" for step in dual_steps)
+    dual_writes = sequence.has_joint_writes
     channels = {step.arguments["channel"] for step in sequence.steps
                 if type(step.arguments.get("channel")) is int}
-    if dual_steps:
+    if dual_writes or any(step.action == "dual-channel-status" for step in sequence.steps):
         channels |= all_channels
-    controlled_channels = {
-        step.arguments["channel"]
-        for step in sequence.steps
-        if step.action in _CHANNEL_WRITE_ACTIONS and not is_dual_action(step.action, step.arguments)
-    }
-    guarded_channels = (
-        all_channels
-        if dual_writes or any(step.action == "trigger" for step in sequence.steps)
-        else controlled_channels
-    )
+    controlled_channels = sequence.controlled_channels
+    guarded_channels = sequence.guarded_channels(all_channels)
     details = {
         **counts,
         "model": model_info.canonical_model,

@@ -44,6 +44,10 @@ class WorkflowArguments:
         return self.sequence.writes
 
     @property
+    def guarded_channels(self) -> set[int]:
+        return self.sequence.guarded_channels(set(self.affected_channels))
+
+    @property
     def enables_output(self) -> bool:
         return self.sequence.enables_output
 

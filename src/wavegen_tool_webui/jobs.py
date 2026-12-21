@@ -767,6 +767,18 @@ class Jobs:
             if outcome.workflow_invalidations is not None:
                 channels = {ch for ch in job.arguments.affected_channels
                             if f"{ch}:basic" in outcome.workflow_invalidations}
+                if outcome.result is not None and outcome.result.get("cleanup") is None:
+                    # Conservative preflight invalidation can include a read-only
+                    # peer that was never an output target.
+                    channels.intersection_update(job.arguments.guarded_channels)
+                    # An identified session can fail to close before Core has
+                    # even planned the channels. This blocks shutdown, but no
+                    # unidentified device was targeted by an output operation.
+                    if ((outcome.error or {}).get("code") == "visa_cleanup_error"
+                            and "channels" not in outcome.result
+                            and any(model and serial and state == "seen"
+                                    for model, serial, _, state in outcome.workflow_output_observations)):
+                        channels.clear()
             elif outcome.result is None:
                 channels = set(job.arguments.affected_channels)
             else:

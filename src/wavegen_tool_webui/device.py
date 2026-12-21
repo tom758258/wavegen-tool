@@ -440,21 +440,32 @@ def public_error(
     }
 
 
-def _initial_off_failure_channel(exc: SoftwareSequenceError, action: Action) -> int | None:
-    """Identify a failed initial OFF check before any workflow step ran."""
+def _before_workflow_execution(exc: SoftwareSequenceError) -> bool:
+    # Session teardown failures are independent of step execution and output cleanup.
+    details = exc.details
+    counts = (details.get("completed_step_executions"), details.get("completed_loops"))
+    return (
+        "cleanup" in details and details["cleanup"] is None
+        and exc.cause.output_state is None and not details.get("executed") and not details.get("results")
+        and all(type(count) is int and count == 0 for count in counts)
+    )
+
+
+def _initial_off_failure_channel(
+    exc: SoftwareSequenceError, action: Action, arguments: WorkflowArguments,
+) -> int | None:
+    """Check the Core guard scope separately from the summary including read-only steps."""
     cause = exc.cause
     channel = cause.affected_channel
-    details = exc.details
-    if (cause.preflight_action != action or details.get("action") != action
-            or type(channel) is not int or channel not in exc.preflight_channels):
-        return None
-    # Session closure can fail after this check. Output cleanup has its own
-    # record and can only happen after preflight.
-    if ("cleanup" not in details or details["cleanup"] is not None
-            or cause.output_state is not None or details.get("executed") or details.get("results")):
-        return None
-    counts = (details.get("completed_step_executions"), details.get("completed_loops"))
-    if any(type(count) is not int or count != 0 for count in counts):
+    guarded = getattr(exc, "preflight_channels", None)
+    summary = exc.details.get("channels")
+    if (cause.preflight_action != action or exc.details.get("action") != action
+            or type(channel) is not int
+            or type(guarded) is not frozenset or any(type(ch) is not int for ch in guarded)
+            or channel not in guarded
+            or type(summary) is not list or any(type(ch) is not int for ch in summary)
+            or not guarded.issubset(summary) or not set(summary).issubset(arguments.affected_channels)
+            or guarded != arguments.guarded_channels):
         return None
     if (isinstance(cause, WaveformVerificationError)
             and cause.internal_reason == "workflow_output_off"):
@@ -750,9 +761,14 @@ class Device:
         # public result detail cap. Creation steps can execute only once.
         completed_uploads: set[int] = set()
         started_step: int | None = None
+        past_preflight = False
+        planning_rejected = False
 
         def observe(checkpoint: WorkflowProgress) -> None:
-            nonlocal started_step
+            nonlocal started_step, past_preflight
+            if ((checkpoint.phase, checkpoint.checkpoint) != ("preflight", "started")
+                    or checkpoint.completed_step_executions or checkpoint.completed_loops):
+                past_preflight = True
             if checkpoint.phase == "execution" and checkpoint.checkpoint == "started":
                 started_step = checkpoint.current_step
             if (selection.mode == "simulate" and checkpoint.phase == "execution"
@@ -786,8 +802,16 @@ class Device:
                 error["cleanup_failed"] = error["cleanup_failed"] or cleanup_failed
             if not isinstance(exc.cause, SoftwareSequenceCancelled):
                 read_failure = exc.cause
-                if started_step is None and arguments.writes:
-                    initial_off_channel = _initial_off_failure_channel(exc, action)
+                if not past_preflight and _before_workflow_execution(exc):
+                    if "failed_step" in exc.details:
+                        guarded = getattr(exc, "preflight_channels", None)
+                        planning_rejected = (
+                            type(guarded) is frozenset and not guarded
+                            and exc.cause.preflight_action is None
+                            and isinstance(exc.details["failed_step"], dict)
+                        )
+                    elif arguments.writes:
+                        initial_off_channel = _initial_off_failure_channel(exc, action, arguments)
         if selection.mode == "simulate":
             staged = {str(item.path): item for item in arguments.staged}
             for index in sorted(completed_uploads):
@@ -810,7 +834,7 @@ class Device:
         # though no step executed. Invalidate affected observations without
         # issuing any additional queries or writes on that rejection path.
         if selection.mode == "dry-run" or result.get("cleanup") is None:
-            unchanged = selection.mode == "dry-run" or cancelled or "failed_step" in result
+            unchanged = selection.mode == "dry-run" or cancelled or planning_rejected
             invalidations = None
             if not unchanged and read_failure is not None:
                 if initial_off_channel in arguments.affected_channels:

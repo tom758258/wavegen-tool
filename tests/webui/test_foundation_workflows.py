@@ -541,17 +541,33 @@ def test_workflow_preflight_rejection_invalidates_old_output_evidence():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("channel, query_failed, close_failed", [
-    (1, False, False), (2, True, False), (1, True, True),
+@pytest.mark.parametrize("channel, query_failed, close_failed, missing_scope", [
+    (1, False, False, False), (2, True, False, False), (1, True, True, False),
+    (1, False, False, True),
 ])
 def test_workflow_preflight_invalidates_only_the_unconfirmed_channel(
-    monkeypatch, channel, query_failed, close_failed,
+    monkeypatch, channel, query_failed, close_failed, missing_scope,
 ):
     from wavegen_tool_core.errors import StatusQueryError, WaveformVerificationError
     from wavegen_tool_core.simulator import SimulatedResource
     from wavegen_tool_webui.host import ShutdownController
 
     original_query = SimulatedResource.query
+
+    if missing_scope:
+        from wavegen_tool_core.software_sequence import SoftwareSequenceError
+        from wavegen_tool_webui import device
+
+        execute = device.run_software_sequence
+
+        def without_scope(*args, **kwargs):
+            try:
+                return execute(*args, **kwargs)
+            except SoftwareSequenceError as exc:
+                exc.preflight_channels = None
+                raise
+
+        monkeypatch.setattr(device, "run_software_sequence", without_scope)
 
     def fail_close():
         raise OSError("Failed to close preflight session")
@@ -588,8 +604,9 @@ def test_workflow_preflight_invalidates_only_the_unconfirmed_channel(
             sources = (await context(client))["readback"]
             assert sources["topology"]["state"] == "stale"
             assert sources[f"{channel}:basic"]["state"] == "stale"
-            assert sources[f"{channel}:advanced"]["state"] == "available"
-            assert sources[f"{3 - channel}:basic"]["state"] == "available"
+            expected = "stale" if missing_scope else "available"
+            assert sources[f"{channel}:advanced"]["state"] == expected
+            assert sources[f"{3 - channel}:basic"]["state"] == expected
             if close_failed:
                 assert await ShutdownController(app).prepare() == ("core_cleanup_unconfirmed", [])
 
