@@ -191,10 +191,14 @@ Options appear only on commands that support them:
 Other commands that accept `--model` for dry-run or simulation use
 `keysight-33521b` when it is omitted, including simulated `status`,
 `readback-advanced`, the settings readbacks, `output`, `sync-output`, and
-`trigger`. In plain live use `--model` is accepted for compatibility as a
-planning value only: it is not an identity assertion and never overrides
-or guards the detected live identity, which decides capability and policy.
-Only contributor validation treats `--model` as the expected-model guard.
+`trigger`. In plain live use the detected identity decides capability and policy;
+`--model` never overrides or guards it. Each command family keeps its
+historical acceptance boundary, enforced before VISA access: direct,
+dual-channel, workflow, and software-sequence commands reject an explicit
+`--model`, while waveform, Arbitrary, `configure-output`, and
+`configure-sync` commands accept only omission or the explicit former
+default `keysight-33521b`. Only contributor validation treats `--model`
+as the expected-model guard.
 
 The 33510B and 33512B profiles have two channels. The 33521B has one; Core
 rejects Channel 2 in live, dry-run, and simulation.

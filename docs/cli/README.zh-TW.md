@@ -157,7 +157,7 @@ uv run wavegen-tool identify --json
 | `--model MODEL_ID` | 已註冊的 dry-run／模擬器規劃用型號；選用時預設 `keysight-33521b`（例外見下） |
 | `--json` | 輸出一個 JSON 結果物件 |
 
-`--model` 例外：`capabilities` 必須明確提供 `--model`（及 `--json`）；模擬的 `identify` 與 `read-errors` 不接受 `--model`。其他接受 `--model` 進行 dry-run 或模擬的命令省略時使用 `keysight-33521b`，包括模擬的 `status`、`readback-advanced`、設定讀回、`output`、`sync-output` 與 `trigger`。一般實機使用時，`--model` 僅為相容而接受的規劃值：它不是身分斷言，絕不覆寫或防護偵測到的實機身分，能力與政策均以偵測身分為準。僅貢獻者驗證將 `--model` 視為預期型號防護。
+`--model` 例外：`capabilities` 必須明確提供 `--model`（及 `--json`）；模擬的 `identify` 與 `read-errors` 不接受 `--model`。其他接受 `--model` 進行 dry-run 或模擬的命令省略時使用 `keysight-33521b`，包括模擬的 `status`、`readback-advanced`、設定讀回、`output`、`sync-output` 與 `trigger`。一般實機使用時，能力與政策均以偵測身分為準，`--model` 絕不覆寫或防護偵測身分。各命令家族維持原有接收界線，並在存取 VISA 前強制執行：直接、雙通道、工作流程與軟體序列命令拒絕明確提供的 `--model`；波形、Arbitrary、`configure-output` 與 `configure-sync` 命令僅接受省略或明確提供的原預設值 `keysight-33521b`。僅貢獻者驗證將 `--model` 視為預期型號防護。
 
 33510B 與 33512B Profile 具有兩個通道。33521B 具有一個通道；Core 在實機、dry-run 及模擬均拒絕 Channel 2。
 

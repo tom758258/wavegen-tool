@@ -4515,13 +4515,14 @@ def test_configure_sine_cli_rejects_33521b_channel_two_in_simulator(capsys):
     assert "Channel 2" in payload["error"]
 
 
-def test_live_model_is_planning_value_contributor_model_is_expected_guard(
+def test_live_model_acceptance_boundary_contributor_model_is_expected_guard(
     monkeypatch, capsys,
 ):
-    # Plain Live keeps the historical --model meaning: a planning value,
-    # never an identity assertion. Omitted, matching, mismatching, and the
-    # former explicit default all follow the detected model. Only the
-    # contributor route turns --model into the expected-model guard.
+    # Waveform commands keep their historical plain-live --model boundary:
+    # omission and the explicit former default follow the detected model,
+    # while a non-default selection is a usage error before VISA access.
+    # Only the contributor route turns --model into the expected-model
+    # guard.
     canonical = {
         "keysight-33510b": "33510B",
         "keysight-33512b": "33512B",
@@ -4529,7 +4530,7 @@ def test_live_model_is_planning_value_contributor_model_is_expected_guard(
     }
     for detected, name in canonical.items():
         state, writes = install_simulator_manager(monkeypatch, detected)
-        for model_arg in (None, detected, "keysight-33521b", "keysight-33510b"):
+        for model_arg in (None, "keysight-33521b"):
             before = len(writes)
             argv = [
                 "configure-sine", "--resource", USB_RESOURCE,
@@ -4542,6 +4543,17 @@ def test_live_model_is_planning_value_contributor_model_is_expected_guard(
             assert payload["model"] == name
             assert len(writes) > before
             assert not state.output_enabled
+        for model_arg in ("keysight-33512b", "keysight-33510b"):
+            before = len(writes)
+            with pytest.raises(SystemExit) as error:
+                main([
+                    "configure-sine", "--resource", USB_RESOURCE,
+                    "--frequency-hz", "1000", "--amplitude-vpp", "0.1",
+                    "--json", "--model", model_arg,
+                ])
+            assert error.value.code == 2, (detected, model_arg)
+            assert "non-default --model" in capsys.readouterr().err
+            assert len(writes) == before
         # Contributor validation still asserts the expected model.
         base = [
             "configure-sine", "--resource", USB_RESOURCE,
@@ -4566,23 +4578,54 @@ def test_live_model_is_planning_value_contributor_model_is_expected_guard(
             assert json.loads(capsys.readouterr().out)["model"] == name
 
 
-def test_live_model_planning_value_across_command_families(monkeypatch, capsys):
-    # The same semantics hold outside configure-sine: direct, dual-channel,
-    # Arbitrary, and output commands follow detected identity in plain
-    # Live even when --model names another model, while contributor
-    # validation keeps its guard on those routes too.
+def test_live_model_acceptance_boundary_across_command_families(monkeypatch, capsys):
+    # Direct, dual-channel, workflow, and group-output commands reject any
+    # explicit --model in plain Live before VISA access (including output
+    # on); waveform-family commands accept only omission or the former
+    # default. Contributor validation keeps its expected-model guard.
     _state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
     for argv in (
+        ["identify"],
         ["status", "--channel", "1"],
-        ["dual-channel-status"],
-        ["list-arbitrary-memory", "--channel", "1"],
+        ["readback-waveform", "--channel", "1"],
+        ["read-errors"],
+        ["output", "--channel", "1", "--state", "on"],
         ["output", "--channel", "1", "--state", "off"],
+        ["output", "--channel", "all", "--state", "on"],
+        ["sync-output", "--state", "off"],
+        ["trigger"],
+        ["dual-channel-status"],
+        ["phase-sync"],
+        ["run-amplitude-ramp", "--start-vpp", ".1", "--stop-vpp", ".2",
+         "--step-vpp", ".1", "--dwell-s", "0"],
     ):
-        assert main([
-            *argv, "--resource", USB_RESOURCE,
-            "--model", "keysight-33521b", "--json",
-        ]) == ExitCode.SUCCESS, argv
-        assert json.loads(capsys.readouterr().out)["success"] is True
+        for model_arg in ("keysight-33521b", "keysight-33512b"):
+            with pytest.raises(SystemExit) as error:
+                main([
+                    *argv, "--resource", USB_RESOURCE,
+                    "--model", model_arg, "--json",
+                ])
+            assert error.value.code == 2, (argv, model_arg)
+            capsys.readouterr()
+    assert writes == []
+    # Waveform family: explicit former default accepted, non-default not.
+    assert main([
+        "list-arbitrary-memory", "--channel", "1", "--resource", USB_RESOURCE,
+        "--model", "keysight-33521b", "--json",
+    ]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["success"] is True
+    for argv in (
+        ["list-arbitrary-memory", "--channel", "1"],
+        ["configure-sync", "--source-channel", "1", "--mode", "normal",
+         "--polarity", "normal"],
+    ):
+        with pytest.raises(SystemExit) as error:
+            main([
+                *argv, "--resource", USB_RESOURCE,
+                "--model", "keysight-33512b", "--json",
+            ])
+        assert error.value.code == 2, argv
+        capsys.readouterr()
     before = len(writes)
     assert main([
         "status", "--channel", "1", "--resource", USB_RESOURCE, "--json",
@@ -4607,13 +4650,20 @@ def test_live_model_cannot_bypass_33512b_py_rejection(monkeypatch, capsys):
         "configure-sine", "--resource", TCPIP_RESOURCE, "--backend", "@py",
         "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
     ]
-    for model_arg in ("keysight-33521b", "keysight-33510b", "keysight-33512b"):
-        assert main([*base, "--model", model_arg]) == (
-            ExitCode.UNSUPPORTED_CONNECTION_SCOPE
-        ), model_arg
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["success"] is False
-        assert "33512B" in payload["error"] and "@py" in payload["error"]
+    # The explicit former default reaches detected-identity policy and is
+    # rejected for 33512B + @py; non-default selections are usage errors
+    # before VISA access. Neither can bypass the rejection.
+    assert main([*base, "--model", "keysight-33521b"]) == (
+        ExitCode.UNSUPPORTED_CONNECTION_SCOPE
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] is False
+    assert "33512B" in payload["error"] and "@py" in payload["error"]
+    for model_arg in ("keysight-33510b", "keysight-33512b"):
+        with pytest.raises(SystemExit) as error:
+            main([*base, "--model", model_arg])
+        assert error.value.code == 2, model_arg
+        capsys.readouterr()
     assert writes == []
     assert main([
         *base, "--validation-allow-pending-live-support",

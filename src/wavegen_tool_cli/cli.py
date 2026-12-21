@@ -2331,11 +2331,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--resource cannot be used with --simulate")
     if args.simulate and args.backend.strip().casefold() != "system":
         parser.error("--simulate requires the system backend")
-    # Product Live needs no contributor flag. In plain live mode --model
-    # keeps its historical planning meaning and is not an identity
-    # assertion; the detected identity decides capability and policy.
-    # Only the contributor flag turns --model into the expected-model
-    # guard (direct routes still require it explicitly).
+    # Product Live needs no contributor flag, and the detected identity
+    # decides capability and policy. Each command family keeps its
+    # historical plain-live --model acceptance boundary, enforced here
+    # before any VISA access: direct commands reject an explicit --model,
+    # waveform commands accept only omission or the former default, and
+    # workflows/software sequence reject an explicit --model. Only the
+    # contributor flag turns --model into the expected-model guard.
+    if (
+        args.command == "trigger"
+        and not args.simulate
+        and args.model is not None
+        and not args.validation_allow_pending_live_support
+    ):
+        parser.error("--model requires --simulate or --validation-allow-pending-live-support")
     if args.command in direct_live_commands:
         if args.simulate and (
             args.validation_allow_pending_live_support
@@ -2354,14 +2363,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(
                 "--validation-allow-pending-live-support requires --model"
             )
+        if (
+            args.model is not None
+            and not args.simulate
+            and not args.validation_allow_pending_live_support
+        ):
+            parser.error(
+                "--model requires --validation-allow-pending-live-support"
+            )
     if args.command in BASIC_WORKFLOW_COMMANDS | {SOFTWARE_SEQUENCE_ACTION}:
         if args.validation_allow_pending_live_support:
             if args.dry_run or args.simulate or args.model is None:
                 label = "Software sequence" if args.command == SOFTWARE_SEQUENCE_ACTION else "Workflow"
                 parser.error(f"{label} validation policy requires an explicit --model in live mode")
+        elif args.model is not None and not (args.dry_run or args.simulate):
+            parser.error("--model requires --dry-run, --simulate, or --validation-allow-pending-live-support")
     if args.command == "configure-sync" and args.validation_allow_pending_live_support:
         if args.dry_run or args.simulate or args.model is None:
             parser.error("Sync validation policy requires an explicit --model in live mode")
+    if (
+        args.command in waveform_commands
+        and not args.dry_run
+        and not args.simulate
+        and args.model not in (None, CANONICAL_MODEL_ID)
+        and not getattr(args, "validation_allow_pending_live_support", False)
+    ):
+        parser.error(
+            "non-default --model selection requires --dry-run or --simulate"
+        )
     if (
         args.command in waveform_commands
         and args.model is None
@@ -2489,13 +2518,12 @@ def _factory_injection(simulated: bool, factory: Any) -> dict[str, Any]:
 def _live_policy_injection(args: argparse.Namespace) -> dict[str, Any]:
     """Live policy kwargs: detected identity is authoritative.
 
-    Plain Product Live ignores --model as a planning value, preserving
-    the historical CLI meaning (including an explicitly passed former
-    default): it is not an identity assertion, so detected capability
-    and policy decide, and naming another model cannot bypass e.g. the
-    33512B @py rejection. Only contributor validation forwards --model
-    as the expected-model guard (the route that still admits 33512B
-    over @py).
+    Plain Product Live never forwards --model: each command family has
+    already enforced its historical acceptance boundary before VISA
+    access, and detected capability and policy decide, so naming
+    another model cannot bypass e.g. the 33512B @py rejection. Only
+    contributor validation forwards --model as the expected-model
+    guard (the route that still admits 33512B over @py).
     """
     if getattr(args, "dry_run", False) or args.simulate:
         return {}
@@ -4007,6 +4035,8 @@ def _run_dual_channel(args: argparse.Namespace, parser: argparse.ArgumentParser)
     if args.validation_allow_pending_live_support:
         if args.dry_run or args.simulate or args.model is None:
             parser.error("Contributor validation requires an explicit model and live execution.")
+    elif not (args.dry_run or args.simulate) and args.model is not None:
+        parser.error("--model requires hardware-free execution or Contributor validation")
     if not (args.dry_run or args.simulate):
         if args.resource is None:
             args.resource = os.environ.get("WAVEGEN_TOOL_RESOURCE")
