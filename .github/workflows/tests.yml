@@ -49,6 +49,10 @@ jobs:
               - 'src/wavegen_tool_cli/worker_protocol.py'
               - 'src/wavegen_tool_cli/__init__.py'
               - 'tests/cli/test_cli.py'
+              - 'tests/cli/test_cli_parser.py'
+              - 'tests/cli/test_cli_dry_run.py'
+              - 'tests/cli/test_cli_output.py'
+              - 'tests/cli/cli_fakes.py'
               - 'tests/cli/test_cli_list_resources.py'
               - 'tests/cli/test_capabilities_cli.py'
               - 'tests/cli/test_manifest.py'
@@ -244,14 +248,18 @@ jobs:
         run: >-
           ./.venv/bin/python -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-linux-cli
-          tests/cli/test_cli.py tests/cli/test_cli_list_resources.py
+          tests/cli/test_cli.py tests/cli/test_cli_parser.py
+          tests/cli/test_cli_dry_run.py tests/cli/test_cli_output.py
+          tests/cli/test_cli_list_resources.py
           tests/cli/test_capabilities_cli.py tests/cli/test_manifest.py
       - name: Direct CLI compatibility contracts
         if: needs.detect-changes.outputs.cli == 'true' && matrix.python-version != '3.13'
         run: >-
           ./.venv/bin/python -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-linux-cli-compat
-          tests/cli/test_cli.py tests/cli/test_capabilities_cli.py
+          tests/cli/test_cli.py tests/cli/test_cli_parser.py
+          tests/cli/test_cli_dry_run.py tests/cli/test_cli_output.py
+          tests/cli/test_capabilities_cli.py
           tests/cli/test_manifest.py
       - name: Worker tests (primary Python)
         if: needs.detect-changes.outputs.worker == 'true' && matrix.python-version == '3.13'
@@ -316,7 +324,9 @@ jobs:
           --basetemp .tmp_tests/ci-windows-core
           tests/core/test_identity.py tests/core/test_capabilities.py
           tests/core/test_transport.py tests/core/test_backends.py
-          tests/core/test_simulator.py tests/core/test_visa.py tests/core/test_arbitrary.py
+          tests/core/test_simulator.py tests/core/test_visa.py
+          tests/core/test_visa_dry_run.py tests/core/test_visa_sweep_plans.py
+          tests/core/test_arbitrary.py
           tests/core/test_software_sequence.py tests/core/test_dual_channel.py
       - name: Core compatibility contracts (Windows)
         if: needs.detect-changes.outputs.core == 'true' && matrix.python-version != '3.13'
@@ -330,7 +340,9 @@ jobs:
         run: >-
           .\.venv\Scripts\python.exe -m pytest -q -rs -p no:cacheprovider
           --basetemp .tmp_tests/ci-windows-cli
-          tests/cli/test_cli.py tests/cli/test_cli_list_resources.py
+          tests/cli/test_cli.py tests/cli/test_cli_parser.py
+          tests/cli/test_cli_dry_run.py tests/cli/test_cli_output.py
+          tests/cli/test_cli_list_resources.py
           tests/cli/test_capabilities_cli.py tests/cli/test_manifest.py
       - name: Direct CLI compatibility contracts (Windows)
         if: needs.detect-changes.outputs.cli == 'true' && matrix.python-version != '3.13'

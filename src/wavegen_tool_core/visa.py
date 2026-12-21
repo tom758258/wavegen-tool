@@ -15,6 +15,18 @@ from typing import Protocol
 
 from pyvisa.constants import RENLineOperation
 
+from wavegen_tool_core._dry_run_results import (
+    DcDryRunResult,
+    NoiseDryRunResult,
+    RampListSweepDryRunResult,
+    RampSweepDryRunResult,
+    SineListSweepDryRunResult,
+    SineSweepDryRunResult,
+    SquareListSweepDryRunResult,
+    SquareSweepDryRunResult,
+    TriangleListSweepDryRunResult,
+    TriangleSweepDryRunResult,
+)
 from wavegen_tool_core._modulation_shapes import MODULATION_SHAPES, MODULATION_SHAPE_SCPI
 from wavegen_tool_core.backends import (
     PYVISA_PY_BACKEND,
@@ -178,6 +190,7 @@ def _check_independent_channel_guard(
     if freq_coup not in {"0", "OFF"}:
         raise WaveformVerificationError(
             "Independent channel operation rejected: frequency coupling is active.",
+            internal_reason="independent_frequency",
             backend=context.backend,
             transport=context.transport,
             identity=context.identity,
@@ -195,6 +208,7 @@ def _check_independent_channel_guard(
     if volt_coup not in {"0", "OFF"}:
         raise WaveformVerificationError(
             "Independent channel operation rejected: voltage coupling is active.",
+            internal_reason="independent_voltage",
             backend=context.backend,
             transport=context.transport,
             identity=context.identity,
@@ -213,6 +227,7 @@ def _check_independent_channel_guard(
         if track_resp != "OFF":
             raise WaveformVerificationError(
                 "Independent channel operation rejected: channel tracking is active.",
+                internal_reason="independent_tracking",
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
@@ -233,17 +248,26 @@ def _check_cross_channel_dependencies(session, recover_modulation_receiver=None)
     for ch in (1, 2):
         combine = _query(session, f"SOURce{ch}:COMBine:FEED?")
         if combine != "NONE":
-            raise WaveformVerificationError("Independent channel operation rejected: combine is active or unknown.")
+            raise WaveformVerificationError(
+                "Independent channel operation rejected: combine is active or unknown.",
+                internal_reason="independent_combine",
+            )
         for mode in ("AM", "FM", "PM", "PWM", "SUM"):
             prefix = f"SOURce{ch}:{mode}"
             if not _state(session, prefix + ":STATe?"):
                 continue
             source = _query(session, prefix + ":SOURce?")
             if source not in {"INT", "INTERNAL", "EXT", "EXTERNAL", f"CH{3-ch}"}:
-                raise WaveformVerificationError("Independent channel operation rejected: unknown modulation source.")
+                raise WaveformVerificationError(
+                    "Independent channel operation rejected: unknown modulation source.",
+                    internal_reason="independent_modulation",
+                )
             if source == f"CH{3-ch}":
                 if recover_modulation_receiver != ch:
-                    raise WaveformVerificationError("Independent channel operation rejected: other-channel modulation is active.")
+                    raise WaveformVerificationError(
+                        "Independent channel operation rejected: other-channel modulation is active.",
+                        internal_reason="independent_modulation",
+                    )
                 _require_off(session, (1, 2))
                 recovering = True
     return recovering
@@ -544,32 +568,6 @@ class SineSweepConfigurationResult:
 
 
 @dataclass(frozen=True)
-class SineSweepDryRunResult:
-    """A hardware-free preview of a selected-channel sine frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
 class SquareSweepConfigurationResult:
     """A successful selected-channel square frequency sweep configuration."""
 
@@ -590,33 +588,6 @@ class SquareSweepConfigurationResult:
     phase_deg: float
     duty_cycle_percent: float
     load: str
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class SquareSweepDryRunResult:
-    """A hardware-free preview of a selected-channel square frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    duty_cycle_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
     output_state: str = "off"
     channel: int = 1
     trigger_slope: str | None = None
@@ -651,33 +622,6 @@ class RampSweepConfigurationResult:
 
 
 @dataclass(frozen=True)
-class RampSweepDryRunResult:
-    """A hardware-free preview of a selected-channel ramp frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    symmetry_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
 class TriangleSweepConfigurationResult:
     """A successful selected-channel triangle frequency sweep configuration."""
 
@@ -697,32 +641,6 @@ class TriangleSweepConfigurationResult:
     offset_v: float
     phase_deg: float
     load: str
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class TriangleSweepDryRunResult:
-    """A hardware-free preview of a selected-channel triangle frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
     output_state: str = "off"
     channel: int = 1
     trigger_slope: str | None = None
@@ -942,20 +860,6 @@ class DcConfigurationResult:
 
 
 @dataclass(frozen=True)
-class DcDryRunResult:
-    """A hardware-free preview of a DC configuration."""
-
-    model: str
-    canonical_model_id: str
-    voltage_v: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
 class NoiseConfigurationResult:
     """A successful noise configuration."""
 
@@ -967,22 +871,6 @@ class NoiseConfigurationResult:
     offset_v: float
     bandwidth_hz: float
     load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class NoiseDryRunResult:
-    """A hardware-free preview of a noise configuration."""
-
-    model: str
-    canonical_model_id: str
-    amplitude_vpp: float
-    offset_v: float
-    bandwidth_hz: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
     output_state: str = "off"
     channel: int = 1
 
@@ -1153,25 +1041,6 @@ class SineListSweepConfigurationResult:
 
 
 @dataclass(frozen=True)
-class SineListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel sine frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
 class SquareListSweepConfigurationResult:
     """A successful selected-channel square frequency List Sweep configuration."""
 
@@ -1187,26 +1056,6 @@ class SquareListSweepConfigurationResult:
     phase_deg: float
     duty_cycle_percent: float
     load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class SquareListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel square frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    duty_cycle_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
     output_state: str = "off"
     channel: int = 1
 
@@ -1232,26 +1081,6 @@ class RampListSweepConfigurationResult:
 
 
 @dataclass(frozen=True)
-class RampListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel ramp frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    symmetry_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
 class TriangleListSweepConfigurationResult:
     """A successful selected-channel triangle frequency List Sweep configuration."""
 
@@ -1266,25 +1095,6 @@ class TriangleListSweepConfigurationResult:
     offset_v: float
     phase_deg: float
     load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class TriangleListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel triangle frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
     output_state: str = "off"
     channel: int = 1
 
@@ -10178,6 +9988,8 @@ def _close_visa_resources(
             and transport == USB_TRANSPORT
             and not isinstance(manager, SimulatedResourceManager)
         ):
+            # USB return-to-local needs the open session. A failed request
+            # must still allow both handles to close and report their errors.
             try:
                 session.control_ren(RENLineOperation.address_gtl)
             except Exception:

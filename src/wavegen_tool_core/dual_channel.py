@@ -223,9 +223,13 @@ def _outputs(session, channels=(1, 2)):
     return {str(ch): "on" if _state(session, f"OUTPut{ch}?") else "off" for ch in channels}
 
 
-def _require_off(session, channels):
+def _require_off(session, channels, *, preflight_action=None):
     if any(state != "off" for state in _outputs(session, channels).values()):
-        raise WaveformVerificationError("All affected main outputs must be confirmed OFF.")
+        raise WaveformVerificationError(
+            "All affected main outputs must be confirmed OFF.",
+            internal_reason="joint_outputs_off",
+            preflight_action=preflight_action,
+        )
 
 
 def _topology(session):
@@ -1044,7 +1048,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                 raise
             raise error from (None if error is exc else exc)
         return {"output_states": actual, "output_state": "on"}
-    _require_off(session, channels)
+    _require_off(session, channels, preflight_action=action)
     if action == "phase-sync":
         # There is no instrument query that proves physical phase alignment.
         phases = {ch: _numeric(session, f"SOURce{ch}:PHASe?") for ch in channels

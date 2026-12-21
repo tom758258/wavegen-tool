@@ -18,12 +18,19 @@ class WavegenError(Exception):
         transport: str | None = None,
         identity: Any = None,
         output_state: str | None = None,
+        internal_reason: str | None = None,
+        affected_channel: int | None = None,
+        preflight_action: str | None = None,
     ) -> None:
         super().__init__(message)
         self.backend = backend
         self.transport = transport
         self.identity = identity
         self.output_state = output_state
+        # In-process evidence only. Adapters expose only known public reasons.
+        self.internal_reason = internal_reason
+        self.affected_channel = affected_channel
+        self.preflight_action = preflight_action
         self.cleanup_errors: tuple[str, ...] = ()
 
     def attach_context(

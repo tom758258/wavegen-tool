@@ -920,11 +920,32 @@ def build_parser() -> argparse.ArgumentParser:
         description="Safely identify and control an explicitly selected waveform generator.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    guide = subparsers.add_parser("user-guide", help="Open the offline CLI User Guide.")
-    guide.add_argument("--lang", choices=("en", "zh-TW"), default="en", help="Guide language (default: en).")
+    _add_guide_parsers(subparsers)
     _add_arbitrary_parsers(subparsers)
     _add_sequence_parsers(subparsers)
+    _add_identify_parsers(subparsers)
+    _add_diagnostic_parsers(subparsers)
+    _add_sine_parsers(subparsers)
+    _add_frequency_sweep_parsers(subparsers)
+    _add_list_sweep_parsers(subparsers)
+    _add_square_ramp_triangle_parsers(subparsers)
+    _add_pulse_parsers(subparsers)
+    _add_dc_noise_prbs_parsers(subparsers)
+    _add_output_sync_trigger_parsers(subparsers)
+    _add_dual_channel_parsers(subparsers)
+    _add_discovery_parsers(subparsers)
+    _add_manifest_capabilities_parsers(subparsers)
+    _add_worker_lifecycle_parsers(subparsers)
+    _add_readback_options(subparsers)
+    return parser
 
+
+def _add_guide_parsers(subparsers: Any) -> None:
+    guide = subparsers.add_parser("user-guide", help="Open the offline CLI User Guide.")
+    guide.add_argument("--lang", choices=("en", "zh-TW"), default="en", help="Guide language (default: en).")
+
+
+def _add_identify_parsers(subparsers: Any) -> None:
     identify_parser = subparsers.add_parser(
         "identify",
         help="Query and identify one explicit VISA resource.",
@@ -947,6 +968,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_diagnostic_parsers(subparsers: Any) -> None:
     status_parser = subparsers.add_parser(
         "status",
         help="Read selected-channel status without changing the instrument.",
@@ -1027,6 +1050,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_sine_parsers(subparsers: Any) -> None:
     sine_parser = subparsers.add_parser(
         "configure-sine",
         help="Configure a validated selected-channel sine waveform with output off.",
@@ -1085,6 +1110,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_frequency_sweep_parsers(subparsers: Any) -> None:
     sine_sweep_parser = subparsers.add_parser(
         "configure-sine-sweep",
         help="Configure a validated selected-channel sine frequency sweep with output off.",
@@ -1419,6 +1446,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_list_sweep_parsers(subparsers: Any) -> None:
     sine_list_sweep_parser = subparsers.add_parser(
         "configure-sine-list-sweep",
         help="Configure a validated selected-channel sine frequency List Sweep.",
@@ -1453,6 +1482,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_list_sweep_arguments(triangle_list_sweep_parser, waveform="Triangle")
 
+
+def _add_square_ramp_triangle_parsers(subparsers: Any) -> None:
     square_parser = subparsers.add_parser(
         "configure-square",
         help="Configure a validated selected-channel square waveform with output off.",
@@ -1649,6 +1680,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_pulse_parsers(subparsers: Any) -> None:
     pulse_parser = subparsers.add_parser(
         "configure-pulse",
         help="Configure a validated selected-channel pulse waveform with output off.",
@@ -1728,6 +1761,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_dc_noise_prbs_parsers(subparsers: Any) -> None:
     dc_parser = subparsers.add_parser(
         "configure-dc",
         help="Configure a validated selected-channel DC voltage with output off.",
@@ -1884,6 +1919,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_output_sync_trigger_parsers(subparsers: Any) -> None:
     configure_output_parser = subparsers.add_parser(
         "configure-output",
         help="Configure selected-channel output load, polarity, voltage limits and autorange with output off.",
@@ -2039,6 +2076,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_dual_channel_parsers(subparsers: Any) -> None:
     for command in sorted(DUAL_CHANNEL_COMMANDS):
         dual = subparsers.add_parser(command, help=f"Explicit {command} operation.", allow_abbrev=False)
         _add_simulate_argument(dual)
@@ -2072,6 +2111,8 @@ def build_parser() -> argparse.ArgumentParser:
             dual.add_argument("--waveform", choices=("sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"), required=True)
             dual.add_argument("--arguments-json", required=True, help="Existing waveform arguments as a JSON object.")
 
+
+def _add_discovery_parsers(subparsers: Any) -> None:
     list_parser = subparsers.add_parser(
         "list-resources",
         help="List resources from one selected VISA backend.",
@@ -2110,6 +2151,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_manifest_capabilities_parsers(subparsers: Any) -> None:
     manifest_parser = subparsers.add_parser(
         "manifest",
         help="Print static tool identity and Worker protocol compatibility.",
@@ -2140,6 +2183,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit exactly one JSON object.",
     )
 
+
+def _add_worker_lifecycle_parsers(subparsers: Any) -> None:
     send_parser = subparsers.add_parser(
         "send-command",
         help="Submit one command to a local Wavegen Worker.",
@@ -2228,6 +2273,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow live waveform configuration and output-on requests.",
     )
+
+
+def _add_readback_options(subparsers: Any) -> None:
     for command in _ADVANCED_READBACK_ACTIONS:
         subparsers.choices[command].add_argument(
             "--verify-readback",
@@ -2240,7 +2288,6 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Compare this command's programmable waveform settings with instrument readback.",
         )
-    return parser
 
 
 def _open_user_guide(language: str) -> int:
@@ -2719,7 +2766,7 @@ def _run_sine_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _sine_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-sine", exc),
                     separators=(",", ":"),
                 )
             )
@@ -2730,7 +2777,7 @@ def _run_sine_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _sine_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-sine"),
                     separators=(",", ":"),
                 )
             )
@@ -2741,12 +2788,12 @@ def _run_sine_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _sine_dry_run_success_payload(result),
+                _carrier_dry_run_success_payload("configure-sine", result),
                 separators=(",", ":"),
             )
         )
     else:
-        print(_human_sine_dry_run_success(result))
+        print(_human_carrier_dry_run_success(result, "sine"))
     return int(ExitCode.SUCCESS)
 
 
@@ -2809,7 +2856,7 @@ def _run_sine_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _sine_sweep_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-sine-sweep", exc),
                     separators=(",", ":"),
                 )
             )
@@ -2820,7 +2867,7 @@ def _run_sine_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _sine_sweep_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-sine-sweep"),
                     separators=(",", ":"),
                 )
             )
@@ -2831,12 +2878,12 @@ def _run_sine_sweep_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _sine_sweep_dry_run_success_payload(result),
+                _frequency_sweep_dry_run_success_payload("configure-sine-sweep", result),
                 separators=(",", ":"),
             )
         )
     else:
-        print(_human_sine_sweep_dry_run_success(result))
+        print(_human_frequency_sweep_dry_run_success(result, "sine"))
     return int(ExitCode.SUCCESS)
 
 
@@ -2902,7 +2949,7 @@ def _run_square_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _square_sweep_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-square-sweep", exc),
                     separators=(",", ":"),
                 )
             )
@@ -2913,7 +2960,7 @@ def _run_square_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _square_sweep_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-square-sweep"),
                     separators=(",", ":"),
                 )
             )
@@ -2924,7 +2971,7 @@ def _run_square_sweep_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _square_sweep_dry_run_success_payload(result),
+                _frequency_sweep_dry_run_success_payload("configure-square-sweep", result),
                 separators=(",", ":"),
             )
         )
@@ -2995,7 +3042,7 @@ def _run_ramp_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _ramp_sweep_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-ramp-sweep", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3006,7 +3053,7 @@ def _run_ramp_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _ramp_sweep_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-ramp-sweep"),
                     separators=(",", ":"),
                 )
             )
@@ -3017,7 +3064,7 @@ def _run_ramp_sweep_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _ramp_sweep_dry_run_success_payload(result),
+                _frequency_sweep_dry_run_success_payload("configure-ramp-sweep", result),
                 separators=(",", ":"),
             )
         )
@@ -3085,7 +3132,7 @@ def _run_triangle_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _triangle_sweep_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-triangle-sweep", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3096,7 +3143,7 @@ def _run_triangle_sweep_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _triangle_sweep_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-triangle-sweep"),
                     separators=(",", ":"),
                 )
             )
@@ -3107,7 +3154,7 @@ def _run_triangle_sweep_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _triangle_sweep_dry_run_success_payload(result),
+                _frequency_sweep_dry_run_success_payload("configure-triangle-sweep", result),
                 separators=(",", ":"),
             )
         )
@@ -3295,7 +3342,7 @@ def _run_list_sweep_dry_run(
         if args.json_output:
             print(
                 json.dumps(
-                    _list_sweep_dry_run_error_payload(args.command, exc),
+                    _dry_run_error_payload(args.command, exc),
                     separators=(",", ":"),
                 )
             )
@@ -3306,7 +3353,7 @@ def _run_list_sweep_dry_run(
         if args.json_output:
             print(
                 json.dumps(
-                    _list_sweep_dry_run_internal_error_payload(args.command),
+                    _dry_run_internal_error_payload(args.command),
                     separators=(",", ":"),
                 )
             )
@@ -3384,7 +3431,7 @@ def _run_square_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _square_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-square", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3395,7 +3442,7 @@ def _run_square_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _square_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-square"),
                     separators=(",", ":"),
                 )
             )
@@ -3406,12 +3453,12 @@ def _run_square_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _square_dry_run_success_payload(result),
+                _carrier_dry_run_success_payload("configure-square", result),
                 separators=(",", ":"),
             )
         )
     else:
-        print(_human_square_dry_run_success(result))
+        print(_human_carrier_dry_run_success(result, "square"))
     return int(ExitCode.SUCCESS)
 
 
@@ -3473,7 +3520,7 @@ def _run_ramp_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _ramp_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-ramp", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3484,7 +3531,7 @@ def _run_ramp_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _ramp_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-ramp"),
                     separators=(",", ":"),
                 )
             )
@@ -3495,12 +3542,12 @@ def _run_ramp_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _ramp_dry_run_success_payload(result),
+                _carrier_dry_run_success_payload("configure-ramp", result),
                 separators=(",", ":"),
             )
         )
     else:
-        print(_human_ramp_dry_run_success(result))
+        print(_human_carrier_dry_run_success(result, "ramp"))
     return int(ExitCode.SUCCESS)
 
 
@@ -3560,7 +3607,7 @@ def _run_triangle_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _triangle_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-triangle", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3571,7 +3618,7 @@ def _run_triangle_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _triangle_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-triangle"),
                     separators=(",", ":"),
                 )
             )
@@ -3582,12 +3629,12 @@ def _run_triangle_dry_run(args: argparse.Namespace) -> int:
     if args.json_output:
         print(
             json.dumps(
-                _triangle_dry_run_success_payload(result),
+                _carrier_dry_run_success_payload("configure-triangle", result),
                 separators=(",", ":"),
             )
         )
     else:
-        print(_human_triangle_dry_run_success(result))
+        print(_human_carrier_dry_run_success(result, "triangle"))
     return int(ExitCode.SUCCESS)
 
 
@@ -3648,7 +3695,7 @@ def _run_pulse_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _pulse_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-pulse", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3659,7 +3706,7 @@ def _run_pulse_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _pulse_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-pulse"),
                     separators=(",", ":"),
                 )
             )
@@ -3711,7 +3758,7 @@ def _run_dc_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _dc_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-dc", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3722,7 +3769,7 @@ def _run_dc_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _dc_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-dc"),
                     separators=(",", ":"),
                 )
             )
@@ -3780,7 +3827,7 @@ def _run_noise_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _noise_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-noise", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3791,7 +3838,7 @@ def _run_noise_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _noise_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-noise"),
                     separators=(",", ":"),
                 )
             )
@@ -3857,7 +3904,7 @@ def _run_prbs_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _prbs_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-prbs", exc),
                     separators=(",", ":"),
                 )
             )
@@ -3868,7 +3915,7 @@ def _run_prbs_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _prbs_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-prbs"),
                     separators=(",", ":"),
                 )
             )
@@ -3994,7 +4041,7 @@ def _run_output_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _output_dry_run_error_payload(exc),
+                    _dry_run_error_payload("configure-output", exc),
                     separators=(",", ":"),
                 )
             )
@@ -4005,7 +4052,7 @@ def _run_output_dry_run(args: argparse.Namespace) -> int:
         if args.json_output:
             print(
                 json.dumps(
-                    _output_dry_run_internal_error_payload(),
+                    _dry_run_internal_error_payload("configure-output"),
                     separators=(",", ":"),
                 )
             )
@@ -4820,22 +4867,61 @@ def _control_success_payload(action: str, result: Any) -> dict[str, object]:
     return payload
 
 
-def _sine_dry_run_success_payload(result: Any) -> dict[str, object]:
+def _dry_run_error_payload(action: str, error: WavegenError) -> dict[str, object]:
+    return {
+        "success": False,
+        "action": action,
+        "mode": "dry-run",
+        "error": _error_text(error),
+    }
+
+
+def _dry_run_internal_error_payload(action: str) -> dict[str, object]:
+    return {
+        "success": False,
+        "action": action,
+        "mode": "dry-run",
+        "error": "internal_error: unexpected internal failure",
+    }
+
+
+def _dry_run_model_fields(action: str, result: Any) -> dict[str, object]:
     return {
         "success": True,
-        "action": "configure-sine",
+        "action": action,
         "mode": "dry-run",
         "model": result.model,
         "canonical_model_id": result.canonical_model_id,
         "channel": getattr(result, "channel", 1),
+    }
+
+
+def _dry_run_plan_fields(result: Any) -> dict[str, object]:
+    return {
+        "commands": list(result.commands),
+        "executed": result.executed,
+        "output_state": result.output_state,
+    }
+
+
+def _carrier_shape_fields(action: str, result: Any) -> dict[str, object]:
+    if action in {"configure-square", "configure-square-sweep", "configure-square-list-sweep"}:
+        return {"duty_cycle_percent": result.duty_cycle_percent}
+    if action in {"configure-ramp", "configure-ramp-sweep", "configure-ramp-list-sweep"}:
+        return {"symmetry_percent": result.symmetry_percent}
+    return {}
+
+
+def _carrier_dry_run_success_payload(action: str, result: Any) -> dict[str, object]:
+    return {
+        **_dry_run_model_fields(action, result),
         "frequency_hz": result.frequency_hz,
         "amplitude_vpp": result.amplitude_vpp,
         "offset_v": result.offset_v,
         "phase_deg": result.phase_deg,
+        **_carrier_shape_fields(action, result),
         "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         **_am_payload_fields(result),
         **_fm_payload_fields(result),
         **_pm_payload_fields(result),
@@ -4847,32 +4933,9 @@ def _sine_dry_run_success_payload(result: Any) -> dict[str, object]:
     }
 
 
-def _sine_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
+def _frequency_sweep_dry_run_success_payload(action: str, result: Any) -> dict[str, object]:
     return {
-        "success": False,
-        "action": "configure-sine",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _sine_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-sine",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
-def _sine_sweep_dry_run_success_payload(result: Any) -> dict[str, object]:
-    return {
-        "success": True,
-        "action": "configure-sine-sweep",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": result.channel,
+        **_dry_run_model_fields(action, result),
         "start_frequency_hz": result.start_frequency_hz,
         "stop_frequency_hz": result.stop_frequency_hz,
         "spacing": result.spacing,
@@ -4886,172 +4949,10 @@ def _sine_sweep_dry_run_success_payload(result: Any) -> dict[str, object]:
         "amplitude_vpp": result.amplitude_vpp,
         "offset_v": result.offset_v,
         "phase_deg": result.phase_deg,
+        **_carrier_shape_fields(action, result),
         "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         "error": None,
-    }
-
-
-def _sine_sweep_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-sine-sweep",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _sine_sweep_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-sine-sweep",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
-def _square_sweep_dry_run_success_payload(result: Any) -> dict[str, object]:
-    return {
-        "success": True,
-        "action": "configure-square-sweep",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": result.channel,
-        "start_frequency_hz": result.start_frequency_hz,
-        "stop_frequency_hz": result.stop_frequency_hz,
-        "spacing": result.spacing,
-        "sweep_time_s": result.sweep_time_s,
-        "hold_time_s": result.hold_time_s,
-        "return_time_s": result.return_time_s,
-        "trigger_source": result.trigger_source,
-        "trigger_timer_s": result.trigger_timer_s,
-        "trigger_delay_s": result.trigger_delay_s,
-        "trigger_slope": result.trigger_slope,
-        "amplitude_vpp": result.amplitude_vpp,
-        "offset_v": result.offset_v,
-        "phase_deg": result.phase_deg,
-        "duty_cycle_percent": result.duty_cycle_percent,
-        "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
-        "error": None,
-    }
-
-
-def _square_sweep_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-square-sweep",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _square_sweep_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-square-sweep",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
-def _ramp_sweep_dry_run_success_payload(result: Any) -> dict[str, object]:
-    return {
-        "success": True,
-        "action": "configure-ramp-sweep",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": result.channel,
-        "start_frequency_hz": result.start_frequency_hz,
-        "stop_frequency_hz": result.stop_frequency_hz,
-        "spacing": result.spacing,
-        "sweep_time_s": result.sweep_time_s,
-        "hold_time_s": result.hold_time_s,
-        "return_time_s": result.return_time_s,
-        "trigger_source": result.trigger_source,
-        "trigger_timer_s": result.trigger_timer_s,
-        "trigger_delay_s": result.trigger_delay_s,
-        "trigger_slope": result.trigger_slope,
-        "amplitude_vpp": result.amplitude_vpp,
-        "offset_v": result.offset_v,
-        "phase_deg": result.phase_deg,
-        "symmetry_percent": result.symmetry_percent,
-        "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
-        "error": None,
-    }
-
-
-def _ramp_sweep_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-ramp-sweep",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _ramp_sweep_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-ramp-sweep",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
-def _triangle_sweep_dry_run_success_payload(result: Any) -> dict[str, object]:
-    return {
-        "success": True,
-        "action": "configure-triangle-sweep",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": result.channel,
-        "start_frequency_hz": result.start_frequency_hz,
-        "stop_frequency_hz": result.stop_frequency_hz,
-        "spacing": result.spacing,
-        "sweep_time_s": result.sweep_time_s,
-        "hold_time_s": result.hold_time_s,
-        "return_time_s": result.return_time_s,
-        "trigger_source": result.trigger_source,
-        "trigger_timer_s": result.trigger_timer_s,
-        "trigger_delay_s": result.trigger_delay_s,
-        "trigger_slope": result.trigger_slope,
-        "amplitude_vpp": result.amplitude_vpp,
-        "offset_v": result.offset_v,
-        "phase_deg": result.phase_deg,
-        "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
-        "error": None,
-    }
-
-
-def _triangle_sweep_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-triangle-sweep",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _triangle_sweep_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-triangle-sweep",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
     }
 
 
@@ -5059,13 +4960,8 @@ def _list_sweep_dry_run_success_payload(
     action: str,
     result: Any,
 ) -> dict[str, object]:
-    payload = {
-        "success": True,
-        "action": action,
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": result.channel,
+    return {
+        **_dry_run_model_fields(action, result),
         "frequencies_hz": list(result.frequencies_hz),
         "dwell_s": result.dwell_s,
         "trigger_source": result.trigger_source,
@@ -5073,184 +4969,15 @@ def _list_sweep_dry_run_success_payload(
         "offset_v": result.offset_v,
         "phase_deg": result.phase_deg,
         "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         "error": None,
-    }
-    if action == "configure-square-list-sweep":
-        payload["duty_cycle_percent"] = result.duty_cycle_percent
-    elif action == "configure-ramp-list-sweep":
-        payload["symmetry_percent"] = result.symmetry_percent
-    return payload
-
-
-def _list_sweep_dry_run_error_payload(
-    action: str,
-    error: WavegenError,
-) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": action,
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _list_sweep_dry_run_internal_error_payload(action: str) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": action,
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
-def _square_dry_run_success_payload(result: Any) -> dict[str, object]:
-    return {
-        "success": True,
-        "action": "configure-square",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
-        "frequency_hz": result.frequency_hz,
-        "amplitude_vpp": result.amplitude_vpp,
-        "offset_v": result.offset_v,
-        "phase_deg": result.phase_deg,
-        "duty_cycle_percent": result.duty_cycle_percent,
-        "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
-        **_am_payload_fields(result),
-        **_fm_payload_fields(result),
-        **_pm_payload_fields(result),
-        **_fsk_payload_fields(result),
-        **_bpsk_payload_fields(result),
-        **_sum_payload_fields(result),
-        **_burst_payload_fields(result),
-        "error": None,
-    }
-
-
-def _square_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-square",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _square_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-square",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
-def _ramp_dry_run_success_payload(result: Any) -> dict[str, object]:
-    return {
-        "success": True,
-        "action": "configure-ramp",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
-        "frequency_hz": result.frequency_hz,
-        "amplitude_vpp": result.amplitude_vpp,
-        "offset_v": result.offset_v,
-        "phase_deg": result.phase_deg,
-        "symmetry_percent": result.symmetry_percent,
-        "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
-        **_am_payload_fields(result),
-        **_fm_payload_fields(result),
-        **_pm_payload_fields(result),
-        **_fsk_payload_fields(result),
-        **_bpsk_payload_fields(result),
-        **_sum_payload_fields(result),
-        **_burst_payload_fields(result),
-        "error": None,
-    }
-
-
-def _ramp_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-ramp",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _ramp_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-ramp",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
-def _triangle_dry_run_success_payload(result: Any) -> dict[str, object]:
-    return {
-        "success": True,
-        "action": "configure-triangle",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
-        "frequency_hz": result.frequency_hz,
-        "amplitude_vpp": result.amplitude_vpp,
-        "offset_v": result.offset_v,
-        "phase_deg": result.phase_deg,
-        "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
-        **_am_payload_fields(result),
-        **_fm_payload_fields(result),
-        **_pm_payload_fields(result),
-        **_fsk_payload_fields(result),
-        **_bpsk_payload_fields(result),
-        **_sum_payload_fields(result),
-        **_burst_payload_fields(result),
-        "error": None,
-    }
-
-
-def _triangle_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-triangle",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _triangle_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-triangle",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
+        **_carrier_shape_fields(action, result),
     }
 
 
 def _pulse_dry_run_success_payload(result: Any) -> dict[str, object]:
     return {
-        "success": True,
-        "action": "configure-pulse",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
+        **_dry_run_model_fields("configure-pulse", result),
         "frequency_hz": result.frequency_hz,
         "amplitude_vpp": result.amplitude_vpp,
         "offset_v": result.offset_v,
@@ -5260,9 +4987,7 @@ def _pulse_dry_run_success_payload(result: Any) -> dict[str, object]:
         "leading_edge_s": result.leading_edge_s,
         "trailing_edge_s": result.trailing_edge_s,
         "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         **_am_payload_fields(result),
         **_fm_payload_fields(result),
         **_pwm_payload_fields(result),
@@ -5272,172 +4997,54 @@ def _pulse_dry_run_success_payload(result: Any) -> dict[str, object]:
     }
 
 
-def _pulse_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-pulse",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _pulse_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-pulse",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
 def _dc_dry_run_success_payload(result: Any) -> dict[str, object]:
     return {
-        "success": True,
-        "action": "configure-dc",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
+        **_dry_run_model_fields("configure-dc", result),
         "voltage_v": result.voltage_v,
         "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         "error": None,
-    }
-
-
-def _dc_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-dc",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _dc_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-dc",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
     }
 
 
 def _noise_dry_run_success_payload(result: Any) -> dict[str, object]:
     return {
-        "success": True,
-        "action": "configure-noise",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
+        **_dry_run_model_fields("configure-noise", result),
         "amplitude_vpp": result.amplitude_vpp,
         "offset_v": result.offset_v,
         "bandwidth_hz": result.bandwidth_hz,
         "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         "error": None,
-    }
-
-
-def _noise_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-noise",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _noise_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-noise",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
     }
 
 
 def _prbs_dry_run_success_payload(result: Any) -> dict[str, object]:
     return {
-        "success": True,
-        "action": "configure-prbs",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
+        **_dry_run_model_fields("configure-prbs", result),
         "bit_rate_bps": result.bit_rate_bps,
         "amplitude_vpp": result.amplitude_vpp,
         "pattern": result.pattern,
         "offset_v": result.offset_v,
         "edge_time_s": result.edge_time_s,
         "load": result.load,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         **_burst_payload_fields(result),
         "error": None,
     }
 
 
-def _prbs_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-prbs",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _prbs_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-prbs",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
-    }
-
-
 def _output_dry_run_success_payload(result: Any) -> dict[str, object]:
     return {
-        "success": True,
-        "action": "configure-output",
-        "mode": "dry-run",
-        "model": result.model,
-        "canonical_model_id": result.canonical_model_id,
-        "channel": getattr(result, "channel", 1),
+        **_dry_run_model_fields("configure-output", result),
         "load": result.load,
         "polarity": result.polarity,
         "voltage_limit_low": result.voltage_limit_low,
         "voltage_limit_high": result.voltage_limit_high,
         "voltage_limits_enabled": result.voltage_limits_enabled,
         "autorange_enabled": result.autorange_enabled,
-        "commands": list(result.commands),
-        "executed": result.executed,
-        "output_state": result.output_state,
+        **_dry_run_plan_fields(result),
         "error": None,
-    }
-
-
-def _output_dry_run_error_payload(error: WavegenError) -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-output",
-        "mode": "dry-run",
-        "error": _error_text(error),
-    }
-
-
-def _output_dry_run_internal_error_payload() -> dict[str, object]:
-    return {
-        "success": False,
-        "action": "configure-output",
-        "mode": "dry-run",
-        "error": "internal_error: unexpected internal failure",
     }
 
 
@@ -5995,11 +5602,27 @@ def _human_control_success(action: str, result: Any) -> str:
     return "\n".join(lines)
 
 
-def _human_sine_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
+def _human_plan_lines(result: Any) -> tuple[str, ...]:
+    return (
+        f"Planned output state: {result.output_state}",
+        "Planned SCPI commands:",
+        "\n".join(f"- {command}" for command in result.commands),
+    )
+
+
+def _human_sweep_voltage_lines(result: Any) -> tuple[str, ...]:
+    return (
+        f"Amplitude (Vpp): {result.amplitude_vpp}",
+        f"Offset (V): {result.offset_v}",
+        f"Phase (degrees): {result.phase_deg}",
+        f"Load: {result.load}",
+    )
+
+
+def _human_carrier_dry_run_success(result: Any, waveform: str) -> str:
     return "\n".join(
         (
-            f"Channel {result.channel} sine dry-run completed; no VISA I/O was performed.",
+            f"Channel {result.channel} {waveform} dry-run completed; no VISA I/O was performed.",
             f"Target model: {result.model}",
             f"Canonical model ID: {result.canonical_model_id}",
             "Executed: no",
@@ -6011,41 +5634,7 @@ def _human_sine_dry_run_success(result: Any) -> str:
             *_human_bpsk_lines(result),
             *_human_sum_lines(result),
             *_human_burst_lines(result),
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
-        )
-    )
-
-
-def _human_sine_sweep_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
-    return "\n".join(
-        (
-            f"Channel {result.channel} sine sweep dry-run completed; no VISA I/O was performed.",
-            f"Target model: {result.model}",
-            f"Canonical model ID: {result.canonical_model_id}",
-            "Executed: no",
-            f"Start frequency (Hz): {result.start_frequency_hz}",
-            f"Stop frequency (Hz): {result.stop_frequency_hz}",
-            f"Spacing: {result.spacing}",
-            f"Sweep time (seconds): {result.sweep_time_s}",
-            f"Hold time (seconds): {result.hold_time_s}",
-            f"Return time (seconds): {result.return_time_s}",
-            f"Trigger source: {result.trigger_source}",
-            *(
-                (f"Trigger timer (seconds): {result.trigger_timer_s}",)
-                if result.trigger_timer_s is not None
-                else ()
-            ),
-            *(
-                (f"Trigger delay (seconds): {result.trigger_delay_s}",)
-                if result.trigger_delay_s is not None
-                else ()
-            ),
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
+            *_human_plan_lines(result),
         )
     )
 
@@ -6055,7 +5644,6 @@ def _human_frequency_sweep_dry_run_success(
     waveform: str,
     specific_line: str | None = None,
 ) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
     lines = [
         f"Channel {result.channel} {waveform} sweep dry-run completed; "
         "no VISA I/O was performed.",
@@ -6069,24 +5657,16 @@ def _human_frequency_sweep_dry_run_success(
         f"Hold time (seconds): {result.hold_time_s}",
         f"Return time (seconds): {result.return_time_s}",
         f"Trigger source: {result.trigger_source}",
-        f"Amplitude (Vpp): {result.amplitude_vpp}",
-        f"Offset (V): {result.offset_v}",
-        f"Phase (degrees): {result.phase_deg}",
-        f"Load: {result.load}",
     ]
+    if waveform != "sine":
+        lines.extend(_human_sweep_voltage_lines(result))
     if result.trigger_timer_s is not None:
         lines.append(f"Trigger timer (seconds): {result.trigger_timer_s}")
     if result.trigger_delay_s is not None:
         lines.append(f"Trigger delay (seconds): {result.trigger_delay_s}")
     if specific_line is not None:
         lines.append(specific_line)
-    lines.extend(
-        (
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
-        )
-    )
+    lines.extend(_human_plan_lines(result))
     return "\n".join(lines)
 
 
@@ -6111,7 +5691,6 @@ def _human_triangle_sweep_dry_run_success(result: Any) -> str:
 
 
 def _human_list_sweep_dry_run_success(result: Any, waveform: str) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
     lines = [
         f"Channel {result.channel} {waveform} frequency List Sweep dry-run completed; "
         "no VISA I/O was performed.",
@@ -6123,99 +5702,16 @@ def _human_list_sweep_dry_run_success(result: Any, waveform: str) -> str:
     ]
     if result.dwell_s is not None:
         lines.append(f"Dwell (seconds): {result.dwell_s}")
-    lines.extend(
-        (
-            f"Amplitude (Vpp): {result.amplitude_vpp}",
-            f"Offset (V): {result.offset_v}",
-            f"Phase (degrees): {result.phase_deg}",
-            f"Load: {result.load}",
-        )
-    )
+    lines.extend(_human_sweep_voltage_lines(result))
     if hasattr(result, "duty_cycle_percent"):
         lines.append(f"Duty cycle (percent): {result.duty_cycle_percent}")
     elif hasattr(result, "symmetry_percent"):
         lines.append(f"Symmetry (percent): {result.symmetry_percent}")
-    lines.extend(
-        (
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
-        )
-    )
+    lines.extend(_human_plan_lines(result))
     return "\n".join(lines)
 
 
-def _human_square_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
-    return "\n".join(
-        (
-            f"Channel {result.channel} square dry-run completed; no VISA I/O was performed.",
-            f"Target model: {result.model}",
-            f"Canonical model ID: {result.canonical_model_id}",
-            "Executed: no",
-            f"Phase (degrees): {result.phase_deg}",
-            *_human_am_lines(result),
-            *_human_fm_lines(result),
-            *_human_pm_lines(result),
-            *_human_fsk_lines(result),
-            *_human_bpsk_lines(result),
-            *_human_sum_lines(result),
-            *_human_burst_lines(result),
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
-        )
-    )
-
-
-def _human_ramp_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
-    return "\n".join(
-        (
-            f"Channel {result.channel} ramp dry-run completed; no VISA I/O was performed.",
-            f"Target model: {result.model}",
-            f"Canonical model ID: {result.canonical_model_id}",
-            "Executed: no",
-            f"Phase (degrees): {result.phase_deg}",
-            *_human_am_lines(result),
-            *_human_fm_lines(result),
-            *_human_pm_lines(result),
-            *_human_fsk_lines(result),
-            *_human_bpsk_lines(result),
-            *_human_sum_lines(result),
-            *_human_burst_lines(result),
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
-        )
-    )
-
-
-def _human_triangle_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
-    return "\n".join(
-        (
-            f"Channel {result.channel} triangle dry-run completed; no VISA I/O was performed.",
-            f"Target model: {result.model}",
-            f"Canonical model ID: {result.canonical_model_id}",
-            "Executed: no",
-            f"Phase (degrees): {result.phase_deg}",
-            *_human_am_lines(result),
-            *_human_fm_lines(result),
-            *_human_pm_lines(result),
-            *_human_fsk_lines(result),
-            *_human_bpsk_lines(result),
-            *_human_sum_lines(result),
-            *_human_burst_lines(result),
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
-        )
-    )
-
-
 def _human_pulse_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
     edge_lines = (
         (f"Edge time (seconds): {result.edge_time_s}",)
         if result.edge_time_s is not None
@@ -6237,45 +5733,36 @@ def _human_pulse_dry_run_success(result: Any) -> str:
             *_human_pwm_lines(result),
             *_human_sum_lines(result),
             *_human_burst_lines(result),
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
+            *_human_plan_lines(result),
         )
     )
 
 
 def _human_dc_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
     return "\n".join(
         (
             f"Channel {result.channel} DC dry-run completed; no VISA I/O was performed.",
             f"Target model: {result.model}",
             f"Canonical model ID: {result.canonical_model_id}",
             "Executed: no",
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
+            *_human_plan_lines(result),
         )
     )
 
 
 def _human_noise_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
     return "\n".join(
         (
             f"Channel {result.channel} noise dry-run completed; no VISA I/O was performed.",
             f"Target model: {result.model}",
             f"Canonical model ID: {result.canonical_model_id}",
             "Executed: no",
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
+            *_human_plan_lines(result),
         )
     )
 
 
 def _human_prbs_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
     return "\n".join(
         (
             f"Channel {result.channel} PRBS dry-run completed; no VISA I/O was performed.",
@@ -6283,15 +5770,12 @@ def _human_prbs_dry_run_success(result: Any) -> str:
             f"Canonical model ID: {result.canonical_model_id}",
             "Executed: no",
             *_human_burst_lines(result),
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
+            *_human_plan_lines(result),
         )
     )
 
 
 def _human_output_dry_run_success(result: Any) -> str:
-    commands = "\n".join(f"- {command}" for command in result.commands)
     return "\n".join(
         (
             f"Channel {result.channel} output dry-run completed; no VISA I/O was performed.",
@@ -6304,9 +5788,7 @@ def _human_output_dry_run_success(result: Any) -> str:
             f"Voltage limit high: {result.voltage_limit_high}",
             f"Voltage limits enabled: {result.voltage_limits_enabled}",
             f"Autorange enabled: {result.autorange_enabled}",
-            f"Planned output state: {result.output_state}",
-            "Planned SCPI commands:",
-            commands,
+            *_human_plan_lines(result),
         )
     )
 

@@ -36,8 +36,8 @@ from wavegen_tool_core.backends import (
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
 from wavegen_tool_core.errors import (
-    ProductLiveFeatureError, SoftwareSequenceCancelled, WaveformParameterError, WavegenError,
-    UnsupportedConnectionScopeError,
+    ProductLiveFeatureError, SoftwareSequenceCancelled, StatusQueryError,
+    UnsupportedConnectionScopeError, WaveformParameterError, WaveformVerificationError, WavegenError,
 )
 from wavegen_tool_core.software_sequence import (
     SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
@@ -291,12 +291,22 @@ def models() -> list[dict]:
     ]
 
 
+_INDEPENDENT_REASONS = {
+    "independent_frequency", "independent_voltage", "independent_tracking",
+    "independent_combine", "independent_modulation",
+}
+_PUBLIC_GUARD_REASONS = _INDEPENDENT_REASONS | {"joint_outputs_off", "workflow_output_off"}
+
+
 def public_error_reason(exc: WavegenError) -> str | None:
     """Project known Core rejection reasons without publishing exception text.
 
     This is diagnostic presentation only. Unknown or changed messages retain
     the original structured error code; no validation decision is made here.
     """
+    if (isinstance(exc, WaveformVerificationError)
+            and exc.internal_reason in _PUBLIC_GUARD_REASONS):
+        return exc.internal_reason
     if exc.code == "unsupported_instrument" and re.fullmatch(
         r"(?:(?:Dual channel operations|Arbitrary operations) are|"
         r"(?:Amplitude Ramp|Other channel modulation|Trigger Delay|Nonzero Burst start phase|"
@@ -685,6 +695,7 @@ class Device:
         error = None
         cancelled = False
         read_failure = None
+        cleanup_failed = False
         session_cleanup_unconfirmed = None
         # Coalesce the latest evidence per actual identity and channel. Do not
         # grow this with the number of loop iterations or expose it to clients.
@@ -761,18 +772,17 @@ class Device:
             unchanged = selection.mode == "dry-run" or cancelled or "failed_step" in result
             invalidations = None
             if not unchanged and read_failure is not None:
-                # Only a known channel-specific OFF guard failure identifies
-                # which observation is contradicted. Use the same bounded
-                # Core diagnostics as public_error_reason, not caller text.
-                match = None
-                if read_failure.code == "waveform_verification_error":
-                    match = re.fullmatch(r"Channel ([1-9][0-9]*) output must be confirmed OFF\.",
-                                         str(read_failure))
-                elif read_failure.code == "status_query_error":
-                    match = re.fullmatch(r"Could not read Channel ([1-9][0-9]*) output state\.",
-                                         str(read_failure))
-                if match and int(match[1]) in arguments.affected_channels:
-                    channel = int(match[1])
+                channel = read_failure.affected_channel
+                output_guard = (
+                    isinstance(read_failure, WaveformVerificationError)
+                    and read_failure.internal_reason == "workflow_output_off"
+                ) or (
+                    isinstance(read_failure, StatusQueryError)
+                    and read_failure.internal_reason == "workflow_output_query"
+                )
+                if (output_guard and started_step is None and not cleanup_failed
+                        and read_failure.output_state is None
+                        and type(channel) is int and channel in arguments.affected_channels):
                     invalidations = {"topology", *(f"{channel}:{kind}" for kind in
                                                    ("basic", "waveform", "output"))}
                 elif arguments.writes:
@@ -955,8 +965,10 @@ class Device:
                     and not exc.cleanup_errors):
                 return Outcome(error=public_error(exc), preflight_rejected=True)
             if action == "phase-sync" and (
-                exc.output_state is None and not exc.cleanup_errors
-                and public_error_reason(exc) == "joint_outputs_off"
+                isinstance(exc, WaveformVerificationError)
+                and exc.preflight_action == action and exc.internal_reason == "joint_outputs_off"
+                and exc.affected_channel is None
+                and exc.output_state is None and not exc.cleanup_errors
             ):
                 # Core rejected before writing; a post-write failure carries
                 # OFF or cleanup evidence from the joint configuration guard.
@@ -1058,14 +1070,10 @@ class Device:
         except WavegenError as exc:
             preflight = (isinstance(exc, WaveformParameterError)
                          and exc.output_state is None and not exc.cleanup_errors)
-            # These exact Core diagnostics originate in the independent
-            # guard before the Clear write. Unknown or post-write failures
-            # still invalidate provenance; do not infer from generic codes.
-            if (action == "clear-arbitrary-memory" and exc.output_state is None
-                    and not exc.cleanup_errors and public_error_reason(exc) in {
-                        "independent_frequency", "independent_voltage", "independent_tracking",
-                        "independent_combine", "independent_modulation",
-                    }):
+            if (action == "clear-arbitrary-memory" and isinstance(exc, WaveformVerificationError)
+                    and exc.preflight_action == action and exc.internal_reason in _INDEPENDENT_REASONS
+                    and type(exc.affected_channel) is int and exc.affected_channel == channel
+                    and exc.output_state is None and not exc.cleanup_errors):
                 preflight = True
             if action == "clear-arbitrary-memory" and not preflight:
                 forget_segments()

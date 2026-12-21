@@ -539,9 +539,17 @@ def _check_output_off(session: visa.VisaSession, channel: int) -> None:
     try:
         response = session.query(f"OUTPut{channel}?")
     except Exception as exc:
-        raise StatusQueryError(f"Could not read Channel {channel} output state.") from exc
+        raise StatusQueryError(
+            f"Could not read Channel {channel} output state.",
+            internal_reason="workflow_output_query",
+            affected_channel=channel,
+        ) from exc
     if visa._parse_status_output(response) != "off":
-        raise WaveformVerificationError(f"Channel {channel} output must be confirmed OFF.")
+        raise WaveformVerificationError(
+            f"Channel {channel} output must be confirmed OFF.",
+            internal_reason="workflow_output_off",
+            affected_channel=channel,
+        )
 
 
 # Opt-in in-process evidence only. A channel with None state is unresolved;
@@ -601,6 +609,8 @@ def _cleanup(
                 else VisaCleanupError("Output OFF did not complete.")
             )
             cleanup["errors"].append({"channel": channel, **_error_summary(cause)})
+        # A failed OFF write leaves the state uncertain. Keep its error
+        # even if this separate read confirms the channel is now off.
         try:
             with _observe_output_targets(output_observer, (channel,)):
                 context, _ = visa._run_on_supported_instrument(

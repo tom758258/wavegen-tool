@@ -784,10 +784,19 @@ def run_arbitrary(
                 free_points=_count_query(session, f"{source}:DATA:VOLatile:FREe?"),
             )
             return
-        _check_independent_channel_guard(session, capabilities, context)
+        try:
+            _check_independent_channel_guard(session, capabilities, context)
+        except WaveformVerificationError as exc:
+            # Record the pre-write stage here, before even the OFF write.
+            if command == "clear-arbitrary-memory":
+                exc.preflight_action = command
+                exc.affected_channel = channel
+            raise
         if playback is not None and capabilities.channel_count > 1:
             _require_sample_rate_uncoupled(session)
         if command == "clear-arbitrary-memory":
+            # Reading the error queue consumes an entry. Reject a prior
+            # error here so it cannot be attributed to the destructive write.
             _require_no_error(session, before_write=True)
             session.write(f"OUTPut{channel} OFF")
             _require_output_off(session, channel)
