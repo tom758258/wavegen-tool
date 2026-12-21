@@ -1094,15 +1094,20 @@ class Device:
         try:
             result = public_result(run_arbitrary(action, values, **connection))
         except WavegenError as exc:
-            preflight = (isinstance(exc, WaveformParameterError)
-                         and exc.output_state is None and not exc.cleanup_errors)
-            if (action == "clear-arbitrary-memory" and isinstance(exc, WaveformVerificationError)
-                    and exc.preflight_action == action and exc.internal_reason in _INDEPENDENT_REASONS
+            preflight = exc.output_state is None and not exc.cleanup_errors
+            if action == "clear-arbitrary-memory":
+                # Even a parameter error can surface after the destructive write.
+                preflight = (
+                    preflight and exc.preflight_action == action
                     and type(exc.affected_channel) is int and exc.affected_channel == channel
-                    and exc.output_state is None and not exc.cleanup_errors):
-                preflight = True
-            if action == "clear-arbitrary-memory" and not preflight:
-                forget_segments()
+                    and (isinstance(exc, WaveformParameterError) or (
+                        isinstance(exc, WaveformVerificationError) and exc.internal_reason in _INDEPENDENT_REASONS
+                    ))
+                )
+                if not preflight:
+                    forget_segments()
+            else:
+                preflight = preflight and isinstance(exc, WaveformParameterError)
             return Outcome(error=public_error(exc, channel=channel), preflight_rejected=preflight)
         if result.get("canonical_model_id"):
             model = result["canonical_model_id"]

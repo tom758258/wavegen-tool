@@ -644,18 +644,21 @@ def test_arbitrary_webui_file_lifetime_catalog_and_sequence(monkeypatch):
             staged_again = (await stage(csv)).json()
             assert (await run(client, "upload-arbitrary", channel=1, name="WAVE_C",
                               file_token=staged_again["file_token"]))["status"] == "finished"
-            from wavegen_tool_webui import device
-            original = device.run_arbitrary
+            from wavegen_tool_core.errors import WaveformParameterError
+            from wavegen_tool_core.simulator import SimulatedResource
 
-            def uncertain_clear(action, values, **kwargs):
-                result = original(action, values, **kwargs)
-                if action == "clear-arbitrary-memory":
-                    raise WaveformVerificationError("Injected post-write verification failure.")
-                return result
+            query = SimulatedResource.query
 
-            monkeypatch.setattr(device, "run_arbitrary", uncertain_clear)
-            assert (await run(client, "clear-arbitrary-memory", channel=1,
-                              confirm_clear=True))["status"] == "failed"
+            def fail_completion(session, command):
+                if command == "*OPC?":
+                    raise WaveformParameterError("Injected after Clear")
+                return query(session, command)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(SimulatedResource, "query", fail_completion)
+                failed = await run(client, "clear-arbitrary-memory", channel=1, confirm_clear=True)
+            assert failed["error"]["code"] == "waveform_parameter_error"
+            assert (await context(client))["readback"]["1:catalog"]["state"] == "stale"
             refreshed = await run(client, "list-arbitrary-memory", channel=1)
             assert not refreshed["result"]["known_segments"]
 

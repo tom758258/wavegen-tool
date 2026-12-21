@@ -714,7 +714,12 @@ def run_arbitrary(
             "Arbitrary operations require either a planning model or a VISA resource."
         )
     if arguments.keys() - (_ARGUMENT_FIELDS[command] | {"channel"}):
-        raise WaveformParameterError("Unsupported argument for this Arbitrary operation.")
+        error = WaveformParameterError("Unsupported argument for this Arbitrary operation.")
+        channel = arguments.get("channel", 1)
+        if command == "clear-arbitrary-memory" and type(channel) is int:
+            error.preflight_action = command
+            error.affected_channel = channel
+        raise error
     channel = _validate_channel(arguments.get("channel", 1))
     source = f"SOURce{channel}"
     playback = sequence = name = builtin_path = None
@@ -741,7 +746,8 @@ def run_arbitrary(
         name = _name(arguments.get("name"))
     elif command == "clear-arbitrary-memory" and arguments.get("confirm_clear") is not True:
         raise WaveformParameterError(
-            "Clearing volatile Arbitrary memory requires explicit confirmation."
+            "Clearing volatile Arbitrary memory requires explicit confirmation.",
+            preflight_action=command, affected_channel=channel,
         )
 
     if model is not None:
@@ -780,7 +786,13 @@ def run_arbitrary(
 
     def operate(session: VisaSession, context: IdentificationResult) -> None:
         capabilities = _capabilities_for_identity(context.identity)
-        _check_capabilities(channel, capabilities, context.identity.model, playback)
+        try:
+            _check_capabilities(channel, capabilities, context.identity.model, playback)
+        except WaveformParameterError as exc:
+            if command == "clear-arbitrary-memory":
+                exc.preflight_action = command
+                exc.affected_channel = channel
+            raise
         if command == "list-arbitrary-memory":
             catalog = _catalog(session, source)
             result.update(
