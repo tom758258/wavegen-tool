@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import csv
 from dataclasses import dataclass, replace
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation as InvalidOperation
 from io import StringIO
 import math
 from time import monotonic
@@ -15,7 +15,102 @@ from typing import Protocol
 
 from pyvisa.constants import RENLineOperation
 
+# Re-export the extracted helpers and limits for existing imports from visa.
+from wavegen_tool_core._limits import (
+    EDGE_TIME_RANGE_S,
+    FREQUENCY_LIST_MAX_DWELL_S as FREQUENCY_LIST_MAX_DWELL_S,
+    FREQUENCY_LIST_MAX_POINTS as FREQUENCY_LIST_MAX_POINTS,
+    FREQUENCY_LIST_MIN_DWELL_S as FREQUENCY_LIST_MIN_DWELL_S,
+    FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+    FREQUENCY_LIST_MIN_POINTS as FREQUENCY_LIST_MIN_POINTS,
+    PHASE_MAX_ABS_DEG as PHASE_MAX_ABS_DEG,
+    PRBS_BIT_RATE_RANGE_BPS,
+    PRBS_PATTERNS,
+    PULSE_MIN_WIDTH_S,
+    RAMP_SYMMETRY_RANGE_PERCENT,
+    RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
+    SINE_SWEEP_HOLD_RETURN_MAX_TIME_S as SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
+    SINE_SWEEP_LINEAR_MAX_TIME_S as SINE_SWEEP_LINEAR_MAX_TIME_S,
+    SINE_SWEEP_LOGARITHMIC_MAX_TIME_S as SINE_SWEEP_LOGARITHMIC_MAX_TIME_S,
+    SINE_SWEEP_MIN_TIME_S as SINE_SWEEP_MIN_TIME_S,
+    SQUARE_DUTY_RANGE_PERCENT,
+    TRIGGER_DELAY_MAX_S as TRIGGER_DELAY_MAX_S,
+    TRIGGER_DELAY_STEP_NS as TRIGGER_DELAY_STEP_NS,
+    TRIGGER_MAX_TIMER_S as TRIGGER_MAX_TIMER_S,
+    TRIGGER_MIN_TIMER_S as TRIGGER_MIN_TIMER_S,
+    VPP_LEVEL_LIMITS_BY_LOAD as VPP_LEVEL_LIMITS_BY_LOAD,
+)
 from wavegen_tool_core._modulation_shapes import MODULATION_SHAPES, MODULATION_SHAPE_SCPI
+from wavegen_tool_core._readback import (
+    _ADVANCED_MODULATION_PREFIXES,
+    _MODULATION_SHAPE_READBACK,
+    _READBACK_ENUM_ALIASES as _READBACK_ENUM_ALIASES,
+    _advanced_mode_readback_fields,
+    _canonical_readback_enum,
+    _configuration_readback_matches,
+    _parse_phase_verification_number,
+    _parse_pulse_verification_number,
+    _parse_status_function,
+    _parse_status_load,
+    _parse_status_number,
+    _parse_status_output,
+    _parse_status_text as _parse_status_text,
+    _parse_status_unit,
+    _read_main_output_state,
+    _readback_choice,
+    _readback_number,
+    _readback_phase,
+    _readback_query,
+)
+from wavegen_tool_core._sweep import (
+    _build_list_sweep_commands as _build_list_sweep_commands,
+    _build_sweep_tail as _build_sweep_tail,
+    _build_trigger_commands,
+    _normalize_frequency_list,
+    _normalize_list_dwell as _normalize_list_dwell,
+    _normalize_sine_sweep_spacing as _normalize_sine_sweep_spacing,
+    _normalize_sweep_spacing as _normalize_sweep_spacing,
+    _normalize_trigger_source,
+    _prepare_list_trigger as _prepare_list_trigger,
+    _prepare_ramp_list_sweep,
+    _prepare_ramp_sweep,
+    _prepare_sine_list_sweep,
+    _prepare_sine_sweep,
+    _prepare_square_list_sweep,
+    _prepare_square_sweep,
+    _prepare_sweep_timing as _prepare_sweep_timing,
+    _prepare_sweep_trigger as _prepare_sweep_trigger,
+    _prepare_triangle_list_sweep,
+    _prepare_triangle_sweep,
+    _prepare_trigger,
+    _trigger_delay_commands,
+)
+from wavegen_tool_core._validation import (
+    _channelize_commands,
+    _format_scpi_number,
+    _normalize_burst_start_phase,
+    _normalize_finite_number,
+    _normalize_load,
+    _normalize_output_bool,
+    _normalize_output_load,
+    _normalize_output_polarity,
+    _normalize_phase_deg as _normalize_phase_deg,
+    _normalize_pulse_edges as _normalize_pulse_edges,
+    _normalize_trigger_delay,
+    _validate_pulse_edge_range as _validate_pulse_edge_range,
+    _validate_vpp_levels,
+    resolve_voltage_inputs as resolve_voltage_inputs,
+)
+from wavegen_tool_core._waveforms import (
+    _prepare_dc,
+    _prepare_noise,
+    _prepare_prbs,
+    _prepare_pulse,
+    _prepare_ramp,
+    _prepare_sine,
+    _prepare_square,
+    _prepare_triangle,
+)
 from wavegen_tool_core.backends import (
     PYVISA_PY_BACKEND,
     SYSTEM_BACKEND,
@@ -77,12 +172,6 @@ DEFAULT_ERROR_QUEUE_MAX_READS = 20
 ERROR_QUEUE_MAX_READS_MIN = 1
 ERROR_QUEUE_MAX_READS_MAX = 100
 ERROR_QUEUE_NO_ERROR_CODE = 0
-RAMP_TRIANGLE_MAX_FREQUENCY_HZ = 200_000.0
-FREQUENCY_LIST_MIN_POINTS = 1
-FREQUENCY_LIST_MAX_POINTS = 128
-FREQUENCY_LIST_MIN_FREQUENCY_HZ = 0.000001
-FREQUENCY_LIST_MIN_DWELL_S = 0.000001
-FREQUENCY_LIST_MAX_DWELL_S = 1000.0
 FM_MAX_DEVIATION_HZ = 15_000_000.0
 FM_UPPER_FREQUENCY_MARGIN_HZ = 100_000.0
 AM_MAX_CONFIG_DEPTH_PERCENT = 100.0
@@ -95,14 +184,6 @@ FSK_MAX_RATE_HZ = 1_000_000.0
 BPSK_MIN_RATE_HZ = 0.001
 BPSK_MAX_RATE_HZ = 1_000_000.0
 PWM_MAX_DEVIATION_S = 500_000.0
-PULSE_MIN_WIDTH_S = 16e-9
-PHASE_MAX_ABS_DEG = 360.0
-SQUARE_DUTY_RANGE_PERCENT = (0.01, 99.99)
-RAMP_SYMMETRY_RANGE_PERCENT = (0, 100)
-PRBS_PATTERNS = ("PN7", "PN9", "PN11", "PN15", "PN20", "PN23")
-PRBS_BIT_RATE_RANGE_BPS = (0.001, 50_000_000)
-EDGE_TIME_RANGE_S = (8.4e-9, 1e-6)
-VPP_LEVEL_LIMITS_BY_LOAD = {"50": (0.001, 10.0, 5.0), "high-z": (0.002, 20.0, 10.0)}
 BURST_MIN_COUNT = 1
 BURST_MAX_COUNT = 100_000_000
 BURST_MIN_PERIOD_S = 1e-6
@@ -112,10 +193,6 @@ BURST_MAX_PERIOD_S = 8000.0
 BURST_MIN_CARRIER_RATE_HZ = 0.002001
 BURST_MAX_SINE_SQUARE_FREQUENCY_HZ = 6_000_000.0
 BURST_PERIOD_MARGIN_S = 1e-6
-TRIGGER_MIN_TIMER_S = 1e-6
-TRIGGER_MAX_TIMER_S = 8000.0
-TRIGGER_DELAY_MAX_S = 1000
-TRIGGER_DELAY_STEP_NS = 4
 STATUS_QUERIES = (
     "OUTPut1?",
     "SOURce1:FUNCtion?",
@@ -261,23 +338,6 @@ def _check_cross_channel_dependencies(session, recover_modulation_receiver=None)
     return recovering
 
 
-def _channelize_commands(commands: tuple[str, ...], channel: int) -> tuple[str, ...]:
-    """Apply the selected channel to channel-specific commands."""
-    for command in commands:
-        if command.endswith(f":SOURce CH{channel}") and any(
-            f":{mode}:SOURce " in command for mode in ("AM", "FM", "PM", "PWM", "SUM")
-        ):
-            raise WaveformParameterError("A channel cannot be its own modulation source.")
-
-    if channel == 1:
-        return commands
-    return tuple(
-        command.replace("SOURce1", "SOURce2")
-        .replace("OUTPut1", "OUTPut2")
-        .replace("TRIGger1", "TRIGger2")
-        for command in commands
-    )
-
 _PHASE_READBACK_HEADERS = ("SOURce1:PHASe",)
 
 PULSE_TIMING_REL_TOLERANCE = 0.0
@@ -285,10 +345,6 @@ PULSE_TIMING_ABS_TOLERANCE_S = 100e-12
 PULSE_FREQUENCY_ABS_TOLERANCE_HZ = 1e-6
 DEFAULT_TIMEOUT_MS = 5000
 LIVE_VERIFY_TIMEOUT_MS = 1000
-SINE_SWEEP_MIN_TIME_S = 0.001
-SINE_SWEEP_LINEAR_MAX_TIME_S = 8000.0
-SINE_SWEEP_LOGARITHMIC_MAX_TIME_S = 500.0
-SINE_SWEEP_HOLD_RETURN_MAX_TIME_S = 3600.0
 SERIAL_TERMINATIONS = ("CR", "LF", "CRLF", "NONE")
 _SERIAL_TERMINATION_VALUES = {
     "CR": "\r",
@@ -1975,58 +2031,6 @@ def query_status(
     if result is None:  # pragma: no cover - defensive invariant
         raise RuntimeError("status query completed without a result or error")
     return result
-
-
-def _parse_status_text(response: object, field: str) -> str:
-    if not isinstance(response, str) or not response.strip():
-        raise StatusQueryError(f"Malformed status response for {field}.")
-    return response.strip()
-
-
-def _parse_status_output(response: object) -> str:
-    value = _parse_status_text(response, "output state")
-    try:
-        return {"0": "off", "1": "on"}[value]
-    except KeyError as exc:
-        raise StatusQueryError(
-            "Malformed status response for output state."
-        ) from exc
-
-
-def _read_main_output_state(session: VisaSession, channel: int) -> str:
-    return _parse_status_output(session.query(f"OUTPut{channel}?"))
-
-
-def _parse_status_function(response: object) -> str:
-    return _parse_status_text(response, "function").upper()
-
-
-def _parse_status_number(response: object, field: str) -> float:
-    value = _parse_status_text(response, field)
-    try:
-        number = float(value)
-    except (ValueError, OverflowError) as exc:
-        raise StatusQueryError(f"Malformed status response for {field}.") from exc
-    if not math.isfinite(number):
-        raise StatusQueryError(f"Malformed status response for {field}.")
-    return number
-
-
-def _parse_status_unit(response: object) -> str:
-    unit = _parse_status_text(response, "amplitude unit").upper()
-    if unit not in {"VPP", "VRMS", "DBM"}:
-        raise StatusQueryError("Malformed status response for amplitude unit.")
-    return unit
-
-
-def _parse_status_load(response: object) -> str:
-    load = _parse_status_number(response, "output-load setting")
-    if load == 9.9e37:
-        return "high-z"
-    try:
-        return _normalize_output_load(load)
-    except WaveformParameterError as exc:
-        raise StatusQueryError("Malformed status response for output-load setting.") from exc
 
 
 def configure_sine(
@@ -3808,361 +3812,6 @@ def dry_run_triangle_list_sweep(
     )
 
 
-def _normalize_frequency_list(
-    values: object,
-    *,
-    waveform: str,
-    maximum_frequency_hz: float | None = None,
-) -> tuple[float, ...]:
-    if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
-        raise WaveformParameterError(
-            f"{waveform} frequencies must be an iterable of finite numbers."
-        )
-    normalized = tuple(
-        _normalize_finite_number(value, "frequency", waveform=waveform)
-        for value in values
-    )
-    if not FREQUENCY_LIST_MIN_POINTS <= len(normalized) <= FREQUENCY_LIST_MAX_POINTS:
-        raise WaveformParameterError(
-            f"{waveform} must contain between 1 and 128 frequencies."
-        )
-    maximum = maximum_frequency_hz
-    for frequency in normalized:
-        if frequency < FREQUENCY_LIST_MIN_FREQUENCY_HZ or (
-            maximum is not None and frequency > maximum
-        ):
-            maximum_text = (
-                f" and {_format_scpi_number(maximum)} Hz"
-                if maximum is not None
-                else ""
-            )
-            raise WaveformParameterError(
-                f"{waveform} frequencies must be between 0.000001 Hz"
-                f"{maximum_text}."
-            )
-    return normalized
-
-
-def _normalize_list_dwell(value: object, *, waveform: str) -> float:
-    dwell = _normalize_finite_number(value, "dwell", waveform=waveform)
-    if not FREQUENCY_LIST_MIN_DWELL_S <= dwell <= FREQUENCY_LIST_MAX_DWELL_S:
-        raise WaveformParameterError(
-            f"{waveform} dwell must be between 0.000001 s and 1000 s."
-        )
-    return dwell
-
-
-def _prepare_list_trigger(
-    trigger_source: object,
-    dwell_s: object,
-    *,
-    waveform: str,
-) -> tuple[str, float | None]:
-    try:
-        source = _normalize_trigger_source(trigger_source, waveform=waveform)
-    except WaveformParameterError as exc:
-        raise WaveformParameterError(
-            f"{waveform} trigger source must be immediate or bus."
-        ) from exc
-    if source not in {"immediate", "bus"}:
-        raise WaveformParameterError(
-            f"{waveform} trigger source must be immediate or bus."
-        )
-    if source == "immediate":
-        if dwell_s is None:
-            raise WaveformParameterError(
-                f"{waveform} dwell is required for immediate trigger source."
-            )
-        return source, _normalize_list_dwell(dwell_s, waveform=waveform)
-    if dwell_s is not None:
-        raise WaveformParameterError(
-            f"{waveform} dwell must be omitted for bus trigger source."
-        )
-    return source, None
-
-
-def _build_list_sweep_commands(
-    base_commands: tuple[str, ...],
-    frequencies_hz: tuple[float, ...],
-    dwell_s: float | None,
-    trigger_source: str,
-) -> tuple[str, ...]:
-    frequency_list = ",".join(_format_scpi_number(value) for value in frequencies_hz)
-    dwell_commands = (
-        ()
-        if dwell_s is None
-        else (f"SOURce1:LIST:DWELl {_format_scpi_number(dwell_s)}",)
-    )
-    return (
-        base_commands[0],
-        "SOURce1:FREQuency:MODE CW",
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        *base_commands[1:],
-        f"SOURce1:LIST:FREQuency {frequency_list}",
-        *dwell_commands,
-        *_build_trigger_commands(trigger_source, None),
-        "SOURce1:FREQuency:MODE LIST",
-    )
-
-
-def _prepare_sine_list_sweep(
-    frequencies_hz: object,
-    dwell_s: object,
-    trigger_source: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    load: object,
-    phase_deg: object,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[
-    tuple[float, ...],
-    float | None,
-    str,
-    float,
-    float,
-    str,
-    float,
-    tuple[str, ...],
-]:
-    waveform = "Sine List Sweep"
-    frequencies = _normalize_frequency_list(
-        frequencies_hz,
-        waveform=waveform,
-        maximum_frequency_hz=capabilities.max_sine_square_pulse_noise_frequency_hz,
-    )
-    normalized_trigger_source, dwell = _prepare_list_trigger(
-        trigger_source,
-        dwell_s,
-        waveform=waveform,
-    )
-    _, amplitude, offset, normalized_load, phase, base_commands = _prepare_sine(
-        frequencies[0],
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-        include_cw_mode=False,
-    )
-    commands = _build_list_sweep_commands(
-        base_commands,
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-    )
-    return (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        commands,
-    )
-
-
-def _prepare_square_list_sweep(
-    frequencies_hz: object,
-    dwell_s: object,
-    trigger_source: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    duty_cycle_percent: object,
-    load: object,
-    phase_deg: object,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[
-    tuple[float, ...],
-    float | None,
-    str,
-    float,
-    float,
-    float,
-    str,
-    float,
-    tuple[str, ...],
-]:
-    waveform = "Square List Sweep"
-    frequencies = _normalize_frequency_list(
-        frequencies_hz,
-        waveform=waveform,
-        maximum_frequency_hz=capabilities.max_sine_square_pulse_noise_frequency_hz,
-    )
-    normalized_trigger_source, dwell = _prepare_list_trigger(
-        trigger_source,
-        dwell_s,
-        waveform=waveform,
-    )
-    (
-        _,
-        amplitude,
-        offset,
-        duty_cycle,
-        normalized_load,
-        phase,
-        base_commands,
-    ) = _prepare_square(
-        frequencies[0],
-        amplitude_vpp,
-        offset_v,
-        duty_cycle_percent,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-        include_cw_mode=False,
-        duty_cycle_validation_frequency_hz=max(frequencies),
-    )
-    commands = _build_list_sweep_commands(
-        base_commands,
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-    )
-    return (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        duty_cycle,
-        normalized_load,
-        phase,
-        commands,
-    )
-
-
-def _prepare_ramp_list_sweep(
-    frequencies_hz: object,
-    dwell_s: object,
-    trigger_source: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    symmetry_percent: object,
-    load: object,
-    phase_deg: object,
-) -> tuple[
-    tuple[float, ...],
-    float | None,
-    str,
-    float,
-    float,
-    float,
-    str,
-    float,
-    tuple[str, ...],
-]:
-    waveform = "Ramp List Sweep"
-    frequencies = _normalize_frequency_list(
-        frequencies_hz,
-        waveform=waveform,
-        maximum_frequency_hz=RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
-    )
-    normalized_trigger_source, dwell = _prepare_list_trigger(
-        trigger_source,
-        dwell_s,
-        waveform=waveform,
-    )
-    (
-        _,
-        amplitude,
-        offset,
-        symmetry,
-        normalized_load,
-        phase,
-        base_commands,
-    ) = _prepare_ramp(
-        frequencies[0],
-        amplitude_vpp,
-        offset_v,
-        symmetry_percent,
-        load,
-        phase_deg,
-        include_cw_mode=False,
-    )
-    commands = _build_list_sweep_commands(
-        base_commands,
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-    )
-    return (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        symmetry,
-        normalized_load,
-        phase,
-        commands,
-    )
-
-
-def _prepare_triangle_list_sweep(
-    frequencies_hz: object,
-    dwell_s: object,
-    trigger_source: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    load: object,
-    phase_deg: object,
-) -> tuple[
-    tuple[float, ...],
-    float | None,
-    str,
-    float,
-    float,
-    str,
-    float,
-    tuple[str, ...],
-]:
-    waveform = "Triangle List Sweep"
-    frequencies = _normalize_frequency_list(
-        frequencies_hz,
-        waveform=waveform,
-        maximum_frequency_hz=RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
-    )
-    normalized_trigger_source, dwell = _prepare_list_trigger(
-        trigger_source,
-        dwell_s,
-        waveform=waveform,
-    )
-    _, amplitude, offset, normalized_load, phase, base_commands = _prepare_triangle(
-        frequencies[0],
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        include_cw_mode=False,
-    )
-    commands = _build_list_sweep_commands(
-        base_commands,
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-    )
-    return (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        commands,
-    )
-
-
 def _require_capabilities_for_model_id(model_id: str) -> WavegenCapabilities:
     capabilities = capabilities_for_model_id(model_id)
     if capabilities is None:
@@ -4268,805 +3917,6 @@ def _resolve_runtime_identity(
         except WavegenError as exc:
             raise exc.attach_context(identity=identity) from None
     return identity
-
-
-def _prepare_sweep_timing(
-    spacing: object,
-    sweep_time_s: object,
-    hold_time_s: object,
-    return_time_s: object,
-    *,
-    waveform: str,
-) -> tuple[str, float, float, float, str]:
-    normalized_spacing = _normalize_sweep_spacing(spacing, waveform=waveform)
-    sweep_time = _normalize_finite_number(
-        sweep_time_s,
-        "sweep time",
-        waveform=waveform,
-    )
-    maximum_sweep_time = (
-        SINE_SWEEP_LINEAR_MAX_TIME_S
-        if normalized_spacing == "linear"
-        else SINE_SWEEP_LOGARITHMIC_MAX_TIME_S
-    )
-    if not SINE_SWEEP_MIN_TIME_S <= sweep_time <= maximum_sweep_time:
-        raise WaveformParameterError(
-            f"{waveform} time must be between 0.001 s and "
-            f"{_format_scpi_number(maximum_sweep_time)} s for "
-            f"{normalized_spacing} spacing."
-        )
-
-    hold_time = _normalize_finite_number(
-        hold_time_s,
-        "hold time",
-        waveform=waveform,
-    )
-    return_time = _normalize_finite_number(
-        return_time_s,
-        "return time",
-        waveform=waveform,
-    )
-    if not 0 <= hold_time <= SINE_SWEEP_HOLD_RETURN_MAX_TIME_S:
-        raise WaveformParameterError(
-            f"{waveform} hold time must be between 0 s and 3600 s."
-        )
-    if not 0 <= return_time <= SINE_SWEEP_HOLD_RETURN_MAX_TIME_S:
-        raise WaveformParameterError(
-            f"{waveform} return time must be between 0 s and 3600 s."
-        )
-    total_time_s = sweep_time + hold_time + return_time
-    if total_time_s > maximum_sweep_time:
-        raise WaveformParameterError(
-            f"{waveform} total time must not exceed "
-            f"{_format_scpi_number(maximum_sweep_time)} s for "
-            f"{normalized_spacing} spacing."
-        )
-
-    spacing_command = "LINear" if normalized_spacing == "linear" else "LOGarithmic"
-    return (
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        spacing_command,
-    )
-
-
-def _build_sweep_tail(
-    start_frequency: float,
-    stop_frequency: float,
-    spacing_command: str,
-    sweep_time: float,
-    hold_time: float,
-    return_time: float,
-    trigger_source: str,
-    trigger_timer_s: float | None,
-    trigger_slope: str | None,
-    trigger_delay_s: float | None,
-) -> tuple[str, ...]:
-    if trigger_slope is None:
-        trigger_commands = _build_trigger_commands(trigger_source, trigger_timer_s)
-    else:
-        slope_command = "POSitive" if trigger_slope == "positive" else "NEGative"
-        trigger_commands = (
-            "TRIGger1:SOURce EXTernal",
-            f"TRIGger1:SLOPe {slope_command}",
-        )
-    return (
-        f"SOURce1:FREQuency:STARt {_format_scpi_number(start_frequency)}",
-        f"SOURce1:FREQuency:STOP {_format_scpi_number(stop_frequency)}",
-        f"SOURce1:SWEep:SPACing {spacing_command}",
-        f"SOURce1:SWEep:TIME {_format_scpi_number(sweep_time)}",
-        f"SOURce1:SWEep:HTIMe {_format_scpi_number(hold_time)}",
-        f"SOURce1:SWEep:RTIMe {_format_scpi_number(return_time)}",
-        *_trigger_delay_commands(trigger_delay_s),
-        *trigger_commands,
-        "SOURce1:FREQuency:MODE SWEep",
-    )
-
-
-def _normalize_trigger_source(
-    value: object, *, waveform: str, allow_external: bool = False
-) -> str:
-    normalized = value.strip().casefold() if isinstance(value, str) else ""
-    if allow_external and normalized == "external":
-        return normalized
-    if normalized not in {"immediate", "bus", "timer"}:
-        choices = (
-            "immediate, bus, timer, or external" if allow_external else "immediate, bus, or timer"
-        )
-        raise WaveformParameterError(f"{waveform} trigger source must be {choices}.")
-    return normalized
-
-
-def _prepare_trigger(
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    *,
-    waveform: str,
-    minimum_timer_s: float | None = None,
-    allow_external: bool = False,
-) -> tuple[str, float | None]:
-    source = _normalize_trigger_source(
-        trigger_source, waveform=waveform, allow_external=allow_external
-    )
-    if source != "timer":
-        if trigger_timer_s is not None:
-            raise WaveformParameterError(
-                f"{waveform} trigger timer must be omitted for {source} trigger source."
-            )
-        return source, None
-    if trigger_timer_s is None:
-        raise WaveformParameterError(
-            f"{waveform} trigger timer is required for timer trigger source."
-        )
-    timer = _normalize_finite_number(
-        trigger_timer_s,
-        "trigger timer",
-        waveform=waveform,
-    )
-    if not TRIGGER_MIN_TIMER_S <= timer <= TRIGGER_MAX_TIMER_S:
-        raise WaveformParameterError(
-            f"{waveform} trigger timer must be between 0.000001 s and 8000 s."
-        )
-    if minimum_timer_s is not None and timer < minimum_timer_s:
-        raise WaveformParameterError(
-            f"{waveform} trigger timer is too short for the configured operation."
-        )
-    return source, timer
-
-
-def _prepare_sweep_trigger(
-    trigger_source: object,
-    trigger_timer_s: object,
-    trigger_slope: object,
-    trigger_delay_s: object,
-    *,
-    waveform: str,
-    minimum_timer_s: float,
-) -> tuple[str, float | None, str | None, float | None]:
-    source, timer = _prepare_trigger(
-        trigger_source,
-        trigger_timer_s,
-        waveform=waveform,
-        minimum_timer_s=minimum_timer_s,
-        allow_external=True,
-    )
-    delay = _normalize_trigger_delay(trigger_delay_s, waveform=waveform)
-    if source != "external":
-        if trigger_slope is not None:
-            raise WaveformParameterError(
-                f"{waveform} trigger slope is only valid for external trigger source."
-            )
-        return source, timer, None, delay
-
-    if trigger_slope is None:
-        trigger_slope = "positive"
-    slope = trigger_slope.strip().casefold() if isinstance(trigger_slope, str) else ""
-    if slope not in {"positive", "negative"}:
-        raise WaveformParameterError(f"{waveform} trigger slope must be positive or negative.")
-    return source, timer, slope, delay
-
-
-def _build_trigger_commands(
-    trigger_source: str,
-    trigger_timer_s: float | None,
-) -> tuple[str, ...]:
-    source_command = {
-        "immediate": "IMMediate",
-        "bus": "BUS",
-        "timer": "TIMer",
-    }[trigger_source]
-    if trigger_timer_s is None:
-        return (f"TRIGger1:SOURce {source_command}",)
-    return (
-        f"TRIGger1:TIMer {_format_scpi_number(trigger_timer_s)}",
-        f"TRIGger1:SOURce {source_command}",
-    )
-
-
-def _trigger_delay_commands(delay: float | None) -> tuple[str, ...]:
-    if delay is None:
-        return ()
-    return (f"TRIGger1:DELay {_format_scpi_number(delay)}",)
-
-
-def _prepare_square_sweep(
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    hold_time_s: object,
-    return_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    duty_cycle_percent: object,
-    load: object,
-    phase_deg: object,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[
-    float,
-    float,
-    str,
-    float,
-    float,
-    float,
-    float,
-    float,
-    str,
-    float,
-    float,
-    str,
-    float | None,
-    str | None,
-    float | None,
-    tuple[str, ...],
-]:
-    start_frequency = _normalize_finite_number(
-        start_frequency_hz,
-        "start frequency",
-        waveform="Square sweep",
-    )
-    stop_frequency = _normalize_finite_number(
-        stop_frequency_hz,
-        "stop frequency",
-        waveform="Square sweep",
-    )
-    maximum_supported_frequency = (
-        capabilities.max_sine_square_pulse_noise_frequency_hz
-    )
-    if not 0.000001 <= start_frequency <= maximum_supported_frequency:
-        raise WaveformParameterError(
-            "Square sweep start frequency must be between "
-            "0.000001 Hz and "
-            f"{_format_scpi_number(maximum_supported_frequency)} Hz."
-        )
-    if not 0.000001 <= stop_frequency <= maximum_supported_frequency:
-        raise WaveformParameterError(
-            "Square sweep stop frequency must be between "
-            "0.000001 Hz and "
-            f"{_format_scpi_number(maximum_supported_frequency)} Hz."
-        )
-    if start_frequency == stop_frequency:
-        raise WaveformParameterError(
-            "Square sweep start and stop frequencies must not be equal."
-        )
-
-    maximum_frequency = max(start_frequency, stop_frequency)
-    (
-        _,
-        amplitude,
-        offset,
-        duty_cycle,
-        normalized_load,
-        phase,
-        base_commands,
-    ) = _prepare_square(
-        start_frequency,
-        amplitude_vpp,
-        offset_v,
-        duty_cycle_percent,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-        include_cw_mode=False,
-        duty_cycle_validation_frequency_hz=maximum_frequency,
-    )
-    (
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        spacing_command,
-    ) = _prepare_sweep_timing(
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        waveform="Square sweep",
-    )
-    (
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-    ) = _prepare_sweep_trigger(
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-        waveform="Square sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
-    )
-    commands = (
-        base_commands[0],
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        *base_commands[1:],
-        *_build_sweep_tail(
-            start_frequency,
-            stop_frequency,
-            spacing_command,
-            sweep_time,
-            hold_time,
-            return_time,
-            normalized_trigger_source,
-            normalized_trigger_timer,
-            normalized_trigger_slope,
-            normalized_trigger_delay,
-        ),
-    )
-    return (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        duty_cycle,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    )
-
-
-def _prepare_ramp_sweep(
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    hold_time_s: object,
-    return_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    symmetry_percent: object,
-    load: object,
-    phase_deg: object,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-) -> tuple[
-    float,
-    float,
-    str,
-    float,
-    float,
-    float,
-    float,
-    float,
-    str,
-    float,
-    float,
-    str,
-    float | None,
-    str | None,
-    float | None,
-    tuple[str, ...],
-]:
-    start_frequency = _normalize_finite_number(
-        start_frequency_hz,
-        "start frequency",
-        waveform="Ramp sweep",
-    )
-    stop_frequency = _normalize_finite_number(
-        stop_frequency_hz,
-        "stop frequency",
-        waveform="Ramp sweep",
-    )
-    if not 0.000001 <= start_frequency <= 200_000:
-        raise WaveformParameterError(
-            "Ramp sweep start frequency must be between "
-            "0.000001 Hz and 200000 Hz."
-        )
-    if not 0.000001 <= stop_frequency <= 200_000:
-        raise WaveformParameterError(
-            "Ramp sweep stop frequency must be between "
-            "0.000001 Hz and 200000 Hz."
-        )
-    if start_frequency == stop_frequency:
-        raise WaveformParameterError(
-            "Ramp sweep start and stop frequencies must not be equal."
-        )
-
-    (
-        _,
-        amplitude,
-        offset,
-        symmetry,
-        normalized_load,
-        phase,
-        base_commands,
-    ) = _prepare_ramp(
-        start_frequency,
-        amplitude_vpp,
-        offset_v,
-        symmetry_percent,
-        load,
-        phase_deg,
-        include_cw_mode=False,
-    )
-    (
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        spacing_command,
-    ) = _prepare_sweep_timing(
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        waveform="Ramp sweep",
-    )
-    (
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-    ) = _prepare_sweep_trigger(
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-        waveform="Ramp sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
-    )
-    commands = (
-        base_commands[0],
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        *base_commands[1:],
-        *_build_sweep_tail(
-            start_frequency,
-            stop_frequency,
-            spacing_command,
-            sweep_time,
-            hold_time,
-            return_time,
-            normalized_trigger_source,
-            normalized_trigger_timer,
-            normalized_trigger_slope,
-            normalized_trigger_delay,
-        ),
-    )
-    return (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        symmetry,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    )
-
-
-def _prepare_triangle_sweep(
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    hold_time_s: object,
-    return_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    load: object,
-    phase_deg: object,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-) -> tuple[
-    float,
-    float,
-    str,
-    float,
-    float,
-    float,
-    float,
-    float,
-    str,
-    float,
-    str,
-    float | None,
-    str | None,
-    float | None,
-    tuple[str, ...],
-]:
-    start_frequency = _normalize_finite_number(
-        start_frequency_hz,
-        "start frequency",
-        waveform="Triangle sweep",
-    )
-    stop_frequency = _normalize_finite_number(
-        stop_frequency_hz,
-        "stop frequency",
-        waveform="Triangle sweep",
-    )
-    if not 0.000001 <= start_frequency <= 200_000:
-        raise WaveformParameterError(
-            "Triangle sweep start frequency must be between "
-            "0.000001 Hz and 200000 Hz."
-        )
-    if not 0.000001 <= stop_frequency <= 200_000:
-        raise WaveformParameterError(
-            "Triangle sweep stop frequency must be between "
-            "0.000001 Hz and 200000 Hz."
-        )
-    if start_frequency == stop_frequency:
-        raise WaveformParameterError(
-            "Triangle sweep start and stop frequencies must not be equal."
-        )
-
-    (
-        _,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        base_commands,
-    ) = _prepare_triangle(
-        start_frequency,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        include_cw_mode=False,
-    )
-    (
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        spacing_command,
-    ) = _prepare_sweep_timing(
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        waveform="Triangle sweep",
-    )
-    (
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-    ) = _prepare_sweep_trigger(
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-        waveform="Triangle sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
-    )
-    commands = (
-        base_commands[0],
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        *base_commands[1:],
-        *_build_sweep_tail(
-            start_frequency,
-            stop_frequency,
-            spacing_command,
-            sweep_time,
-            hold_time,
-            return_time,
-            normalized_trigger_source,
-            normalized_trigger_timer,
-            normalized_trigger_slope,
-            normalized_trigger_delay,
-        ),
-    )
-    return (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    )
-
-
-def _prepare_sine_sweep(
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    hold_time_s: object,
-    return_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    load: object,
-    phase_deg: object,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[
-    float,
-    float,
-    str,
-    float,
-    float,
-    float,
-    float,
-    float,
-    str,
-    float,
-    str,
-    float | None,
-    str | None,
-    float | None,
-    tuple[str, ...],
-]:
-    (
-        start_frequency,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        base_commands,
-    ) = _prepare_sine(
-        start_frequency_hz,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-        include_cw_mode=False,
-    )
-    stop_frequency = _normalize_finite_number(
-        stop_frequency_hz,
-        "stop frequency",
-        waveform="Sine sweep",
-    )
-    maximum_supported_frequency = (
-        capabilities.max_sine_square_pulse_noise_frequency_hz
-    )
-    if not 0.000001 <= stop_frequency <= maximum_supported_frequency:
-        raise WaveformParameterError(
-            "Sine sweep stop frequency must be between "
-            "0.000001 Hz and "
-            f"{_format_scpi_number(maximum_supported_frequency)} Hz."
-        )
-    if start_frequency == stop_frequency:
-        raise WaveformParameterError(
-            "Sine sweep start and stop frequencies must not be equal."
-        )
-
-    (
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        spacing_command,
-    ) = _prepare_sweep_timing(
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        waveform="Sine sweep",
-    )
-    (
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-    ) = _prepare_sweep_trigger(
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-        waveform="Sine sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
-    )
-    commands = (
-        base_commands[0],
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        *base_commands[1:],
-        *_build_sweep_tail(
-            start_frequency,
-            stop_frequency,
-            spacing_command,
-            sweep_time,
-            hold_time,
-            return_time,
-            normalized_trigger_source,
-            normalized_trigger_timer,
-            normalized_trigger_slope,
-            normalized_trigger_delay,
-        ),
-    )
-    return (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    )
-
-
-def _normalize_sweep_spacing(value: object, *, waveform: str) -> str:
-    if not isinstance(value, str):
-        raise WaveformParameterError(
-            f"{waveform} spacing must be linear or logarithmic."
-        )
-    normalized = value.strip().casefold()
-    if normalized not in {"linear", "logarithmic"}:
-        raise WaveformParameterError(
-            f"{waveform} spacing must be linear or logarithmic."
-        )
-    return normalized
-
-
-def _normalize_sine_sweep_spacing(value: object) -> str:
-    return _normalize_sweep_spacing(value, waveform="Sine sweep")
 
 
 def _normalize_modulation_shape_and_frequency(
@@ -5705,62 +4555,6 @@ def _prepare_sum(
     return normalized, commands
 
 
-def _prepare_sine(
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    load: object,
-    phase_deg: object,
-    *,
-    capabilities: WavegenCapabilities,
-    include_cw_mode: bool = True,
-) -> tuple[float, float, float, str, float, tuple[str, ...]]:
-    frequency = _normalize_finite_number(frequency_hz, "frequency")
-    amplitude = _normalize_finite_number(amplitude_vpp, "amplitude")
-    offset = _normalize_finite_number(offset_v, "offset")
-    normalized_load = _normalize_load(load)
-    phase = _normalize_phase_deg(phase_deg, waveform="Sine")
-
-    maximum_frequency = capabilities.max_sine_square_pulse_noise_frequency_hz
-    if not 0.000001 <= frequency <= maximum_frequency:
-        raise WaveformParameterError(
-            "Sine frequency must be between 0.000001 Hz and "
-            f"{_format_scpi_number(maximum_frequency)} Hz."
-        )
-
-    _validate_vpp_levels(amplitude, offset, normalized_load, "Sine")
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    static_recovery_commands = (
-        (
-            "SOURce1:AM:STATe OFF",
-            "SOURce1:FM:STATe OFF",
-            "SOURce1:PM:STATe OFF",
-            "SOURce1:FSKey:STATe OFF",
-            "SOURce1:BPSK:STATe OFF",
-            "SOURce1:PWM:STATe OFF",
-            "SOURce1:BURSt:STATe OFF",
-            "SOURce1:SUM:STATe OFF",
-            "SOURce1:FREQuency:MODE CW",
-        )
-        if include_cw_mode
-        else ()
-    )
-    commands = (
-        "OUTPut1 OFF",
-        *static_recovery_commands,
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:VOLTage:UNIT VPP",
-        "SOURce1:FUNCtion SIN",
-        f"SOURce1:FREQuency {_format_scpi_number(frequency)}",
-        f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
-        "UNIT:ANGLe DEGree",
-        f"SOURce1:PHASe {_format_scpi_number(phase)}",
-    )
-    return frequency, amplitude, offset, normalized_load, phase, commands
-
-
 def configure_square(
     resource: str,
     frequency_hz: object,
@@ -6079,113 +4873,6 @@ def dry_run_square(
     )
 
 
-def _prepare_square(
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    duty_cycle_percent: object,
-    load: object,
-    phase_deg: object,
-    *,
-    capabilities: WavegenCapabilities,
-    include_cw_mode: bool = True,
-    duty_cycle_validation_frequency_hz: float | None = None,
-) -> tuple[float, float, float, float, str, float, tuple[str, ...]]:
-    frequency = _normalize_finite_number(
-        frequency_hz,
-        "frequency",
-        waveform="Square",
-    )
-    amplitude = _normalize_finite_number(
-        amplitude_vpp,
-        "amplitude",
-        waveform="Square",
-    )
-    offset = _normalize_finite_number(offset_v, "offset", waveform="Square")
-    duty_cycle = _normalize_finite_number(
-        duty_cycle_percent,
-        "duty cycle",
-        waveform="Square",
-    )
-    normalized_load = _normalize_load(load, waveform="Square")
-    phase = _normalize_phase_deg(phase_deg, waveform="Square")
-
-    maximum_frequency = capabilities.max_sine_square_pulse_noise_frequency_hz
-    if not 0.000001 <= frequency <= maximum_frequency:
-        raise WaveformParameterError(
-            "Square frequency must be between 0.000001 Hz and "
-            f"{_format_scpi_number(maximum_frequency)} Hz."
-        )
-    _validate_vpp_levels(amplitude, offset, normalized_load, "Square")
-
-    duty_frequency = (
-        frequency
-        if duty_cycle_validation_frequency_hz is None
-        else duty_cycle_validation_frequency_hz
-    )
-    minimum_duty = max(SQUARE_DUTY_RANGE_PERCENT[0], 100 * PULSE_MIN_WIDTH_S * duty_frequency)
-    maximum_duty = min(SQUARE_DUTY_RANGE_PERCENT[1], 100 * (1 - PULSE_MIN_WIDTH_S * duty_frequency))
-    below_minimum = duty_cycle < minimum_duty and not math.isclose(
-        duty_cycle,
-        minimum_duty,
-        rel_tol=0.0,
-        abs_tol=1e-12,
-    )
-    above_maximum = duty_cycle > maximum_duty and not math.isclose(
-        duty_cycle,
-        maximum_duty,
-        rel_tol=0.0,
-        abs_tol=1e-12,
-    )
-    if below_minimum or above_maximum:
-        raise WaveformParameterError(
-            "Square duty cycle must be between "
-            f"{_format_scpi_number(minimum_duty)}% and "
-            f"{_format_scpi_number(maximum_duty)}% at "
-            f"{_format_scpi_number(duty_frequency)} Hz."
-        )
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    static_recovery_commands = (
-        (
-            "SOURce1:AM:STATe OFF",
-            "SOURce1:FM:STATe OFF",
-            "SOURce1:PM:STATe OFF",
-            "SOURce1:FSKey:STATe OFF",
-            "SOURce1:BPSK:STATe OFF",
-            "SOURce1:PWM:STATe OFF",
-            "SOURce1:BURSt:STATe OFF",
-            "SOURce1:SUM:STATe OFF",
-            "SOURce1:FREQuency:MODE CW",
-        )
-        if include_cw_mode
-        else ()
-    )
-    commands = (
-        "OUTPut1 OFF",
-        *static_recovery_commands,
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:VOLTage:UNIT VPP",
-        "SOURce1:FUNCtion SQUare",
-        f"SOURce1:FREQuency {_format_scpi_number(frequency)}",
-        "SOURce1:FUNCtion:SQUare:DCYCle "
-        f"{_format_scpi_number(duty_cycle)}",
-        f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
-        "UNIT:ANGLe DEGree",
-        f"SOURce1:PHASe {_format_scpi_number(phase)}",
-    )
-    return (
-        frequency,
-        amplitude,
-        offset,
-        duty_cycle,
-        normalized_load,
-        phase,
-        commands,
-    )
-
-
 def configure_ramp(
     resource: str,
     frequency_hz: object,
@@ -6455,87 +5142,6 @@ def dry_run_ramp(
     )
 
 
-def _prepare_ramp(
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    symmetry_percent: object,
-    load: object,
-    phase_deg: object,
-    *,
-    include_cw_mode: bool = True,
-) -> tuple[float, float, float, float, str, float, tuple[str, ...]]:
-    frequency = _normalize_finite_number(
-        frequency_hz,
-        "frequency",
-        waveform="Ramp",
-    )
-    amplitude = _normalize_finite_number(
-        amplitude_vpp,
-        "amplitude",
-        waveform="Ramp",
-    )
-    offset = _normalize_finite_number(offset_v, "offset", waveform="Ramp")
-    symmetry = _normalize_finite_number(
-        symmetry_percent,
-        "symmetry",
-        waveform="Ramp",
-    )
-    normalized_load = _normalize_load(load, waveform="Ramp")
-    phase = _normalize_phase_deg(phase_deg, waveform="Ramp")
-
-    if not 0.000001 <= frequency <= 200_000:
-        raise WaveformParameterError(
-            "Ramp frequency must be between 0.000001 Hz and 200000 Hz."
-        )
-    if not RAMP_SYMMETRY_RANGE_PERCENT[0] <= symmetry <= RAMP_SYMMETRY_RANGE_PERCENT[1]:
-        raise WaveformParameterError(
-            "Ramp symmetry must be between 0% and 100%."
-        )
-    _validate_vpp_levels(amplitude, offset, normalized_load, "Ramp")
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    static_recovery_commands = (
-        (
-            "SOURce1:AM:STATe OFF",
-            "SOURce1:FM:STATe OFF",
-            "SOURce1:PM:STATe OFF",
-            "SOURce1:FSKey:STATe OFF",
-            "SOURce1:BPSK:STATe OFF",
-            "SOURce1:PWM:STATe OFF",
-            "SOURce1:BURSt:STATe OFF",
-            "SOURce1:SUM:STATe OFF",
-            "SOURce1:FREQuency:MODE CW",
-        )
-        if include_cw_mode
-        else ()
-    )
-    commands = (
-        "OUTPut1 OFF",
-        *static_recovery_commands,
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:VOLTage:UNIT VPP",
-        "SOURce1:FREQuency MINimum",
-        "SOURce1:FUNCtion RAMP",
-        f"SOURce1:FREQuency {_format_scpi_number(frequency)}",
-        "SOURce1:FUNCtion:RAMP:SYMMetry "
-        f"{_format_scpi_number(symmetry)}",
-        f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
-        "UNIT:ANGLe DEGree",
-        f"SOURce1:PHASe {_format_scpi_number(phase)}",
-    )
-    return (
-        frequency,
-        amplitude,
-        offset,
-        symmetry,
-        normalized_load,
-        phase,
-        commands,
-    )
-
-
 def configure_triangle(
     resource: str,
     frequency_hz: object,
@@ -6788,67 +5394,6 @@ def dry_run_triangle(
         burst=normalized_burst,
         sum=normalized_sum,
     )
-
-
-def _prepare_triangle(
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object,
-    load: object,
-    phase_deg: object,
-    *,
-    include_cw_mode: bool = True,
-) -> tuple[float, float, float, str, float, tuple[str, ...]]:
-    frequency = _normalize_finite_number(
-        frequency_hz,
-        "frequency",
-        waveform="Triangle",
-    )
-    amplitude = _normalize_finite_number(
-        amplitude_vpp,
-        "amplitude",
-        waveform="Triangle",
-    )
-    offset = _normalize_finite_number(offset_v, "offset", waveform="Triangle")
-    normalized_load = _normalize_load(load, waveform="Triangle")
-    phase = _normalize_phase_deg(phase_deg, waveform="Triangle")
-
-    if not 0.000001 <= frequency <= 200_000:
-        raise WaveformParameterError(
-            "Triangle frequency must be between 0.000001 Hz and 200000 Hz."
-        )
-    _validate_vpp_levels(amplitude, offset, normalized_load, "Triangle")
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    static_recovery_commands = (
-        (
-            "SOURce1:AM:STATe OFF",
-            "SOURce1:FM:STATe OFF",
-            "SOURce1:PM:STATe OFF",
-            "SOURce1:FSKey:STATe OFF",
-            "SOURce1:BPSK:STATe OFF",
-            "SOURce1:PWM:STATe OFF",
-            "SOURce1:BURSt:STATe OFF",
-            "SOURce1:SUM:STATe OFF",
-            "SOURce1:FREQuency:MODE CW",
-        )
-        if include_cw_mode
-        else ()
-    )
-    commands = (
-        "OUTPut1 OFF",
-        *static_recovery_commands,
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:VOLTage:UNIT VPP",
-        "SOURce1:FREQuency MINimum",
-        "SOURce1:FUNCtion TRIangle",
-        f"SOURce1:FREQuency {_format_scpi_number(frequency)}",
-        f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
-        "UNIT:ANGLe DEGree",
-        f"SOURce1:PHASe {_format_scpi_number(phase)}",
-    )
-    return frequency, amplitude, offset, normalized_load, phase, commands
 
 
 def configure_pulse(
@@ -7358,153 +5903,6 @@ def dry_run_pulse(
     )
 
 
-def _prepare_pulse(
-    frequency_hz: object,
-    amplitude_vpp: object,
-    pulse_width_s: object,
-    offset_v: object,
-    edge_time_s: object,
-    load: object,
-    phase_deg: object,
-    leading_edge_s: object,
-    trailing_edge_s: object,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[
-    float,
-    float,
-    float,
-    float,
-    float | None,
-    float,
-    float,
-    str,
-    float,
-    tuple[str, ...],
-]:
-    frequency = _normalize_finite_number(
-        frequency_hz,
-        "frequency",
-        waveform="Pulse",
-    )
-    amplitude = _normalize_finite_number(
-        amplitude_vpp,
-        "amplitude",
-        waveform="Pulse",
-    )
-    pulse_width = _normalize_finite_number(
-        pulse_width_s,
-        "width",
-        waveform="Pulse",
-    )
-    offset = _normalize_finite_number(offset_v, "offset", waveform="Pulse")
-    edge_time, leading_edge, trailing_edge = _normalize_pulse_edges(
-        edge_time_s,
-        leading_edge_s,
-        trailing_edge_s,
-    )
-    normalized_load = _normalize_load(load, waveform="Pulse")
-    phase = _normalize_phase_deg(phase_deg, waveform="Pulse")
-
-    maximum_frequency = capabilities.max_sine_square_pulse_noise_frequency_hz
-    if not 0.000001 <= frequency <= maximum_frequency:
-        raise WaveformParameterError(
-            "Pulse frequency must be between 0.000001 Hz and "
-            f"{_format_scpi_number(maximum_frequency)} Hz."
-        )
-    _validate_vpp_levels(amplitude, offset, normalized_load, "Pulse")
-
-    period = 1 / frequency
-    edge_margin = 0.625 * (leading_edge + trailing_edge)
-    minimum_width = max(PULSE_MIN_WIDTH_S, edge_margin)
-    maximum_width = period - max(PULSE_MIN_WIDTH_S, edge_margin)
-    invalid_width_window = (
-        minimum_width > maximum_width
-        and not math.isclose(
-            minimum_width,
-            maximum_width,
-            rel_tol=0.0,
-            abs_tol=1e-12,
-        )
-    )
-    if invalid_width_window:
-        raise WaveformParameterError(
-            "Pulse frequency and edge time do not allow a valid pulse width."
-        )
-    below_minimum = pulse_width < minimum_width and not math.isclose(
-        pulse_width,
-        minimum_width,
-        rel_tol=0.0,
-        abs_tol=1e-12,
-    )
-    above_maximum = pulse_width > maximum_width and not math.isclose(
-        pulse_width,
-        maximum_width,
-        rel_tol=0.0,
-        abs_tol=1e-12,
-    )
-    if below_minimum or above_maximum:
-        raise WaveformParameterError(
-            "Pulse width must be between "
-            f"{_format_scpi_number(minimum_width)} s and "
-            f"{_format_scpi_number(maximum_width)} s at "
-            f"{_format_scpi_number(frequency)} Hz."
-        )
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    edge_commands = (
-        (
-            f"SOURce1:FUNCtion:PULSe:TRANsition:LEADing "
-            f"{_format_scpi_number(leading_edge)}",
-            f"SOURce1:FUNCtion:PULSe:TRANsition:TRAiling "
-            f"{_format_scpi_number(trailing_edge)}",
-        )
-        if edge_time is None
-        else (
-            "SOURce1:FUNCtion:PULSe:TRANsition:BOTH "
-            f"{_format_scpi_number(edge_time)}",
-        )
-    )
-    commands = (
-        "OUTPut1 OFF",
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        "SOURce1:FREQuency:MODE CW",
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:VOLTage:UNIT VPP",
-        "SOURce1:FUNCtion:PULSe:HOLD WIDTh",
-        "SOURce1:FUNCtion:PULSe:TRANsition:BOTH MINimum",
-        "SOURce1:FUNCtion:PULSe:WIDTh MINimum",
-        "SOURce1:FUNCtion PULSe",
-        f"SOURce1:FREQuency {_format_scpi_number(frequency)}",
-        "SOURce1:FUNCtion:PULSe:WIDTh "
-        f"{_format_scpi_number(pulse_width)}",
-        *edge_commands,
-        f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
-        "UNIT:ANGLe DEGree",
-        f"SOURce1:PHASe {_format_scpi_number(phase)}",
-    )
-    return (
-        frequency,
-        amplitude,
-        offset,
-        pulse_width,
-        edge_time,
-        leading_edge,
-        trailing_edge,
-        normalized_load,
-        phase,
-        commands,
-    )
-
-
 def configure_dc(
     resource: str,
     voltage_v: object,
@@ -7563,37 +5961,6 @@ def dry_run_dc(
         commands=_channelize_commands(commands, selected_channel),
         channel=selected_channel,
     )
-
-
-def _prepare_dc(
-    voltage_v: object,
-    load: object,
-) -> tuple[float, str, tuple[str, ...]]:
-    voltage = _normalize_finite_number(voltage_v, "voltage", waveform="DC")
-    normalized_load = _normalize_load(load, waveform="DC")
-    voltage_limit = 5.0 if normalized_load == "50" else 10.0
-    if not -voltage_limit <= voltage <= voltage_limit:
-        raise WaveformParameterError(
-            f"DC voltage for {normalized_load} load must be between "
-            f"{-voltage_limit:g} V and {voltage_limit:g} V."
-        )
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    commands = (
-        "OUTPut1 OFF",
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:FUNCtion DC",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(voltage)}",
-    )
-    return voltage, normalized_load, commands
 
 
 def configure_noise(
@@ -7684,63 +6051,6 @@ def dry_run_noise(
         load=normalized_load,
         commands=_channelize_commands(commands, selected_channel),
         channel=selected_channel,
-    )
-
-
-def _prepare_noise(
-    amplitude_vpp: object,
-    bandwidth_hz: object,
-    offset_v: object,
-    load: object,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[float, float, float, str, tuple[str, ...]]:
-    amplitude = _normalize_finite_number(
-        amplitude_vpp,
-        "amplitude",
-        waveform="Noise",
-    )
-    bandwidth = _normalize_finite_number(
-        bandwidth_hz,
-        "bandwidth",
-        waveform="Noise",
-    )
-    offset = _normalize_finite_number(offset_v, "offset", waveform="Noise")
-    normalized_load = _normalize_load(load, waveform="Noise")
-
-    maximum_bandwidth = capabilities.max_sine_square_pulse_noise_frequency_hz
-    if not 0.001 <= bandwidth <= maximum_bandwidth:
-        raise WaveformParameterError(
-            "Noise bandwidth must be between 0.001 Hz and "
-            f"{_format_scpi_number(maximum_bandwidth)} Hz."
-        )
-    _validate_vpp_levels(amplitude, offset, normalized_load, "Noise")
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    commands = (
-        "OUTPut1 OFF",
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:VOLTage:UNIT VPP",
-        "SOURce1:FUNCtion NOISe",
-        "SOURce1:FUNCtion:NOISe:BANDwidth "
-        f"{_format_scpi_number(bandwidth)}",
-        f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
-    )
-    return (
-        amplitude,
-        offset,
-        bandwidth,
-        normalized_load,
-        commands,
     )
 
 
@@ -7865,87 +6175,6 @@ def dry_run_prbs(
         commands=_channelize_commands((*commands, *burst_commands), selected_channel),
         channel=selected_channel,
         burst=normalized_burst,
-    )
-
-
-def _prepare_prbs(
-    bit_rate_bps: object,
-    amplitude_vpp: object,
-    pattern: object,
-    offset_v: object,
-    edge_time_s: object,
-    load: object,
-) -> tuple[float, float, str, float, float, str, tuple[str, ...]]:
-    bit_rate = _normalize_finite_number(
-        bit_rate_bps,
-        "bit rate",
-        waveform="PRBS",
-    )
-    amplitude = _normalize_finite_number(
-        amplitude_vpp,
-        "amplitude",
-        waveform="PRBS",
-    )
-    offset = _normalize_finite_number(offset_v, "offset", waveform="PRBS")
-    edge_time = _normalize_finite_number(
-        edge_time_s,
-        "edge time",
-        waveform="PRBS",
-    )
-    normalized_load = _normalize_load(load, waveform="PRBS")
-
-    if not PRBS_BIT_RATE_RANGE_BPS[0] <= bit_rate <= PRBS_BIT_RATE_RANGE_BPS[1]:
-        raise WaveformParameterError(
-            "PRBS bit rate must be between 0.001 bit/s and 50000000 bit/s."
-        )
-    if not isinstance(pattern, str):
-        raise WaveformParameterError(
-            "PRBS pattern must be PN7, PN9, PN11, PN15, PN20, or PN23."
-        )
-    normalized_pattern = pattern.strip().upper()
-    if normalized_pattern not in PRBS_PATTERNS:
-        raise WaveformParameterError(
-            "PRBS pattern must be PN7, PN9, PN11, PN15, PN20, or PN23."
-        )
-    if not EDGE_TIME_RANGE_S[0] <= edge_time <= EDGE_TIME_RANGE_S[1]:
-        raise WaveformParameterError(
-            "PRBS edge time must be between 8.4e-9 s and 1e-6 s."
-        )
-    if edge_time > 1 / bit_rate:
-        raise WaveformParameterError(
-            "PRBS edge time must fit within the selected bit period."
-        )
-    _validate_vpp_levels(amplitude, offset, normalized_load, "PRBS")
-
-    load_command = "50" if normalized_load == "50" else "INF"
-    commands = (
-        "OUTPut1 OFF",
-        "SOURce1:AM:STATe OFF",
-        "SOURce1:FM:STATe OFF",
-        "SOURce1:PM:STATe OFF",
-        "SOURce1:FSKey:STATe OFF",
-        "SOURce1:BPSK:STATe OFF",
-        "SOURce1:PWM:STATe OFF",
-        "SOURce1:BURSt:STATe OFF",
-        "SOURce1:SUM:STATe OFF",
-        f"OUTPut1:LOAD {load_command}",
-        "SOURce1:VOLTage:UNIT VPP",
-        "SOURce1:FUNCtion PRBS",
-        f"SOURce1:FUNCtion:PRBS:BRATe {_format_scpi_number(bit_rate)}",
-        f"SOURce1:FUNCtion:PRBS:DATA {normalized_pattern}",
-        "SOURce1:FUNCtion:PRBS:TRANsition:BOTH "
-        f"{_format_scpi_number(edge_time)}",
-        f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
-        f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
-    )
-    return (
-        bit_rate,
-        amplitude,
-        normalized_pattern,
-        offset,
-        edge_time,
-        normalized_load,
-        commands,
     )
 
 
@@ -8263,245 +6492,6 @@ def _reset_and_wait(session: VisaSession) -> None:
         raise WaveformVerificationError("Instrument reset did not complete.")
 
 
-def _normalize_finite_number(
-    value: object,
-    label: str,
-    *,
-    waveform: str = "Sine",
-) -> float:
-    if isinstance(value, bool):
-        raise WaveformParameterError(
-            f"{waveform} {label} must be a finite number."
-        )
-    try:
-        normalized = float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise WaveformParameterError(
-            f"{waveform} {label} must be a finite number."
-        ) from exc
-    if not math.isfinite(normalized):
-        raise WaveformParameterError(
-            f"{waveform} {label} must be a finite number."
-        )
-    return normalized
-
-
-def _normalize_phase_deg(value: object, *, waveform: str) -> float:
-    phase = _normalize_finite_number(value, "phase", waveform=waveform)
-    if not -PHASE_MAX_ABS_DEG <= phase <= PHASE_MAX_ABS_DEG:
-        raise WaveformParameterError(
-            f"{waveform} phase must be between -360 and 360 degrees."
-        )
-    return phase
-
-
-def _normalize_burst_start_phase(value: object) -> float:
-    phase = _normalize_phase_deg(value, waveform="Burst start")
-    # Compare against the original input so decimal text cannot round onto a valid step.
-    try:
-        on_step = Decimal(str(value)) == Decimal(f"{phase:.1f}")
-    except InvalidOperation:
-        on_step = False
-    if not on_step:
-        raise WaveformParameterError("Burst start phase must use 0.1-degree increments.")
-    return phase or 0.0
-
-
-def _normalize_trigger_delay(value: object, *, waveform: str) -> float | None:
-    if value is None:
-        return None
-    delay = _normalize_finite_number(value, "trigger delay", waveform=waveform)
-    try:
-        exact = Decimal(str(value))
-    except InvalidOperation as exc:
-        raise WaveformParameterError(f"{waveform} trigger delay must be a finite number.") from exc
-    if not 0 <= exact <= TRIGGER_DELAY_MAX_S:
-        raise WaveformParameterError(f"{waveform} trigger delay must be between 0 and 1000 s.")
-    # Compare the original input with the nanosecond grid before converting to SCPI.
-    grid_value = f"{delay:.9f}"
-    if (
-        exact != Decimal(grid_value)
-        or int(grid_value.replace(".", "")) % TRIGGER_DELAY_STEP_NS != 0
-    ):
-        raise WaveformParameterError(f"{waveform} trigger delay must use 4 ns increments.")
-    return delay or 0.0
-
-
-def resolve_voltage_inputs(
-    amplitude_vpp: object,
-    offset_v: object | None,
-    high_level_v: object | None,
-    low_level_v: object | None,
-    load: object,
-    waveform: str,
-) -> tuple[float, float]:
-    """Resolve one waveform voltage representation to amplitude and offset."""
-
-    has_high = high_level_v is not None
-    has_low = low_level_v is not None
-    if has_high != has_low:
-        raise WaveformParameterError(
-            f"{waveform} high_level_v and low_level_v must be provided together."
-        )
-
-    if has_high:
-        if amplitude_vpp is not None or offset_v is not None:
-            raise WaveformParameterError(
-                f"{waveform} high/low voltage cannot be combined with "
-                "amplitude_vpp or offset_v."
-            )
-        high = _normalize_finite_number(
-            high_level_v,
-            "high level",
-            waveform=waveform,
-        )
-        low = _normalize_finite_number(
-            low_level_v,
-            "low level",
-            waveform=waveform,
-        )
-        if high <= low:
-            raise WaveformParameterError(
-                f"{waveform} high level must be greater than low level."
-            )
-        # Resolve the decimal input representation before binary subtraction.
-        # Do not round or relax the existing Vpp/peak validation limits.
-        high_decimal, low_decimal = Decimal(str(high)), Decimal(str(low))
-        amplitude = float(high_decimal - low_decimal)
-        offset = float((high_decimal + low_decimal) / 2)
-    else:
-        if amplitude_vpp is None:
-            raise WaveformParameterError(
-                f"{waveform} requires amplitude_vpp or a complete high/low pair."
-            )
-        amplitude = _normalize_finite_number(
-            amplitude_vpp,
-            "amplitude",
-            waveform=waveform,
-        )
-        offset = (
-            0.0
-            if offset_v is None
-            else _normalize_finite_number(offset_v, "offset", waveform=waveform)
-        )
-
-    normalized_load = _normalize_load(load, waveform=waveform)
-    _validate_vpp_levels(amplitude, offset, normalized_load, waveform)
-    return amplitude, offset
-
-
-def _normalize_pulse_edges(
-    edge_time_s: object,
-    leading_edge_s: object,
-    trailing_edge_s: object,
-) -> tuple[float | None, float, float]:
-    has_independent_edge = (
-        leading_edge_s is not None or trailing_edge_s is not None
-    )
-    if has_independent_edge:
-        if edge_time_s is not None:
-            raise WaveformParameterError(
-                "Pulse edge_time_s cannot be combined with leading_edge_s "
-                "or trailing_edge_s."
-            )
-        if leading_edge_s is None or trailing_edge_s is None:
-            raise WaveformParameterError(
-                "Pulse leading_edge_s and trailing_edge_s must be provided together."
-            )
-        leading = _normalize_finite_number(
-            leading_edge_s,
-            "leading edge time",
-            waveform="Pulse",
-        )
-        trailing = _normalize_finite_number(
-            trailing_edge_s,
-            "trailing edge time",
-            waveform="Pulse",
-        )
-        _validate_pulse_edge_range(leading, "leading")
-        _validate_pulse_edge_range(trailing, "trailing")
-        return None, leading, trailing
-
-    edge = 10e-9 if edge_time_s is None else _normalize_finite_number(
-        edge_time_s,
-        "edge time",
-        waveform="Pulse",
-    )
-    _validate_pulse_edge_range(edge, "")
-    return edge, edge, edge
-
-
-def _validate_pulse_edge_range(edge_time: float, label: str) -> None:
-    if EDGE_TIME_RANGE_S[0] <= edge_time <= EDGE_TIME_RANGE_S[1]:
-        return
-    edge_label = f" {label}" if label else ""
-    raise WaveformParameterError(
-        f"Pulse{edge_label} edge time must be between "
-        "0.0000000084 s and 0.000001 s."
-    )
-
-
-def _normalize_load(value: object, *, waveform: str = "Sine") -> str:
-    if isinstance(value, bool):
-        raise WaveformParameterError(f"{waveform} load must be 50 or high-z.")
-    if isinstance(value, str):
-        normalized = value.strip().casefold()
-        if normalized in {"50", "high-z"}:
-            return normalized
-    elif value == 50:
-        return "50"
-    raise WaveformParameterError(f"{waveform} load must be 50 or high-z.")
-
-
-def _normalize_output_load(value: object) -> str:
-    if isinstance(value, bool):
-        raise WaveformParameterError("Output load must be high-z or between 1 and 10000.")
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            raise WaveformParameterError("Output load must be high-z or between 1 and 10000.")
-        if stripped.casefold() == "high-z":
-            return "high-z"
-        try:
-            numeric = float(stripped)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise WaveformParameterError(
-                "Output load must be high-z or between 1 and 10000."
-            ) from exc
-        if not math.isfinite(numeric):
-            raise WaveformParameterError(
-                "Output load must be high-z or between 1 and 10000."
-            )
-        if not 1 <= numeric <= 10000:
-            raise WaveformParameterError("Output load must be between 1 and 10000.")
-        return _format_scpi_number(numeric)
-    if isinstance(value, (int, float)):
-        numeric = float(value)
-        if not math.isfinite(numeric):
-            raise WaveformParameterError(
-                "Output load must be high-z or between 1 and 10000."
-            )
-        if not 1 <= numeric <= 10000:
-            raise WaveformParameterError("Output load must be between 1 and 10000.")
-        return _format_scpi_number(numeric)
-    raise WaveformParameterError("Output load must be high-z or between 1 and 10000.")
-
-
-def _normalize_output_polarity(value: object) -> str:
-    if not isinstance(value, str):
-        raise WaveformParameterError("Output polarity must be normal or inverted.")
-    normalized = value.strip().casefold()
-    if normalized not in {"normal", "inverted"}:
-        raise WaveformParameterError("Output polarity must be normal or inverted.")
-    return normalized
-
-
-def _normalize_output_bool(value: object, label: str) -> bool:
-    if not isinstance(value, bool):
-        raise WaveformParameterError(f"{label} must be a boolean.")
-    return value
-
-
 def _prepare_output(config: OutputConfig) -> tuple[
     str | None,
     str | None,
@@ -8690,31 +6680,6 @@ def dry_run_output(
     )
 
 
-def _validate_vpp_levels(
-    amplitude: float,
-    offset: float,
-    load: str,
-    waveform: str,
-) -> None:
-    amplitude_min, amplitude_max, voltage_limit = VPP_LEVEL_LIMITS_BY_LOAD[
-        "50" if load == "50" else "high-z"
-    ]
-    if not amplitude_min <= amplitude <= amplitude_max:
-        raise WaveformParameterError(
-            f"{waveform} amplitude for {load} load must be between "
-            f"{amplitude_min:g} Vpp and {amplitude_max:g} Vpp."
-        )
-    if abs(offset) + amplitude / 2 > voltage_limit:
-        raise WaveformParameterError(
-            f"{waveform} amplitude and offset exceed the "
-            f"{voltage_limit:g} V peak limit for {load} load."
-        )
-
-
-def _format_scpi_number(value: float) -> str:
-    return format(value, ".15g")
-
-
 def _query_pulse_verification(
     session: VisaSession,
     command: str,
@@ -8759,30 +6724,6 @@ def _validate_pulse_edge_maximum(
         identity=context.identity,
         output_state="off",
     )
-
-
-def _parse_pulse_verification_number(response: object) -> float:
-    if not isinstance(response, str) or not response.strip():
-        raise ValueError("response must be a non-empty string")
-    try:
-        value = float(response.strip())
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("response must be numeric") from exc
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("response must be a finite positive number")
-    return value
-
-
-def _parse_phase_verification_number(response: object) -> float:
-    if not isinstance(response, str) or not response.strip():
-        raise ValueError("response must be a non-empty string")
-    try:
-        value = float(response.strip())
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("response must be numeric") from exc
-    if not math.isfinite(value):
-        raise ValueError("response must be a finite number")
-    return value
 
 
 def _verify_pulse_readback(
@@ -8989,55 +6930,11 @@ class SyncSettingsResult:
     settings: dict[str, object]
 
 
-def _readback_query(session: VisaSession, command: str) -> str:
-    try:
-        response = session.query(command)
-    except Exception as exc:
-        raise StatusQueryError(f"Settings query {command} failed or timed out.") from exc
-    return _parse_status_text(response, command)
-
-
-def _readback_choice(session: VisaSession, command: str, choices: dict[str, str]) -> str:
-    value = _readback_query(session, command).upper()
-    try:
-        return choices[value]
-    except KeyError as exc:
-        raise StatusQueryError(f"Settings query {command} returned an unknown value.") from exc
-
-
 def _readback_main_output(session: VisaSession, channel: int) -> str:
     _record_main_output(channel, None)
     state = _readback_choice(session, f"OUTPut{channel}?", _SYNC_STATE_REPLIES)
     _record_main_output(channel, state)
     return state
-
-
-def _readback_number(
-    session: VisaSession, command: str, *,
-    minimum: float | None = None, maximum: float | None = None,
-) -> float:
-    value = _parse_status_number(_readback_query(session, command), command)
-    # SCPI special numeric replies are not ordinary settings. Load and
-    # infinite Burst count have their own explicit sentinel handling.
-    if (
-        abs(value) >= 9.9e37
-        or (minimum is not None and value < minimum)
-        or (maximum is not None and value > maximum)
-    ):
-        raise StatusQueryError(f"Settings query {command} returned an invalid number.")
-    return value
-
-
-def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
-    unit = _readback_choice(session, "UNIT:ANGLe?", {
-        "DEG": "DEG", "DEGREE": "DEG", "RAD": "RAD", "RADIAN": "RAD",
-    })
-    value = _readback_number(session, command)
-    phase = math.degrees(value) if unit == "RAD" else value
-    if not math.isfinite(phase) or abs(phase) > PHASE_MAX_ABS_DEG + 1e-9:
-        raise StatusQueryError(f"Settings query {command} returned an invalid phase.")
-    # Allow harmless conversion rounding at the +/-360 degree endpoints.
-    return max(-PHASE_MAX_ABS_DEG, min(PHASE_MAX_ABS_DEG, phase)), unit
 
 
 _BASIC_READBACK_FUNCTIONS = {
@@ -9520,162 +7417,6 @@ def query_advanced_mode(
         channel=selected,
         advanced_mode=mode,
         settings=settings,
-    )
-
-
-_ADVANCED_MODULATION_PREFIXES = (
-    "AM",
-    "FM",
-    "PM",
-    "FSKey",
-    "BPSK",
-    "PWM",
-    "SUM",
-    "BURSt",
-)
-
-
-def _advanced_mode_readback_fields(
-    commands: tuple[str, ...], *, channel: int = 1
-) -> dict[str, str]:
-    """Select only the active mode's settings from an already validated SCPI plan."""
-
-    source = f"SOURce{channel}:"
-    trigger = f"TRIGger{channel}:"
-    enabled = [
-        name
-        for name in _ADVANCED_MODULATION_PREFIXES
-        if f"{source}{name}:STATe ON" in commands
-    ]
-    if len(enabled) > 1:
-        raise WaveformParameterError("Only one Advanced Mode may be verified.")
-    active = enabled[0] if enabled else None
-
-    if active is not None:
-        prefixes = (f"{source}{active}:",)
-        if active == "BURSt":
-            prefixes += (trigger,)
-    else:
-        frequency_modes = [
-            command.split(" ", 1)[1]
-            for command in commands
-            if command.startswith(f"{source}FREQuency:MODE ")
-        ]
-        frequency_mode = frequency_modes[-1].upper() if frequency_modes else "CW"
-        if frequency_mode == "LIST":
-            prefixes = (
-                f"{source}LIST:",
-                f"{source}FREQuency:MODE",
-                trigger,
-            )
-        elif frequency_mode == "SWEEP":
-            prefixes = (
-                f"{source}FREQuency:STARt",
-                f"{source}FREQuency:STOP",
-                f"{source}SWEep:",
-                f"{source}FREQuency:MODE",
-                trigger,
-            )
-        else:
-            raise WaveformParameterError(
-                "Advanced Mode readback requires AM, FM, PM, FSK, BPSK, "
-                "PWM, Sum, Burst, Sweep, or List Sweep."
-            )
-
-    selected: dict[str, str] = {}
-    for command in commands:
-        header, separator, expected = command.partition(" ")
-        if separator and any(header.startswith(prefix) for prefix in prefixes):
-            selected[header] = expected
-    if not selected:
-        raise WaveformParameterError("No active Advanced Mode settings to verify.")
-    return selected
-
-
-_READBACK_ENUM_ALIASES = {
-    "INT": "INTERNAL",
-    "EXT": "EXTERNAL",
-    "SIN": "SINUSOID",
-    "SQU": "SQUARE",
-    "TRI": "TRIANGLE",
-    "NOIS": "NOISE",
-    "NRAM": "NRAMP",
-    "SINE": "SINUSOID",
-    "TRIG": "TRIGGERED",
-    "GAT": "GATED",
-    "IMM": "IMMEDIATE",
-    "TIM": "TIMER",
-    "POS": "POSITIVE",
-    "NEG": "NEGATIVE",
-    "NORM": "NORMAL",
-    "INV": "INVERTED",
-    "LIN": "LINEAR",
-    "LOG": "LOGARITHMIC",
-    "SWE": "SWEEP",
-    "FIX": "CW",
-    "FIXED": "CW",
-    "1": "ON",
-    "0": "OFF",
-}
-
-
-_MODULATION_SHAPE_READBACK = {
-    command.upper(): shape for shape, command in MODULATION_SHAPE_SCPI.items()
-}
-_MODULATION_SHAPE_READBACK.update(UPRAMP="up-ramp", DOWNRAMP="down-ramp")
-
-
-def _canonical_readback_enum(value: str) -> str:
-    normalized = value.strip().upper()
-    return _READBACK_ENUM_ALIASES.get(normalized, normalized)
-
-
-def _configuration_readback_matches(header: str, expected: str, response: str) -> bool:
-    actual = response.strip()
-    if not actual:
-        return False
-    if header.endswith(":LIST:FREQuency"):
-        try:
-            expected_points = tuple(float(item.strip()) for item in expected.split(","))
-            actual_points = tuple(float(item.strip()) for item in actual.split(","))
-        except (ValueError, OverflowError):
-            return False
-        return (
-            len(expected_points) == len(actual_points)
-            and all(
-                math.isfinite(value)
-                and math.isclose(
-                    request,
-                    value,
-                    rel_tol=1e-4,
-                    abs_tol=1e-12,
-                )
-                for request, value in zip(expected_points, actual_points)
-            )
-        )
-
-    try:
-        expected_number = float(expected)
-    except (ValueError, OverflowError):
-        expected_enum = _canonical_readback_enum(expected)
-        actual_enum = _canonical_readback_enum(actual)
-        if header.endswith(":INTernal:FUNCtion"):
-            expected_enum = _MODULATION_SHAPE_READBACK.get(expected_enum, expected_enum)
-            actual_enum = _MODULATION_SHAPE_READBACK.get(actual_enum, actual_enum)
-        return expected_enum == actual_enum
-    try:
-        actual_number = float(actual)
-    except (ValueError, OverflowError):
-        return False
-    if not math.isfinite(actual_number):
-        return False
-    # Burst cycle count is discrete; a one-cycle difference must not pass.
-    if header.endswith((":BURSt:NCYCles", ":COUNt")):
-        return expected_number == actual_number
-    if header.startswith("TRIGger") and header.endswith(":DELay"):
-        return math.isclose(expected_number, actual_number, rel_tol=0.0, abs_tol=1e-9)
-    return math.isclose(
-        expected_number, actual_number, rel_tol=1e-4, abs_tol=1e-12
     )
 
 
