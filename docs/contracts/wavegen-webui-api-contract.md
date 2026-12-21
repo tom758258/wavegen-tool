@@ -398,11 +398,14 @@ CSV playback eligibility uses matching current catalog provenance in
 Simulate, not retained job history; a missing or different source
 identifier is not proof of the staged input. In Live, where the catalog
 carries no provenance, eligibility instead requires the explicit upload
-job for that staged CSV to have finished successfully in the same context
-(same channel, segment name and staged source identifier), reconciled
-against the current live catalog: a complete catalog that no longer lists
-the segment withdraws eligibility, while a truncated catalog cannot
-disprove the confirmed upload and Core rechecks existence on playback.
+job admitted by this page for that staged CSV to have finished successfully
+in the same context (same channel, segment name and staged source identifier).
+The page reconciles the retained job and current catalog together. A failed
+observation pauses eligibility until a fresh observation confirms both. A
+later Clear on that channel, a new Identify, an expired upload record, or a
+complete catalog missing the segment invalidates the earlier upload evidence,
+including when the name later reappears. A truncated catalog alone does not
+disprove the confirmed upload. Core rechecks existence and ambiguity on playback.
 Selecting the segment through the Memory source remains available from the
 live catalog names alone. Successful operations refresh affected sources within the
 same job; uncertain state is invalidated rather than synthesized. Dry-run

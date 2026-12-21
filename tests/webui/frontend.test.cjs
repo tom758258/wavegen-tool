@@ -328,7 +328,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       const body = JSON.parse(options.body);
       const accepted = {job_id:"accepted-"+(++readCounter),action:body.action,
         channel:body.arguments?.channel ?? null,mode:context.mode,
-        context_revision:context.revision,status:"running",revision:1,cancellable:false};
+        context_revision:context.revision,sequence:readCounter,status:"running",revision:1,cancellable:false};
       context.active_job=accepted;
       currentJobs=[accepted,...currentJobs]; payload=accepted;
     }
@@ -367,7 +367,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   // Execute the actual browser entry script, with only browser/HTTP primitives stubbed.
   const FormData = function () { return [["frequency_hz", "2000"], ["amplitude_vpp", "0.1"], ["channel", "1"]]; };
   const inspect = new Function("document", "localStorage", "Option", "EventSource", "fetch",
-    "window", "BroadcastChannel", "FormData", "navigator", "Blob", "URL", "crypto", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, updateButtons, watch });")(
+    "window", "BroadcastChannel", "FormData", "navigator", "Blob", "URL", "crypto", appSource + "\nreturn () => ({ draftCount: drafts.size, field: editorControls.find(c => c.spec.key === 'frequency_hz')?.input, stage4Preview: () => s4DualPreview(commandByKey.get(selectedCommand),stage4Draft,stage4Draft.preview.view), refresh: renderReadback, watch });")(
     document, localStorage, Option, EventSource, fetch, window, BroadcastChannel, FormData, navigator, Blob, URL,
     {randomUUID: (()=>{let n=0;return ()=>String(++n).padStart(32,"0");})()}
   );
@@ -3279,44 +3279,62 @@ test("Live CSV playback eligibility follows the explicit upload, not simulator p
   const button=label=>[...descendants(ui.get("workspace-info")),
     ...descendants(ui.get("workspace-extra-actions"))]
     .find(n=>n.textContent===label&&n.listeners?.has("click"));
-  const poke=()=>{ui.inspect().refresh(); ui.inspect().updateButtons();};
+  const observe=async jobs=>{
+    if (jobs) ui.setJobs(jobs);
+    ui.peer.get("message")();
+    await settled();
+  };
   const input=ui.get("stage4-file-csv");
   input.files=[{name:"live.csv"}];
   await input.listeners.get("change")(); await settled();
   assert.equal(button("Upload CSV").disabled,false,"upload enabled");
   assert.equal(button("Apply playback").disabled,true,"staged not uploaded");
   catalog.data.names=["WAVE_A"];
-  poke();
+  await observe();
   assert.equal(button("Apply playback").disabled,true,"same-name catalog not proof");
   catalog.data.names=[];
-  poke();
+  await observe();
   await button("Upload CSV").listeners.get("click")(); await settled();
   const job=ui.context.active_job;
   assert.equal(job.action,"upload-arbitrary");
   assert.equal(button("Apply playback").disabled,true,"upload running");
   catalog.data.names=["WAVE_A"];
-  const done={...job,status:"finished",revision:2,result:{name:"WAVE_A",channel:1}};
-  ui.context.active_job=null; ui.setJobs([done]); ui.setDetail(job.job_id,done);
+  const done={...job,status:"finished",revision:2};
+  ui.context.active_job=null; ui.setJobs([done]);
+  ui.setDetail(job.job_id,{...done,result:{name:"WAVE_A",channel:1}});
+  ui.beforeObservation(()=>{throw new Error("Fixture observation unavailable");});
   ui.sources.at(-1).emit("finished",done); await settled();
+  assert.equal(button("Apply playback").disabled,true,"failed observation fences playback");
+  ui.peer.get("focus")();
+  await settled();
   assert.deepEqual(catalog.data.known_segments,{});
-  assert.equal(button("Apply playback").disabled,false,"uploaded live segment applies");
+  assert.equal(button("Apply playback").disabled,false,"observation recovers the admitted upload");
   const name=ui.get("stage4-csv-name");
   name.value="WAVE_B"; name.listeners.get("input")();
   assert.equal(button("Apply playback").disabled,true,"renamed away");
   name.value="WAVE_A"; name.listeners.get("input")();
   assert.equal(button("Apply playback").disabled,false,"renamed back");
-  catalog.data.names=[]; poke();
-  assert.equal(button("Apply playback").disabled,true,"segment disappeared");
   catalog.data.catalog_truncated=true; catalog.data.names=["OTHER"];
-  poke();
+  await observe();
   assert.equal(button("Apply playback").disabled,false,"truncated cannot disprove");
   catalog.data.catalog_truncated=false; catalog.data.names=["WAVE_A"];
-  poke();
+  await observe();
   assert.equal(button("Apply playback").disabled,false,"catalog restored");
-  catalog.state="stale"; poke();
+  catalog.state="stale"; await observe();
   assert.equal(button("Apply playback").disabled,true,"stale catalog");
-  catalog.state="available"; poke();
+  catalog.state="available"; await observe();
   assert.equal(button("Apply playback").disabled,false,"catalog current again");
+  const clearOther={...done,action:"clear-arbitrary-memory",job_id:"peer-clear-ch2",channel:2,sequence:done.sequence+1};
+  await observe([clearOther,done]);
+  assert.equal(button("Apply playback").disabled,false,"a clear on CH2 preserves CH1");
+  const clear={...clearOther,job_id:"peer-clear-ch1",channel:1,sequence:done.sequence+2};
+  const replacement={...done,job_id:"peer-upload",sequence:done.sequence+3};
+  // This tab sees only the final catalog, where the peer has reused WAVE_A.
+  await observe([replacement,clear,clearOther,done]);
+  assert.equal(button("Apply playback").disabled,true,"clear withdraws the old CSV proof");
+  await button("Apply playback").listeners.get("click")();
+  const requests=ui.requests.filter(r=>r.method==="POST" && r.url==="/api/jobs");
+  assert.deepEqual(requests.map(r=>JSON.parse(r.body).action),["upload-arbitrary"]);
   const source=ui.get("stage4-source");
   source.value="memory"; source.listeners.get("change")();
   const memory=ui.get("stage4-memory");

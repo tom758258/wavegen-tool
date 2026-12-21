@@ -3053,6 +3053,27 @@ function s4Segment(catalog, name) {
   const match = s4Match(catalog,name);
   return match ? catalog.known_segments?.[match] ?? null : null;
 }
+function reconcileLiveCsvUploads(next, jobs) {
+  for (const draft of drafts.values()) {
+    const upload = draft.uploaded;
+    if (!upload) continue;
+    const job = jobs.find(item => item.job_id === upload.jobId);
+    // If the upload aged out, a newer Clear may also have aged out.
+    if (next.mode !== "live" || next.revision !== upload.revision
+        || !job || job.status === "failed" || job.status === "cancelled") {
+      draft.uploaded = null;
+      continue;
+    }
+    const invalidated = jobs.some(item => item.sequence > job.sequence && item.mode === "live"
+      && item.context_revision === upload.revision && (item.status === "finished" || item.status === "failed")
+      && (item.action === "identify" || (item.action === "clear-arbitrary-memory" && item.channel === upload.channel)));
+    upload.confirmed = job.status === "finished";
+    const record = next.readback?.[upload.channel + ":catalog"];
+    const missing = upload.confirmed && record?.state === "available" && record.data
+      && !record.data.catalog_truncated && !s4Match(record.data, upload.name);
+    if (invalidated || missing) draft.uploaded = null;
+  }
+}
 function s4Playback(name = "WAVE_A") {
   return {name, sample_rate_hz: 1e6, amplitude_vpp: .1, offset_v: 0, load: "50"};
 }
@@ -3769,22 +3790,12 @@ function renderStage4(entry) {
             d.uploaded=null;
             d.file.file_token=null;
             try {
-              await startJob("upload-arbitrary",args,job=>{
-                // Live catalogs intentionally carry no simulator provenance
-                // (known_segments stays empty), so playback eligibility for
-                // the just-uploaded CSV comes from this explicit Live upload
-                // completion in the same context, reconciled against the
-                // current catalog below. Simulator provenance is never used
-                // as live memory evidence, and vice versa.
-                if (job?.status==="finished" && !job.error && job.action==="upload-arbitrary"
-                    && job.mode===mode && job.channel===channel
-                    && job.result?.name===args.name && sourceId
-                    && d.file?.inspection?.source_id===sourceId
-                    && d.file?.revision===revision && context?.revision===revision) {
-                  d.uploaded={name:args.name,channel,mode,revision,source_id:sourceId};
-                  updateButtons();
-                }
-              });
+              const job = await startJob("upload-arbitrary",args);
+              if (mode === "live" && sourceId) {
+                // A later observation can confirm this exact admitted upload
+                // even when the first observation after completion fails.
+                d.uploaded = {jobId:job.job_id,name:args.name,channel,revision,sourceId,confirmed:false};
+              }
             } catch (error) {
               // A definite invalid token is no longer usable (including a
               // replacement by another tab). Only retry a still-valid input
@@ -3823,8 +3834,8 @@ function renderStage4(entry) {
           if (!fileCurrent() || !id) return false;
           if (context.mode==="live") {
             const up=d.uploaded;
-            if (!catalog || up?.mode!=="live" || up.channel!==channel
-                || up.revision!==context.revision || up.source_id!==id
+            if (!catalog || !up?.confirmed || up.channel!==channel
+                || up.revision!==context.revision || up.sourceId!==id
                 || up.name!==args().name) return false;
             // A complete current catalog without the segment (cleared or
             // removed) withdraws eligibility; a truncated catalog cannot
@@ -5365,6 +5376,7 @@ async function refreshContext(skipDetailId = null, observeOnly = false) {
     for (const job of [...jobs].reverse()) {
       if (terminal.has(job.status)) rememberJob(job);
     }
+    reconcileLiveCsvUploads(next, jobs);
     const resourceDraft = context?.revision === next.revision ? $("resource").value : next.resource;
     renderContext(next);
     $("resource").value = resourceDraft;
