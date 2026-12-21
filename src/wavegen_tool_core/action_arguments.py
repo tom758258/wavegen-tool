@@ -392,21 +392,14 @@ def settings_capability_metadata(model_id: str) -> dict[str, object]:
         operations -= ARBITRARY_COMMANDS
     if capabilities.channel_count == 1:
         operations -= DUAL_CHANNEL_COMMANDS - {"phase-sync"}
-    validation_only = (
-        SETTINGS_READBACK_COMMANDS | ARBITRARY_COMMANDS | DUAL_CHANNEL_COMMANDS
-        | {"configure-sync"}
-    )
-    scopes = {}
-    for operation in sorted(operations):
-        if not model_live or operation in validation_only:
-            product = "not_admitted"
-        elif operation.startswith("configure-") or operation == "sync-output":
-            product = "parameter_restricted"
-        else:
-            product = "admitted"
-        scopes[operation] = {
-            "simulate": True, "contributor_live": True, "product_live": product,
+    # Every operation applicable to this model is admitted in Product Live;
+    # capability limits above already removed inapplicable operations.
+    scopes = {
+        operation: {
+            "simulate": True, "contributor_live": True, "product_live": "admitted",
         }
+        for operation in sorted(operations)
+    }
     basic = ("sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs")
     modes = {}
     for waveform in basic:
@@ -531,10 +524,13 @@ def settings_capability_metadata(model_id: str) -> dict[str, object]:
         },
         "product_live_model": model_live,
         "product_live_parameter_restrictions": {
-            "modulation_shape": ["sine"], "modulation_source": ["internal"],
-            "burst_start_phase_deg": 0, "explicit_trigger_delay": False,
-            "sweep_trigger_sources": ["immediate", "bus", "timer"],
-            "sync_output": ["off"],
+            "modulation_shape": list(MODULATION_SHAPES),
+            "modulation_source": ["internal"]
+            + (["ch1", "ch2"] if capabilities.channel_count == 2 else []),
+            "burst_start_phase_deg": [-visa.PHASE_MAX_ABS_DEG, visa.PHASE_MAX_ABS_DEG],
+            "explicit_trigger_delay": True,
+            "sweep_trigger_sources": ["immediate", "bus", "timer", "external"],
+            "sync_output": ["off", "on"],
         },
     }
 

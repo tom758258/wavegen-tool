@@ -79,7 +79,7 @@ def import_document(action: str, text: str, channel: int, model: str, mode: str)
                 if step.action != "upload-arbitrary":
                     continue
                 # Check Core capability and channel without resolving a portable path.
-                if (live or caps is None or caps.max_arbitrary_sample_rate_hz is None
+                if (caps is None or caps.max_arbitrary_sample_rate_hz is None
                         or not 1 <= step.arguments["channel"] <= caps.channel_count):
                     raise WaveformParameterError("Arbitrary upload is not supported in this context.")
             portable = deepcopy(document)

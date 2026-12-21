@@ -5,7 +5,10 @@ import pytest
 
 import wavegen_tool_cli.cli as cli_module
 from wavegen_tool_cli.cli import ExitCode, main
-from wavegen_tool_core import ErrorQueueQueryError, SimulatedResource, visa
+from wavegen_tool_core import (
+    ErrorQueueQueryError, Simulated33521BState, SimulatedResource,
+    SimulatedResourceManager, visa,
+)
 
 
 USB_RESOURCE = "USB0::0x0000::0x0000::MY00000000::INSTR"
@@ -364,6 +367,41 @@ def install_fake_manager(monkeypatch, manager):
     return calls
 
 
+def install_simulator_manager(monkeypatch, model_id):
+    """Fake VISA backed by the Core simulator state for one detected model."""
+    state = Simulated33521BState(model_id=model_id)
+    writes = []
+
+    class Session:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def write(self, command):
+            writes.append(command)
+            return self._inner.write(command)
+
+        def control_ren(self, mode):
+            pass
+
+    class Manager:
+        def open_resource(self, _resource, **kwargs):
+            return Session(
+                SimulatedResourceManager(state).open_resource(state.resource_name, **kwargs)
+            )
+
+        def list_resources(self):
+            return (USB_RESOURCE,)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(visa, "create_resource_manager", lambda _library: Manager())
+    return state, writes
+
+
 def test_trigger_cli_live_sends_only_one_bus_trigger(monkeypatch, capsys) -> None:
     manager = FakeManager()
     install_fake_manager(monkeypatch, manager)
@@ -459,12 +497,6 @@ def test_missing_resource_is_usage_error_without_traceback(monkeypatch, capsys):
             "--validation-allow-pending-live-support",
         ],
         [
-            "--resource",
-            USB_RESOURCE,
-            "--model",
-            "keysight-33512b",
-        ],
-        [
             "--simulate",
             "--validation-allow-pending-live-support",
             "--model",
@@ -472,7 +504,7 @@ def test_missing_resource_is_usage_error_without_traceback(monkeypatch, capsys):
         ],
     ],
 )
-def test_identify_validation_only_argument_guards_fail_before_visa_io(
+def test_identify_contributor_argument_guards_fail_before_visa_io(
     monkeypatch,
     capsys,
     arguments,
@@ -4483,36 +4515,169 @@ def test_configure_sine_cli_rejects_33521b_channel_two_in_simulator(capsys):
     assert "Channel 2" in payload["error"]
 
 
-@pytest.mark.parametrize("model_id", ["keysight-33510b", "keysight-33512b"])
-def test_non_default_model_is_rejected_for_live_configure_before_visa_io(
-    monkeypatch,
-    capsys,
-    model_id,
+def test_live_model_acceptance_boundary_contributor_model_is_expected_guard(
+    monkeypatch, capsys,
 ):
-    manager = FakeManager()
-    manager_calls = install_fake_manager(monkeypatch, manager)
-
-    with pytest.raises(SystemExit) as error:
-        main(
-            [
-                "configure-sine",
-                "--resource",
-                USB_RESOURCE,
-                "--model",
-                model_id,
-                "--frequency-hz",
-                "1000",
-                "--amplitude-vpp",
-                "0.1",
+    # Waveform commands keep their historical plain-live --model boundary:
+    # omission and the explicit former default follow the detected model,
+    # while a non-default selection is a usage error before VISA access.
+    # Only the contributor route turns --model into the expected-model
+    # guard.
+    canonical = {
+        "keysight-33510b": "33510B",
+        "keysight-33512b": "33512B",
+        "keysight-33521b": "33521B",
+    }
+    for detected, name in canonical.items():
+        state, writes = install_simulator_manager(monkeypatch, detected)
+        for model_arg in (None, "keysight-33521b"):
+            before = len(writes)
+            argv = [
+                "configure-sine", "--resource", USB_RESOURCE,
+                "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
             ]
-        )
+            if model_arg is not None:
+                argv += ["--model", model_arg]
+            assert main(argv) == ExitCode.SUCCESS, (detected, model_arg)
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["model"] == name
+            assert len(writes) > before
+            assert not state.output_enabled
+        for model_arg in ("keysight-33512b", "keysight-33510b"):
+            before = len(writes)
+            with pytest.raises(SystemExit) as error:
+                main([
+                    "configure-sine", "--resource", USB_RESOURCE,
+                    "--frequency-hz", "1000", "--amplitude-vpp", "0.1",
+                    "--json", "--model", model_arg,
+                ])
+            assert error.value.code == 2, (detected, model_arg)
+            assert "non-default --model" in capsys.readouterr().err
+            assert len(writes) == before
+        # Contributor validation still asserts the expected model.
+        base = [
+            "configure-sine", "--resource", USB_RESOURCE,
+            "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
+            "--validation-allow-pending-live-support",
+        ]
+        assert main([*base, "--model", detected]) == ExitCode.SUCCESS
+        assert json.loads(capsys.readouterr().out)["model"] == name
+        mismatch = next(m for m in canonical if m != detected)
+        before = len(writes)
+        assert main([*base, "--model", mismatch]) == ExitCode.UNSUPPORTED_INSTRUMENT
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is False
+        assert "expected exact model ID" in payload["error"]
+        assert len(writes) == before
+        # Dry-run and Simulate still use --model as the planning model.
+        for mode in ("--dry-run", "--simulate"):
+            assert main([
+                "configure-sine", mode, "--model", detected,
+                "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
+            ]) == ExitCode.SUCCESS
+            assert json.loads(capsys.readouterr().out)["model"] == name
 
-    captured = capsys.readouterr()
-    assert error.value.code == ExitCode.CLI_USAGE
-    assert manager_calls == []
-    assert manager.opened_resources == []
-    assert "requires --dry-run or --simulate" in captured.err
 
+def test_live_model_acceptance_boundary_across_command_families(monkeypatch, capsys):
+    # Direct, dual-channel, workflow, and group-output commands reject any
+    # explicit --model in plain Live before VISA access (including output
+    # on); waveform-family commands accept only omission or the former
+    # default. Contributor validation keeps its expected-model guard.
+    _state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
+    for argv in (
+        ["identify"],
+        ["status", "--channel", "1"],
+        ["readback-waveform", "--channel", "1"],
+        ["read-errors"],
+        ["output", "--channel", "1", "--state", "on"],
+        ["output", "--channel", "1", "--state", "off"],
+        ["output", "--channel", "all", "--state", "on"],
+        ["sync-output", "--state", "off"],
+        ["trigger"],
+        ["dual-channel-status"],
+        ["phase-sync"],
+        ["run-amplitude-ramp", "--start-vpp", ".1", "--stop-vpp", ".2",
+         "--step-vpp", ".1", "--dwell-s", "0"],
+    ):
+        for model_arg in ("keysight-33521b", "keysight-33512b"):
+            with pytest.raises(SystemExit) as error:
+                main([
+                    *argv, "--resource", USB_RESOURCE,
+                    "--model", model_arg, "--json",
+                ])
+            assert error.value.code == 2, (argv, model_arg)
+            capsys.readouterr()
+    assert writes == []
+    # Waveform family: explicit former default accepted, non-default not.
+    assert main([
+        "list-arbitrary-memory", "--channel", "1", "--resource", USB_RESOURCE,
+        "--model", "keysight-33521b", "--json",
+    ]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["success"] is True
+    for argv in (
+        ["list-arbitrary-memory", "--channel", "1"],
+        ["configure-sync", "--source-channel", "1", "--mode", "normal",
+         "--polarity", "normal"],
+    ):
+        with pytest.raises(SystemExit) as error:
+            main([
+                *argv, "--resource", USB_RESOURCE,
+                "--model", "keysight-33512b", "--json",
+            ])
+        assert error.value.code == 2, argv
+        capsys.readouterr()
+    before = len(writes)
+    assert main([
+        "status", "--channel", "1", "--resource", USB_RESOURCE, "--json",
+        "--validation-allow-pending-live-support", "--model", "keysight-33521b",
+    ]) == ExitCode.UNSUPPORTED_INSTRUMENT
+    assert json.loads(capsys.readouterr().out)["success"] is False
+    assert len(writes) == before
+    assert main([
+        "status", "--channel", "1", "--resource", USB_RESOURCE, "--json",
+        "--validation-allow-pending-live-support", "--model", "keysight-33512b",
+    ]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["success"] is True
+
+
+def test_live_model_cannot_bypass_33512b_py_rejection(monkeypatch, capsys):
+    # Naming another model in plain Live must not bypass the detected
+    # 33512B + @py rejection; contributor validation with the matching
+    # model remains the diagnostic route, and a mismatching contributor
+    # model is still rejected before writes.
+    _state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
+    base = [
+        "configure-sine", "--resource", TCPIP_RESOURCE, "--backend", "@py",
+        "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
+    ]
+    # The explicit former default reaches detected-identity policy and is
+    # rejected for 33512B + @py; non-default selections are usage errors
+    # before VISA access. Neither can bypass the rejection.
+    assert main([*base, "--model", "keysight-33521b"]) == (
+        ExitCode.UNSUPPORTED_CONNECTION_SCOPE
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] is False
+    assert "33512B" in payload["error"] and "@py" in payload["error"]
+    for model_arg in ("keysight-33510b", "keysight-33512b"):
+        with pytest.raises(SystemExit) as error:
+            main([*base, "--model", model_arg])
+        assert error.value.code == 2, model_arg
+        capsys.readouterr()
+    assert writes == []
+    assert main([
+        *base, "--validation-allow-pending-live-support",
+        "--model", "keysight-33512b",
+    ]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["model"] == "33512B"
+    assert writes
+    before = len(writes)
+    assert main([
+        *base, "--validation-allow-pending-live-support",
+        "--model", "keysight-33521b",
+    ]) == ExitCode.UNSUPPORTED_INSTRUMENT
+    assert json.loads(capsys.readouterr().out)["success"] is False
+    assert len(writes) == before
 
 def test_dry_run_and_simulate_conflict_is_usage_error_without_visa(
     monkeypatch,
@@ -4844,22 +5009,112 @@ def test_configure_builtin_arbitrary_cli(mode, capsys):
         assert result["executed"] is True and result["builtin_loaded"] is True
 
 
-def test_arbitrary_product_live_remains_blocked_before_visa(monkeypatch, capsys):
-    from wavegen_tool_core import arbitrary
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Physical VISA must not be opened")
-    monkeypatch.setattr(arbitrary, "_run_on_supported_instrument", forbidden)
+def test_arbitrary_product_live_without_contributor_flag(monkeypatch, capsys):
+    state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
     for command, additional in (
         ("list-arbitrary-memory", []),
-        ("clear-arbitrary-memory", ["--confirm-clear"]),
         ("configure-arbitrary", ["--name", "SINC", "--load-builtin", "--sample-rate-hz", "1000000", "--amplitude-vpp", "1"]),
+        ("clear-arbitrary-memory", ["--confirm-clear"]),
     ):
         result = main([command, *additional, "--resource", USB_RESOURCE, "--json"])
         payload = json.loads(capsys.readouterr().out)
-        assert result != ExitCode.SUCCESS
+        assert result == ExitCode.SUCCESS, payload
+        assert payload["success"] is True
+        assert payload["error"] is None
+    assert not state.output_enabled
+    # Clear without explicit confirmation is still refused before clearing.
+    writes.clear()
+    result = main(["clear-arbitrary-memory", "--resource", USB_RESOURCE, "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert result != ExitCode.SUCCESS
+    assert payload["success"] is False
+    assert not any("CLEar" in command for command in writes)
+
+
+def test_product_live_representative_commands_without_contributor_flag(monkeypatch, capsys):
+    state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
+    resource = ["--resource", USB_RESOURCE, "--json"]
+    commands = [
+        ["identify", *resource],
+        ["status", "--channel", "2", *resource],
+        ["readback-waveform", "--channel", "1", *resource],
+        ["readback-output", "--channel", "1", *resource],
+        ["readback-sync", *resource],
+        ["readback-advanced", "--channel", "1", *resource],
+        ["read-errors", *resource],
+        ["dual-channel-status", *resource],
+        ["configure-sine", "--frequency-hz", "1000", "--amplitude-vpp", "0.1",
+         "--am-frequency", "100", "--am-depth", "50", "--am-shape", "square", *resource],
+        ["configure-sine", "--frequency-hz", "1000", "--amplitude-vpp", "0.1",
+         "--burst-count", "3", "--burst-trigger-source", "bus",
+         "--burst-trigger-delay-s", "0.001", "--burst-start-phase-deg", "45", *resource],
+        ["configure-sync", "--source-channel", "1", "--mode", "normal",
+         "--polarity", "normal", *resource],
+        ["sync-output", "--state", "on", *resource],
+        ["sync-output", "--state", "off", *resource],
+        ["configure-tracking", "--mode", "on", "--reference-channel", "1", *resource],
+        ["configure-tracking", "--mode", "off", *resource],
+        ["phase-sync", *resource],
+        ["output", "--channel", "all", "--state", "off", *resource],
+        ["trigger", *resource],
+        # Other-channel modulation last: it changes topology for later
+        # independent operations until the receiver is reconfigured.
+        ["configure-sine", "--channel", "1", "--frequency-hz", "1000",
+         "--amplitude-vpp", "0.1", "--am-depth", "50", "--am-source", "ch2", *resource],
+        ["configure-sine", "--channel", "1", "--frequency-hz", "1000",
+         "--amplitude-vpp", "0.1", *resource],
+    ]
+    for argv in commands:
+        assert main(argv) == ExitCode.SUCCESS, argv
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is True, (argv, payload)
+    assert writes
+    assert not state.output_enabled
+
+
+@pytest.mark.parametrize(
+    ("model_id", "argv"),
+    [
+        # 33510B has no Arbitrary; 33521B has no second channel.
+        ("keysight-33510b", ["list-arbitrary-memory"]),
+        ("keysight-33521b", ["dual-channel-status"]),
+        ("keysight-33521b", ["configure-tracking", "--mode", "on"]),
+    ],
+)
+def test_product_live_capability_limits_still_fail_closed(
+    monkeypatch, capsys, model_id, argv,
+):
+    _state, writes = install_simulator_manager(monkeypatch, model_id)
+    result = main([*argv, "--resource", USB_RESOURCE, "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert result != ExitCode.SUCCESS
+    assert payload["success"] is False
+    assert writes == []
+
+
+def test_33512b_py_product_live_rejected_contributor_still_admitted(monkeypatch, capsys):
+    _state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
+    base = ["--resource", TCPIP_RESOURCE, "--backend", "@py", "--json"]
+    for argv in (
+        ["identify", *base],
+        ["status", "--channel", "1", *base],
+        ["readback-waveform", "--channel", "1", *base],
+        ["dual-channel-status", *base],
+        ["list-arbitrary-memory", "--channel", "1", *base],
+        ["configure-sine", "--frequency-hz", "1000", "--amplitude-vpp", "0.1", *base],
+        ["output", "--channel", "1", "--state", "off", *base],
+    ):
+        assert main(argv) == ExitCode.UNSUPPORTED_CONNECTION_SCOPE, argv
+        payload = json.loads(capsys.readouterr().out)
         assert payload["success"] is False
-        assert payload["error"] is not None
+        assert "33512B" in payload["error"] and "@py" in payload["error"]
+    assert writes == []
+    # The contributor route remains available for diagnosis.
+    assert main([
+        "identify", *base,
+        "--validation-allow-pending-live-support", "--model", "keysight-33512b",
+    ]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["model"] == "33512B"
 
 
 @pytest.mark.parametrize("burst_options", [[], ["--gated-burst"]])

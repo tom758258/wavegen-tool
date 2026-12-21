@@ -24,8 +24,7 @@ Worker 控制介面。[本機 WebUI](docs/webui/README.zh-TW.md) 可透過選用
 - Counted Burst、Gated Burst、線性／對數掃頻及 List Sweep
 - [Basic Workflows](docs/cli/README.zh-TW.md#basic-workflows基本工作流程)，
   提供定時輸出、振幅漸變、輸出循環、波形 Sequence、頻率步進及預設組態
-- dry-run 與模擬中的具名任意波形 CSV 上傳、播放、原生 Sequence 及所選
-  通道的揮發性記憶體管理
+- 具名任意波形 CSV 上傳、播放、原生 Sequence 及所選通道的揮發性記憶體管理
 - 所選通道的狀態、輸出設定、輸出控制與有界限的錯誤佇列讀取
 - 透過已允許的 VISA Backend 明確使用 USB 或 TCPIP/LAN Product Live
 - 可供人員閱讀及 JSON 格式的 Direct CLI 輸出；僅限 loopback 的 Worker
@@ -39,14 +38,13 @@ Worker 控制介面。[本機 WebUI](docs/webui/README.zh-TW.md) 可透過選用
 
 | 型號 | 通道數 | Dry-run | 模擬器 | Product Live |
 | --- | ---: | ---: | ---: | ---: |
-| Keysight/Agilent 33510B | 2 | 是 | 是 | 否 |
+| Keysight/Agilent 33510B | 2 | 是 | 是 | 是 |
 | Keysight/Agilent 33512B | 2 | 是 | 是 | 是 |
 | Keysight/Agilent 33521B | 1 | 是 | 是 | 是 |
 
-33510B 為已註冊的無硬體 Profile，另有獨立的貢獻者驗證途徑；並非 Product Live。
-
-Product Live 接收不代表每種命令、Backend 或傳輸方式組合皆已經過獨立硬體
-驗證。型號、傳輸、Backend 與功能邊界以
+三種型號皆依其儀器能力支援 Product Live：33510B 不支援任意波形，單通道
+33521B 不支援雙通道操作。33512B 僅透過 `system` Backend 支援 Product
+Live，不支援 `@py`。型號、傳輸、Backend 與功能邊界以
 [支援型號矩陣](docs/core/supported-models.zh-TW.md) 為準。
 
 ## 專案結構
@@ -104,7 +102,7 @@ uv run wavegen-tool --help
 | Backend | USB Product Live | TCPIP/LAN Product Live |
 | --- | --- | --- |
 | `system`（預設） | 是 | 是 |
-| `@py` | 否 | 是 |
+| `@py` | 否 | 是，33512B 除外 |
 | `@bt` | 否 | 否 |
 
 預設 `--backend system` 明確選用 IVI（`@ivi`）；`--backend @py` 明確選用

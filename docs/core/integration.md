@@ -37,8 +37,9 @@ identity of physical hardware.
 
 For live operation, Core opens only the explicit resource and queries `*IDN?`.
 The response must contain exactly four non-empty fields. In normal Product
-mode, its manufacturer/model must resolve to a Product Live scope. The explicit
-contributor validation mode may additionally admit the registered 33510B route.
+mode, its manufacturer/model must resolve to a Product Live scope. The
+explicit contributor validation mode uses the same operations for validation,
+including combinations outside the Product Live connection scope.
 Accepted manufacturers are `Keysight Technologies` and
 `Agilent Technologies`.
 
@@ -67,10 +68,12 @@ those states.
 
 ## Support Policy
 
-Normal Product Live support is limited to 33512B and 33521B. The registered
-33510B profile supports hardware-free planning and has a validation-only
-contributor route. That route does not authorize normal Product Live operation
-and cannot update support metadata automatically.
+Product Live supports the 33510B, 33512B, and 33521B within each model's
+capabilities and the connection scope in
+[Supported Models](supported-models.md): the 33510B has no Arbitrary
+support, the 33521B has no dual-channel operations, and the 33512B requires
+the `system` backend (`@py` is rejected for that model). Contributor
+validation does not change this support scope.
 
 Callers must not infer support from a related model, successful dry-run,
 simulator behavior, a VISA resource string, or an installed backend.
@@ -89,8 +92,8 @@ real-instrument validation.
 `run_arbitrary(command, arguments, model=...)` plans without VISA. Use
 `run_arbitrary(command, arguments, resource=..., backend=...,
 resource_manager_factory=...)` with a simulator factory to execute in
-simulation. Physical VISA execution is limited to Core's explicit contributor
-validation mode: pass `resource=...` with
+simulation. For physical VISA execution, pass `resource=...` with the
+normal Core execution options; contributor validation additionally uses
 `support_policy_mode="validation"`.
 The command and argument keys use
 the [Worker Arbitrary contract](../contracts/wavegen-worker-contract.md#command-arguments).
@@ -182,7 +185,7 @@ resource transport and normalized backend before creating a resource manager:
 | Selector | Normalized backend | Direct live transport scope |
 | --- | --- | --- |
 | omitted, empty, or `system` (case-insensitive) | `system_visa` | USB, TCPIP/LAN |
-| `@py` | `pyvisa_py` | TCPIP/LAN only |
+| `@py` | `pyvisa_py` | TCPIP/LAN only, except 33512B (rejected) |
 | `@bt` | `pyvisa_bt` | None |
 
 `system` explicitly selects IVI (`@ivi`); `@py` explicitly selects PyVISA-py.

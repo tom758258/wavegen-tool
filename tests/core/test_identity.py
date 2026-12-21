@@ -121,7 +121,7 @@ def test_model_registry_rejects_conflicting_entries(model):
     "model_id",
     [
         pytest.param(CANONICAL_MODEL_ID, id="product-live"),
-        pytest.param("keysight-33510b", id="validation-live"),
+        pytest.param("keysight-33510b", id="product-live-33510b"),
     ],
 )
 def test_model_registry_rejects_rebinding_a_live_model_id_to_another_vendor(model_id):
@@ -212,11 +212,14 @@ def test_agilent_other_model_fails_closed():
         resolve_supported_identity(identity)
 
 
-def test_registered_but_not_live_supported_33510b_fails_closed():
-    identity = parse_idn("Keysight Technologies,33510B,MY00000000,1.00")
+def test_product_policy_accepts_exact_33510b_identity():
+    identity = resolve_supported_identity(
+        parse_idn("Keysight Technologies,33510B,MY00000000,1.00")
+    )
 
-    with pytest.raises(UnsupportedInstrumentError):
-        resolve_supported_identity(identity)
+    assert identity.model == "33510B"
+    assert identity.canonical_model_id == "keysight-33510b"
+    assert identity.model_supported is True
 
 
 @pytest.mark.parametrize(
@@ -245,7 +248,7 @@ def test_validation_policy_accepts_product_supported_33512b_identity():
     assert identity.model_supported is True
 
 
-def test_validation_policy_accepts_candidate_33510b_identity():
+def test_validation_policy_accepts_33510b_identity():
     identity = resolve_supported_identity(
         parse_idn("Keysight Technologies,33510B,MY00000000,1.00"),
         support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
@@ -298,7 +301,7 @@ def test_unsupported_models_are_not_matched_by_family_or_substring(model):
     [
         ("Keysight Technologies", "33521B", "keysight-33521b", "product_live_model"),
         ("Agilent Technologies", "33512B", "keysight-33512b", "product_live_model"),
-        ("Keysight Technologies", "33510B", "keysight-33510b", "registered_only"),
+        ("Keysight Technologies", "33510B", "keysight-33510b", "product_live_model"),
         ("Keysight Technologies", "34465A", None, "unsupported"),
         ("Other Manufacturer", "33521B", None, "unsupported"),
         ("Keysight Technologies", "X33521B", None, "unsupported"),

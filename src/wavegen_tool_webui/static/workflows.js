@@ -225,13 +225,6 @@ const WorkflowEditor = (() => {
       if (mode() === "dry-run" && SettingsEditor.isAdvanced(form.entry)
           && Object.hasOwn(record.arguments,"verify_readback"))
         args.verify_readback = form.values.verify_readback;
-      // Live hides the normal delay editor, not an imported explicit delay.
-      if (mode() === "live" && form.values.delay_enabled) {
-        if (Object.hasOwn(record.arguments, "trigger_delay_s"))
-          args.trigger_delay_s = form.values.trigger_delay_s;
-        if (args.burst && Object.hasOwn(record.arguments.burst ?? {}, "trigger_delay_s"))
-          args.burst.trigger_delay_s = form.values.trigger_delay_s;
-      }
       if (action !== software) delete args.channel;
       record.action = request.action;
       record.arguments = args;
@@ -324,14 +317,6 @@ const WorkflowEditor = (() => {
           field(choices,prefix+"-"+spec.key,name,f.values,spec.key,{...spec,sharedHelpId},changed);
         else field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
       }
-      if (mode() === "live" && f.values.delay_enabled &&
-          (Object.hasOwn(record.arguments, "trigger_delay_s") ||
-           Object.hasOwn(record.arguments.burst ?? {}, "trigger_delay_s"))) {
-        note(parent, tr("Imported explicit trigger delay is not admitted in Live: ",
-          "Live 不允許匯入的明確觸發延遲：") + f.values.trigger_delay_s + " s");
-        field(parent,prefix+"-delay_enabled",label("delay_enabled"),f.values,"delay_enabled",
-          {type:"check",conditional:true},changed);
-      }
       if (f.carrier === "pulse") {
         duty = node("p",null,"muted editor-full"); duty.id=prefix+"-duty"; parent.append(duty); updateDuty();
       }
@@ -344,7 +329,7 @@ const WorkflowEditor = (() => {
         {type:"number",units,integer,defaultValue},refresh);
       const select=(key,name,options,conditional=false,defaultValue)=>field(parent,prefix+"-"+key,name,a,key,{options,conditional,defaultValue},refresh);
       if (channelActions.has(op)) {
-        const groupAllowed=op==="output" && availableChannels().length===2 && mode()!=="live";
+        const groupAllowed=op==="output" && availableChannels().length===2;
         channelField(parent,prefix+"-channel",a,groupAllowed,(focus)=>{
           if(op==="upload-arbitrary" && record.file) {
             // A staged input is scoped to its original channel. The old
@@ -537,9 +522,8 @@ const WorkflowEditor = (() => {
     function choiceReason(item) {
       if(item.entry?.key==="group-output" && availableChannels().length!==2)return h.t("unsupportedModel");
       if(item.entry?.category==="dual-channel" && item.op!=="phase-sync" && availableChannels().length!==2)return h.t("unsupportedModel");
+      if(item.entry?.category==="arbitrary" && model()?.capabilities?.max_arbitrary_sample_rate_hz==null)return h.t("unsupportedModel");
       const metadata=model()?.settings_metadata?.operations;
-      if(mode()==="live" && (["arbitrary","dual-channel"].includes(item.category) || item.op==="phase-sync" ||
-          metadata?.[item.op]?.product_live==="not_admitted"))return h.t("notAdmitted");
       if(item.entry && SettingsEditor.isEditor(item.entry) && SettingsEditor.isAdvanced(item.entry)
         && !SettingsEditor.carriers(item.entry,model()).length)return h.t("unsupportedModel");
       if(item.op!=="wait" && metadata && !metadata[item.op])return h.t("unsupportedModel");
@@ -891,7 +875,11 @@ const WorkflowEditor = (() => {
           draft.steps.map((step,index)=>(index+1)+". "+stepTitle(step,false)+" · "+eng(step.duration_s,"s")).join(" / "));
       }
       if(review?.writes)note(reviewPanel,tr("Controlled outputs must already be OFF. Run may change waveform, output, topology or memory; no automatic restore.","受控輸出必須事先 OFF。執行可能變更波形、輸出、通道關係或記憶體；不自動還原。"));
-      if(review?.enables_output)note(reviewPanel,tr("Output ON requires explicit confirmation at Run.","執行時須明確確認 Output ON。"));
+      if(review?.enables_output)note(reviewPanel,mode()==="live"
+        ? tr("Live Output ON requires explicit confirmation at Run.","執行時須明確確認開啟實機輸出。")
+        : mode()==="simulate"
+          ? tr("Simulated Output ON requires explicit confirmation at Run.","執行時須明確確認開啟模擬輸出。")
+          : tr("Planned Output ON requires explicit confirmation at Run; no output will change.","執行時須明確確認規劃開啟輸出；不會變更輸出。"));
       if(review && draft.steps.length){
         // This draft is exactly the one accepted by the current Core review.
         for(const [i,step] of draft.steps.entries()){
@@ -1231,7 +1219,7 @@ const WorkflowEditor = (() => {
         if(action==="run-amplitude-ramp"){
           for(const [key,name,units] of [["start_vpp",tr("Start amplitude","起始振幅"),vpp],["stop_vpp",tr("Stop amplitude","結束振幅"),vpp],["step_vpp",tr("Amplitude step","振幅步進"),vpp],["frequency_hz",label("frequency_hz"),hz]])
             num(fields,"workflow-"+key,name,draft,key,units);
-          note(part,tr("Sine · 0 V · 50 Ω · up to 124 points / 600 s dwell. Autorange changes may produce transients. Simulate / Dry-run only.","正弦波 · 0 V · 50 Ω · 最多 124 點／600 秒停留。自動量程變化可能產生暫態。僅模擬／規劃。"));
+          note(part,tr("Sine · 0 V · 50 Ω · up to 124 points / 600 s dwell. Autorange changes may produce transients.","正弦波 · 0 V · 50 Ω · 最多 124 點／600 秒停留。自動量程變化可能產生暫態。"));
         }else{
           for(const [key,name,units] of [["start_frequency_hz",label("start_frequency_hz"),hz],["stop_frequency_hz",label("stop_frequency_hz"),hz],["frequency_step_hz",tr("Frequency step","頻率步進"),hz],["amplitude_vpp",label("amplitude_vpp"),vpp],["offset_v",label("offset_v"),volts]])
             num(fields,"workflow-"+key,name,draft,key,units);
@@ -1342,7 +1330,11 @@ const WorkflowEditor = (() => {
         return h.perform(async()=>{
           const result=reviewCurrent(),value=inputPayload(),current=draft,op=action;
           if(!result||!value||executionReason())return;
-          if(result.enables_output&&!window.confirm(tr("Confirm Output ON in this workflow?","確認此工作流程允許開啟輸出？")))return;
+          if(result.enables_output&&!window.confirm(mode()==="live"
+            ? tr("Confirm turning ON the live instrument output in this workflow?","確認此工作流程允許開啟實機輸出？")
+            : mode()==="simulate"
+              ? tr("Confirm turning ON the simulated output in this workflow?","確認此工作流程允許開啟模擬輸出？")
+              : tr("Confirm planned Output ON in this workflow? No output will change.","確認此工作流程規劃開啟輸出？不會變更輸出。")))return;
           value.confirm_output=Boolean(result.enables_output);
           const staged=current.steps.filter(s=>s.file);
           try {

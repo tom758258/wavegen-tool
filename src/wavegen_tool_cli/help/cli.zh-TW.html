@@ -103,7 +103,7 @@
 </tr>
 </tbody>
 </table>
-<p>僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 <code>--model</code>（省略 <code>--model</code> 時預設 <code>keysight-33521b</code>）。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。</p>
+<p>僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 <code>--model</code>（省略 <code>--model</code> 時預設 <code>keysight-33521b</code>）。實機（Live）以實際 IDN 為準，不能覆寫型號；實機命令請省略 <code>--model</code>。為維持相容，波形、任意波形（Arbitrary）、<code>configure-output</code> 與 <code>configure-sync</code> 命令在實機亦接受明確提供的原預設值 <code>keysight-33521b</code>；直接、雙通道、工作流程與軟體序列實機命令在存取 VISA 前拒絕明確提供的 <code>--model</code>。完整界線見 <a href="https://github.com/tom758258/wavegen-tool/blob/main/docs/cli/README.zh-TW.md#direct-cli-共用選項">Direct CLI 共用選項</a>。離線結果不代表實機驗證。</p>
 <h2 id="第一次模擬操作first-simulated-run">第一次模擬操作（First Simulated Run）</h2>
 <p>設定 1 kHz、0.1 Vpp 正弦波（Sine）；輸出保持 OFF。模擬的一次性 CLI 呼叫不保留跨程序狀態，持續狀態請使用 Worker。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1
@@ -140,7 +140,7 @@
 <li>先明確列出資源，再由操作人員設定 <code>WAVEGEN_TOOL_RESOURCE</code> 為所選儀器的精確 VISA Resource。</li>
 <li>選擇對應 Backend：<code>system</code> 選用 IVI（<code>@ivi</code>），<code>@py</code> 選用 PyVISA-py，不會自動切換 Backend。</li>
 <li><code>--live-only</code> 會開啟資源並查詢 IDN；一般列出不開啟儀器。</li>
-<li>33510B 不支援 Product Live。</li>
+<li>三種型號皆依其能力支援 Product Live。33512B 須使用 <code>system</code> Backend，不支援 <code>@py</code>。</li>
 </ul>
 <pre><code class="language-powershell">.\wavegen-tool.exe list-resources --backend system
 .\wavegen-tool.exe list-resources --backend '@py'
@@ -157,7 +157,7 @@
 </ul>
 <h3 id="明確授權的實機正弦波操作範例explicitly-authorized-live-sine-example">明確授權的實機正弦波操作範例（Explicitly Authorized Live Sine Example）</h3>
 <p>此範例僅供已確認安全接線、接地、負載與通道的操作人員分段執行，不是一般測試。</p>
-<p>先選取確切 Resource；確認偵測型號為支援實機的 33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。</p>
+<p>先選取確切 Resource；確認偵測型號為支援實機的 33510B、33512B 或 33521B，且 CH1 與所需操作皆符合支援政策。此範例假設實際負載為 50 Ω；請依實際條件選擇安全參數。</p>
 <pre><code class="language-powershell">$env:WAVEGEN_TOOL_RESOURCE = &quot;&lt;your exact VISA resource&gt;&quot;
 $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe identify --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend $backend --json
@@ -177,7 +177,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 </code></pre>
 <p>任一步驟失敗都不要繼續開啟輸出；若通訊中斷或無法確認 OFF，請使用儀器的實體安全控制並直接確認。程序中斷不保證 OFF。</p>
 <h2 id="系統資訊與讀回system-information-and-readback">系統資訊與讀回（System Information And Readback）</h2>
-<p><code>capabilities</code> 顯示規劃能力，<code>status</code> 及 <code>readback-advanced</code> 讀取目前狀態；獨立波形（Waveform）、輸出（Output）及同步（Sync）讀回在一般產品介面僅供模擬。<code>read-errors</code> 會消耗錯誤佇列。</p>
+<p><code>capabilities</code> 顯示規劃能力，<code>status</code> 及 <code>readback-advanced</code> 讀取目前狀態；獨立波形（Waveform）、輸出（Output）及同步（Sync）讀回（<code>readback-waveform</code>、<code>readback-output</code>、<code>readback-sync</code>）在型號與連線支援範圍內支援實機，亦可模擬；讀回不改變設定或輸出。<code>read-errors</code> 會消耗錯誤佇列。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe capabilities --model keysight-33512b --json
 .\wavegen-tool.exe status --simulate --model keysight-33512b --channel 2 --json
 .\wavegen-tool.exe readback-waveform --simulate --model keysight-33512b --channel 2 --json
@@ -185,34 +185,34 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe readback-sync --simulate --model keysight-33512b --json
 </code></pre>
 <h2 id="基本波形設定basic-waveform-configuration">基本波形設定（Basic Waveform Configuration）</h2>
-<p>支援正弦波（Sine）、方波（Square）、斜坡波（Ramp）、三角波（Triangle）、脈衝波（Pulse）、直流（DC）、雜訊（Noise）、PRBS。使用對應的 <code>configure-* --help</code> 查詢參數。通道預設 1，振幅使用 Vpp；負載與實際終端必須一致。</p>
+<p>在型號與連線支援範圍內，實機支援正弦波（Sine）、方波（Square）、斜坡波（Ramp）、三角波（Triangle）、脈衝波（Pulse）、直流（DC）、雜訊（Noise）、PRBS，亦可僅規劃（Dry-run）與模擬。使用對應的 <code>configure-* --help</code> 查詢參數。通道預設 1，振幅使用 Vpp；負載與實際終端必須一致。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-square --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --duty-cycle-percent 50
 .\wavegen-tool.exe configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
 </code></pre>
 <h2 id="調變訊號相加與突發modulation-sum-and-burst">調變、訊號相加與突發（Modulation, Sum And Burst）</h2>
-<p>依載波與型號支援 AM、FM、PM、FSK、BPSK、PWM、訊號相加（Sum），以及計數突發（Counted Burst）與閘控突發（Gated Burst）。使用完整參數組；Product Live 有額外限制，先查閱支援型號。</p>
+<p>依載波與型號，在支援範圍內實機支援 AM、FM、PM、FSK、BPSK、PWM、訊號相加（Sum），以及計數突發（Counted Burst）與閘控突發（Gated Burst），包含非正弦調變波形、雙通道型號的另一通道調變、非零 Burst 起始相位與明確的觸發延遲（Trigger Delay）。使用完整參數組；型號能力見支援型號。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
 </code></pre>
 <h2 id="掃頻與頻率清單掃頻frequency-sweep-and-list-sweep">掃頻與頻率清單掃頻（Frequency Sweep And List Sweep）</h2>
-<p>線性與對數掃頻使用起止頻率與時間。清單掃頻（List Sweep）最多 128 個頻率；立即（Immediate）觸發使用共用停留時間（Dwell time），匯流排（Bus）模式省略停留時間並另行觸發。</p>
+<p>線性與對數掃頻使用起止頻率與時間，在型號與連線支援範圍內支援實機，包含外部觸發（External）與明確的觸發延遲（Trigger Delay）。清單掃頻（List Sweep）最多 128 個頻率；立即（Immediate）觸發使用共用停留時間（Dwell time），匯流排（Bus）模式省略停留時間並另行觸發。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine-sweep --dry-run --model keysight-33521b --start-frequency-hz 1000 --stop-frequency-hz 10000 --spacing logarithmic --sweep-time-s 2 --amplitude-vpp 0.1
 .\wavegen-tool.exe configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
 </code></pre>
 <h2 id="輸出觸發與同步output-trigger-and-sync">輸出、觸發與同步（Output, Trigger And Sync）</h2>
-<p><code>configure-output</code> 設定負載、極性、限制與自動量程（Autorange）；<code>trigger</code> 為整台儀器的 匯流排觸發（Bus Trigger）。Product Live 僅允許明確關閉同步輸出（Sync OFF），不可將模擬同步設定當成實機支援。</p>
+<p><code>configure-output</code> 設定負載、極性、限制與自動量程（Autorange）；<code>trigger</code> 為整台儀器的 匯流排觸發（Bus Trigger）。在型號與連線支援範圍內，實機支援同步設定及開啟／關閉同步輸出（Sync ON/OFF）。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
 .\wavegen-tool.exe configure-sync --dry-run --model keysight-33512b --source-channel 2 --mode carrier --polarity inverted
 .\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --channel 1 --state off
 </code></pre>
 <h2 id="雙通道操作dual-channel-operations">雙通道操作（Dual-Channel Operations）</h2>
-<p>雙通道型號支援適用的耦合（Coupling）、追蹤（Tracking）、合併（Combine）、群組輸出（Group Output）及另一通道調變（Other-channel modulation）的離線操作；單通道 33521B 不提供第二通道。設定聯合拓撲時先確認所有相關輸出 OFF。</p>
+<p>雙通道型號（33510B 與 33512B）在連線支援範圍內，實機支援適用的耦合（Coupling）、追蹤（Tracking）、合併（Combine）、群組輸出（Group Output）、相位同步（Phase Sync）、雙通道狀態及另一通道調變（Other-channel modulation），亦可離線操作；單通道 33521B 不提供第二通道。設定聯合拓撲時先確認所有相關輸出 OFF。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-frequency-coupling --model keysight-33512b --dry-run --state on --mode ratio --ratio 2 --json
 .\wavegen-tool.exe output --model keysight-33512b --simulate --channel all --state off --json
 </code></pre>
 <h2 id="任意波形與序列arbitrary-and-sequences">任意波形與序列（Arbitrary And Sequences）</h2>
-<p>33512B 與 33521B 支援適用的任意波形（Arbitrary）離線操作。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作。</p>
-<p>原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行。</p>
+<p>33512B 與 33521B 在連線支援範圍內，實機支援適用的任意波形（Arbitrary）操作（33512B 須使用 <code>system</code> Backend），亦可離線操作；33510B 不支援任意波形。CSV 上傳不等於播放；設定播放與啟用輸出是分開操作，設定播放使輸出保持 OFF。</p>
+<p>原生序列（Native Sequence）與自訂軟體序列（Software Sequence）不同：後者由主機依 JSON 步驟執行；兩者在型號與連線支援範圍內皆支援實機（原生序列僅限支援任意波形的型號）。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-arbitrary --name SINC --load-builtin --sample-rate-hz 1000000 --amplitude-vpp 1 --simulate
 .\wavegen-tool.exe run-software-sequence --file sequence.json --dry-run --model keysight-33512b --json
 </code></pre>
@@ -253,7 +253,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 }
 </code></pre>
 <h2 id="基本工作流程basic-workflows">基本工作流程（Basic Workflows）</h2>
-<p>先用 Dry-run 檢查計畫；需執行時改成 <code>--simulate</code>。受影響通道須於開始時 OFF，完成後確認清理結果。</p>
+<p>先用 Dry-run 檢查計畫；需離線執行時改成 <code>--simulate</code>，或在型號與連線支援範圍內以明確 Resource 實機執行，包含振幅斜坡（Amplitude Ramp）。受影響通道須於開始時 OFF，完成後確認清理結果。</p>
 <table>
 <thead>
 <tr>
@@ -325,7 +325,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe run-waveform-sequence --file waveforms.json --dry-run --json
 </code></pre>
 <h2 id="worker-自動化worker-automation">Worker 自動化（Worker Automation）</h2>
-<p>Worker 指令支援範圍不等同 Direct CLI；結束前確認工作結果與輸出安全。</p>
+<p>Worker 指令支援範圍不等同 Direct CLI。Worker 亦支援以明確 Resource 與寫入授權實機操作；結束前確認工作結果與輸出安全。</p>
 <p>終端機 1：啟動模擬 Worker，讓它持續執行。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe worker --mode simulate --control-port 8765
 </code></pre>

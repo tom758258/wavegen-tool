@@ -1,6 +1,15 @@
 import pytest
 
-from wavegen_tool_core.backends import normalize_backend, validate_backend_transport
+from wavegen_tool_core.backends import (
+    normalize_backend,
+    product_live_model_backend_supported,
+    validate_backend_transport,
+    validate_product_live_model_backend,
+)
+from wavegen_tool_core.identity import (
+    SUPPORT_POLICY_MODE_PRODUCT,
+    SUPPORT_POLICY_MODE_VALIDATION,
+)
 from wavegen_tool_core.errors import UnsupportedBackendError, UnsupportedConnectionScopeError
 
 
@@ -79,3 +88,44 @@ def test_pyvisa_bt_live_scope_is_rejected_for_admitted_transports(transport):
     message = str(error.value)
     assert "The '@bt' backend is recognized as 'pyvisa_bt'" in message
     assert "no Product-open live connection scope" in message
+
+
+@pytest.mark.parametrize(
+    ("model_id", "backend_name", "supported"),
+    [
+        ("keysight-33510b", "system", True),
+        ("keysight-33510b", "@py", True),
+        ("keysight-33512b", "system", True),
+        ("keysight-33512b", "@py", False),
+        ("keysight-33521b", "system", True),
+        ("keysight-33521b", "@py", True),
+        ("keysight-33512b", "@bt", False),
+        ("keysight-33522b", "system", False),
+        ("unknown-model", "@py", False),
+    ],
+)
+def test_product_live_model_backend_supported_matrix(model_id, backend_name, supported):
+    assert product_live_model_backend_supported(model_id, backend_name) is supported
+    assert (
+        product_live_model_backend_supported(model_id, normalize_backend(backend_name))
+        is supported
+    )
+
+
+def test_validate_product_live_model_backend_modes():
+    backend = normalize_backend("@py")
+    validate_product_live_model_backend(
+        backend, "keysight-33512b", support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION
+    )
+    validate_product_live_model_backend(
+        normalize_backend("system"),
+        "keysight-33512b",
+        support_policy_mode=SUPPORT_POLICY_MODE_PRODUCT,
+    )
+    for mode in (SUPPORT_POLICY_MODE_PRODUCT, "unexpected-mode"):
+        with pytest.raises(UnsupportedConnectionScopeError, match="33512B") as error:
+            validate_product_live_model_backend(
+                backend, "keysight-33512b", support_policy_mode=mode
+            )
+        assert error.value.backend == "@py"
+        assert "No backend fallback was attempted" in str(error.value)

@@ -975,7 +975,6 @@ def test_worker_rejects_invalid_trigger_delay_arguments(command, arguments):
     ("live", "output", {"enabled": False}, False, "live_write_not_allowed"),
     ("live", "output", {"enabled": True}, True, "output_confirmation_required"),
     ("live", "upload-arbitrary", {"name": "WAVE", "path": "wave.csv"}, True, "invalid_arguments"),
-    ("live", "list-arbitrary-memory", {}, True, "invalid_arguments"),
     ("simulate", "upload-arbitrary", {"name": "WAVE", "path": "wave.csv"}, True, "invalid_arguments"),
     ("simulate", "wait", {"seconds": True}, True, "invalid_arguments"),
 ])
@@ -1018,28 +1017,129 @@ def test_worker_dual_channel_scope_and_group_output():
         worker_mode="simulate", allow_output_writes=False,
     )
     assert request.arguments == arguments
-    for context, worker_mode in (
-        ({"mode": "dry_run", "planning_model_id": "keysight-33521b"}, "simulate"),
-        ({"mode": "live"}, "live"),
+    # A one-channel planning model still cannot plan a group operation.
+    with pytest.raises(WorkerRequestValidationError):
+        validate_worker_command_request(
+            _payload("output", arguments, context={
+                "mode": "dry_run", "planning_model_id": "keysight-33521b",
+            }),
+            worker_mode="simulate", allow_output_writes=True,
+        )
+    # Product Live group OFF is admitted without write authorization;
+    # group ON keeps both authorization and explicit confirmation.
+    live_off = validate_worker_command_request(
+        _payload("output", arguments), worker_mode="live", allow_output_writes=False,
+    )
+    assert live_off.arguments == arguments
+    for allow, on_arguments, code in (
+        (False, {"channel": "all", "enabled": True, "confirm_output": True},
+         "live_write_not_allowed"),
+        (True, {"channel": "all", "enabled": True}, "output_confirmation_required"),
     ):
-        with pytest.raises(WorkerRequestValidationError):
-            validate_worker_command_request(_payload("output", arguments, context=context),
-                                            worker_mode=worker_mode, allow_output_writes=True)
+        with pytest.raises(WorkerRequestValidationError) as error:
+            validate_worker_command_request(
+                _payload("output", on_arguments), worker_mode="live",
+                allow_output_writes=allow,
+            )
+        assert error.value.code == code
+    admitted = validate_worker_command_request(
+        _payload("output", {"channel": "all", "enabled": True, "confirm_output": True}),
+        worker_mode="live", allow_output_writes=True,
+    )
+    assert admitted.arguments["enabled"] is True
 
 
 @pytest.mark.parametrize("command", ["readback-waveform", "readback-output", "readback-sync"])
-def test_new_readback_commands_are_simulation_only_in_worker(command):
-    validated = validate_worker_command_request(
-        _payload(command, context={"mode": "simulate", "planning_model_id": "keysight-33521b"}),
-        worker_mode="simulate", allow_output_writes=False,
-    )
-    assert validated.command == command
-    for mode, worker_mode in [("live", "live"), ("dry_run", "simulate")]:
-        context = {"mode": mode}
-        if mode == "dry_run":
-            context["planning_model_id"] = "keysight-33521b"
-        with pytest.raises(WorkerRequestValidationError):
+def test_settings_readback_commands_are_product_live_in_worker(command):
+    for context, worker_mode in (
+        ({"mode": "simulate", "planning_model_id": "keysight-33521b"}, "simulate"),
+        ({"mode": "live"}, "live"),
+    ):
+        validated = validate_worker_command_request(
+            _payload(command, context=context),
+            worker_mode=worker_mode, allow_output_writes=False,
+        )
+        assert validated.command == command
+    with pytest.raises(WorkerRequestValidationError) as error:
+        validate_worker_command_request(
+            _payload(command, context={
+                "mode": "dry_run", "planning_model_id": "keysight-33521b",
+            }),
+            worker_mode="simulate", allow_output_writes=True,
+        )
+    assert error.value.code == "unsupported_command"
+
+
+def test_worker_product_live_dual_arbitrary_and_other_channel_admission():
+    # Dual writes and other-channel modulation are Product Live, but stay
+    # behind allow_output_writes; reads need no authorization.
+    dual_write = ("configure-tracking", {"mode": "on", "reference_channel": 1})
+    other_channel = ("configure-sine", {
+        **_sine_arguments(),
+        "am": {"source": "ch2", "depth_percent": 50},
+    })
+    for command, arguments in (dual_write, other_channel):
+        with pytest.raises(WorkerRequestValidationError) as error:
             validate_worker_command_request(
-                _payload(command, context=context),
-                worker_mode=worker_mode, allow_output_writes=True,
+                _payload(command, arguments), worker_mode="live",
+                allow_output_writes=False,
             )
+        assert error.value.code == "live_write_not_allowed"
+        admitted = validate_worker_command_request(
+            _payload(command, arguments), worker_mode="live",
+            allow_output_writes=True,
+        )
+        assert admitted.command == command
+    for command, arguments in (
+        ("dual-channel-status", {}),
+        ("list-arbitrary-memory", {"channel": 1}),
+    ):
+        admitted = validate_worker_command_request(
+            _payload(command, arguments), worker_mode="live",
+            allow_output_writes=False,
+        )
+        assert admitted.command == command
+    # Arbitrary Clear keeps its explicit confirmation in Product Live.
+    with pytest.raises(WorkerRequestValidationError) as error:
+        validate_worker_command_request(
+            _payload("clear-arbitrary-memory", {"confirm_clear": False}),
+            worker_mode="live", allow_output_writes=True,
+        )
+    assert error.value.code == "invalid_arguments"
+    # An expected model that cannot do the operation is rejected at
+    # admission; the detected identity remains authoritative at execution.
+    with pytest.raises(WorkerRequestValidationError) as error:
+        validate_worker_command_request(
+            _payload("configure-tracking", {"mode": "on"}, context={
+                "mode": "live", "expected_model_id": "keysight-33521b",
+            }),
+            worker_mode="live", allow_output_writes=True,
+        )
+    assert error.value.code == "invalid_arguments"
+
+
+def test_worker_live_software_sequence_joint_step_requires_write_authorization():
+    payload = _payload("run-software-sequence", {"document": {
+        "version": 1,
+        "steps": [{"action": "configure-tracking", "arguments": {"mode": "on"}}],
+    }})
+    with pytest.raises(WorkerRequestValidationError) as error:
+        validate_worker_command_request(
+            payload, worker_mode="live", allow_output_writes=False,
+        )
+    assert error.value.code == "live_write_not_allowed"
+    validated = validate_worker_command_request(
+        payload, worker_mode="live", allow_output_writes=True,
+    )
+    assert validated.command == "run-software-sequence"
+
+
+def test_worker_live_software_sequence_admits_read_only_arbitrary_step():
+    payload = _payload("run-software-sequence", {"document": {
+        "version": 1,
+        "steps": [{"action": "list-arbitrary-memory", "arguments": {"channel": 1}}],
+    }})
+    validated = validate_worker_command_request(
+        payload, worker_mode="live", allow_output_writes=False,
+    )
+    assert validated.command == "run-software-sequence"

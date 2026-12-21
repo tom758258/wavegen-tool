@@ -22,6 +22,7 @@ from wavegen_tool_core.backends import (
     VisaBackend,
     normalize_backend,
     validate_backend_transport,
+    validate_product_live_model_backend,
 )
 from wavegen_tool_core.capabilities import (
     WavegenCapabilities,
@@ -31,7 +32,6 @@ from wavegen_tool_core.errors import (
     ErrorQueueQueryError,
     IdnQueryError,
     MalformedIdnError,
-    ProductLiveFeatureError,
     ResourceDiscoveryError,
     ResourceManagerError,
     ResourceOpenError,
@@ -226,8 +226,8 @@ def _check_independent_channel_guard(
 
 def _check_cross_channel_dependencies(session, recover_modulation_receiver=None):
     # A normal independent write must never change a dependent output on the
-    # other connector. Only explicit contributor receiver reconfiguration may
-    # remove an existing other-channel modulation route with both outputs OFF.
+    # other connector. Only explicit receiver reconfiguration may remove an
+    # existing other-channel modulation route with both outputs OFF.
     from .dual_channel import _query, _state, _require_off
     recovering = False
     for ch in (1, 2):
@@ -1621,6 +1621,7 @@ def identify_instrument(
                         raw_idn,
                         manager=manager,
                         factory=factory,
+                        backend_selection=backend_selection,
                         support_policy_mode=support_policy_mode,
                         expected_model_id=expected_model_id,
                     )
@@ -1722,6 +1723,7 @@ def query_status(
                         raw_idn,
                         manager=manager,
                         factory=factory,
+                        backend_selection=backend_selection,
                         support_policy_mode=support_policy_mode,
                         expected_model_id=expected_model_id,
                     )
@@ -2237,8 +2239,8 @@ def configure_sine_sweep(
 ) -> SineSweepConfigurationResult:
     """Validate and configure a selected-channel sine frequency sweep."""
 
-    trigger_source, validation_only_feature = _prepare_live_sweep_source(
-        trigger_source, trigger_delay_s, waveform="Sine sweep"
+    trigger_source = _normalize_trigger_source(
+        trigger_source, waveform="Sine sweep", allow_external=True
     )
 
     def prepare_configuration(
@@ -2273,7 +2275,6 @@ def configure_sine_sweep(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=validation_only_feature,
     )
     (
         start_frequency,
@@ -2422,8 +2423,8 @@ def configure_square_sweep(
 ) -> SquareSweepConfigurationResult:
     """Validate and configure a selected-channel square frequency sweep."""
 
-    trigger_source, validation_only_feature = _prepare_live_sweep_source(
-        trigger_source, trigger_delay_s, waveform="Square sweep"
+    trigger_source = _normalize_trigger_source(
+        trigger_source, waveform="Square sweep", allow_external=True
     )
 
     def prepare_configuration(
@@ -2462,7 +2463,6 @@ def configure_square_sweep(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=validation_only_feature,
     )
     (
         start_frequency,
@@ -2617,8 +2617,8 @@ def configure_ramp_sweep(
 ) -> RampSweepConfigurationResult:
     """Validate and configure a selected-channel ramp frequency sweep."""
 
-    trigger_source, validation_only_feature = _prepare_live_sweep_source(
-        trigger_source, trigger_delay_s, waveform="Ramp sweep"
+    trigger_source = _normalize_trigger_source(
+        trigger_source, waveform="Ramp sweep", allow_external=True
     )
 
     (
@@ -2669,7 +2669,6 @@ def configure_ramp_sweep(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=validation_only_feature,
     )
     return RampSweepConfigurationResult(
         resource=context.resource,
@@ -2804,8 +2803,8 @@ def configure_triangle_sweep(
 ) -> TriangleSweepConfigurationResult:
     """Validate and configure a selected-channel triangle frequency sweep."""
 
-    trigger_source, validation_only_feature = _prepare_live_sweep_source(
-        trigger_source, trigger_delay_s, waveform="Triangle sweep"
+    trigger_source = _normalize_trigger_source(
+        trigger_source, waveform="Triangle sweep", allow_external=True
     )
 
     (
@@ -2851,7 +2850,6 @@ def configure_triangle_sweep(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=validation_only_feature,
     )
     return TriangleSweepConfigurationResult(
         resource=context.resource,
@@ -4144,14 +4142,24 @@ def _resolve_runtime_identity(
     *,
     manager: VisaResourceManager,
     factory: ResourceManagerFactory,
+    backend_selection: VisaBackend,
     support_policy_mode: str,
     expected_model_id: str | None,
 ) -> InstrumentIdentity:
+    """Resolve the detected identity and admit it for the selected backend.
+
+    This is the single live-admission authority: every identify, status,
+    readback, error-queue and control entry point resolves identity here
+    before any control write. The detected model, not an expected or planned
+    model, decides model/backend admission. A genuine simulator session is
+    exempt from the Product Live model/backend restriction.
+    """
+
     parsed_identity = parse_idn(raw_idn)
-    if not (
-        isinstance(factory, SimulatedResourceManagerFactory)
-        and isinstance(manager, SimulatedResourceManager)
-    ):
+    simulated = isinstance(factory, SimulatedResourceManagerFactory) and isinstance(
+        manager, SimulatedResourceManager
+    )
+    if not simulated:
         identity = resolve_supported_identity(
             parsed_identity,
             support_policy_mode=support_policy_mode,
@@ -4181,6 +4189,15 @@ def _resolve_runtime_identity(
             f"{expected_model_id!r}.",
             identity=identity,
         )
+    if not simulated:
+        try:
+            validate_product_live_model_backend(
+                backend_selection,
+                identity.canonical_model_id or "",
+                support_policy_mode=support_policy_mode,
+            )
+        except WavegenError as exc:
+            raise exc.attach_context(identity=identity) from None
     return identity
 
 
@@ -4328,16 +4345,6 @@ def _prepare_trigger(
             f"{waveform} trigger timer is too short for the configured operation."
         )
     return source, timer
-
-
-def _prepare_live_sweep_source(
-    trigger_source: object, trigger_delay_s: object, *, waveform: str
-) -> tuple[str, str | None]:
-    source = _normalize_trigger_source(trigger_source, waveform=waveform, allow_external=True)
-    if trigger_delay_s is not None:
-        return source, "Trigger Delay"
-    feature = "External trigger for ordinary sweeps" if source == "external" else None
-    return source, feature
 
 
 def _prepare_sweep_trigger(
@@ -5020,30 +5027,6 @@ def _normalize_modulation_shape_and_frequency(
             f"{_format_scpi_number(maximum_frequency)} Hz."
         )
     return shape, frequency
-
-
-def _advanced_mode_validation_only_feature(configs: tuple[object, ...]) -> str | None:
-    if any(isinstance(config, (AMConfig, FMConfig, PMConfig, PWMConfig, SumConfig))
-           and config.source != "internal" for config in configs):
-        return "Other channel modulation"
-    if any(
-        isinstance(config, CountedBurstConfig) and config.trigger_delay_s is not None
-        for config in configs
-    ):
-        return "Trigger Delay"
-    if any(
-        isinstance(config, (CountedBurstConfig, GatedBurstConfig))
-        and config.start_phase_deg != 0.0
-        for config in configs
-    ):
-        return "Nonzero Burst start phase"
-    if any(
-        isinstance(config, (AMConfig, FMConfig, PMConfig, PWMConfig, SumConfig))
-        and config.shape != "sine"
-        for config in configs
-    ):
-        return "Non-sine modulation shapes"
-    return None
 
 
 def _validate_modulation_exclusive(
@@ -6893,9 +6876,8 @@ def configure_pulse(
     if verify_readback and not any(value is not None for value in (am, pwm, sum, burst)):
         raise WaveformParameterError("Advanced Mode readback requires an Advanced Mode.")
 
-    preflight = prepare_configuration(
-        _preflight_capabilities_for_configuration(resource_manager_factory)
-    )
+    # Validate parameters before any VISA I/O.
+    prepare_configuration(_preflight_capabilities_for_configuration(resource_manager_factory))
 
     @_guard_other_channel_configuration
     def operate(
@@ -6909,12 +6891,8 @@ def configure_pulse(
             capabilities,
             context.identity.model,
         )
-        recover = selected_channel if (
-            support_policy_mode == SUPPORT_POLICY_MODE_VALIDATION
-            or isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
-        ) else None
         recovering = _check_independent_channel_guard(
-            session, capabilities, context, recover_modulation_receiver=recover
+            session, capabilities, context, recover_modulation_receiver=selected_channel
         )
         (
             frequency,
@@ -7164,7 +7142,6 @@ def configure_pulse(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=_advanced_mode_validation_only_feature(preflight),
     )
     (
         amplitude,
@@ -7753,7 +7730,6 @@ def configure_prbs(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=_advanced_mode_validation_only_feature((normalized_burst,)),
     )
     return PrbsConfigurationResult(
         resource=context.resource,
@@ -8029,7 +8005,6 @@ def update_sine_amplitude(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature="Amplitude Ramp",
     )
     return result
 
@@ -8097,18 +8072,6 @@ def _attempt_sync_off(session: VisaSession, error: WavegenError | KeyboardInterr
     return failure is None
 
 
-def _require_sync_validation(
-    support_policy_mode: str, resource_manager_factory: ResourceManagerFactory | None
-) -> None:
-    if (
-        support_policy_mode == SUPPORT_POLICY_MODE_PRODUCT
-        and not isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
-    ):
-        raise ProductLiveFeatureError(
-            "Sync configuration and ON are outside Product Live feature scope."
-        )
-
-
 def dry_run_sync(model: str, config: SyncConfig) -> SyncDryRunResult:
     """Plan Sync configuration without opening a VISA session."""
 
@@ -8137,7 +8100,6 @@ def configure_sync(
     """Configure the Sync source, mode and polarity with Sync verified OFF."""
 
     commands = _sync_configuration_commands(config)
-    _require_sync_validation(support_policy_mode, resource_manager_factory)
     source = f"CH{config.source_channel}"
     channel_sync = f"OUTPut{config.source_channel}:SYNC"
 
@@ -8194,8 +8156,6 @@ def set_sync_output(
 
     if not isinstance(state, str) or state not in ("on", "off"):
         raise WaveformParameterError("Sync state must be on or off.")
-    if state == "on":
-        _require_sync_validation(support_policy_mode, resource_manager_factory)
     command = f"OUTPut:SYNC {state.upper()}"
 
     def apply(session: VisaSession, context: IdentificationResult) -> None:
@@ -8792,17 +8752,8 @@ def _run_on_supported_instrument(
     resource_manager_factory: ResourceManagerFactory | None,
     support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
     expected_model_id: str | None = None,
-    validation_only_feature: str | None = None,
 ) -> tuple[IdentificationResult, object]:
     factory = resource_manager_factory or create_resource_manager
-    live_feature_error = None
-    if validation_only_feature is not None and support_policy_mode != SUPPORT_POLICY_MODE_VALIDATION:
-        live_feature_error = ProductLiveFeatureError(
-            f"{validation_only_feature} is outside Product Live feature scope."
-        )
-        if not isinstance(factory, SimulatedResourceManagerFactory):
-            raise live_feature_error
-
     backend_selection = normalize_backend(backend)
     resource_name = normalize_resource(resource)
     try:
@@ -8819,11 +8770,6 @@ def _run_on_supported_instrument(
             backend=backend_selection.name,
             transport=transport,
         ) from exc
-
-    # A simulator factory qualifies only when it returns a simulator manager.
-    if live_feature_error is not None and not isinstance(manager, SimulatedResourceManager):
-        live_feature_error.attach_context(backend=backend_selection.name, transport=transport)
-        raise live_feature_error.attach_cleanup_errors(_close_resource_manager(manager))
 
     session: VisaSession | None = None
     identity: InstrumentIdentity | None = None
@@ -8859,6 +8805,7 @@ def _run_on_supported_instrument(
                         raw_idn,
                         manager=manager,
                         factory=factory,
+                        backend_selection=backend_selection,
                         support_policy_mode=support_policy_mode,
                         expected_model_id=expected_model_id,
                     )
@@ -9123,7 +9070,6 @@ def query_waveform_settings(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature="Waveform settings readback",
     )
     return WaveformSettingsResult(
         context.resource, context.backend, context.transport, context.identity,
@@ -9171,7 +9117,6 @@ def query_output_settings(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature="Output settings readback",
     )
     return OutputSettingsResult(
         context.resource, context.backend, context.transport, context.identity, selected, settings
@@ -9210,7 +9155,6 @@ def query_sync_settings(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature="Sync settings readback",
     )
     return SyncSettingsResult(
         context.resource, context.backend, context.transport, context.identity, selected, settings
@@ -9768,7 +9712,6 @@ def _write_to_supported_instrument(
     independent_channel_guard: bool = False,
     verify_readback: bool = False,
     waveform_readback_headers: tuple[str, ...] = (),
-    validation_only_feature: str | None = None,
 ) -> IdentificationResult:
     def write_commands(
         session: VisaSession,
@@ -9808,7 +9751,6 @@ def _write_to_supported_instrument(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=validation_only_feature,
     )
     return context
 
@@ -9962,7 +9904,6 @@ def _prepare_and_write_to_supported_instrument(
     independent_channel_guard: bool = False,
     verify_readback: bool = False,
     waveform_readback_headers: tuple[str, ...] = (),
-    validation_only_feature: str | None = None,
 ) -> tuple[IdentificationResult, tuple[object, ...]]:
     preflight = prepare_configuration(
         _preflight_capabilities_for_configuration(resource_manager_factory)
@@ -9984,10 +9925,12 @@ def _prepare_and_write_to_supported_instrument(
         )
         recovering = False
         if independent_channel_guard:
-            recover = selected_channel if (
-                support_policy_mode == SUPPORT_POLICY_MODE_VALIDATION
-                or isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
-            ) and any(cmd == "SOURce1:AM:STATe OFF" for cmd in preflight[1]) else None
+            # Receiver reconfiguration (the plan turns every advanced mode
+            # OFF) may release an existing other-channel modulation route
+            # under the same both-outputs-OFF safety flow in every mode.
+            recover = selected_channel if any(
+                cmd == "SOURce1:AM:STATe OFF" for cmd in preflight[1]
+            ) else None
             recovering = _check_independent_channel_guard(
                 session, capabilities, context, recover_modulation_receiver=recover
             )
@@ -10022,9 +9965,6 @@ def _prepare_and_write_to_supported_instrument(
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
-        validation_only_feature=(
-            validation_only_feature or _advanced_mode_validation_only_feature(preflight[0])
-        ),
     )
     if not isinstance(values, tuple):  # pragma: no cover - defensive invariant
         raise RuntimeError("configuration completed without prepared values")
@@ -10144,6 +10084,7 @@ def read_error_queue(
                         raw_idn,
                         manager=manager,
                         factory=factory,
+                        backend_selection=backend_selection,
                         support_policy_mode=support_policy_mode,
                         expected_model_id=expected_model_id,
                     )

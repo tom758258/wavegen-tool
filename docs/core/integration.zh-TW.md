@@ -14,7 +14,7 @@
 Dry-run 與模擬使用精確已註冊的 `keysight-33510b`、`keysight-33512b` 或 `keysight-33521b`，不得將規劃身分當成實際偵測結果。
 
 - Live 僅開啟明確 Resource 並查詢 `*IDN?`，回應須含精確四個非空欄位。
-- 一般 Product 模式的製造商／型號須符合 Product Live 範圍；明確 Contributor Validation 模式可另外接收已註冊 33510B。
+- 一般 Product 模式的製造商／型號須符合 Product Live 範圍；明確 Contributor Validation 模式以相同操作進行驗證，包含 Product Live 連線範圍外的組合。
 - 接受製造商 `Keysight Technologies` 與 `Agilent Technologies`。
 - Adapter 提供的預期型號只作為比對防護，須等於實際身分解析的 Canonical Model ID，不得取代偵測身分。
 
@@ -29,7 +29,7 @@ Dry-run 與模擬使用精確已註冊的 `keysight-33510b`、`keysight-33512b` 
 
 ## 支援政策
 
-一般 Product Live 限於 33512B 與 33521B 的已開放操作。33510B 支援無硬體規劃與 Contributor Validation，不授予一般 Product Live，也不自動更新支援資訊。不得由相近型號、Dry-run、模擬、Resource 字串或安裝的 Backend 推斷支援。
+Product Live 依各型號能力與[支援型號](supported-models.zh-TW.md)的連線範圍支援 33510B、33512B 與 33521B：33510B 不支援任意波形，33521B 不支援雙通道操作，33512B 須使用 `system` Backend（該型號拒絕 `@py`）。Contributor Validation 不改變此支援範圍。不得由相近型號、Dry-run、模擬、Resource 字串或安裝的 Backend 推斷支援。
 
 ## Dry-run 邊界
 
@@ -37,7 +37,7 @@ Dry-run 驗證規劃型號並回傳有序、結構化且 `executed` 為 false �
 
 ## Arbitrary 操作
 
-- `run_arbitrary(command, arguments, model=...)` 進行無 VISA 規劃；以 `run_arbitrary(command, arguments, resource=..., backend=..., resource_manager_factory=...)` 搭配模擬器 Factory 執行模擬。實體執行限於明確 Contributor Validation：傳入 `resource=...` 與 `support_policy_mode="validation"`。
+- `run_arbitrary(command, arguments, model=...)` 進行無 VISA 規劃；以 `run_arbitrary(command, arguments, resource=..., backend=..., resource_manager_factory=...)` 搭配模擬器 Factory 執行模擬。實體執行傳入 `resource=...` 與一般 Core 選項；Contributor Validation 另加 `support_policy_mode="validation"`。
 - 命令及引數依 [Worker Arbitrary 合約](../contracts/wavegen-worker-contract.md#command-arguments)；CSV 由 Core 開啟。從本機 JSON 載入序列可使用 `read_arbitrary_sequence_file(path)`。
 
 使用 `inspect_arbitrary_csv(path, preview_max_points=2000)` 檢查檔案，與上傳共用 CSV Parser。不可變的 `ArbitraryCsvInspection` 包含：
@@ -95,7 +95,7 @@ Live 須明確提供精確 Resource；Core 在建立 Resource Manager 前分類�
 | 選擇 | 正規化 Backend | Direct Live 傳輸 |
 | --- | --- | --- |
 | 省略、空字串或 `system`（大小寫不敏感） | `system_visa` | USB、TCPIP/LAN |
-| `@py` | `pyvisa_py` | 僅 TCPIP/LAN |
+| `@py` | `pyvisa_py` | 僅 TCPIP/LAN，33512B 除外（拒絕） |
 | `@bt` | `pyvisa_bt` | 無 |
 
 `system` 明確選用 IVI（`@ivi`）；`@py` 明確選用 PyVISA-py。`PYVISA_LIBRARY` 無法覆寫 Wavegen 選用的 wrapper 或指定自訂 VISA 程式庫。Backend 載入失敗時不會自動切換。Direct Identify／Control 拒絕 GPIB、ASRL、PXI、VXI、未知 Transport 與未支援的 Backend／Transport 組合。

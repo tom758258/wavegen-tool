@@ -23,7 +23,7 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
   fileGate = null, rejectSequenceName = null, simulateFocusLoss = false, nativeDisabledFocus = false, workflowReview = null,
   rejectDetails = null, workflowDiscardBusy = false, loseWorkflowCsv = false,
   invalidDiscardTokens = [], initialRead = null, acceptReads = false,
-  originStorage = new Map(), cookies = new Map(), desktop = false, userAgent = "Chromium" } = {}) {
+  originStorage = new Map(), cookies = new Map(), desktop = false, userAgent = "Chromium", acceptJobs = false } = {}) {
   const elements = new Map();
   const requests = [];
   const sources = [];
@@ -243,7 +243,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status", "trigger"],
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
-    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
+    }, { model_id: "keysight-33512b", display_name: "33512B", product_live: true,
+      product_live_connections: {system:["usb","tcpip"],"@py":[]},
+      capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status", "trigger"],
       settings_metadata: {limits:{frequency_hz:[1e-6,20e6],ramp_triangle_max_frequency_hz:200e3,voltage_by_load:{
@@ -314,6 +316,19 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       const accepted = {job_id:"read-"+(++readCounter),action:body.action,channel:body.arguments?.channel ?? null,
         mode:context.mode,model_id:context.planning_model,context_revision:context.revision,status:"running",
         revision:1,sequence:readCounter,created_at:"2026-12-04T00:00:00.000001Z",cancellable:true};
+      context.active_job=accepted;
+      currentJobs=[accepted,...currentJobs]; payload=accepted;
+    }
+    else if (url === "/api/authorization" && options.method === "POST") {
+      context.authorized = JSON.parse(options.body).authorized;
+      context.revision++;
+      payload = { ...context };
+    }
+    else if (url === "/api/jobs" && options.method === "POST" && acceptJobs) {
+      const body = JSON.parse(options.body);
+      const accepted = {job_id:"accepted-"+(++readCounter),action:body.action,
+        channel:body.arguments?.channel ?? null,mode:context.mode,
+        context_revision:context.revision,sequence:readCounter,status:"running",revision:1,cancellable:false};
       context.active_job=accepted;
       currentJobs=[accepted,...currentJobs]; payload=accepted;
     }
@@ -573,6 +588,7 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   assert.ok(ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
   ui.get("support-py").listeners.get("click")();
   assert.ok(!ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
+  assert.ok(ui.get("info-content").textContent.includes("Not supported on this backend"));
   assert.equal(ui.context.backend, "system");
   ui.document.listeners.get("keydown")({key:"Escape"});
   assert.equal(ui.get("info").hidden,true);
@@ -1567,7 +1583,7 @@ test("confirmed channel relationships guide independent operations without repla
     }}});
   await settled();
   assert.equal(partial.get("relationship-guidance").hidden, false);
-  assert.ok(partial.get("relationship-status").textContent.includes("Unavailable"));
+  assert.equal(partial.get("relationship-status").textContent, "CH2 → CH1 Other-channel modulation · Partial");
   assert.equal(partial.get("workspace-off").disabled, false);
   assert.equal(partial.get("workspace-on").disabled, true);
   assert.ok(partial.requests.every(r => r.method === "GET"));
@@ -1945,7 +1961,7 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
         assert.equal(other.args[key].source, "ch2");
         assert.ok(!("shape" in other.args[key]));
         assert.ok(!("modulation_frequency_hz" in other.args[key]));
-        assert.equal(editorApi.payload(entry, carrier, draft, meta, "live", 1), null);
+        assert.equal(editorApi.payload(entry, carrier, draft, meta, "live", 1).args[key].source, "ch2");
       }
     }
   }
@@ -1955,7 +1971,7 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
   assert.ok(!("trigger_delay_s" in omitted));
   draft.delay_enabled = true;
   assert.equal(editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst.trigger_delay_s, 0);
-  assert.ok(!("trigger_delay_s" in editorApi.payload(counted, "sine", draft, meta, "live", 1).args.burst));
+  assert.equal(editorApi.payload(counted, "sine", draft, meta, "live", 1).args.burst.trigger_delay_s, 0);
   for (const [input, factor, expected] of [
     ["0", 1e-9, 0], ["4", 1e-9, 4e-9], ["8", 1e-9, 8e-9], ["12", 1e-9, 12e-9],
     ["28", 1e-9, 28e-9], ["100", 1e-9, 100e-9], ["1000", 1e-9, 1e-6],
@@ -1971,7 +1987,7 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
       else {
         assert.equal((result.args.burst ?? result.args).trigger_delay_s, expected);
         const live = editorApi.payload(entry, "sine", values, meta, "live", 1).args;
-        assert.ok(!("trigger_delay_s" in (live.burst ?? live)));
+        assert.equal((live.burst ?? live).trigger_delay_s, expected);
       }
     }
   }
@@ -1984,6 +2000,14 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
   const gated = {...counted, key: "gated"};
   assert.deepEqual(editorApi.payload(gated, "sine", draft, meta, "simulate", 1).args.burst,
     {start_phase_deg: 0, polarity: "normal", mode: "gated"});
+  const liveAm = {key: "am", advanced: "am", category: "modulation", actions};
+  const amDraft = {...editorApi.defaults(liveAm, "sine"), shape: "square"};
+  assert.equal(editorApi.payload(liveAm, "sine", amDraft, meta, "live", 1).args.am.shape, "square");
+  const phaseDraft = {...editorApi.defaults(counted, "sine"), start_phase_deg: 90};
+  assert.equal(editorApi.payload(counted, "sine", phaseDraft, meta, "live", 1).args.burst.start_phase_deg, 90);
+  const sweepEntry = {key: "frequency-sweep", category: "sweep", actions: ["configure-sine-sweep"]};
+  const sweepDraft = {...editorApi.defaults(sweepEntry, "sine"), trigger_source: "external"};
+  assert.equal(editorApi.payload(sweepEntry, "sine", sweepDraft, meta, "live", 1).args.trigger_source, "external");
   for (const key of ["frequency-sweep", "list-sweep"]) {
     const entry = {key, category: "sweep", actions: ["configure-sine-sweep"]};
     const d = editorApi.defaults(entry, "sine");
@@ -2745,7 +2769,7 @@ test("periodic preview preserves peaks at large absolute phase boundaries", () =
 });
 
 
-test("joint workspaces retain explicit group and coupling payloads and keep Live gated", async () => {
+test("joint workspaces retain explicit group and coupling payloads and open Live", async () => {
   let accept = false;
   const prompts = [];
   const ui = browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
@@ -2860,11 +2884,19 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
     detected_model:"keysight-33512b",authorized:true}});
   await settled();
   live.get("category-dual-channel").listeners.get("click")();
-  assert.equal(live.get("workspace-reason").textContent,"Product Live not admitted");
+  assert.equal(live.get("workspace-reason").textContent,"");
   live.get("category-arbitrary").listeners.get("click")();
   live.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
   live.inspect().refresh();
+  assert.equal(live.get("workspace-reason").textContent,"");
   assert.ok(live.requests.every(x=>x.method==="GET"));
+  const unauthorized=browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
+    detected_model:"keysight-33512b",authorized:false}});
+  await settled();
+  unauthorized.get("category-dual-channel").listeners.get("click")();
+  const writeButtons=descendants(unauthorized.get("workspace-extra-actions")).filter(n=>n.listeners?.has("click"));
+  assert.ok(writeButtons.some(n=>n.disabled));
+  assert.ok(writeButtons.some(n=>!n.disabled)); // Group OFF needs no write authorization.
 });
 
 test("tracked editor and arbitrary previews preserve physical units, bounds and unknown timing", () => {
@@ -3224,6 +3256,135 @@ test("Stage 4 workspace previews and confirmed CSV provenance survive unrelated 
 });
 
 
+test("Live CSV playback eligibility follows the explicit upload, not simulator provenance", async () => {
+  const descendants = n => [n,...(n.children??[]).flatMap(descendants)];
+  const inspection={source_id:"live-source-a",sample_count:8,min_sample:-1,max_sample:1,
+    preview_representation:"samples",preview:[[0,-1],[7,1]]};
+  const entry=data=>({state:"available",data});
+  const catalog=entry({names:[],known_segments:{},free_points:100,catalog_truncated:false});
+  const basic=entry({function:"SIN",output_state:"off"});
+  const advanced=entry({advanced_mode:"CW",settings:{}});
+  const topology=entry({frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{tracking:"off",combine_source:"none",output_state:"off"},
+      "2":{tracking:"off",combine_source:"none",output_state:"off"}}});
+  const ui=browser({selection:{mode:"live",resource:"fixture",backend:"system",
+    detected_model:"keysight-33512b",authorized:true,readback:{
+      "1:basic":basic,"2:basic":basic,"1:advanced":advanced,"2:advanced":advanced,
+      topology,"1:catalog":catalog}},
+    stagedFile:{file_token:"live-token",inspection},acceptJobs:true});
+  await settled();
+  ui.get("category-arbitrary").listeners.get("click")();
+  ui.get("command-list").children.flatMap(p=>p.children)
+    .find(b=>b.id==="command-arbitrary-waveform").listeners.get("click")();
+  const button=label=>[...descendants(ui.get("workspace-info")),
+    ...descendants(ui.get("workspace-extra-actions"))]
+    .find(n=>n.textContent===label&&n.listeners?.has("click"));
+  const observe=async jobs=>{
+    if (jobs) ui.setJobs(jobs);
+    ui.peer.get("message")();
+    await settled();
+  };
+  const input=ui.get("stage4-file-csv");
+  input.files=[{name:"live.csv"}];
+  await input.listeners.get("change")(); await settled();
+  assert.equal(button("Upload CSV").disabled,false,"upload enabled");
+  assert.equal(button("Apply playback").disabled,true,"staged not uploaded");
+  catalog.data.names=["WAVE_A"];
+  await observe();
+  assert.equal(button("Apply playback").disabled,true,"same-name catalog not proof");
+  catalog.data.names=[];
+  await observe();
+  await button("Upload CSV").listeners.get("click")(); await settled();
+  const job=ui.context.active_job;
+  assert.equal(job.action,"upload-arbitrary");
+  assert.equal(button("Apply playback").disabled,true,"upload running");
+  catalog.data.names=["WAVE_A"];
+  const done={...job,status:"finished",revision:2};
+  ui.context.active_job=null; ui.setJobs([done]);
+  ui.setDetail(job.job_id,{...done,result:{name:"WAVE_A",channel:1}});
+  ui.beforeObservation(()=>{throw new Error("Fixture observation unavailable");});
+  ui.sources.at(-1).emit("finished",done); await settled();
+  assert.equal(button("Apply playback").disabled,true,"failed observation fences playback");
+  ui.peer.get("focus")();
+  await settled();
+  assert.deepEqual(catalog.data.known_segments,{});
+  assert.equal(button("Apply playback").disabled,false,"observation recovers the admitted upload");
+  const name=ui.get("stage4-csv-name");
+  name.value="WAVE_B"; name.listeners.get("input")();
+  assert.equal(button("Apply playback").disabled,true,"renamed away");
+  name.value="WAVE_A"; name.listeners.get("input")();
+  assert.equal(button("Apply playback").disabled,false,"renamed back");
+  catalog.data.catalog_truncated=true; catalog.data.names=["OTHER"];
+  await observe();
+  assert.equal(button("Apply playback").disabled,false,"truncated cannot disprove");
+  catalog.data.catalog_truncated=false; catalog.data.names=["WAVE_A"];
+  await observe();
+  assert.equal(button("Apply playback").disabled,false,"catalog restored");
+  catalog.state="stale"; await observe();
+  assert.equal(button("Apply playback").disabled,true,"stale catalog");
+  catalog.state="available"; await observe();
+  assert.equal(button("Apply playback").disabled,false,"catalog current again");
+  const clearOther={...done,action:"clear-arbitrary-memory",job_id:"peer-clear-ch2",channel:2,sequence:done.sequence+1};
+  await observe([clearOther,done]);
+  assert.equal(button("Apply playback").disabled,false,"a clear on CH2 preserves CH1");
+  const clear={...clearOther,job_id:"peer-clear-ch1",channel:1,sequence:done.sequence+2};
+  const replacement={...done,job_id:"peer-upload",sequence:done.sequence+3};
+  // This tab sees only the final catalog, where the peer has reused WAVE_A.
+  await observe([replacement,clear,clearOther,done]);
+  assert.equal(button("Apply playback").disabled,true,"clear withdraws the old CSV proof");
+  await button("Apply playback").listeners.get("click")();
+  const requests=ui.requests.filter(r=>r.method==="POST" && r.url==="/api/jobs");
+  assert.deepEqual(requests.map(r=>JSON.parse(r.body).action),["upload-arbitrary"]);
+  const source=ui.get("stage4-source");
+  source.value="memory"; source.listeners.get("change")();
+  const memory=ui.get("stage4-memory");
+  memory.value="WAVE_A"; memory.listeners.get("change")();
+  assert.equal(button("Apply playback").disabled,false,"memory source by name");
+  // Removing Live write authorization blocks playback again.
+  const authorized=ui.get("authorized");
+  authorized.checked=false; await authorized.listeners.get("change")(); await settled();
+  assert.equal(button("Apply playback").disabled,true,"authorization missing");
+});
+
+test("relationship area state matches the overview for partial topology failures", async () => {
+  const entry=data=>({state:"available",data});
+  const basic=entry({function:"SIN",output_state:"off"});
+  const advanced=entry({advanced_mode:"CW",settings:{}});
+  const topologyData={frequency_coupling:{enabled:false},voltage_coupling:false,
+    channel_status:{"1":{tracking:"off",combine_source:"none"},
+      "2":{tracking:"off",combine_source:"none"}}};
+  const cases=[
+    ["live",{state:"error",data:topologyData},advanced,advanced,"Partial · Stale","Partial"],
+    ["live",{state:"error"},advanced,advanced,"Partial","Partial"],
+    ["live",entry(topologyData),{state:"error"},advanced,"Partial","Partial"],
+    ["live",{state:"stale",data:topologyData},{state:"stale",data:advanced.data},
+      {state:"stale",data:advanced.data},"Stale",null],
+    ["live",{state:"error"},{state:"error"},{state:"error"},"Unavailable",null],
+    ["live",undefined,undefined,undefined,"Unavailable",null],
+    ["simulate",{state:"error"},advanced,advanced,"Partial","Simulate · Partial"],
+    ["simulate",undefined,undefined,undefined,"Unknown",null],
+    ["dry-run",undefined,undefined,undefined,"Unavailable","Dry-run"],
+  ];
+  for (const [mode,topology,adv1,adv2,expected,overview] of cases) {
+    const readback={"1:basic":basic,"2:basic":basic};
+    if (topology) readback.topology=topology;
+    if (adv1) readback["1:advanced"]=adv1;
+    if (adv2) readback["2:advanced"]=adv2;
+    const ui=browser({selection:{mode,resource:"fixture",detected_model:"keysight-33512b",
+      planning_model:"keysight-33512b",authorized:true,readback}});
+    await settled();
+    assert.equal(ui.get("relationship-status").textContent,expected,mode+" "+expected);
+    if (overview) assert.equal(ui.get("live-state").textContent,overview,mode+" overview");
+  }
+  const complete=browser({selection:{mode:"live",resource:"fixture",
+    detected_model:"keysight-33512b",authorized:true,readback:{
+      "1:basic":basic,"2:basic":basic,"1:advanced":advanced,"2:advanced":advanced,
+      topology:entry(topologyData)}}});
+  await settled();
+  assert.equal(complete.get("relationship-status").textContent,"Independent");
+  assert.equal(complete.get("live-state").textContent,"Available");
+});
+
 test("Stage 4 readback transitions preserve the visible memory draft and current evidence", async () => {
   const descendants = n => [n,...(n.children??[]).flatMap(descendants)];
   const open = (ui,category,key) => {
@@ -3567,7 +3728,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   for (const [fixture,allowed] of [
     [single,false],
     [browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
-      detected_model:"keysight-33512b",authorized:true}}),false],
+      detected_model:"keysight-33512b",authorized:true}}),true],
     [browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"}}),false],
     [browser({selection:{planning_model:"keysight-33512b"}}),true],
   ]) {
@@ -4516,7 +4677,7 @@ test("workflow output channel choices respect model and Live policy", async () =
   for (const [selection, expected] of [
     [{planning_model:"keysight-33521b"}, ["1"]],
     [{planning_model:"keysight-33512b"}, ["1","2","all"]],
-    [{planning_model:"keysight-33512b",mode:"live",detected_model:"keysight-33512b",resource:"fixture",authorized:true}, ["1","2"]],
+    [{planning_model:"keysight-33512b",mode:"live",detected_model:"keysight-33512b",resource:"fixture",authorized:true}, ["1","2","all"]],
   ]) {
     const ui=browser({selection});
     await settled();
@@ -4634,7 +4795,7 @@ test("nested workflow native import preserves review until confirmed replacement
 
 test("workflow review rejection retains structured reason and translates on language change", async () => {
   for(const [code,reason,english,chinese,limit] of [
-    ["unsupported_instrument","product_live_feature","not admitted in Product Live","尚未開放實機操作"],
+    ["unsupported_instrument","product_live_feature","not supported for live operation on this connection","此連線不支援此功能的實機操作"],
     ["waveform_parameter_error","workflow_channel","does not support this step's channel","不支援此步驟的通道"],
     ["waveform_parameter_error","workflow_two_channel","requires a two-channel model","需要雙通道型號"],
     ["waveform_parameter_error","arbitrary_unsupported","does not support Arbitrary operations","不支援任意波形操作"],
@@ -6668,8 +6829,7 @@ test("instrument-wide trigger evidence preserves configuration and workflow trig
     scoped.setJobs([historical]);scoped.setDetail(historical.job_id,historical);
     await settled();
     openWorkspace(scoped,"arbitrary","native-sequence");await settled();
-    assert.equal(scoped.get("latest-result").textContent.includes("Bus Trigger (instrument-wide)"),mode==="simulate");
-    if(mode==="live") assert.ok(scoped.get("workspace-info").textContent.includes("Product Live not admitted"));
+    assert.equal(scoped.get("latest-result").textContent.includes("Bus Trigger (instrument-wide)"),true);
     scoped.get("history").children[0].children[0].children[0].listeners.get("click")();
     await settled();
     const detail=JSON.parse(scoped.get("result").textContent);
@@ -7309,5 +7469,141 @@ test("confirmed Arbitrary names block new sequence creation but not local editin
     catalog.state="stale";ui.peer.get("focus")();await settled();assert.equal(find().disabled,false);
     catalog.state="available";catalog.data.names=["OTHER"];ui.peer.get("focus")();await settled();assert.equal(find().disabled,false);
     catalog.data.names=["TEST_SEQ"];ui.peer.get("focus")();await settled();assert.equal(find().disabled,true);
+  }
+});
+
+test("group ON confirmation and amplitude ramp text name the actual mode", async () => {
+  const available = data => ({state: "available", data});
+  const state = {tracking: "off", combine_source: "none", function: "SIN", output_state: "off"};
+  const readback = () => ({
+    topology: available({frequency_coupling: {enabled: false}, voltage_coupling: false,
+      channel_status: {"1": state, "2": state}}),
+    "1:basic": available({function: "SIN", output_state: "off"}),
+    "2:basic": available({function: "SIN", output_state: "off"}),
+    "1:advanced": available({advanced_mode: "CW", settings: {}}),
+    "2:advanced": available({advanced_mode: "CW", settings: {}}),
+    sync: available({settings: {sync_state: "off"}}),
+  });
+  const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
+  for (const [mode, en, zh, forbidden] of [
+    ["live", "live instrument", "實機", /simulated|模擬/],
+    ["simulate", "simulated", "模擬", /live instrument|實機/],
+    ["dry-run", "No output will change", "不會變更輸出", /simulated|live instrument|模擬|實機/],
+  ]) {
+    let accept = false;
+    const prompts = [];
+    const ui = browser({
+      selection: {mode, planning_model: "keysight-33512b", readback: readback(),
+        ...(mode === "live" ? {resource: "TCPIP::fixture::INSTR",
+          detected_model: "keysight-33512b", authorized: true} : {})},
+      lostPath: "/api/jobs", rejectMutation: true,
+      confirmGroupOn: message => { prompts.push(message); return accept; },
+    });
+    await settled();
+    openWorkspace(ui, "dual-channel", "group-output");
+    const button = () => [...walk(ui.get("workspace-info")),
+      ...walk(ui.get("workspace-extra-actions"))]
+      .find(n => ["Turn All ON", "全部開啟"].some(label => n.textContent.endsWith(label)) && n.listeners?.has("click"));
+    assert.equal(button().disabled, false, mode);
+    await button().listeners.get("click")(); await settled();
+    assert.equal(ui.requests.filter(r => r.method === "POST").length, 0, mode + " cancel");
+    assert.ok(prompts.at(-1).includes(en), prompts.at(-1));
+    assert.ok(!forbidden.test(prompts.at(-1)), prompts.at(-1));
+    ui.get("language").listeners.get("click")(); await settled();
+    accept = false;
+    await button().listeners.get("click")(); await settled();
+    assert.ok(prompts.at(-1).includes(zh), prompts.at(-1));
+    assert.ok(!forbidden.test(prompts.at(-1)), prompts.at(-1));
+    ui.get("language").listeners.get("click")(); await settled();
+    accept = true;
+    await button().listeners.get("click")(); await settled();
+    const posts = ui.requests.filter(r => r.method === "POST" && r.url === "/api/jobs");
+    assert.equal(posts.length, 1, mode + " accept");
+    assert.deepEqual(JSON.parse(posts[0].body).arguments,
+      {channel: "all", enabled: true, confirm_output: true});
+    openWorkspace(ui, "workflows", "amplitude-ramp");
+    assert.ok(!/Simulate and Dry-run only|僅適用模擬及規劃/.test(
+      ui.get("workspace-purpose").textContent), ui.get("workspace-purpose").textContent);
+    assert.ok(!/Simulate \/ Dry-run only|僅模擬／規劃/.test(
+      ui.get("workspace-info").textContent), mode);
+  }
+});
+
+test("overview state includes live topology without masking partial failures", async () => {
+  const available = data => ({state: "available", data});
+  const error = {state: "error", error: {code: "readback_failed"}};
+  const basic = available({function: "SIN", output_state: "off"});
+  const advanced = available({advanced_mode: "CW", settings: {}});
+  const topologyData = {frequency_coupling: {enabled: false}, voltage_coupling: false,
+    channel_status: {"1": {tracking: "off", combine_source: "none"},
+      "2": {tracking: "off", combine_source: "none"}}};
+  const dual = () => ({
+    "1:basic": basic, "2:basic": basic,
+    "1:advanced": advanced, "2:advanced": advanced,
+    topology: available(topologyData),
+  });
+  const cases = [
+    ["live", "keysight-33512b", dual(), "Available", "ok"],
+    ["live", "keysight-33512b", {...dual(), topology: error}, "Partial", "warning"],
+    ["live", "keysight-33512b",
+      {...dual(), topology: {state: "stale", data: topologyData}}, "Partial", "warning"],
+    ["live", "keysight-33512b",
+      Object.fromEntries(Object.entries(dual()).filter(([key]) => key !== "topology")),
+      "Partial", "warning"],
+    ["live", "keysight-33512b", {...dual(), "1:basic": error}, "Partial", "warning"],
+    ["live", "keysight-33512b",
+      Object.fromEntries(Object.keys(dual()).map(key => [key, error])),
+      "Read failed", "error"],
+    ["simulate", "keysight-33512b", {...dual(), topology: error},
+      "Simulate · Partial", "warning"],
+    ["simulate", "keysight-33512b", dual(), "Simulate · Available", "ok"],
+    ["live", "keysight-33521b",
+      {"1:basic": basic, "1:advanced": advanced}, "Available", "ok"],
+    ["live", "keysight-33521b",
+      {"1:basic": basic, "1:advanced": error}, "Partial", "warning"],
+    ["dry-run", "keysight-33512b", {...dual(), topology: error}, "Dry-run", "idle"],
+  ];
+  for (const [mode, model, readback, label, tone] of cases) {
+    const ui = browser({selection: {mode, planning_model: model, readback,
+      ...(mode === "live" ? {resource: "TCPIP::fixture::INSTR", detected_model: model} : {})}});
+    await settled();
+    assert.equal(ui.get("live-state").textContent, label, mode + " " + model);
+    assert.equal(ui.get("live-state").className, "state-indicator state-" + tone);
+    assert.ok(ui.requests.every(r => r.method === "GET"));
+  }
+});
+
+test("workflow output confirmation names live, simulated, and planned output", async () => {
+  for (const [mode, en, review, forbidden] of [
+    ["live", "live instrument output", "Live Output ON requires explicit confirmation", /simulated|planned/i],
+    ["simulate", "simulated output", "Simulated Output ON requires explicit confirmation", /live instrument|planned/i],
+    ["dry-run", "No output will change", "Planned Output ON requires explicit confirmation", /live instrument|simulated/i],
+  ]) {
+    let accept = false;
+    const prompts = [];
+    const ui = browser({
+      selection: {mode, planning_model: "keysight-33512b",
+        ...(mode === "live" ? {resource: "TCPIP::fixture::INSTR",
+          detected_model: "keysight-33512b", authorized: true} : {})},
+      confirmGroupOn: message => { prompts.push(message); return accept; },
+      workflowReview: {status: "planned", execution_units: 1, step_count: 1,
+        loop_count: 1, channels: [1], total_wait_seconds: 0, writes: true,
+        enables_output: true, steps: []},
+    });
+    await settled();
+    openWorkspace(ui, "workflows", "timed-output");
+    await ui.get("workflow-review").listeners.get("click")(); await settled();
+    assert.equal(ui.get("workflow-run").disabled, false, mode);
+    assert.ok(ui.get("workflow-review-result").textContent.includes(review), mode);
+    assert.ok(!forbidden.test(ui.get("workflow-review-result").textContent), mode);
+    await ui.get("workflow-run").listeners.get("click")(); await settled();
+    assert.equal(ui.requests.filter(r => r.method === "POST" && r.url === "/api/jobs").length, 0, mode);
+    assert.ok(prompts.at(-1).includes(en), prompts.at(-1));
+    assert.ok(!forbidden.test(prompts.at(-1)), prompts.at(-1));
+    accept = true;
+    await ui.get("workflow-run").listeners.get("click")(); await settled();
+    const posts = ui.requests.filter(r => r.method === "POST" && r.url === "/api/jobs");
+    assert.equal(posts.length, 1, mode);
+    assert.equal(JSON.parse(posts[0].body).arguments.confirm_output, true);
   }
 });

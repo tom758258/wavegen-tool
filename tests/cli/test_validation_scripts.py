@@ -1818,7 +1818,7 @@ def test_full_sync_case_attempts_off_and_fails_if_off_is_unconfirmed(sync_case_r
                    for reason in result["case"]["failure_reasons"])
 
 
-def test_trigger_validation_guard_keeps_pending_model_out_of_product(monkeypatch, capsys):
+def test_trigger_product_live_and_contributor_guard_for_33510b(monkeypatch, capsys):
     from wavegen_tool_cli.cli import main
     from wavegen_tool_core import visa
     from wavegen_tool_core.simulator import Simulated33521BState, SimulatedResourceManager
@@ -1840,9 +1840,11 @@ def test_trigger_validation_guard_keeps_pending_model_out_of_product(monkeypatch
         return manager
     monkeypatch.setattr(visa, "create_resource_manager", factory)
     common = ["trigger", "--resource", USB_RESOURCE, "--json"]
-    assert main(common) != 0
-    assert writes == []
+    # Product Live no longer needs the contributor flag for 33510B.
+    assert main(common) == 0
+    assert writes == ["*TRG"]
     capsys.readouterr()
+    writes.clear()
     assert main(common + ["--validation-allow-pending-live-support", "--model", "keysight-33512b"]) != 0
     assert writes == []
     capsys.readouterr()

@@ -31,7 +31,12 @@ def test_capabilities_json_matches_core_registry(capsys, model_id, canonical_mod
     assert len(lines) == 1
     payload = json.loads(lines[0])
     metadata = payload.pop("settings_metadata")
-    assert metadata["product_live_model"] is (model_id != "keysight-33510b")
+    assert metadata["product_live_model"] is True
+    assert metadata["operations"]
+    assert all(
+        operation["product_live"] == "admitted"
+        for operation in metadata["operations"].values()
+    )
     assert "sine" in metadata["waveforms"]
     sources = metadata["modulation_sources"]
     assert sources["configurable_by_channel"]["1"] == (

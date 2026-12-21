@@ -4,7 +4,7 @@ import pytest
 
 from wavegen_tool_core import Simulated33521BState, run_dual_channel, visa
 from wavegen_tool_core.errors import (
-    UnsupportedInstrumentError, WaveformParameterError, WaveformVerificationError,
+    WaveformParameterError, WaveformVerificationError,
     WavegenError,
 )
 from wavegen_tool_core.identity import SUPPORT_POLICY_MODE_VALIDATION
@@ -55,10 +55,6 @@ def test_group_plan_admitted_only_on_dual_channel_models(model):
     assert not plan["executed"]
     with pytest.raises(WaveformParameterError):
         run_dual_channel("output", {"channel": "all", "enabled": True}, model="keysight-33521b")
-    with pytest.raises(UnsupportedInstrumentError):
-        run_dual_channel("output", {"channel": "all", "enabled": True},
-                         resource="USB0::0x0000::0x0000::FAKE::INSTR",
-                         resource_manager_factory=lambda _: pytest.fail("Product Live opened VISA"))
 
 
 def test_frequency_coupling_ratio_offset_and_independent_guard(joint):

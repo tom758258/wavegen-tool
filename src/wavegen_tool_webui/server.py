@@ -371,13 +371,20 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
     @app.post("/api/arbitrary/files/{kind}/{channel}")
     async def receive_file(kind: Literal["csv", "sequence", "workflow-csv"], channel: int,
                            revision: int, request: Request, receipt: str | None = None):
+        def effective_model() -> str:
+            selection = jobs.context.selection
+            model = (
+                jobs.context.detected_model if selection.mode == "live"
+                else selection.planning_model
+            )
+            if model is None:
+                raise Rejected("identify_required")
+            return model
+
         def check_current():
             check_epoch(request)
             jobs.check_available(revision)
-            selection = jobs.context.selection
-            caps = capabilities_for_model_id(selection.planning_model)
-            if selection.mode == "live":
-                raise Rejected("operation_not_admitted", 400)
+            caps = capabilities_for_model_id(effective_model())
             if caps is None or not 1 <= channel <= caps.channel_count:
                 raise Rejected("unsupported_channel", 400)
             if caps.max_arbitrary_sample_rate_hz is None:
@@ -386,7 +393,7 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
         try:
             return await files.receive(
                 request.stream(), revision=revision, channel=channel,
-                check_current=check_current, model=jobs.context.selection.planning_model,
+                check_current=check_current, model=effective_model(),
                 sequence=kind == "sequence", workflow=kind == "workflow-csv", receipt=receipt,
             )
         except WavegenError as exc:
@@ -502,8 +509,6 @@ def create_app(*, port: int = PORT, live_factory=None) -> FastAPI:
                     arguments = SineSettings(**SineRequest.model_validate(data.arguments).model_dump())
                 elif data.action == "upload-arbitrary":
                     jobs.check_available(data.revision)
-                    if jobs.context.selection.mode == "live":
-                        raise Rejected("operation_not_admitted", 400)
                     raw = data.arguments
                     if set(raw) != {"channel", "name", "file_token"} or type(raw["channel"]) is not int:
                         raise Rejected("invalid_request", 422)

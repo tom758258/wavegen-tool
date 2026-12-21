@@ -55,7 +55,7 @@ uv run wavegen-tool <command> --help
 - 它明確呼叫 `pyvisa.ResourceManager("@ivi")`。
 - 明確指定 `--backend @py` 則呼叫 `pyvisa.ResourceManager("@py")`。
 - `PYVISA_LIBRARY` 無法覆寫 Wavegen 選用的 wrapper 或指定自訂 VISA 程式庫。所選 Backend 無法載入時，操作會失敗，不會自動切換 Backend。
-- Product Live 仍接受 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN；`@py` 搭配 USB 遭拒絕，`@bt` 沒有 Product Live 範圍。
+- Product Live 接受 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN，但 33512B 須使用 `system`（該型號拒絕 `@py`）；`@py` 搭配 USB 遭拒絕，`@bt` 沒有 Product Live 範圍。
 
 <a id="safe-quick-start"></a>
 
@@ -157,7 +157,7 @@ uv run wavegen-tool identify --json
 | `--model MODEL_ID` | 已註冊的 dry-run／模擬器規劃用型號；選用時預設 `keysight-33521b`（例外見下） |
 | `--json` | 輸出一個 JSON 結果物件 |
 
-`--model` 例外：`capabilities` 必須明確提供 `--model`（及 `--json`）；模擬的 `identify` 與 `read-errors` 不接受 `--model`。其他接受 `--model` 進行 dry-run 或模擬的命令省略時使用 `keysight-33521b`，包括模擬的 `status`、`readback-advanced`、設定讀回、`output`、`sync-output` 與 `trigger`。`--model` 絕不覆寫偵測到的實機身分。
+`--model` 例外：`capabilities` 必須明確提供 `--model`（及 `--json`）；模擬的 `identify` 與 `read-errors` 不接受 `--model`。其他接受 `--model` 進行 dry-run 或模擬的命令省略時使用 `keysight-33521b`，包括模擬的 `status`、`readback-advanced`、設定讀回、`output`、`sync-output` 與 `trigger`。一般實機使用時，能力與政策均以偵測身分為準，`--model` 絕不覆寫或防護偵測身分。各命令家族維持原有接收界線，並在存取 VISA 前強制執行：直接、雙通道、工作流程與軟體序列命令拒絕明確提供的 `--model`；波形、Arbitrary、`configure-output` 與 `configure-sync` 命令僅接受省略或明確提供的原預設值 `keysight-33521b`。僅貢獻者驗證將 `--model` 視為預期型號防護。
 
 33510B 與 33512B Profile 具有兩個通道。33521B 具有一個通道；Core 在實機、dry-run 及模擬均拒絕 Channel 2。
 
@@ -251,7 +251,7 @@ uv run wavegen-tool list-resources --simulate --json
 - 清單輸出不包含序號、韌體或原始 IDN。
 
 - 列出 Resource 或取得 IDN 回應，不能建立所選 Backend／傳輸方式的可用 Product Live 控制。
-- Core 識別／控制矩陣仍為 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN。
+- Core 識別／控制矩陣為 `system` 搭配 USB 或 TCPIP/LAN，以及 `@py` 搭配 TCPIP/LAN（33512B 除外，該型號須使用 `system`）。
 - Wavegen 不會自動切換 Backend；`system` 明確選用 IVI（`@ivi`）。
 
 ## 儀器檢查
@@ -324,7 +324,7 @@ uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel
 uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
 ```
 
-- 這些命令皆為唯讀，無 dry-run 回應，僅支援模擬或明確的貢獻者實機驗證。模擬使用時接受 `--model`（預設 `keysight-33521b`）。
+- 這些命令皆為唯讀，無 dry-run 回應，支援 Product Live 與模擬。模擬使用時接受 `--model`（預設 `keysight-33521b`）；實機依支援型號的型號與連線範圍。
 - 後者須明確提供型號、驗證政策旗標與操作人員選定的 Resource。
 - Worker 模擬會保留各 job 間的狀態，獨立 Direct CLI 模擬程序則不會。
 - 離線 `capabilities` 回應新增 `settings_metadata`，描述編輯器操作、參數、單位、選項、基本限制與支援範圍。
@@ -418,8 +418,7 @@ Sine 參閱 [安全快速開始](#安全快速開始)；Pulse 如上所示。
 - 使用 `--am-shape`、`--fm-shape`、`--pm-shape`、`--pwm-shape` 或 `--sum-shape` 選擇內部調變波形。
 - 各接受 `sine`（預設）、`square`（固定 50% 占空比）、`up-ramp`、`triangle` 或 `down-ramp`。
 - 設定波形時須提供該模式的必要選項。
-- Product Live 要求 `sine` 波形。
-- dry-run 與模擬對支援的載波接受全部五種波形。
+- Product Live、dry-run 與模擬對支援的載波均接受全部五種波形。
 
 主要限制及參數關係：
 
@@ -509,7 +508,7 @@ Immediate 使用 count 與 period。Bus 使用 count 並省略 period/timer。Ti
 
 Count 為 1 至 100,000,000。Immediate period 為 0.000001 至 8000 秒。Immediate/Timer 週期必須容納完整 Burst 加上 Core 安全裕度。Counted sine 與 square 載波上限為 6 MHz。Counted Burst 僅支援有限次數，且與調變模式互斥。
 
-`--burst-trigger-delay-s` 需要 `--burst-count` 及所選觸發來源的選項。接受 0 至 1000 秒，以精確的 4 ns 為增量。省略時保留儀器已儲存的延遲；明確傳入 `0` 會設定為零秒。此選項可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。Product Live 與 Worker Live 拒絕所有明確數值，包括零。
+`--burst-trigger-delay-s` 需要 `--burst-count` 及所選觸發來源的選項。接受 0 至 1000 秒，以精確的 4 ns 為增量。省略時保留儀器已儲存的延遲；明確傳入 `0` 會設定為零秒。
 
 Gated Burst 使用：
 
@@ -521,8 +520,7 @@ Gated Burst 使用：
 - 兩種模式均接受 `--burst-start-phase-deg`。
 - 範圍為 −360.0° 至 +360.0°，以 0.1° 為增量，預設為 0.0°。
 - 啟用 Burst 時，一般波形的 `--phase-deg`（如有提供）須保持 0°。
-- Product Live 支援 0° 的 Burst 起始相位。
-- 非零值可用於 dry-run、模擬及 Direct CLI 貢獻者驗證。
+- 非零 Burst 起始相位在上述範圍內受支援。
 
 下列為**互為替代**的 Sine 預覽，不是可合併的選項。Immediate Counted Burst 提供 period：
 
@@ -588,7 +586,7 @@ Direct CLI 提供：
 - Timer 間隔須為 0.000001 至 8000 秒，且至少為完整 Sweep、Hold 及 Return 的總時間。
 - 只有 External 接受 `--trigger-slope`，預設為 `positive` 且一律會寫入。
 - External 須省略 `--trigger-timer-s`。
-- External Sweep 可用於 dry-run、模擬與貢獻者驗證。
+- External Sweep 在型號與連線支援範圍內可用。
 
 `--trigger-delay-s` 使用與 Counted Burst delay 相同的範圍及接收規則。適用於具有其他條件皆受支援的觸發來源的線性與對數 Sweep。List Sweep 沒有 delay 選項。
 
@@ -633,7 +631,7 @@ Bus 觸發的 Sweep 在實機設定及明確 output-on 後，需另行執行 `tr
 
 ## Arbitrary 波形與原生 Sequence
 
-Arbitrary 命令可用於 33512B 的 Channel 1 與 2 及 33521B 的 Channel 1 的 dry-run 與模擬器模式。Product Live 範圍請參閱 [支援型號](../core/supported-models.zh-TW.md)。
+Arbitrary 命令可用於 33512B 的 Channel 1 與 2 及 33521B 的 Channel 1；33510B 不支援任意波形。連線範圍請參閱 [支援型號](../core/supported-models.zh-TW.md)。
 
 建立至少八個樣本的 UTF-8 CSV，每列一個數值，不含標頭。數值必須為有限值且位於 `[-1, 1]`。名稱須以 ASCII 字母開頭，最多包含 12 個字母、數字或底線。CSV 最多包含 16,000,000 個樣本。在所選輸出 OFF 時上傳，再以載入的名稱設定播放。
 
@@ -773,7 +771,7 @@ uv run wavegen-tool run-software-sequence --file sequence.json --simulate --mode
 - 排程 dwell 總時間最多 600 秒，另加儀器通訊時間。
 - 振幅更新之間輸出保持啟用。
 - 儀器保留目前的 autorange 設定，硬體換檔時可能產生暫態。
-- Ramp 可用於 dry-run、模擬及明確的 Direct CLI 貢獻者途徑。
+- Ramp 可用於 Product Live、dry-run 與模擬。
 
 ### Frequency Step
 
@@ -876,7 +874,7 @@ uv run wavegen-tool sync-output --simulate --state on --json
 
 兩者都支援 `--simulate`、`--json`，以及模擬時的 `--model`（預設 `keysight-33521b`）。僅設定命令支援 `--dry-run`；`sync-output` 沒有 dry-run。每次 Direct CLI 模擬都從全新狀態開始。使用模擬 Worker 可跨命令保留 Sync 設定。儀器讀回會回報接頭狀態及設定。Carrier 時序取決於啟用中的波形及操作模式。
 
-Product Live 支援明確 Sync OFF。實機 Sync 設定或 Sync ON 請使用 Direct CLI [貢獻者驗證工作流程](../CONTRIBUTING.md#real-live)。
+在型號與連線支援範圍內，Product Live 支援 Sync 設定及 Sync ON/OFF。
 
 ### `trigger`
 
@@ -907,9 +905,7 @@ uv run wavegen-tool output --state off
 
 ## 雙通道操作
 
-- 這些操作在 33510B/33512B 的 dry-run 與模擬中受支援；33521B 也支援 `phase-sync`。
-- 貢獻者驗證需要既有的明確 Resource、預期型號及貢獻者授權。
-- 這些操作不會擴大 Product Live 或 Worker Live 支援。
+- 這些操作在 33510B/33512B 的 Product Live、dry-run 與模擬中受支援；33521B 也支援 `phase-sync`。
 - 模擬器程序從全新狀態開始；相依操作請使用 Software Sequence 或持續運作的 Worker。
 
 | 命令 | 引數 |
@@ -1056,7 +1052,7 @@ Worker 生命週期 Client（`send-command`、`wait-ready`、`worker-status`、`
 
 ## Worker CLI
 
-Worker 是僅限 loopback 的本機 HTTP 控制介面。型號接收遵循 Core：dry-run 與模擬器請求接受已註冊的 33510B、33512B 及 33521B 規劃用型號；Product Live 接受 33512B 及 33521B。33510B 仍不提供 Product Live。
+Worker 是僅限 loopback 的本機 HTTP 控制介面。型號接收遵循 Core：dry-run 與模擬器請求接受已註冊的 33510B、33512B 及 33521B 規劃用型號；Product Live 依能力與連線範圍支援三種型號（33512B 須使用 `system`）。
 
 啟動模擬 Worker：
 
@@ -1195,7 +1191,7 @@ uv run python -m pytest tests/cli/test_cli.py -q -rs -p no:cacheprovider
 - 33512B 接受 CH1/CH2 Arbitrary；33521B 接受 CH1；33510B 沒有 Arbitrary 能力。
 - All-target Preflight 依 Core 能力選取適用案例；對單一目標明確要求不支援的 Arbitrary/Sequence 會遭拒絕。
 - 所選子集 PASS 僅證明該子集。
-- Arbitrary/Sequence 實機執行使用僅供貢獻者的 Core 途徑，而非一般 CLI 或 Worker Product Live。
+- Arbitrary/Sequence 案例在支援 Arbitrary 的型號上，透過與一般 CLI 及 Worker Product Live 相同的 Core 操作執行。
 - 只有 Real Full 可在獨立案例間重設，為經授權的案例明確啟用輸出，且須獨立確認安全 OFF。
 - 所選通道的揮發性記憶體 Clear 會刪除全部 segment 與 Sequence；PlanOnly 會指出此操作，Real Live 則要求操作人員在該步驟另外輸入 `CLEAR`。
 
@@ -1254,14 +1250,14 @@ Real Full 前應檢查示波器／終端負載、適用時的外部觸發來源�
   -Resource "$env:WAVEGEN_TOOL_RESOURCE" -Suite full -PlanOnly
 ```
 
-僅於另行授權的互動式實機工作階段移除 `-PlanOnly`。不得將 Preflight、PlanOnly、模擬、所選模式的 Real Live 或僅供貢獻者的 Arbitrary 案例視為自動授予 Product Live。這些腳本是貢獻者工具，並非每個 PR 的一般要求。
+僅於另行授權的互動式實機工作階段移除 `-PlanOnly`。不得將 Preflight、PlanOnly、模擬或所選模式的 Real Live 視為改變支援型號所列的支援範圍。這些腳本是貢獻者工具，並非每個 PR 的一般要求。
 
 - `smoke` 為代表性的各通道 Sine 基本檢查；**smoke PASS != all implemented features validated**（Smoke 通過不代表所有已實作功能均已驗證）。`full` 使用共用標準案例清單驗證目前已實作的 Direct CLI Live 功能系列，以 CH1 為主要涵蓋範圍，CH2 僅做必要的對等驗證。
 - Full 記錄 `git_head` 與 `git_clean=true`；Smoke 不要求乾淨的工作樹。
 - 連線／Backend 組合：使用 `-Connection usb -Backend system` 對應明確的 `USB...` Resource，或使用 `-Connection tcpip` 搭配 `-Backend system` 或 `-Backend '@py'` 對應明確的 `TCPIP...`（LAN）Resource。其他組合會遭拒絕，Backend 載入失敗時不會自動切換。LAN PlanOnly 與 Real Full 應選用相同的預定 Backend；證據僅適用於實際執行的 Backend 與傳輸方式。
 - `system` 需要 IVI（`@ivi`），`@py` 需要 PyVISA-py。Real Full 在每個實機子程序固定對應的 `PYVISA_LIBRARY`，不改變父程序環境；PlanOnly 記錄所需 wrapper，但不載入。
 - Real Live 偵測到的身分須精確符合 `-Target`。
-- Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。對目前已允許的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據，不代表自動擴大支援；僅供貢獻者的 Arbitrary/Sequence 結果不開放 Product Live，33510B 仍不具 Product Live 資格。
+- Preflight Full、PlanOnly Full 與 Real Full 均須通過，所有必要案例 PASS、清理成功、確認輸出安全 OFF、最終錯誤佇列乾淨，以及成功產生可分享證據。對支援的 Product Live 功能系列而言，這是供另行審查型號／版本的合格證據；本身不改變支援範圍。
 
 LAN + PyVISA-py 的無硬體規劃範例（Resource 必須為明確 TCPIP VISA Resource，不會開啟）：
 

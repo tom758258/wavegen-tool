@@ -379,7 +379,7 @@ def test_live_only_json_filters_empty_response(monkeypatch, capsys):
     [
         ("33521B", "PRODUCT_LIVE_MODEL"),
         ("33512B", "PRODUCT_LIVE_MODEL"),
-        ("33510B", "REGISTERED_ONLY"),
+        ("33510B", "PRODUCT_LIVE_MODEL"),
     ],
 )
 def test_live_only_human_labels_registered_models(
@@ -403,7 +403,7 @@ def test_live_only_human_labels_registered_models(
     assert session.queries == ["*IDN?"]
 
 
-def test_live_only_json_marks_registered_but_not_product_live(monkeypatch, capsys):
+def test_live_only_json_marks_33510b_product_live(monkeypatch, capsys):
     session = FakeSession(response="Keysight Technologies,33510B,SERIAL,FIRMWARE")
     manager = FakeManager(
         (USB_RESOURCE,),
@@ -421,7 +421,7 @@ def test_live_only_json_marks_registered_but_not_product_live(monkeypatch, capsy
             "manufacturer": "Keysight Technologies",
             "model": "33510B",
             "model_id": "keysight-33510b",
-            "model_support_status": "registered_only",
+            "model_support_status": "product_live_model",
         }
     ]
     assert captured.out.count("\n") == 1

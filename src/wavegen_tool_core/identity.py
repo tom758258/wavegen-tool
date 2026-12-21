@@ -17,12 +17,10 @@ SUPPORT_POLICY_MODE_VALIDATION = "validation"
 # Bind live policy to the vendor and canonical model independently of registry metadata.
 _PRODUCT_LIVE_MODEL_IDENTITIES = MappingProxyType(
     {
+        "keysight-33510b": ("keysight", "33510B"),
         "keysight-33512b": ("keysight", "33512B"),
         CANONICAL_MODEL_ID: ("keysight", CANONICAL_MODEL),
     }
-)
-_VALIDATION_PENDING_LIVE_MODEL_IDENTITIES = MappingProxyType(
-    {"keysight-33510b": ("keysight", "33510B")}
 )
 
 
@@ -86,10 +84,7 @@ def _build_model_registry(
             raise RuntimeError(f"Empty or duplicate model ID: {model.model_id!r}.")
         if model.vendor_id not in vendors:
             raise RuntimeError(f"Model {model.model_id!r} references unknown vendor {model.vendor_id!r}.")
-        live_identity = (
-            _PRODUCT_LIVE_MODEL_IDENTITIES.get(model.model_id)
-            or _VALIDATION_PENDING_LIVE_MODEL_IDENTITIES.get(model.model_id)
-        )
+        live_identity = _PRODUCT_LIVE_MODEL_IDENTITIES.get(model.model_id)
         if live_identity is not None and (model.vendor_id, model.canonical_model) != live_identity:
             raise RuntimeError(f"Model {model.model_id!r} conflicts with its live policy identity.")
         name = normalize_model(model.canonical_model)
@@ -128,7 +123,6 @@ _MODEL_REGISTRY, _MODEL_BY_VENDOR_AND_NAME = _build_model_registry(
     ),
 )
 _LIVE_SUPPORTED_MODEL_IDS = frozenset(_PRODUCT_LIVE_MODEL_IDENTITIES)
-_VALIDATION_PENDING_LIVE_MODEL_IDS = frozenset(_VALIDATION_PENDING_LIVE_MODEL_IDENTITIES)
 _SUPPORT_POLICY_MODES = frozenset(
     {SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION}
 )
@@ -206,12 +200,10 @@ def resolve_supported_identity(
     if support_policy_mode not in _SUPPORT_POLICY_MODES:
         raise ValueError(f"unsupported support policy mode: {support_policy_mode}")
 
-    admitted_model_ids = _LIVE_SUPPORTED_MODEL_IDS
-    if support_policy_mode == SUPPORT_POLICY_MODE_VALIDATION:
-        admitted_model_ids = admitted_model_ids | _VALIDATION_PENDING_LIVE_MODEL_IDS
-
+    # Product Live and Contributor Validation admit the same registered models;
+    # the modes differ only where a model/backend combination is restricted.
     model_info = _match_registered_model(identity)
-    if model_info is None or model_info.model_id not in admitted_model_ids:
+    if model_info is None or model_info.model_id not in _LIVE_SUPPORTED_MODEL_IDS:
         raise UnsupportedInstrumentError(
             "Unsupported instrument manufacturer/model combination "
             f"{identity.manufacturer!r}/{identity.model!r}.",

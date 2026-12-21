@@ -14,7 +14,6 @@ from wavegen_tool_core import (
 )
 from wavegen_tool_core import visa
 from wavegen_tool_core.errors import (
-    UnsupportedInstrumentError,
     VisaWriteError,
     WaveformParameterError,
     WaveformVerificationError,
@@ -657,7 +656,8 @@ def test_invalid_csv_rejected_before_visa(tmp_path, row):
 def test_file_bounds_and_model_admission(tmp_path, csv_path, fake_visa, monkeypatch):
     state, _commands, sessions, run = fake_visa
     args = {"name": "WAVE", "path": tmp_path / "missing.csv"}
-    with pytest.raises(UnsupportedInstrumentError, match="Product Live"):
+    # Product Live admits Arbitrary; the missing file still fails before VISA.
+    with pytest.raises(WaveformParameterError, match="UTF-8"):
         run_arbitrary("upload-arbitrary", args, resource=state.resource_name)
     with pytest.raises(WaveformParameterError, match="UTF-8"):
         run("upload-arbitrary", **args)

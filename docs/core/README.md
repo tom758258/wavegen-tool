@@ -107,9 +107,9 @@ it off. Enabling output is a separate, explicit operation.
 `run_dual_channel(action, arguments, model=...)` plans a command. To execute
 in simulation, use `run_dual_channel(action, arguments, resource=...,
 backend=..., resource_manager_factory=...)` with a simulator factory. For
-contributor live validation, use `run_dual_channel(action, arguments,
-resource=..., backend=..., support_policy_mode="validation",
-expected_model_id=...)` against the exact contributor-validation model.
+live execution, pass `resource=...` with the normal Core execution options;
+contributor validation additionally uses
+`support_policy_mode="validation"` and `expected_model_id=...`.
 The [CLI guide](../cli/README.md#dual-channel-operations) documents the
 commands and the [Worker contract](../contracts/wavegen-worker-contract.md#dual-channel-arguments)
 defines structured arguments. The normal independent-channel guard is not
@@ -151,7 +151,7 @@ Direct identify and control operations admit only USB and TCPIP/LAN resources:
 | Selector | Core backend identity | Live transport scope |
 | --- | --- | --- |
 | omitted, empty, or `system` (case-insensitive) | `system_visa` | USB and TCPIP/LAN |
-| `@py` | `pyvisa_py` | TCPIP/LAN only |
+| `@py` | `pyvisa_py` | TCPIP/LAN only, except 33512B (rejected) |
 | `@bt` | `pyvisa_bt` | No Product-open or validation-open scope |
 
 An installed VISA runtime does not grant model or connection support. Resource
@@ -211,7 +211,7 @@ uv run python -m pytest tests/core -q -p no:cacheprovider --basetemp .tmp_tests/
 - Basic waveform readback returns the active function and applicable settings only; amplitude retains its reported unit, voltage levels are in volts, and phase is normalized to degrees.
 - Advanced Mode readback retains its active-only contract and reports Burst phase in degrees.
 - When `internal_function` is `prbs`, the existing `internal_frequency_hz` field represents bit rate in bit/s; valid AM depth up to 120% is readable without expanding configuration admission.
-- These settings readback operations are available in simulation and explicit contributor live validation, not Product Live. For simulation, pass `resource=...` with `resource_manager_factory=...` using a simulator factory; for contributor live validation, pass `resource=...` with `support_policy_mode="validation"`.
+- These read-only settings readback operations are available in Product Live and simulation. For simulation, pass `resource=...` with `resource_manager_factory=...` using a simulator factory; for live execution, pass `resource=...` with the normal Core execution options.
 - Existing status, Arbitrary catalog and dual-channel inspection retain their own contracts.
 
 ## Documentation

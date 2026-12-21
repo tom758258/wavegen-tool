@@ -57,8 +57,8 @@ uv run --locked --extra webui wavegen-tool-webui-launcher
 Dry-run 和 Sim 可在無儀器時使用。若要操作實體儀器，請明確選取資源並遵循
 [WebUI 使用指南](USER_GUIDE.zh-TW.md)。
 
-使用系統 VISA 時，需另行安裝供應商的執行環境。隨附的 `@py` 後端支援已開放的
-TCPIP/LAN 連線，實機 USB 操作須使用系統 VISA。
+使用系統 VISA 時，需另行安裝供應商的執行環境。隨附的 `@py` 後端支援
+TCPIP/LAN 連線，但 33512B 須使用系統 VISA；實機 USB 操作亦須使用系統 VISA。
 
 英文與繁體中文說明可離線閱讀。
 
@@ -95,7 +95,7 @@ python scripts/generate_help.py --write
 - WebUI 依賴 Core，不依賴 CLI；不得複製 SCPI、VISA、型號或安全驗證。
 - 狀態與讀回：
   - 初始 Live 無 Resource；未選取或辨識型號時顯示兩張停用的未知通道卡片。確認型號後僅顯示適用通道。
-  - Live Data 明確刷新，無背景監控；雙通道拓樸只在 Simulate 觀察。
+  - Live Data 明確刷新，無背景監控。
   - 設定依 Context、通道、指令與載波保留。
   - Read settings 僅帶入本次取得的相容值，拒絕覆蓋、失敗或取消不變更草稿。
   - 最新成功結果與讀回分開標示來源、時間及有效性。

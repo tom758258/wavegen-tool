@@ -231,20 +231,20 @@ def test_loop_order_and_bounded_results():
                 "configure-sine",
                 frequency_hz=1000,
                 amplitude_vpp=0.1,
-                am={"modulation_frequency_hz": 100, "depth_percent": 50, "shape": "square"},
+                am={"modulation_frequency_hz": 100, "depth_percent": 50, "shape": "noise"},
             ),
-            "Non-sine",
+            "shape",
         ),
         (
             _step(
                 "configure-sine",
                 frequency_hz=1000,
                 amplitude_vpp=0.1,
-                burst={"mode": "counted", "count": 2, "period_s": 0.02, "trigger_delay_s": 0},
+                burst={"mode": "counted", "count": 2, "period_s": 0.02, "trigger_delay_s": 1e-9},
             ),
-            "Trigger Delay",
+            "trigger delay",
         ),
-        (_step("upload-arbitrary", name="WAVE", path="missing.csv"), "outside Product Live"),
+        (_step("upload-arbitrary", name="WAVE", path="missing.csv"), "UTF-8"),
     ],
 )
 def test_later_live_rejection_precedes_all_writes(fake_instrument, later, message):
@@ -400,7 +400,7 @@ def test_amplitude_ramp_keeps_output_on_through_each_update(
     assert result["cleanup"]["confirmed_off_channels"] == [1]
 
 
-def test_amplitude_ramp_bounds_and_product_policy(fake_instrument):
+def test_amplitude_ramp_bounds_and_product_live(fake_instrument):
     from wavegen_tool_core import run_basic_workflow
 
     state, writes, queries = fake_instrument
@@ -420,9 +420,16 @@ def test_amplitude_ramp_bounds_and_product_policy(fake_instrument):
         with pytest.raises(WavegenError):
             run_basic_workflow(action, arguments | overrides, model=MODEL)
 
-    with pytest.raises(WavegenError, match="outside Product Live"):
-        run_basic_workflow(action, arguments | {"stop_vpp": 0.01}, resource=state.resource_name)
-    assert writes == queries == []
+    # Product Live admits Amplitude Ramp without Contributor Validation.
+    result = run_basic_workflow(
+        action, arguments | {"stop_vpp": 0.01, "dwell_s": 0.01},
+        resource=state.resource_name,
+    )
+    assert result["status"] == "completed"
+    assert result["cleanup"]["confirmed_off_channels"] == [1]
+    assert writes.count("OUTPut1 ON") == 1
+    assert writes[-1] == "OUTPut1 OFF"
+    assert not state.ch1.output_enabled
 
 
 def test_amplitude_ramp_error_attempts_safe_off(fake_instrument, monkeypatch):
