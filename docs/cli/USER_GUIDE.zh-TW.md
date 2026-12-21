@@ -44,7 +44,7 @@ Windows 發行包提供三種操作入口，皆共用相同的波形產生器 Co
 | 僅規劃（Dry-run） | `--dry-run` | 檢查 SCPI 計畫，不連線 |
 | 實機（Live） | `--resource <exact resource>` | 明確選取 Resource，依型號及功能支援範圍操作 |
 
-僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 `--model`（省略 `--model` 時預設 `keysight-33521b`）。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。
+僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 `--model`（省略 `--model` 時預設 `keysight-33521b`）。實機（Live）以實際 IDN 為準，不能覆寫型號；實機命令附帶的 `--model` 僅為規劃值，不斷言儀器型號。離線結果不代表實機驗證。
 
 ## 第一次模擬操作（First Simulated Run）
 

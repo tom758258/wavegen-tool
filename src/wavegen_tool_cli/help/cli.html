@@ -103,7 +103,7 @@
 </tr>
 </tbody>
 </table>
-<p>Dry-run and Simulate use a registered <code>--model</code> (default <code>keysight-33521b</code> when <code>--model</code> is omitted). Live uses detected IDN, not a model override. Offline results are not physical validation.</p>
+<p>Dry-run and Simulate use a registered <code>--model</code> (default <code>keysight-33521b</code> when <code>--model</code> is omitted). Live uses detected IDN, not a model override; a <code>--model</code> passed with a live command is a planning value only and does not assert the instrument model. Offline results are not physical validation.</p>
 <h2 id="first-simulated-run">First Simulated Run</h2>
 <p>Configure a 1 kHz, 0.1 Vpp sine; output remains OFF. One-shot simulated CLI invocations do not persist state across processes; use Worker for persistent simulation.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1

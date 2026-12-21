@@ -4515,39 +4515,119 @@ def test_configure_sine_cli_rejects_33521b_channel_two_in_simulator(capsys):
     assert "Channel 2" in payload["error"]
 
 
-@pytest.mark.parametrize(
-    ("model_id", "canonical"),
-    [("keysight-33510b", "33510B"), ("keysight-33512b", "33512B")],
-)
-def test_live_configure_model_is_expected_model_check(
-    monkeypatch,
-    capsys,
-    model_id,
-    canonical,
+def test_live_model_is_planning_value_contributor_model_is_expected_guard(
+    monkeypatch, capsys,
 ):
-    # No contributor flag: a matching --model succeeds against the detected
-    # identity; a mismatching one is rejected before any write.
-    state, writes = install_simulator_manager(monkeypatch, model_id)
-    argv = [
-        "configure-sine", "--resource", USB_RESOURCE, "--model", model_id,
+    # Plain Live keeps the historical --model meaning: a planning value,
+    # never an identity assertion. Omitted, matching, mismatching, and the
+    # former explicit default all follow the detected model. Only the
+    # contributor route turns --model into the expected-model guard.
+    canonical = {
+        "keysight-33510b": "33510B",
+        "keysight-33512b": "33512B",
+        "keysight-33521b": "33521B",
+    }
+    for detected, name in canonical.items():
+        state, writes = install_simulator_manager(monkeypatch, detected)
+        for model_arg in (None, detected, "keysight-33521b", "keysight-33510b"):
+            before = len(writes)
+            argv = [
+                "configure-sine", "--resource", USB_RESOURCE,
+                "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
+            ]
+            if model_arg is not None:
+                argv += ["--model", model_arg]
+            assert main(argv) == ExitCode.SUCCESS, (detected, model_arg)
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["model"] == name
+            assert len(writes) > before
+            assert not state.output_enabled
+        # Contributor validation still asserts the expected model.
+        base = [
+            "configure-sine", "--resource", USB_RESOURCE,
+            "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
+            "--validation-allow-pending-live-support",
+        ]
+        assert main([*base, "--model", detected]) == ExitCode.SUCCESS
+        assert json.loads(capsys.readouterr().out)["model"] == name
+        mismatch = next(m for m in canonical if m != detected)
+        before = len(writes)
+        assert main([*base, "--model", mismatch]) == ExitCode.UNSUPPORTED_INSTRUMENT
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is False
+        assert "expected exact model ID" in payload["error"]
+        assert len(writes) == before
+        # Dry-run and Simulate still use --model as the planning model.
+        for mode in ("--dry-run", "--simulate"):
+            assert main([
+                "configure-sine", mode, "--model", detected,
+                "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
+            ]) == ExitCode.SUCCESS
+            assert json.loads(capsys.readouterr().out)["model"] == name
+
+
+def test_live_model_planning_value_across_command_families(monkeypatch, capsys):
+    # The same semantics hold outside configure-sine: direct, dual-channel,
+    # Arbitrary, and output commands follow detected identity in plain
+    # Live even when --model names another model, while contributor
+    # validation keeps its guard on those routes too.
+    _state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
+    for argv in (
+        ["status", "--channel", "1"],
+        ["dual-channel-status"],
+        ["list-arbitrary-memory", "--channel", "1"],
+        ["output", "--channel", "1", "--state", "off"],
+    ):
+        assert main([
+            *argv, "--resource", USB_RESOURCE,
+            "--model", "keysight-33521b", "--json",
+        ]) == ExitCode.SUCCESS, argv
+        assert json.loads(capsys.readouterr().out)["success"] is True
+    before = len(writes)
+    assert main([
+        "status", "--channel", "1", "--resource", USB_RESOURCE, "--json",
+        "--validation-allow-pending-live-support", "--model", "keysight-33521b",
+    ]) == ExitCode.UNSUPPORTED_INSTRUMENT
+    assert json.loads(capsys.readouterr().out)["success"] is False
+    assert len(writes) == before
+    assert main([
+        "status", "--channel", "1", "--resource", USB_RESOURCE, "--json",
+        "--validation-allow-pending-live-support", "--model", "keysight-33512b",
+    ]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["success"] is True
+
+
+def test_live_model_cannot_bypass_33512b_py_rejection(monkeypatch, capsys):
+    # Naming another model in plain Live must not bypass the detected
+    # 33512B + @py rejection; contributor validation with the matching
+    # model remains the diagnostic route, and a mismatching contributor
+    # model is still rejected before writes.
+    _state, writes = install_simulator_manager(monkeypatch, "keysight-33512b")
+    base = [
+        "configure-sine", "--resource", TCPIP_RESOURCE, "--backend", "@py",
         "--frequency-hz", "1000", "--amplitude-vpp", "0.1", "--json",
     ]
-    assert main(argv) == ExitCode.SUCCESS
-    assert json.loads(capsys.readouterr().out)["model"] == canonical
-    assert writes
-
-    writes.clear()
-    mismatch = [
-        "keysight-33521b" if model_id != "keysight-33521b" else "keysight-33512b"
-    ][0]
-    argv[argv.index(model_id)] = mismatch
-    assert main(argv) == ExitCode.UNSUPPORTED_INSTRUMENT
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["success"] is False
-    assert "expected exact model ID" in payload["error"]
+    for model_arg in ("keysight-33521b", "keysight-33510b", "keysight-33512b"):
+        assert main([*base, "--model", model_arg]) == (
+            ExitCode.UNSUPPORTED_CONNECTION_SCOPE
+        ), model_arg
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is False
+        assert "33512B" in payload["error"] and "@py" in payload["error"]
     assert writes == []
-    assert not state.output_enabled
-
+    assert main([
+        *base, "--validation-allow-pending-live-support",
+        "--model", "keysight-33512b",
+    ]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["model"] == "33512B"
+    assert writes
+    before = len(writes)
+    assert main([
+        *base, "--validation-allow-pending-live-support",
+        "--model", "keysight-33521b",
+    ]) == ExitCode.UNSUPPORTED_INSTRUMENT
+    assert json.loads(capsys.readouterr().out)["success"] is False
+    assert len(writes) == before
 
 def test_dry_run_and_simulate_conflict_is_usage_error_without_visa(
     monkeypatch,

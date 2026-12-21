@@ -191,7 +191,10 @@ Options appear only on commands that support them:
 Other commands that accept `--model` for dry-run or simulation use
 `keysight-33521b` when it is omitted, including simulated `status`,
 `readback-advanced`, the settings readbacks, `output`, `sync-output`, and
-`trigger`. `--model` never overrides detected live identity.
+`trigger`. In plain live use `--model` is accepted for compatibility as a
+planning value only: it is not an identity assertion and never overrides
+or guards the detected live identity, which decides capability and policy.
+Only contributor validation treats `--model` as the expected-model guard.
 
 The 33510B and 33512B profiles have two channels. The 33521B has one; Core
 rejects Channel 2 in live, dry-run, and simulation.

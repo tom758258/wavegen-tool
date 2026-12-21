@@ -841,8 +841,8 @@ const workspacePurposes = {
     "循環開啟及關閉目前波形輸出，包含最後 OFF 停留。"
   ],
   "amplitude-ramp": [
-    "Review amplitude changes while output is ON; Simulate and Dry-run only.",
-    "檢查輸出 ON 時的振幅變化；僅適用模擬及規劃。"
+    "Step amplitude while output is ON, with OFF cleanup.",
+    "輸出 ON 時逐步變更振幅，並在完成後關閉輸出。"
   ],
   "frequency-step": [
     "Review a single native frequency list, final dwell and OFF cleanup.",
@@ -2066,7 +2066,7 @@ function renderReadback() {
     const target = $(focused);
     if (target && !target.disabled && !target.hidden) target.focus?.({preventScroll: true});
   }
-  if (count === 2 && context?.mode === "simulate") expected.push(["topology", sources.topology]);
+  if (count === 2 && context?.mode !== "dry-run") expected.push(["topology", sources.topology]);
   const available = expected.filter(([key, entry]) => sourceCurrent(entry, key)).length;
   const reading = expected.some(([key]) => sourceReading(key));
   const readError = expected.some(([,entry]) => entry?.state === "error");
@@ -3658,7 +3658,9 @@ function renderStage4(entry) {
       onArgs,()=>({channel:"all",enabled:false,confirm_output:false}),()=>true,()=>{
       const message = context.mode === "dry-run"
         ? s4("Plan turning ON both channels? No output will change.","確認規劃開啟兩個通道？不會變更輸出。")
-        : s4("Turn ON both simulated channel outputs?","確認開啟兩個模擬通道的輸出？");
+        : context.mode === "live"
+          ? s4("Turn ON both live instrument channel outputs?","確認開啟實機兩個通道的輸出？")
+          : s4("Turn ON both simulated channel outputs?","確認開啟兩個模擬通道的輸出？");
       if (window.confirm(message)) return submitCommand("output",onArgs());
     });
     s4Note(panel,"Turn All ON requires both main outputs OFF and valid settings. Turn All OFF does not require outputs to be OFF first.",

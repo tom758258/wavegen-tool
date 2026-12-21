@@ -44,7 +44,7 @@ Use `<command> --help` for the exact options of each command.
 | Dry-run | `--dry-run` | Inspect SCPI plans without connection |
 | Live | `--resource <exact resource>` | Explicit resource, subject to model and operation admission |
 
-Dry-run and Simulate use a registered `--model` (default `keysight-33521b` when `--model` is omitted). Live uses detected IDN, not a model override. Offline results are not physical validation.
+Dry-run and Simulate use a registered `--model` (default `keysight-33521b` when `--model` is omitted). Live uses detected IDN, not a model override; a `--model` passed with a live command is a planning value only and does not assert the instrument model. Offline results are not physical validation.
 
 ## First Simulated Run
 

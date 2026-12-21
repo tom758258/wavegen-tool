@@ -103,7 +103,7 @@
 </tr>
 </tbody>
 </table>
-<p>僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 <code>--model</code>（省略 <code>--model</code> 時預設 <code>keysight-33521b</code>）。實機（Live）以實際 IDN 為準，不能覆寫型號。離線結果不代表實機驗證。</p>
+<p>僅規劃（Dry-run）與模擬（Simulate）使用已註冊的 <code>--model</code>（省略 <code>--model</code> 時預設 <code>keysight-33521b</code>）。實機（Live）以實際 IDN 為準，不能覆寫型號；實機命令附帶的 <code>--model</code> 僅為規劃值，不斷言儀器型號。離線結果不代表實機驗證。</p>
 <h2 id="第一次模擬操作first-simulated-run">第一次模擬操作（First Simulated Run）</h2>
 <p>設定 1 kHz、0.1 Vpp 正弦波（Sine）；輸出保持 OFF。模擬的一次性 CLI 呼叫不保留跨程序狀態，持續狀態請使用 Worker。</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --simulate --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1

@@ -826,7 +826,7 @@ def _add_list_sweep_arguments(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     parser.add_argument(
         "--json",
@@ -1076,7 +1076,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     sine_parser.add_argument(
         "--json",
@@ -1157,7 +1157,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     sine_sweep_parser.add_argument(
         "--json",
@@ -1243,7 +1243,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     square_sweep_parser.add_argument(
         "--json",
@@ -1329,7 +1329,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     ramp_sweep_parser.add_argument(
         "--json",
@@ -1410,7 +1410,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     triangle_sweep_parser.add_argument(
         "--json",
@@ -1511,7 +1511,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     square_parser.add_argument(
         "--json",
@@ -1578,7 +1578,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     ramp_parser.add_argument(
         "--json",
@@ -1640,7 +1640,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     triangle_parser.add_argument(
         "--json",
@@ -1719,7 +1719,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     pulse_parser.add_argument(
         "--json",
@@ -1764,7 +1764,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     dc_parser.add_argument(
         "--json",
@@ -1813,7 +1813,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     noise_parser.add_argument(
         "--json",
@@ -1875,7 +1875,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     prbs_parser.add_argument(
         "--json",
@@ -1943,7 +1943,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for dry-run or simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     configure_output_parser.add_argument(
         "--json",
@@ -1970,7 +1970,7 @@ def build_parser() -> argparse.ArgumentParser:
         sync_parser.add_argument("--backend", default="system", help="VISA backend (default: system).")
         sync_parser.add_argument(
             "--model", choices=_REGISTERED_MODEL_IDS,
-            help="Planning model for hardware-free use (default: keysight-33521b); expected model for live use.",
+            help="Planning model for hardware-free use (default: keysight-33521b); live identity is detected, not selected.",
         )
         sync_parser.add_argument("--json", action="store_true", dest="json_output")
     sync_config_parser.add_argument("--dry-run", action="store_true", help="Preview SCPI without VISA I/O.")
@@ -1998,7 +1998,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Planning model for simulation (default: keysight-33521b); expected model for live use.",
+        help="Planning model for simulation (default: keysight-33521b); live identity is detected, not selected.",
     )
     trigger_parser.add_argument(
         "--json",
@@ -2331,10 +2331,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--resource cannot be used with --simulate")
     if args.simulate and args.backend.strip().casefold() != "system":
         parser.error("--simulate requires the system backend")
-    # Product Live needs no contributor flag. An explicit --model in live
-    # mode is an expected-model check only; the detected identity stays
-    # authoritative and Core rejects a mismatch. The contributor flag
-    # additionally selects validation policy and still requires --model.
+    # Product Live needs no contributor flag. In plain live mode --model
+    # keeps its historical planning meaning and is not an identity
+    # assertion; the detected identity decides capability and policy.
+    # Only the contributor flag turns --model into the expected-model
+    # guard (direct routes still require it explicitly).
     if args.command in direct_live_commands:
         if args.simulate and (
             args.validation_allow_pending_live_support
@@ -2370,8 +2371,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     ):
         # Planning default, and the contributor route's historical implicit
-        # expected model. Plain Product Live keeps model=None unless the
-        # operator explicitly named an expected model.
+        # expected model. Plain Product Live never forwards --model as an
+        # expected-model assertion (see _live_policy_injection).
         args.model = CANONICAL_MODEL_ID
     # Resolve the user-selected default only for Direct CLI live commands.
     if (
@@ -2488,15 +2489,21 @@ def _factory_injection(simulated: bool, factory: Any) -> dict[str, Any]:
 def _live_policy_injection(args: argparse.Namespace) -> dict[str, Any]:
     """Live policy kwargs: detected identity is authoritative.
 
-    An explicit --model becomes an expected-model check in Product Live;
-    the contributor flag additionally selects validation policy (the only
-    route that still admits e.g. 33512B over @py).
+    Plain Product Live ignores --model as a planning value, preserving
+    the historical CLI meaning (including an explicitly passed former
+    default): it is not an identity assertion, so detected capability
+    and policy decide, and naming another model cannot bypass e.g. the
+    33512B @py rejection. Only contributor validation forwards --model
+    as the expected-model guard (the route that still admits 33512B
+    over @py).
     """
     if getattr(args, "dry_run", False) or args.simulate:
         return {}
-    injection: dict[str, Any] = {}
-    if args.validation_allow_pending_live_support:
-        injection["support_policy_mode"] = SUPPORT_POLICY_MODE_VALIDATION
+    if not args.validation_allow_pending_live_support:
+        return {}
+    injection: dict[str, Any] = {
+        "support_policy_mode": SUPPORT_POLICY_MODE_VALIDATION,
+    }
     if args.model is not None:
         injection["expected_model_id"] = args.model
     return injection
