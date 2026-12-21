@@ -36,8 +36,8 @@ from wavegen_tool_core.backends import (
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
 from wavegen_tool_core.errors import (
-    ProductLiveFeatureError, SoftwareSequenceCancelled, WaveformParameterError, WavegenError,
-    UnsupportedConnectionScopeError,
+    ProductLiveFeatureError, SoftwareSequenceCancelled, StatusQueryError,
+    UnsupportedConnectionScopeError, WaveformParameterError, WaveformVerificationError, WavegenError,
 )
 from wavegen_tool_core.software_sequence import (
     SOFTWARE_SEQUENCE_ACTIONS, SoftwareSequenceError, WorkflowProgress, run_software_sequence,
@@ -51,6 +51,7 @@ from wavegen_tool_core.identity import (
 )
 from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 from wavegen_tool_core.transport import TCPIP_TRANSPORT, USB_TRANSPORT
+from wavegen_tool_core.visa import observe_main_outputs
 
 from wavegen_tool_webui.settings import (
     SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, joint_action,
@@ -196,18 +197,33 @@ _output_observations: ContextVar[list[tuple[str | None, str | None, int | None, 
 def capture_output_observations(operation, *args) -> Outcome:
     """Collect existing Core identity evidence inside one foreground worker."""
     observations: list[tuple[str | None, str | None, int | None, str | None]] = []
+    action, context, arguments, *_ = args
+
+    def observe(identity: InstrumentIdentity, channel: int, state: str | None) -> None:
+        observations.append((identity.canonical_model_id, identity.serial, channel, state))
+
     token = _output_observations.set(observations)
     try:
         try:
-            outcome = operation(*args)
+            # Core scopes step observations to the workflow's bounded collector.
+            # This outer collector resumes for the subsequent readback refresh.
+            if context.selection.mode == "live":
+                with observe_main_outputs(observe):
+                    outcome = operation(*args)
+            else:
+                outcome = operation(*args)
         except WavegenError as exc:
-            action, _context, arguments, *_ = args
             channel = selected_channel(arguments)
             preflight = isinstance(exc, ProductLiveFeatureError)
             if not preflight:
                 # Direct failures may still carry the actual Core identity.
                 # Preserve it before public_error removes private fields.
-                related = action in WAVEFORM_ACTIONS | {"output", "configure-output", "status"}
+                # A joint waveform guard observes each actual output. A generic
+                # failure on the requested channel would overwrite its verified
+                # OFF when only the peer failed.
+                related = action in {"output", "configure-output", "status"} or (
+                    action in WAVEFORM_ACTIONS and not observations
+                )
                 record_output_failure(exc, channel=channel if related else None,
                                       output_related=related or action == "identify")
             outcome = Outcome(error=public_error(exc, channel=channel),
@@ -291,12 +307,22 @@ def models() -> list[dict]:
     ]
 
 
+_INDEPENDENT_REASONS = {
+    "independent_frequency", "independent_voltage", "independent_tracking",
+    "independent_combine", "independent_modulation",
+}
+_PUBLIC_GUARD_REASONS = _INDEPENDENT_REASONS | {"joint_outputs_off", "workflow_output_off"}
+
+
 def public_error_reason(exc: WavegenError) -> str | None:
     """Project known Core rejection reasons without publishing exception text.
 
     This is diagnostic presentation only. Unknown or changed messages retain
     the original structured error code; no validation decision is made here.
     """
+    if (isinstance(exc, WaveformVerificationError)
+            and exc.internal_reason in _PUBLIC_GUARD_REASONS):
+        return exc.internal_reason
     if exc.code == "unsupported_instrument" and re.fullmatch(
         r"(?:(?:Dual channel operations|Arbitrary operations) are|"
         r"(?:Amplitude Ramp|Other channel modulation|Trigger Delay|Nonzero Burst start phase|"
@@ -415,6 +441,41 @@ def public_error(
     }
 
 
+def _before_workflow_execution(exc: SoftwareSequenceError) -> bool:
+    # Session teardown failures are independent of step execution and output cleanup.
+    details = exc.details
+    counts = (details.get("completed_step_executions"), details.get("completed_loops"))
+    return (
+        "cleanup" in details and details["cleanup"] is None
+        and exc.cause.output_state is None and not details.get("executed") and not details.get("results")
+        and all(type(count) is int and count == 0 for count in counts)
+    )
+
+
+def _initial_off_failure_channel(
+    exc: SoftwareSequenceError, action: Action, arguments: WorkflowArguments,
+) -> int | None:
+    """Check the Core guard scope separately from the summary including read-only steps."""
+    cause = exc.cause
+    channel = cause.affected_channel
+    guarded = getattr(exc, "preflight_channels", None)
+    summary = exc.details.get("channels")
+    if (cause.preflight_action != action or exc.details.get("action") != action
+            or type(channel) is not int
+            or type(guarded) is not frozenset or any(type(ch) is not int for ch in guarded)
+            or channel not in guarded
+            or type(summary) is not list or any(type(ch) is not int for ch in summary)
+            or not guarded.issubset(summary) or not set(summary).issubset(arguments.affected_channels)
+            or guarded != arguments.guarded_channels):
+        return None
+    if (isinstance(cause, WaveformVerificationError)
+            and cause.internal_reason == "workflow_output_off"):
+        return channel
+    if isinstance(cause, StatusQueryError) and cause.internal_reason == "workflow_output_query":
+        return channel
+    return None
+
+
 def workflow_session_cleanup_unconfirmed(exc: SoftwareSequenceError) -> bool:
     """Distinguish Core's output-cleanup aggregate from session cleanup."""
     errors = (exc.details.get("cleanup") or {}).get("errors", ())
@@ -440,14 +501,20 @@ def public_result(value) -> dict:
     return {key: field for key, field in fields.items() if key not in {"resource", "identity"}}
 
 
-def read_source(query, *, channel: int | None = None, output_related: bool = False) -> dict:
+def read_source(query, *, channel: int | None = None, output_related: bool = False,
+                workflow_refresh: bool = False) -> dict:
     stamp = datetime.now(timezone.utc).isoformat()
+    observations = _output_observations.get() if workflow_refresh else None
+    before = len(observations) if observations is not None else 0
     try:
         result = query()
         record_output_observation(result, readback=True)
         data = public_result(result)
     except WavegenError as exc:
-        record_output_failure(exc, channel=channel, output_related=output_related)
+        # A later field failure does not contradict this session's actual
+        # output read. Keep the fallback when no such evidence was obtained.
+        if observations is None or len(observations) == before:
+            record_output_failure(exc, channel=channel, output_related=output_related)
         return {
             "state": "error",
             "error": public_error(exc, channel=channel, stage="readback"),
@@ -685,6 +752,7 @@ class Device:
         error = None
         cancelled = False
         read_failure = None
+        initial_off_channel = None
         session_cleanup_unconfirmed = None
         # Coalesce the latest evidence per actual identity and channel. Do not
         # grow this with the number of loop iterations or expose it to clients.
@@ -700,9 +768,14 @@ class Device:
         # public result detail cap. Creation steps can execute only once.
         completed_uploads: set[int] = set()
         started_step: int | None = None
+        past_preflight = False
+        planning_rejected = False
 
         def observe(checkpoint: WorkflowProgress) -> None:
-            nonlocal started_step
+            nonlocal started_step, past_preflight
+            if ((checkpoint.phase, checkpoint.checkpoint) != ("preflight", "started")
+                    or checkpoint.completed_step_executions or checkpoint.completed_loops):
+                past_preflight = True
             if checkpoint.phase == "execution" and checkpoint.checkpoint == "started":
                 started_step = checkpoint.current_step
             if (selection.mode == "simulate" and checkpoint.phase == "execution"
@@ -736,6 +809,16 @@ class Device:
                 error["cleanup_failed"] = error["cleanup_failed"] or cleanup_failed
             if not isinstance(exc.cause, SoftwareSequenceCancelled):
                 read_failure = exc.cause
+                if not past_preflight and _before_workflow_execution(exc):
+                    if "failed_step" in exc.details:
+                        guarded = getattr(exc, "preflight_channels", None)
+                        planning_rejected = (
+                            type(guarded) is frozenset and not guarded
+                            and exc.cause.preflight_action is None
+                            and isinstance(exc.details["failed_step"], dict)
+                        )
+                    elif arguments.writes:
+                        initial_off_channel = _initial_off_failure_channel(exc, action, arguments)
         if selection.mode == "simulate":
             staged = {str(item.path): item for item in arguments.staged}
             for index in sorted(completed_uploads):
@@ -758,22 +841,11 @@ class Device:
         # though no step executed. Invalidate affected observations without
         # issuing any additional queries or writes on that rejection path.
         if selection.mode == "dry-run" or result.get("cleanup") is None:
-            unchanged = selection.mode == "dry-run" or cancelled or "failed_step" in result
+            unchanged = selection.mode == "dry-run" or cancelled or planning_rejected
             invalidations = None
             if not unchanged and read_failure is not None:
-                # Only a known channel-specific OFF guard failure identifies
-                # which observation is contradicted. Use the same bounded
-                # Core diagnostics as public_error_reason, not caller text.
-                match = None
-                if read_failure.code == "waveform_verification_error":
-                    match = re.fullmatch(r"Channel ([1-9][0-9]*) output must be confirmed OFF\.",
-                                         str(read_failure))
-                elif read_failure.code == "status_query_error":
-                    match = re.fullmatch(r"Could not read Channel ([1-9][0-9]*) output state\.",
-                                         str(read_failure))
-                if match and int(match[1]) in arguments.affected_channels:
-                    channel = int(match[1])
-                    invalidations = {"topology", *(f"{channel}:{kind}" for kind in
+                if initial_off_channel in arguments.affected_channels:
+                    invalidations = {"topology", *(f"{initial_off_channel}:{kind}" for kind in
                                                    ("basic", "waveform", "output"))}
                 elif arguments.writes:
                     # Unknown preflight failures still invalidate potentially
@@ -918,7 +990,8 @@ class Device:
                         ).get("function") in {"ARB", "ARBITRARY"}:
                             continue
                         sources[key] = read_source(lambda: query(channel=channel, **connection),
-                                                   channel=channel, output_related=kind == "basic")
+                                                   channel=channel, output_related=kind == "basic",
+                                                   workflow_refresh=True)
             if "topology" in refresh:
                 sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
             if "sync" in refresh:
@@ -955,8 +1028,10 @@ class Device:
                     and not exc.cleanup_errors):
                 return Outcome(error=public_error(exc), preflight_rejected=True)
             if action == "phase-sync" and (
-                exc.output_state is None and not exc.cleanup_errors
-                and public_error_reason(exc) == "joint_outputs_off"
+                isinstance(exc, WaveformVerificationError)
+                and exc.preflight_action == action and exc.internal_reason == "joint_outputs_off"
+                and exc.affected_channel is None
+                and exc.output_state is None and not exc.cleanup_errors
             ):
                 # Core rejected before writing; a post-write failure carries
                 # OFF or cleanup evidence from the joint configuration guard.
@@ -1056,19 +1131,20 @@ class Device:
         try:
             result = public_result(run_arbitrary(action, values, **connection))
         except WavegenError as exc:
-            preflight = (isinstance(exc, WaveformParameterError)
-                         and exc.output_state is None and not exc.cleanup_errors)
-            # These exact Core diagnostics originate in the independent
-            # guard before the Clear write. Unknown or post-write failures
-            # still invalidate provenance; do not infer from generic codes.
-            if (action == "clear-arbitrary-memory" and exc.output_state is None
-                    and not exc.cleanup_errors and public_error_reason(exc) in {
-                        "independent_frequency", "independent_voltage", "independent_tracking",
-                        "independent_combine", "independent_modulation",
-                    }):
-                preflight = True
-            if action == "clear-arbitrary-memory" and not preflight:
-                forget_segments()
+            preflight = exc.output_state is None and not exc.cleanup_errors
+            if action == "clear-arbitrary-memory":
+                # Even a parameter error can surface after the destructive write.
+                preflight = (
+                    preflight and exc.preflight_action == action
+                    and type(exc.affected_channel) is int and exc.affected_channel == channel
+                    and (isinstance(exc, WaveformParameterError) or (
+                        isinstance(exc, WaveformVerificationError) and exc.internal_reason in _INDEPENDENT_REASONS
+                    ))
+                )
+                if not preflight:
+                    forget_segments()
+            else:
+                preflight = preflight and isinstance(exc, WaveformParameterError)
             return Outcome(error=public_error(exc, channel=channel), preflight_rejected=preflight)
         if result.get("canonical_model_id"):
             model = result["canonical_model_id"]

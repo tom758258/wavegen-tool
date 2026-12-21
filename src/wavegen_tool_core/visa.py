@@ -178,6 +178,7 @@ def _check_independent_channel_guard(
     if freq_coup not in {"0", "OFF"}:
         raise WaveformVerificationError(
             "Independent channel operation rejected: frequency coupling is active.",
+            internal_reason="independent_frequency",
             backend=context.backend,
             transport=context.transport,
             identity=context.identity,
@@ -195,6 +196,7 @@ def _check_independent_channel_guard(
     if volt_coup not in {"0", "OFF"}:
         raise WaveformVerificationError(
             "Independent channel operation rejected: voltage coupling is active.",
+            internal_reason="independent_voltage",
             backend=context.backend,
             transport=context.transport,
             identity=context.identity,
@@ -213,6 +215,7 @@ def _check_independent_channel_guard(
         if track_resp != "OFF":
             raise WaveformVerificationError(
                 "Independent channel operation rejected: channel tracking is active.",
+                internal_reason="independent_tracking",
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
@@ -233,17 +236,26 @@ def _check_cross_channel_dependencies(session, recover_modulation_receiver=None)
     for ch in (1, 2):
         combine = _query(session, f"SOURce{ch}:COMBine:FEED?")
         if combine != "NONE":
-            raise WaveformVerificationError("Independent channel operation rejected: combine is active or unknown.")
+            raise WaveformVerificationError(
+                "Independent channel operation rejected: combine is active or unknown.",
+                internal_reason="independent_combine",
+            )
         for mode in ("AM", "FM", "PM", "PWM", "SUM"):
             prefix = f"SOURce{ch}:{mode}"
             if not _state(session, prefix + ":STATe?"):
                 continue
             source = _query(session, prefix + ":SOURce?")
             if source not in {"INT", "INTERNAL", "EXT", "EXTERNAL", f"CH{3-ch}"}:
-                raise WaveformVerificationError("Independent channel operation rejected: unknown modulation source.")
+                raise WaveformVerificationError(
+                    "Independent channel operation rejected: unknown modulation source.",
+                    internal_reason="independent_modulation",
+                )
             if source == f"CH{3-ch}":
                 if recover_modulation_receiver != ch:
-                    raise WaveformVerificationError("Independent channel operation rejected: other-channel modulation is active.")
+                    raise WaveformVerificationError(
+                        "Independent channel operation rejected: other-channel modulation is active.",
+                        internal_reason="independent_modulation",
+                    )
                 _require_off(session, (1, 2))
                 recovering = True
     return recovering
@@ -339,6 +351,54 @@ def _observe_runtime_identity(observer: Callable[[InstrumentIdentity], None] | N
         yield
     finally:
         _runtime_identity_observer.reset(token)
+
+
+_main_output_observer: ContextVar[Callable[[InstrumentIdentity, int, str | None], None] | None] = (
+    ContextVar("main_output_observer", default=None)
+)
+_main_output_identity: ContextVar[InstrumentIdentity | None] = ContextVar(
+    "main_output_identity", default=None,
+)
+
+
+@contextmanager
+def observe_main_outputs(observer: Callable[[InstrumentIdentity, int, str | None], None]):
+    """Observe reads independently of the workflow's write-target identity hook."""
+    token = _main_output_observer.set(observer)
+    try:
+        yield
+    finally:
+        _main_output_observer.reset(token)
+
+
+@contextmanager
+def _observed_session(identity: InstrumentIdentity):
+    token = _main_output_identity.set(identity)
+    try:
+        observer = _runtime_identity_observer.get()
+        if observer is not None:
+            try:
+                observer(identity)
+            except Exception:
+                # An observer failure is not an instrument failure.
+                pass
+        yield
+    finally:
+        _main_output_identity.reset(token)
+
+
+def _record_main_output(
+    channel: int, state: str | None, *, identity: InstrumentIdentity | None = None,
+) -> None:
+    observer = _main_output_observer.get()
+    if identity is None:
+        identity = _main_output_identity.get()
+    if observer is not None and identity is not None:
+        try:
+            observer(identity, channel, state)
+        except Exception:
+            # Like workflow progress, observation cannot interrupt instrument control.
+            pass
 
 
 @dataclass(frozen=True)
@@ -1758,6 +1818,7 @@ def query_status(
                         )
                         responses: dict[str, str] = {}
                         current_command = "status"
+                        output_query = f"OUTPut{selected_channel}?"
                         try:
                             for command in channel_queries:
                                 current_command = command
@@ -1794,6 +1855,15 @@ def query_status(
                                 identity=identity,
                             )
                             primary_cause = exc
+                        finally:
+                            # Status reads output first, in its own session. Preserve
+                            # partial evidence without changing validation order below.
+                            if _main_output_observer.get() is not None:
+                                try:
+                                    state = _parse_status_output(responses.get(output_query))
+                                except StatusQueryError:
+                                    state = None
+                                _record_main_output(selected_channel, state, identity=identity)
                         if primary_error is None:
                             try:
                                 frequency_query = f"SOURce{selected_channel}:FREQuency?"
@@ -1808,7 +1878,6 @@ def query_status(
                                 offset_query = (
                                     f"SOURce{selected_channel}:VOLTage:OFFSet?"
                                 )
-                                output_query = f"OUTPut{selected_channel}?"
                                 load_query = f"OUTPut{selected_channel}:LOAD?"
                                 frequency_hz = (
                                     _parse_status_number(
@@ -8822,10 +8891,8 @@ def _run_on_supported_instrument(
                         identity=identity,
                     )
                     try:
-                        observer = _runtime_identity_observer.get()
-                        if observer is not None:
-                            observer(identity)
-                        operation_result = operation(session, context)
+                        with _observed_session(identity):
+                            operation_result = operation(session, context)
                         operation_completed = True
                     except WavegenError as exc:
                         primary_error = exc.attach_context(
@@ -8938,6 +9005,13 @@ def _readback_choice(session: VisaSession, command: str, choices: dict[str, str]
         raise StatusQueryError(f"Settings query {command} returned an unknown value.") from exc
 
 
+def _readback_main_output(session: VisaSession, channel: int) -> str:
+    _record_main_output(channel, None)
+    state = _readback_choice(session, f"OUTPut{channel}?", _SYNC_STATE_REPLIES)
+    _record_main_output(channel, state)
+    return state
+
+
 def _readback_number(
     session: VisaSession, command: str, *,
     minimum: float | None = None, maximum: float | None = None,
@@ -8993,7 +9067,7 @@ def query_waveform_settings(
         output = f"OUTPut{selected}"
         function = _readback_choice(session, source + ":FUNCtion?", _BASIC_READBACK_FUNCTIONS)
         settings: dict[str, object] = {
-            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "output_state": _readback_main_output(session, selected),
             "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
             "offset_v": _readback_number(session, source + ":VOLTage:OFFSet?"),
         }
@@ -9095,7 +9169,7 @@ def query_output_settings(
         source = f"SOURce{selected}:VOLTage"
         output = f"OUTPut{selected}"
         settings = {
-            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "output_state": _readback_main_output(session, selected),
             "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
             "polarity": _readback_choice(session, output + ":POLarity?", _SYNC_POLARITY_REPLIES),
             "voltage_limit_low": _readback_number(session, source + ":LIMit:LOW?"),
@@ -10178,6 +10252,8 @@ def _close_visa_resources(
             and transport == USB_TRANSPORT
             and not isinstance(manager, SimulatedResourceManager)
         ):
+            # USB return-to-local needs the open session. A failed request
+            # must still allow both handles to close and report their errors.
             try:
                 session.control_ren(RENLineOperation.address_gtl)
             except Exception:

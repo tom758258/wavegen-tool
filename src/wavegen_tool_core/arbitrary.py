@@ -34,6 +34,7 @@ from wavegen_tool_core.visa import (
     _parse_error_queue_entry,
     _parse_status_number,
     _parse_status_output,
+    _record_main_output,
     _require_hardware_free_model,
     _run_on_supported_instrument,
     _validate_channel,
@@ -408,7 +409,10 @@ def _complete_write(session: VisaSession) -> None:
 
 
 def _require_output_off(session: VisaSession, channel: int) -> None:
-    if _parse_status_output(session.query(f"OUTPut{channel}?")) != "off":
+    _record_main_output(channel, None)
+    state = _parse_status_output(session.query(f"OUTPut{channel}?"))
+    _record_main_output(channel, state)
+    if state != "off":
         raise WaveformVerificationError("Selected output must be OFF for this Arbitrary operation.")
 
 
@@ -611,6 +615,7 @@ def _apply_playback(
             "Arbitrary sample rate exceeds the instrument's current limit."
         )
     _require_no_error(session, before_write=True)
+    _record_main_output(channel, None)
     session.write(f"OUTPut{channel} OFF")
     _require_output_off(session, channel)
     loaded_builtin = builtin_path is not None and builtin_match is None
@@ -709,7 +714,12 @@ def run_arbitrary(
             "Arbitrary operations require either a planning model or a VISA resource."
         )
     if arguments.keys() - (_ARGUMENT_FIELDS[command] | {"channel"}):
-        raise WaveformParameterError("Unsupported argument for this Arbitrary operation.")
+        error = WaveformParameterError("Unsupported argument for this Arbitrary operation.")
+        channel = arguments.get("channel", 1)
+        if command == "clear-arbitrary-memory" and type(channel) is int:
+            error.preflight_action = command
+            error.affected_channel = channel
+        raise error
     channel = _validate_channel(arguments.get("channel", 1))
     source = f"SOURce{channel}"
     playback = sequence = name = builtin_path = None
@@ -736,7 +746,8 @@ def run_arbitrary(
         name = _name(arguments.get("name"))
     elif command == "clear-arbitrary-memory" and arguments.get("confirm_clear") is not True:
         raise WaveformParameterError(
-            "Clearing volatile Arbitrary memory requires explicit confirmation."
+            "Clearing volatile Arbitrary memory requires explicit confirmation.",
+            preflight_action=command, affected_channel=channel,
         )
 
     if model is not None:
@@ -775,7 +786,13 @@ def run_arbitrary(
 
     def operate(session: VisaSession, context: IdentificationResult) -> None:
         capabilities = _capabilities_for_identity(context.identity)
-        _check_capabilities(channel, capabilities, context.identity.model, playback)
+        try:
+            _check_capabilities(channel, capabilities, context.identity.model, playback)
+        except WaveformParameterError as exc:
+            if command == "clear-arbitrary-memory":
+                exc.preflight_action = command
+                exc.affected_channel = channel
+            raise
         if command == "list-arbitrary-memory":
             catalog = _catalog(session, source)
             result.update(
@@ -784,11 +801,21 @@ def run_arbitrary(
                 free_points=_count_query(session, f"{source}:DATA:VOLatile:FREe?"),
             )
             return
-        _check_independent_channel_guard(session, capabilities, context)
+        try:
+            _check_independent_channel_guard(session, capabilities, context)
+        except WaveformVerificationError as exc:
+            # Record the pre-write stage here, before even the OFF write.
+            if command == "clear-arbitrary-memory":
+                exc.preflight_action = command
+                exc.affected_channel = channel
+            raise
         if playback is not None and capabilities.channel_count > 1:
             _require_sample_rate_uncoupled(session)
         if command == "clear-arbitrary-memory":
+            # Reading the error queue consumes an entry. Reject a prior
+            # error here so it cannot be attributed to the destructive write.
             _require_no_error(session, before_write=True)
+            _record_main_output(channel, None)
             session.write(f"OUTPut{channel} OFF")
             _require_output_off(session, channel)
             session.write(f"{source}:DATA:VOLatile:CLEar")
