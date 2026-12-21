@@ -1392,12 +1392,15 @@ def test_launcher_waits_for_offline_review_file_reader(monkeypatch, disconnect):
 
 
 @pytest.mark.parametrize("scenario", [
-    "workflow-status", "known-failed-status", "known-failed-on", "dual-partial-read", "phase-sync",
+    "workflow-status", "workflow-topology", "workflow-topology-refresh",
+    "known-failed-status", "known-failed-on", "dual-partial-read", "phase-sync",
 ])
 def test_launcher_output_risk_uses_actual_read_identity(scenario):
     async def exercise():
         visa = FakeVisa()
-        model = "keysight-33512b" if scenario in {"dual-partial-read", "phase-sync"} else "keysight-33521b"
+        topology = scenario in {"workflow-topology", "workflow-topology-refresh"}
+        dual = topology or scenario in {"dual-partial-read", "phase-sync"}
+        model = "keysight-33512b" if dual else "keysight-33521b"
         original = SimulatedResourceManagerFactory(Simulated33521BState(model_id=model))
         replacement = SimulatedResourceManagerFactory(Simulated33521BState(model_id=model))
         original_idn = original.state.idn_response
@@ -1419,6 +1422,24 @@ def test_launcher_output_risk_uses_actual_read_identity(scenario):
                 assert result["status"] == "finished"
                 assert result["result"]["results"][0]["output_state"] == "on"
                 assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+            elif topology:
+                # Swap devices so only the step or only its refresh sees CH1 ON.
+                refresh_on = scenario == "workflow-topology-refresh"
+                if refresh_on:
+                    visa.simulator, visa.idn = replacement, replacement_idn
+                    visa.workflow_switch_after_read = (original, original_idn)
+                else:
+                    visa.workflow_switch_after_read = (replacement, replacement_idn)
+                result = await run(client, "run-software-sequence", document={
+                    "version": 1, "steps": [{"action": "dual-channel-status"}],
+                })
+                assert result["status"] == "finished"
+                step = result["result"]["results"][0]["channel_status"]["1"]
+                readback = (await context(client))["readback"]
+                refreshed = readback["topology"]["data"]["channel_status"]["1"]
+                assert step["output_state"] == ("off" if refresh_on else "on")
+                assert refreshed["output_state"] == ("on" if refresh_on else "off")
+                visa.simulator, visa.idn = replacement, replacement_idn
             elif scenario == "phase-sync":
                 before = (await context(client))["readback"]
                 rejected = await run(client, "phase-sync")
@@ -1447,7 +1468,7 @@ def test_launcher_output_risk_uses_actual_read_identity(scenario):
                 assert snapshot["readback"]["2:basic"]["data"]["output_state"] == "off"
             assert visa.writes == writes
             assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
-            if scenario in {"workflow-status", "dual-partial-read", "phase-sync"}:
+            if dual or scenario == "workflow-status":
                 assert (await run(client, "read-status"))["status"] == "finished"
                 assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
                 assert "fixture-read-replacement" not in json.dumps(await context(client))

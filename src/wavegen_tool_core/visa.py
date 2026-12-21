@@ -353,30 +353,49 @@ def _observe_runtime_identity(observer: Callable[[InstrumentIdentity], None] | N
         _runtime_identity_observer.reset(token)
 
 
-_main_output_observer: ContextVar[Callable[[int, str | None], None] | None] = (
+_main_output_observer: ContextVar[Callable[[InstrumentIdentity, int, str | None], None] | None] = (
     ContextVar("main_output_observer", default=None)
+)
+_main_output_identity: ContextVar[InstrumentIdentity | None] = ContextVar(
+    "main_output_identity", default=None,
 )
 
 
 @contextmanager
 def observe_main_outputs(observer: Callable[[InstrumentIdentity, int, str | None], None]):
-    """Bind direct output observations to the identity of each admitted session."""
-    def bind(identity):
-        _main_output_observer.set(lambda channel, state: observer(identity, channel, state))
-
-    token = _main_output_observer.set(None)
+    """Observe reads independently of the workflow's write-target identity hook."""
+    token = _main_output_observer.set(observer)
     try:
-        with _observe_runtime_identity(bind):
-            yield
+        yield
     finally:
         _main_output_observer.reset(token)
 
 
-def _record_main_output(channel: int, state: str | None) -> None:
+@contextmanager
+def _observed_session(identity: InstrumentIdentity):
+    token = _main_output_identity.set(identity)
+    try:
+        observer = _runtime_identity_observer.get()
+        if observer is not None:
+            try:
+                observer(identity)
+            except Exception:
+                # An observer failure is not an instrument failure.
+                pass
+        yield
+    finally:
+        _main_output_identity.reset(token)
+
+
+def _record_main_output(
+    channel: int, state: str | None, *, identity: InstrumentIdentity | None = None,
+) -> None:
     observer = _main_output_observer.get()
-    if observer is not None:
+    if identity is None:
+        identity = _main_output_identity.get()
+    if observer is not None and identity is not None:
         try:
-            observer(channel, state)
+            observer(identity, channel, state)
         except Exception:
             # Like workflow progress, observation cannot interrupt instrument control.
             pass
@@ -1799,6 +1818,7 @@ def query_status(
                         )
                         responses: dict[str, str] = {}
                         current_command = "status"
+                        output_query = f"OUTPut{selected_channel}?"
                         try:
                             for command in channel_queries:
                                 current_command = command
@@ -1835,6 +1855,15 @@ def query_status(
                                 identity=identity,
                             )
                             primary_cause = exc
+                        finally:
+                            # Status reads output first, in its own session. Preserve
+                            # partial evidence without changing validation order below.
+                            if _main_output_observer.get() is not None:
+                                try:
+                                    state = _parse_status_output(responses.get(output_query))
+                                except StatusQueryError:
+                                    state = None
+                                _record_main_output(selected_channel, state, identity=identity)
                         if primary_error is None:
                             try:
                                 frequency_query = f"SOURce{selected_channel}:FREQuency?"
@@ -1849,7 +1878,6 @@ def query_status(
                                 offset_query = (
                                     f"SOURce{selected_channel}:VOLTage:OFFSet?"
                                 )
-                                output_query = f"OUTPut{selected_channel}?"
                                 load_query = f"OUTPut{selected_channel}:LOAD?"
                                 frequency_hz = (
                                     _parse_status_number(
@@ -8863,10 +8891,8 @@ def _run_on_supported_instrument(
                         identity=identity,
                     )
                     try:
-                        observer = _runtime_identity_observer.get()
-                        if observer is not None:
-                            observer(identity)
-                        operation_result = operation(session, context)
+                        with _observed_session(identity):
+                            operation_result = operation(session, context)
                         operation_completed = True
                     except WavegenError as exc:
                         primary_error = exc.attach_context(

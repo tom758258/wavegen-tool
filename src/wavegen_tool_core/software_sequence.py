@@ -7,6 +7,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from threading import TIMEOUT_MAX, Event
@@ -598,12 +599,19 @@ def _notify_output_observer(observer: WorkflowOutputObserver | None,
             pass
 
 
+@contextmanager
 def _observe_output_targets(observer: WorkflowOutputObserver | None, channels):
     def observe(identity):
         for channel in channels:
             _notify_output_observer(observer, identity, channel, None)
 
-    return visa._observe_runtime_identity(observe if observer is not None and channels else None)
+    # A read-only step can observe outputs without targeting any writes.
+    # Keep both step and cleanup reads in execution order, before UI refresh.
+    with (
+        visa._observe_runtime_identity(observe if observer is not None and channels else None),
+        visa.observe_main_outputs(observer) if observer is not None else nullcontext(),
+    ):
+        yield
 
 
 def _cleanup(
@@ -781,6 +789,7 @@ def run_software_sequence(
         return dict(details, status="planned", executed=False, steps=plans, cleanup=None)
 
     if guarded_channels:
+        confirmed_off: set[int] = set()
 
         def preflight(session: visa.VisaSession, context: visa.IdentificationResult) -> None:
             if controlled_channels and not dual_writes:
@@ -802,6 +811,7 @@ def run_software_sequence(
                 _check_output_off(
                     session, channel, preflight_action=_workflow_action or SOFTWARE_SEQUENCE_ACTION,
                 )
+                confirmed_off.add(channel)
                 _notify_output_observer(output_observer, context.identity, channel, "off")
 
         try:
@@ -809,8 +819,11 @@ def run_software_sequence(
             visa._run_on_supported_instrument(resource, backend, preflight, **options)
         except WavegenError as exc:
             if exc.identity is not None:
-                for channel in guarded_channels:
-                    _notify_output_observer(output_observer, exc.identity, channel, None)
+                # This single preflight session has made no writes. A later
+                # failed check cannot invalidate an earlier channel's OFF.
+                for channel in guarded_channels - confirmed_off:
+                    on = exc.internal_reason == "workflow_output_off" and exc.affected_channel == channel
+                    _notify_output_observer(output_observer, exc.identity, channel, "on" if on else None)
             error = SoftwareSequenceError(exc, details)
             error.preflight_channels = frozenset(guarded_channels)
             raise error from exc
@@ -851,11 +864,10 @@ def run_software_sequence(
                         with _observe_output_targets(output_observer, targets):
                             result = _execute_step(step, resource, backend, options, cancel_event, attempted)
                     except WavegenError as exc:
-                        # Status uses its own read session, not the write
-                        # identity hook. Preserve failed read evidence too.
-                        if step.action == "status":
-                            _notify_output_observer(output_observer, exc.identity,
-                                                    step.arguments["channel"], None)
+                        # An identified Status session reports its own read, even
+                        # when a later field fails. Keep the unidentified fallback.
+                        if step.action == "status" and exc.identity is None:
+                            _notify_output_observer(output_observer, None, step.arguments["channel"], None)
                         elif step.action in {"read-errors", "readback-advanced", "trigger"}:
                             _notify_output_observer(output_observer, exc.identity, None,
                                                     "seen" if exc.identity else None)
@@ -865,10 +877,7 @@ def run_software_sequence(
                             for channel in targets:
                                 _notify_output_observer(output_observer, None, channel, None)
                         raise
-                    if step.action == "status":
-                        _notify_output_observer(output_observer, result.identity,
-                                                result.channel, result.output_state)
-                    elif step.action in {"read-errors", "readback-advanced", "trigger"}:
+                    if step.action in {"read-errors", "readback-advanced", "trigger"}:
                         _notify_output_observer(output_observer, result.identity, None, "seen")
                 if len(results) < _MAX_RESULTS:
                     results.append(

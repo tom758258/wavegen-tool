@@ -259,8 +259,17 @@ def test_global_trigger_checks_the_other_active_channel(fake_instrument):
     state, writes, _ = fake_instrument
     set_output(state.resource_name, "on", channel=2)
     writes.clear()
+    outputs = {}
+
+    def observe(_identity, channel, value):
+        outputs[channel] = value
+
     with pytest.raises(WavegenError, match="Channel 2.*OFF"):
-        run_software_sequence(_document(SINE, _step("trigger")), resource=state.resource_name)
+        run_software_sequence(
+            _document(SINE, _step("trigger")), resource=state.resource_name,
+            output_observer=observe,
+        )
+    assert outputs[1] == "off" and outputs[2] == "on"
     assert writes == []
     result = run_software_sequence(_document(SINE, ON), resource=state.resource_name)
     assert result["cleanup"]["confirmed_off_channels"] == [1]
@@ -553,6 +562,7 @@ def test_failed_static_configuration_attempts_safe_off(
     frequency = f"SOURce{channel}:FREQuency"
     duty_command = f"SOURce{channel}:FUNCtion:SQUare:DCYCle 50"
     observed_outputs = []
+    reported_outputs = []
     write, query = SimulatedResource.write, SimulatedResource.query
 
     def faulty_write(session, command):
@@ -579,6 +589,7 @@ def test_failed_static_configuration_attempts_safe_off(
         run_software_sequence(
             _document(configure, _step("output", channel=channel, enabled=True)),
             resource=state.resource_name, support_policy_mode=policy, expected_model_id=MODEL,
+            output_observer=lambda identity, ch, value: reported_outputs.append((ch, value)),
         )
 
     details = failure.value.details
@@ -595,6 +606,10 @@ def test_failed_static_configuration_attempts_safe_off(
     assert observed_outputs[0] == ("0", 0)
     if fault in {"unexpected-on", "off-ignored"}:
         assert ("1", 1) in observed_outputs
+    if fault in {"unexpected-on", "status-timeout"}:
+        # An independent verification saw ON even if a later field timed out.
+        assert (channel, "on") in reported_outputs
+        assert reported_outputs[-1] == (channel, "off")
     assert observed_outputs[-1] == ("0" if confirmed else "1", 2)
     assert output.output_enabled is not confirmed
 

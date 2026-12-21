@@ -205,8 +205,9 @@ def capture_output_observations(operation, *args) -> Outcome:
     token = _output_observations.set(observations)
     try:
         try:
-            # Workflows already collect their own ordered execution evidence.
-            if context.selection.mode == "live" and not isinstance(arguments, WorkflowArguments):
+            # Core scopes step observations to the workflow's bounded collector.
+            # This outer collector resumes for the subsequent readback refresh.
+            if context.selection.mode == "live":
                 with observe_main_outputs(observe):
                     outcome = operation(*args)
             else:
@@ -500,14 +501,20 @@ def public_result(value) -> dict:
     return {key: field for key, field in fields.items() if key not in {"resource", "identity"}}
 
 
-def read_source(query, *, channel: int | None = None, output_related: bool = False) -> dict:
+def read_source(query, *, channel: int | None = None, output_related: bool = False,
+                workflow_refresh: bool = False) -> dict:
     stamp = datetime.now(timezone.utc).isoformat()
+    observations = _output_observations.get() if workflow_refresh else None
+    before = len(observations) if observations is not None else 0
     try:
         result = query()
         record_output_observation(result, readback=True)
         data = public_result(result)
     except WavegenError as exc:
-        record_output_failure(exc, channel=channel, output_related=output_related)
+        # A later field failure does not contradict this session's actual
+        # output read. Keep the fallback when no such evidence was obtained.
+        if observations is None or len(observations) == before:
+            record_output_failure(exc, channel=channel, output_related=output_related)
         return {
             "state": "error",
             "error": public_error(exc, channel=channel, stage="readback"),
@@ -983,7 +990,8 @@ class Device:
                         ).get("function") in {"ARB", "ARBITRARY"}:
                             continue
                         sources[key] = read_source(lambda: query(channel=channel, **connection),
-                                                   channel=channel, output_related=kind == "basic")
+                                                   channel=channel, output_related=kind == "basic",
+                                                   workflow_refresh=True)
             if "topology" in refresh:
                 sources["topology"] = read_source(lambda: run_dual_channel("dual-channel-status", {}, **connection))
             if "sync" in refresh:
