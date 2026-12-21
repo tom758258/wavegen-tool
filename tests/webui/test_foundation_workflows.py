@@ -541,22 +541,32 @@ def test_workflow_preflight_rejection_invalidates_old_output_evidence():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("channel, query_failed", [(1, False), (2, True)])
-def test_workflow_preflight_invalidates_only_the_unconfirmed_channel(monkeypatch, channel, query_failed):
+@pytest.mark.parametrize("channel, query_failed, close_failed", [
+    (1, False, False), (2, True, False), (1, True, True),
+])
+def test_workflow_preflight_invalidates_only_the_unconfirmed_channel(
+    monkeypatch, channel, query_failed, close_failed,
+):
     from wavegen_tool_core.errors import StatusQueryError, WaveformVerificationError
     from wavegen_tool_core.simulator import SimulatedResource
+    from wavegen_tool_webui.host import ShutdownController
 
     original_query = SimulatedResource.query
 
+    def fail_close():
+        raise OSError("Failed to close preflight session")
+
     def query(session, command):
         if command == f"OUTPut{channel}?":
+            if close_failed:
+                monkeypatch.setattr(session, "close", fail_close)
             if query_failed:
                 raise OSError("Failed output read")
             return "1"
         return original_query(session, command)
 
     async def scenario():
-        async with browser(never_open) as (client, _app):
+        async with browser(never_open) as (client, app):
             await select(client, mode="simulate", planning_model="keysight-33512b")
             assert (await run(client, "read-status"))["status"] == "finished"
             document = {"version": 1, "steps": [
@@ -570,13 +580,18 @@ def test_workflow_preflight_invalidates_only_the_unconfirmed_channel(monkeypatch
             rejected = await run(client, "run-software-sequence", document=document)
             assert rejected["status"] == "failed"
             assert rejected["result"]["cleanup"] is None
+            assert rejected["result"]["completed_step_executions"] == 0
+            assert rejected["error"]["cleanup_failed"] is close_failed
             assert rejected["error"]["code"] == error_type.code
             assert rejected["error"].get("reason") == (None if query_failed else "workflow_output_off")
             assert "Reworded guard" not in json.dumps(rejected)
             sources = (await context(client))["readback"]
             assert sources["topology"]["state"] == "stale"
             assert sources[f"{channel}:basic"]["state"] == "stale"
+            assert sources[f"{channel}:advanced"]["state"] == "available"
             assert sources[f"{3 - channel}:basic"]["state"] == "available"
+            if close_failed:
+                assert await ShutdownController(app).prepare() == ("core_cleanup_unconfirmed", [])
 
     asyncio.run(scenario())
 

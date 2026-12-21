@@ -425,6 +425,30 @@ def public_error(
     }
 
 
+def _initial_off_failure_channel(exc: SoftwareSequenceError, action: Action) -> int | None:
+    """Identify a failed initial OFF check before any workflow step ran."""
+    cause = exc.cause
+    channel = cause.affected_channel
+    details = exc.details
+    if (cause.preflight_action != action or details.get("action") != action
+            or type(channel) is not int or channel not in exc.preflight_channels):
+        return None
+    # Session closure can fail after this check. Output cleanup has its own
+    # record and can only happen after preflight.
+    if ("cleanup" not in details or details["cleanup"] is not None
+            or cause.output_state is not None or details.get("executed") or details.get("results")):
+        return None
+    counts = (details.get("completed_step_executions"), details.get("completed_loops"))
+    if any(type(count) is not int or count != 0 for count in counts):
+        return None
+    if (isinstance(cause, WaveformVerificationError)
+            and cause.internal_reason == "workflow_output_off"):
+        return channel
+    if isinstance(cause, StatusQueryError) and cause.internal_reason == "workflow_output_query":
+        return channel
+    return None
+
+
 def workflow_session_cleanup_unconfirmed(exc: SoftwareSequenceError) -> bool:
     """Distinguish Core's output-cleanup aggregate from session cleanup."""
     errors = (exc.details.get("cleanup") or {}).get("errors", ())
@@ -695,7 +719,7 @@ class Device:
         error = None
         cancelled = False
         read_failure = None
-        cleanup_failed = False
+        initial_off_channel = None
         session_cleanup_unconfirmed = None
         # Coalesce the latest evidence per actual identity and channel. Do not
         # grow this with the number of loop iterations or expose it to clients.
@@ -747,6 +771,8 @@ class Device:
                 error["cleanup_failed"] = error["cleanup_failed"] or cleanup_failed
             if not isinstance(exc.cause, SoftwareSequenceCancelled):
                 read_failure = exc.cause
+                if started_step is None and arguments.writes:
+                    initial_off_channel = _initial_off_failure_channel(exc, action)
         if selection.mode == "simulate":
             staged = {str(item.path): item for item in arguments.staged}
             for index in sorted(completed_uploads):
@@ -772,18 +798,8 @@ class Device:
             unchanged = selection.mode == "dry-run" or cancelled or "failed_step" in result
             invalidations = None
             if not unchanged and read_failure is not None:
-                channel = read_failure.affected_channel
-                output_guard = (
-                    isinstance(read_failure, WaveformVerificationError)
-                    and read_failure.internal_reason == "workflow_output_off"
-                ) or (
-                    isinstance(read_failure, StatusQueryError)
-                    and read_failure.internal_reason == "workflow_output_query"
-                )
-                if (output_guard and started_step is None and not cleanup_failed
-                        and read_failure.output_state is None
-                        and type(channel) is int and channel in arguments.affected_channels):
-                    invalidations = {"topology", *(f"{channel}:{kind}" for kind in
+                if initial_off_channel in arguments.affected_channels:
+                    invalidations = {"topology", *(f"{initial_off_channel}:{kind}" for kind in
                                                    ("basic", "waveform", "output"))}
                 elif arguments.writes:
                     # Unknown preflight failures still invalidate potentially

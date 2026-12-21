@@ -140,6 +140,8 @@ class SoftwareSequenceError(WavegenError):
         self.cause = cause
         self.cleanup_errors = tuple(message[:256] for message in cause.cleanup_errors)
         self.details = details
+        # Private to the caller. The public channels list also includes read-only steps.
+        self.preflight_channels: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -535,7 +537,9 @@ def _step_summary(result: object, *, preview: bool) -> dict[str, object]:
     return {key: value for key, value in values.items() if key not in omitted}
 
 
-def _check_output_off(session: visa.VisaSession, channel: int) -> None:
+def _check_output_off(
+    session: visa.VisaSession, channel: int, *, preflight_action: str | None = None,
+) -> None:
     try:
         response = session.query(f"OUTPut{channel}?")
     except Exception as exc:
@@ -543,12 +547,14 @@ def _check_output_off(session: visa.VisaSession, channel: int) -> None:
             f"Could not read Channel {channel} output state.",
             internal_reason="workflow_output_query",
             affected_channel=channel,
+            preflight_action=preflight_action,
         ) from exc
     if visa._parse_status_output(response) != "off":
         raise WaveformVerificationError(
             f"Channel {channel} output must be confirmed OFF.",
             internal_reason="workflow_output_off",
             affected_channel=channel,
+            preflight_action=preflight_action,
         )
 
 
@@ -780,7 +786,9 @@ def run_software_sequence(
             ):
                 _require_sample_rate_uncoupled(session)
             for channel in sorted(guarded_channels):
-                _check_output_off(session, channel)
+                _check_output_off(
+                    session, channel, preflight_action=_workflow_action or SOFTWARE_SEQUENCE_ACTION,
+                )
                 _notify_output_observer(output_observer, context.identity, channel, "off")
 
         try:
@@ -790,7 +798,9 @@ def run_software_sequence(
             if exc.identity is not None:
                 for channel in guarded_channels:
                     _notify_output_observer(output_observer, exc.identity, channel, None)
-            raise SoftwareSequenceError(exc, details) from exc
+            error = SoftwareSequenceError(exc, details)
+            error.preflight_channels = frozenset(guarded_channels)
+            raise error from exc
 
     report(details, "preflight", "completed")
     attempted = set(controlled_channels) if _workflow_action is not None else set()
