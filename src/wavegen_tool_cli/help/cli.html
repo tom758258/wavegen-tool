@@ -140,7 +140,7 @@
 <li>Explicitly list resources, then set <code>WAVEGEN_TOOL_RESOURCE</code> to the exact selected instrument resource.</li>
 <li>Choose the corresponding backend: <code>system</code> selects IVI (<code>@ivi</code>), and <code>@py</code> selects PyVISA-py. There is no automatic backend fallback.</li>
 <li><code>--live-only</code> opens resources and queries IDN; normal listing does not open instruments.</li>
-<li>33510B is not Product Live.</li>
+<li>All three models support Product Live within their capabilities. The 33512B requires the <code>system</code> backend; <code>@py</code> is not supported for that model.</li>
 </ul>
 <pre><code class="language-powershell">.\wavegen-tool.exe list-resources --backend system
 .\wavegen-tool.exe list-resources --backend '@py'
@@ -190,7 +190,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe configure-pulse --dry-run --model keysight-33521b --frequency-hz 1000 --pulse-width-s 0.0001 --amplitude-vpp 0.1 --edge-time-s 0.00000001 --load 50
 </code></pre>
 <h2 id="modulation-sum-and-burst">Modulation, Sum And Burst</h2>
-<p>AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups. Product Live has additional restrictions; consult Supported Models first.</p>
+<p>AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups; consult Supported Models for model capabilities.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --burst-count 3 --burst-period-s 0.1
 </code></pre>
@@ -200,7 +200,7 @@ $backend = &quot;system&quot; # USB or TCPIP; use &quot;@py&quot; only for TCPIP
 .\wavegen-tool.exe configure-sine-list-sweep --dry-run --model keysight-33521b --frequencies-hz '1000,3000,7000' --dwell-s 0.005 --trigger-source immediate --amplitude-vpp 0.1
 </code></pre>
 <h2 id="output-trigger-and-sync">Output, Trigger And Sync</h2>
-<p><code>configure-output</code> sets load, polarity, limits and autorange; <code>trigger</code> is instrument-wide Bus Trigger. Product Live admits explicit Sync OFF only; simulated Sync configuration does not imply live support.</p>
+<p><code>configure-output</code> sets load, polarity, limits and autorange; <code>trigger</code> is instrument-wide Bus Trigger. Sync configuration and Sync ON/OFF are supported in Live within the model and connection scope.</p>
 <pre><code class="language-powershell">.\wavegen-tool.exe configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted
 .\wavegen-tool.exe configure-sync --dry-run --model keysight-33512b --source-channel 2 --mode carrier --polarity inverted
 .\wavegen-tool.exe output --resource &quot;$env:WAVEGEN_TOOL_RESOURCE&quot; --backend system --channel 1 --state off

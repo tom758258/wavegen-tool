@@ -66,7 +66,7 @@ Configure a 1 kHz, 0.1 Vpp sine; output remains OFF. One-shot simulated CLI invo
 - Explicitly list resources, then set `WAVEGEN_TOOL_RESOURCE` to the exact selected instrument resource.
 - Choose the corresponding backend: `system` selects IVI (`@ivi`), and `@py` selects PyVISA-py. There is no automatic backend fallback.
 - `--live-only` opens resources and queries IDN; normal listing does not open instruments.
-- 33510B is not Product Live.
+- All three models support Product Live within their capabilities. The 33512B requires the `system` backend; `@py` is not supported for that model.
 
 ```powershell
 .\wavegen-tool.exe list-resources --backend system
@@ -143,7 +143,7 @@ Sine, square, ramp, triangle, pulse, DC, noise and PRBS are supported. Use each 
 
 ## Modulation, Sum And Burst
 
-AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups. Product Live has additional restrictions; consult Supported Models first.
+AM, FM, PM, FSK, BPSK, PWM, Sum and counted/gated Burst depend on carrier and model. Supply complete option groups; consult Supported Models for model capabilities.
 
 ```powershell
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
@@ -161,7 +161,7 @@ Linear/logarithmic sweep uses start/stop frequencies and time. List Sweep accept
 
 ## Output, Trigger And Sync
 
-`configure-output` sets load, polarity, limits and autorange; `trigger` is instrument-wide Bus Trigger. Product Live admits explicit Sync OFF only; simulated Sync configuration does not imply live support.
+`configure-output` sets load, polarity, limits and autorange; `trigger` is instrument-wide Bus Trigger. Sync configuration and Sync ON/OFF are supported in Live within the model and connection scope.
 
 ```powershell
 .\wavegen-tool.exe configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted

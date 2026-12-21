@@ -1,4 +1,4 @@
-"""Explicit, contributor-only dual-channel operations using Core VISA safety."""
+"""Explicit dual-channel operations using Core VISA safety."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ DUAL_CHANNEL_COMMANDS = frozenset({
     "update-coupled-voltage", "configure-tracked-waveform", "dual-channel-status",
 })
 DUAL_CHANNEL_WRITE_COMMANDS = DUAL_CHANNEL_COMMANDS - {"dual-channel-status"}
-_FEATURE = "Dual channel operations"
 _TRACK = {"off": "OFF", "on": "ON", "invert": "INVerted"}
 _STATIC = frozenset({"sine", "square", "ramp", "triangle", "pulse", "dc", "noise", "prbs"})
 _FREQ = "FREQuency:COUPle"
@@ -1305,7 +1304,7 @@ def run_dual_channel(action: str, arguments: Mapping, *, model: str | None = Non
                      support_policy_mode: str = SUPPORT_POLICY_MODE_PRODUCT,
                      expected_model_id: str | None = None,
                      resource_manager_factory=None) -> dict:
-    """Use the existing exact identity and contributor policy for joint operations."""
+    """Use the existing exact identity and live policy for joint operations."""
     if (model is None) == (resource is None):
         raise WaveformParameterError("Specify a planning model or an explicit resource.")
     if model is not None:
@@ -1313,7 +1312,7 @@ def run_dual_channel(action: str, arguments: Mapping, *, model: str | None = Non
     if support_policy_mode == SUPPORT_POLICY_MODE_VALIDATION and expected_model_id is None:
         raise WaveformParameterError("Dual channel live validation requires an exact model.")
     options = dict(support_policy_mode=support_policy_mode, expected_model_id=expected_model_id,
-                   resource_manager_factory=resource_manager_factory, validation_only_feature=_FEATURE)
+                   resource_manager_factory=resource_manager_factory)
     if expected_model_id is not None:
         plan_dual_channel(action, arguments, expected_model_id)
     attempted_on = False

@@ -178,7 +178,6 @@ const SettingsEditor = (() => {
     }
     const meta = model?.settings_metadata ?? {};
     const limits = meta.limits ?? {};
-    const live = mode === "live";
     const list = [];
     const number = (key, units, range, extra = {}) => list.push({key, type: "number", units: unitSets[units], range, ...extra});
     const select = (key, options, conditional = false, extra = {}) =>
@@ -259,11 +258,10 @@ const SettingsEditor = (() => {
     if (entry.category === "modulation") {
       const m = entry.key;
       if (!["fsk", "bpsk"].includes(m)) {
-        const sources = live ? ["internal"] : meta.modulation_sources?.configurable_by_channel?.[String(channel)] ?? ["internal"];
+        const sources = meta.modulation_sources?.configurable_by_channel?.[String(channel)] ?? ["internal"];
         select("source", sources, true);
         if (values.source === "internal") {
-          const shapes = live ? meta.product_live_parameter_restrictions?.modulation_shape ?? ["sine"]
-            : meta.modulation_shapes ?? ["sine", "square", "up-ramp", "triangle", "down-ramp"];
+          const shapes = meta.modulation_shapes ?? ["sine", "square", "up-ramp", "triangle", "down-ramp"];
           select("shape", shapes, true);
           number("modulation_frequency_hz", "frequency", limits.modulation_frequency_hz_by_shape?.[values.shape]);
         }
@@ -284,7 +282,7 @@ const SettingsEditor = (() => {
       else if (m === "sum") number("amplitude_percent", null, limits.sum_amplitude_percent);
     }
     if (entry.category === "burst") {
-      number("start_phase_deg", null, live ? [0, 0] : phaseRange ?? [-360, 360],
+      number("start_phase_deg", null, phaseRange ?? [-360, 360],
         {grid: [10, 1]});
       if (entry.key === "gated") select("polarity", ["normal", "inverted"]);
       else {
@@ -297,14 +295,13 @@ const SettingsEditor = (() => {
     }
     if (sweeping) {
       const triggers = listSweep ? meta.trigger_sources?.list_sweep ?? ["immediate", "bus"]
-        : live ? meta.product_live_parameter_restrictions?.sweep_trigger_sources ?? ["immediate", "bus", "timer"]
-          : meta.trigger_sources?.sweep ?? ["immediate", "bus", "timer", "external"];
+        : meta.trigger_sources?.sweep ?? ["immediate", "bus", "timer", "external"];
       select("trigger_source", triggers, true);
       if (listSweep && values.trigger_source === "immediate") number("dwell_s", "time", limits.list_dwell_s);
       if (!listSweep && values.trigger_source === "timer") number("trigger_timer_s", "time", limits.trigger_timer_s);
       if (!listSweep && values.trigger_source === "external") select("trigger_slope", ["positive", "negative"]);
     }
-    if (!live && ((entry.key === "counted" && entry.category === "burst") || (sweeping && !listSweep))) {
+    if ((entry.key === "counted" && entry.category === "burst") || (sweeping && !listSweep)) {
       check("delay_enabled", true);
       if (values.delay_enabled) number("trigger_delay_s", "time", limits.trigger_delay_s,
         {grid: [1e9, scaleDecimal(limits.trigger_delay_step_s ?? 4e-9, 1e9)]});

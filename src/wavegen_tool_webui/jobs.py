@@ -86,8 +86,9 @@ class Job:
             and other_channel_source(self.arguments.values) else None
         )
         if joint_action(self.action, self.arguments):
-            caps = capabilities_for_model_id(model_id)
-            affected_channels = list(range(1, caps.channel_count + 1))
+            caps = capabilities_for_model_id(model_id) if model_id else None
+            if caps is not None:
+                affected_channels = list(range(1, caps.channel_count + 1))
         if isinstance(self.arguments, WorkflowArguments):
             affected_channels = list(self.arguments.affected_channels)
         return {
@@ -191,17 +192,23 @@ class Jobs:
             raise Rejected("live_mode_required", 400)
         joint = joint_action(action, arguments)
         arbitrary = action in ARBITRARY_COMMANDS
-        if (joint or arbitrary) and selection.mode == "live":
-            raise Rejected("operation_not_admitted", 400)
+        # Live capability admission follows the detected model, never the
+        # retained planning model. Before Identify the live block below
+        # rejects with identify_required instead of guessing capabilities.
+        effective_model = (
+            context.detected_model if selection.mode == "live" else selection.planning_model
+        )
         if joint:
-            caps = capabilities_for_model_id(selection.planning_model)
-            if caps is None or (action != "phase-sync" and caps.channel_count != 2):
+            caps = capabilities_for_model_id(effective_model) if effective_model else None
+            if effective_model and (
+                caps is None or (action != "phase-sync" and caps.channel_count != 2)
+            ):
                 raise Rejected("unsupported_channel", 400)
             if action == "output" and arguments.values.get("enabled") is True:
                 if arguments.values.get("confirm_output") is not True:
                     raise Rejected("output_confirmation_required", 400)
-        if arbitrary:
-            caps = capabilities_for_model_id(selection.planning_model)
+        if arbitrary and effective_model:
+            caps = capabilities_for_model_id(effective_model)
             if caps is None or caps.max_arbitrary_sample_rate_hz is None:
                 raise Rejected("operation_not_admitted", 400)
         if selection.mode == "dry-run" and not joint and not arbitrary and not isinstance(arguments, WorkflowArguments) and action not in (
@@ -212,17 +219,25 @@ class Jobs:
             if not selection.resource:
                 raise Rejected("live_resource_required", 400)
             sync_on = action == "sync-output" and arguments.values["state"] == "on"
-            requires_write = action in WAVEFORM_ACTIONS | {"configure-output", "configure-sync", "trigger"} or (
-                action == "output" and arguments.enabled
-            ) or sync_on
-            requires_write = requires_write or (isinstance(arguments, WorkflowArguments) and arguments.writes)
+            output_on = action == "output" and (
+                arguments.enabled if isinstance(arguments, OutputSettings)
+                else isinstance(arguments, SettingsArguments)
+                and arguments.values.get("enabled") is True
+            )
+            # Joint configuration and Arbitrary writes need the same Live
+            # Write Authorization as other writes. Safe-off group output,
+            # catalog/status/readback reads stay authorization-free.
+            joint_write = joint and not (action == "output" and not output_on)
+            arbitrary_write = arbitrary and action != "list-arbitrary-memory"
+            requires_write = (
+                action in WAVEFORM_ACTIONS | {"configure-output", "configure-sync", "trigger"}
+                or output_on or sync_on or joint_write or arbitrary_write
+                or (isinstance(arguments, WorkflowArguments) and arguments.writes)
+            )
             if requires_write and not context.authorized:
                 raise Rejected("live_write_not_authorized", 403)
             if action != "identify" and not context.detected_model:
                 raise Rejected("identify_required", 409)
-            if action in {"dual-channel-status", "configure-sync", "readback-waveform",
-                          "readback-output", "readback-sync"} or sync_on:
-                raise Rejected("operation_not_admitted", 400)
         if isinstance(arguments, WorkflowArguments) and arguments.enables_output and not arguments.confirm_output:
             raise Rejected("output_confirmation_required", 400)
         if action == "output" and isinstance(arguments, OutputSettings):
@@ -511,8 +526,13 @@ class Jobs:
                     # may have reached the write or output cleanup.
                     if outcome.error:
                         stale("topology")
-                        caps = capabilities_for_model_id(job.context.selection.planning_model)
-                        for affected in range(1, caps.channel_count + 1):
+                        model = (
+                            job.context.detected_model
+                            if job.context.selection.mode == "live"
+                            else job.context.selection.planning_model
+                        )
+                        caps = capabilities_for_model_id(model) if model else None
+                        for affected in range(1, (caps.channel_count if caps else 2) + 1):
                             for kind in ("basic", "waveform", "advanced", "output"):
                                 stale(f"{affected}:{kind}")
                 else:

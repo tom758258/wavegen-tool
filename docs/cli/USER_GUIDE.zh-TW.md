@@ -66,7 +66,7 @@ Windows 發行包提供三種操作入口，皆共用相同的波形產生器 Co
 - 先明確列出資源，再由操作人員設定 `WAVEGEN_TOOL_RESOURCE` 為所選儀器的精確 VISA Resource。
 - 選擇對應 Backend：`system` 選用 IVI（`@ivi`），`@py` 選用 PyVISA-py，不會自動切換 Backend。
 - `--live-only` 會開啟資源並查詢 IDN；一般列出不開啟儀器。
-- 33510B 不支援 Product Live。
+- 三種型號皆依其能力支援 Product Live。33512B 須使用 `system` Backend，不支援 `@py`。
 
 ```powershell
 .\wavegen-tool.exe list-resources --backend system
@@ -143,7 +143,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 調變、訊號相加與突發（Modulation, Sum And Burst）
 
-依載波與型號支援 AM、FM、PM、FSK、BPSK、PWM、訊號相加（Sum），以及計數突發（Counted Burst）與閘控突發（Gated Burst）。使用完整參數組；Product Live 有額外限制，先查閱支援型號。
+依載波與型號支援 AM、FM、PM、FSK、BPSK、PWM、訊號相加（Sum），以及計數突發（Counted Burst）與閘控突發（Gated Burst）。使用完整參數組；型號能力見支援型號。
 
 ```powershell
 .\wavegen-tool.exe configure-sine --dry-run --model keysight-33521b --frequency-hz 1000 --amplitude-vpp 0.1 --fm-frequency 5 --fm-deviation 100
@@ -161,7 +161,7 @@ $backend = "system" # USB or TCPIP; use "@py" only for TCPIP
 
 ## 輸出、觸發與同步（Output, Trigger And Sync）
 
-`configure-output` 設定負載、極性、限制與自動量程（Autorange）；`trigger` 為整台儀器的 匯流排觸發（Bus Trigger）。Product Live 僅允許明確關閉同步輸出（Sync OFF），不可將模擬同步設定當成實機支援。
+`configure-output` 設定負載、極性、限制與自動量程（Autorange）；`trigger` 為整台儀器的 匯流排觸發（Bus Trigger）。在型號與連線支援範圍內，實機支援同步設定及開啟／關閉同步輸出（Sync ON/OFF）。
 
 ```powershell
 .\wavegen-tool.exe configure-output --dry-run --model keysight-33512b --channel 2 --load 1000 --polarity inverted

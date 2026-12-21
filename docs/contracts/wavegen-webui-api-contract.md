@@ -119,8 +119,9 @@ The Launcher reports successful closure only after its own Host exits.
 - `GET /api/health` reports application identity, version, and foreground
   availability.
 - `GET /api/models` returns registered model data projected from Core.
-  `product_live_connections` lists admitted Product Live transports by WebUI
-  backend (`system` or `@py`); planning-only profiles have empty lists. This
+  `product_live_connections` lists supported Product Live transports by
+  WebUI backend (`system` or `@py`); for example, the 33512B lists only
+  `system` connections and an empty `@py` list. This
   offline display metadata does not select a backend, establish identity or
   authorize an operation.
 - `GET /api/context` returns the current selection, latest readback, and
@@ -143,16 +144,16 @@ The Launcher reports successful closure only after its own Host exits.
 | `configure-{sine,square,ramp,triangle,pulse,dc,noise,prbs}` | Core waveform arguments, including optional supported modulation/burst objects and channel | Live (admitted settings), Simulate, Dry-run |
 | `configure-{sine,square,ramp,triangle}-{sweep,list-sweep}` | Core sweep arguments, channel | Live (admitted settings), Simulate, Dry-run |
 | `configure-output` | Selected channel and explicit partial output fields | Live (admitted settings), Simulate, Dry-run |
-| `configure-sync` | `source_channel`, `mode`, `polarity` | Simulate, Dry-run |
-| `sync-output` | `state` (on/off); explicit `confirm_output: true` for ON | Simulate; Live OFF only |
-| `readback-waveform`, `readback-output` | Selected channel | Simulate |
-| `readback-sync` | Empty arguments object | Simulate |
+| `configure-sync` | `source_channel`, `mode`, `polarity` | Live, Simulate, Dry-run |
+| `sync-output` | `state` (on/off); explicit `confirm_output: true` for ON | Live, Simulate |
+| `readback-waveform`, `readback-output` | Selected channel | Live, Simulate |
+| `readback-sync` | Empty arguments object | Live, Simulate |
 | `read-settings` | Selected channel | Live, Simulate |
 | `status`, `readback-advanced` | `channel` (integer) | Live, Simulate |
 | `output` | `channel` (integer), `enabled` (boolean), optional `confirm_output` (boolean; required true for ON) | Live, Simulate |
 | `trigger` | None | Live, Simulate |
 | `read-errors` | Optional `max_reads` (integer 1–100, default 20) | Live, Simulate |
-| `dual-channel-status` | None | Simulate, Dry-run (two-channel profiles only) |
+| `dual-channel-status` | None | Live, Simulate, Dry-run (two-channel profiles only) |
 
 Waveform and sweep configuration use the existing Core structured argument
 contract, including amplitude/offset or high/low voltage, applicable
@@ -160,7 +161,7 @@ carrier-specific fields, nested modulation/burst options, and optional
 trigger parameters. Verification is available only for applicable operations.
 Unknown fields and incorrect JSON types are rejected; Core validates model
 capabilities and physical limits. Dry-run returns plans without readback.
-Sync configuration and ON are not admitted in Product Live.
+Sync configuration and Sync ON/OFF are supported in Product Live within the model and connection scope; Sync ON requires write authorization and explicit confirmation.
 
 All Live operations remain subject to Core Product Live policy. Selected
 Output OFF does not accept a group channel. Invalid new selected-channel or
@@ -210,18 +211,16 @@ job. The independent system information snapshot uses the existing Core
 identity query without starting a new identification generation or refreshing
 channel settings. It returns only the canonical model, channel count and
 Live transport; no raw identity or resource is published. Its completion
-time is the system information read time. Dry-run does not execute it. Waveform configuration refreshes affected Basic and Advanced sources
-and, in Simulate, full waveform settings; other-channel modulation can
-affect both channels. Output Setup refreshes Basic and, in Simulate, full
-output settings. Selected Output changes refresh Basic and invalidate old
-full output and waveform settings. Sync operations refresh Sync settings
-in Simulate; Live Sync OFF returns operation evidence only. Read Settings
-refreshes Basic and Advanced for the selected channel and full waveform
-settings in Simulate. Explicit full settings queries refresh their own
+time is the system information read time. Dry-run does not execute it. Waveform configuration refreshes affected Basic and Advanced sources and
+full waveform settings; other-channel modulation can affect both channels.
+Output Setup refreshes Basic and full output settings. Selected Output
+changes refresh Basic and invalidate old full output and waveform settings.
+Sync operations refresh Sync settings. Read Settings refreshes Basic and
+Advanced for the selected channel and full waveform settings. Explicit full settings queries refresh their own
 sources. Contradictory newer observations invalidate overlapping older
 evidence without synthesizing missing fields.
 Aggregate status reads Basic and Advanced for each supported channel;
-dual-channel Simulate also reads topology. Individual status and advanced
+dual-channel models also read topology. Individual status and advanced
 requests query only their own source. An observed carrier or active-mode
 transition can invalidate older companion evidence without querying it,
 including when an aggregate read is cancelled after a successful source.
@@ -239,7 +238,7 @@ merely because the previous Basic read was stale. Topology does not
 synthesize a Basic or Advanced result. Unaffected sources retain their
 existing evidence and timestamps. A running selected read does not
 mark unrelated sources stale; context uncertainty remains conservative.
-Dual status has no Product Live admission. Bus Trigger is one instrument-wide
+Bus Trigger is one instrument-wide
 operation and does not assert playback completion. Diagnostics is never part of
 automatic status refresh. Operation and refresh outcomes are distinct. A refresh cleanup failure fails the job without erasing
 successful operation evidence. Readback sources retain last attempt and last
@@ -323,9 +322,10 @@ The existing `POST /api/jobs` endpoint accepts the Core structured
 arguments for frequency and voltage coupling configuration and updates,
 tracking and tracked waveform configuration, combine, phase-sync,
 Arbitrary playback, catalog, clear and native sequence. These operations,
-and `output` with `channel: "all"`, are admitted only in Simulate and
-Dry-run on applicable models. Group ON requires `confirm_output: true`;
-Clear requires `confirm_clear: true` in both modes. The group result is
+and `output` with `channel: "all"`, are admitted in Live, Simulate, and
+Dry-run on applicable models. Live write operations require write
+authorization. Group ON requires `confirm_output: true`;
+Clear requires `confirm_clear: true` in every mode. The group result is
 keyed separately as `output:all` with affected channels in the job snapshot.
 A failed group operation retains its safe per-channel post-failure observations
 in the job detail's `error.refresh` when those queries were attempted. They
@@ -369,7 +369,7 @@ and sample limits. File validation is Core-owned, with no instrument I/O.
 The shared file admission gate distinguishes an unsupported channel
 (`unsupported_channel`) from a registered model lacking Arbitrary capability
 (`operation_not_admitted` with reason `arbitrary_unsupported`); both remain
-HTTP 400, and Live file reception remains disallowed.
+HTTP 400.
 
 `POST /api/arbitrary/files/sequence/{channel}?revision={revision}`
 accepts bounded version-one JSON bytes using the same gates. Core parses
@@ -408,7 +408,7 @@ opaque tokens. An outer `arguments.confirm_output: true` is required whenever
 any step enables output; confirmation is not part of exported documents.
 Core validates the complete sequence, model and policy before instrument writes.
 Live requires write authorization for every sequence containing a write,
-including OFF-only sequences. Amplitude Ramp is not admitted in Product Live.
+including OFF-only sequences.
 The existing foreground admission, identity, context, epoch and session rules
 apply to the entire job; direct output operations cannot bypass the busy slot.
 

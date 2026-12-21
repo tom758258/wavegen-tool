@@ -1266,21 +1266,34 @@ def test_invalid_modulation_shape_is_rejected_before_visa_io(shape):
 
 
 @pytest.mark.parametrize(
-    ("configure", "args", "options"),
+    ("configure", "args", "options", "shape_write"),
     [
-        (configure_sine, (1_000, 0.1), {"am": AMConfig(100, 50, shape="square")}),
-        (configure_pulse, (1_000, 0.1, 0.0001), {"am": AMConfig(100, 50, shape="up-ramp")}),
-        (configure_pulse, (1_000, 0.1, 0.0001), {"pwm": PWMConfig(100, 2e-5, "triangle")}),
-        (configure_pulse, (1_000, 0.1, 0.0001), {"sum": SumConfig(100, 50, "down-ramp")}),
+        (configure_sine, (1_000, 0.1), {"am": AMConfig(100, 50, shape="square")},
+         "SOURce1:AM:INTernal:FUNCtion SQUare"),
+        (configure_pulse, (1_000, 0.1, 0.0001), {"am": AMConfig(100, 50, shape="up-ramp")},
+         "SOURce1:AM:INTernal:FUNCtion RAMP"),
+        (configure_pulse, (1_000, 0.1, 0.0001), {"pwm": PWMConfig(100, 2e-5, "triangle")},
+         "SOURce1:PWM:INTernal:FUNCtion TRIangle"),
+        (configure_pulse, (1_000, 0.1, 0.0001), {"sum": SumConfig(100, 50, "down-ramp")},
+         "SOURce1:SUM:INTernal:FUNCtion NRAMp"),
     ],
 )
-def test_non_sine_modulation_shape_is_rejected_before_product_live_visa_io(
-    configure, args, options,
+def test_non_sine_modulation_shape_is_admitted_in_product_live(
+    configure, args, options, shape_write,
 ):
-    factory = Mock()
-    with pytest.raises(UnsupportedInstrumentError, match="Product Live"):
-        configure(USB_RESOURCE, *args, resource_manager_factory=factory, **options)
-    factory.assert_not_called()
+    session = FakeSession(responses_by_command={
+        **PULSE_RESPONSES,
+        "SOURce1:FREQuency?": "1000",
+        "SOURce1:FUNCtion:PULSe:WIDTh?": "0.0001",
+        "SOURce1:FUNCtion:PULSe:TRANsition?": "1e-08",
+    })
+    result = configure(
+        USB_RESOURCE, *args,
+        resource_manager_factory=RecordingFactory(FakeManager(session)), **options,
+    )
+    assert result.output_state == "off"
+    assert shape_write in session.writes
+    assert "OUTPut1 ON" not in session.writes
 
 
 def test_dssc_am_differs_from_normal_only_in_dssc_selection():
@@ -5054,13 +5067,13 @@ def test_control_rejects_unsupported_model_before_any_write():
 
 def test_sim_looking_resource_does_not_bypass_live_identity_guard():
     session = FakeSession(
-        response="Keysight Technologies,33510B,SERIAL,FIRMWARE"
+        response="Keysight Technologies,33522B,SERIAL,FIRMWARE"
     )
     manager = FakeManager(session)
 
     with pytest.raises(UnsupportedInstrumentError):
         configure_sine(
-            "USB0::SIM::33510B::INSTR",
+            "USB0::SIM::33522B::INSTR",
             1000,
             0.1,
             resource_manager_factory=RecordingFactory(manager),
@@ -5990,20 +6003,19 @@ def test_configure_sync_preserves_failure_and_attempts_safe_off(failure):
         assert not error.value.cleanup_errors
 
 
-def test_sync_product_live_rejects_configure_and_on_but_admits_off():
-    session = FakeSession(responses_by_command={"OUTPut:SYNC?": "0"})
+def test_sync_product_live_admits_configure_on_and_off():
+    session = EchoAdvancedReadbackSession()
     factory = RecordingFactory(FakeManager(session))
-    with pytest.raises(UnsupportedInstrumentError):
-        configure_sync(
-            USB_RESOURCE, SyncConfig(1, "normal", "normal"), resource_manager_factory=factory,
-        )
-    with pytest.raises(UnsupportedInstrumentError):
-        set_sync_output(USB_RESOURCE, "on", resource_manager_factory=factory)
-    assert not factory.calls
-
+    configured = configure_sync(
+        USB_RESOURCE, SyncConfig(1, "normal", "normal"), resource_manager_factory=factory,
+    )
+    assert configured.sync_state == "off" and configured.readback_verified
+    assert set_sync_output(
+        USB_RESOURCE, "on", resource_manager_factory=factory
+    ).sync_state == "on"
     result = set_sync_output(USB_RESOURCE, "off", resource_manager_factory=factory)
     assert result.sync_state == "off" and result.readback_verified
-    assert session.writes == ["OUTPut:SYNC OFF"]
+    assert session.writes[-2:] == ["OUTPut:SYNC ON", "OUTPut:SYNC OFF"]
 
 
 def test_sync_output_on_uses_guard_but_safe_off_remains_available():
@@ -6182,35 +6194,39 @@ def test_external_sweep_plan_and_fake_visa_readback(
     "configure_sweep",
     [configure_sine_sweep, configure_square_sweep, configure_ramp_sweep, configure_triangle_sweep],
 )
-def test_external_sweep_rejected_before_product_live_visa_io(configure_sweep):
-    factory = Mock(side_effect=AssertionError("Product Live must reject before VISA I/O"))
-    with pytest.raises(UnsupportedInstrumentError, match="outside Product Live feature scope"):
-        configure_sweep(
-            USB_RESOURCE, 2, 8, "linear", 1, 0.1,
-            trigger_source="external",
-            resource_manager_factory=factory,
-        )
-    factory.assert_not_called()
+def test_external_sweep_is_admitted_in_product_live(configure_sweep):
+    session = FakeSession()
+    result = configure_sweep(
+        USB_RESOURCE, 2, 8, "linear", 1, 0.1,
+        trigger_source="external",
+        resource_manager_factory=RecordingFactory(FakeManager(session)),
+    )
+    assert result.trigger_source == "external"
+    assert result.output_state == "off"
+    assert "TRIGger1:SOURce EXTernal" in session.writes
+    assert "OUTPut1 ON" not in session.writes
 
 
 @pytest.mark.parametrize("configure_sweep", [configure_sine_sweep, configure_ramp_sweep])
-def test_external_sweep_rejects_a_non_simulator_manager_from_simulator_factory(
+def test_external_sweep_uses_detected_identity_from_non_simulator_manager(
     configure_sweep, monkeypatch
 ):
+    # A simulator factory returning a real manager gets no simulator
+    # exemption; the detected 33521B identity is admitted on its own.
     session = FakeSession()
     manager = FakeManager(session)
     factory = SimulatedResourceManagerFactory(Simulated33521BState())
     monkeypatch.setattr(SimulatedResourceManagerFactory, "__call__", lambda _self, _library: manager)
 
-    with pytest.raises(UnsupportedInstrumentError):
-        configure_sweep(
-            USB_RESOURCE, 2, 8, "linear", 1, 0.1,
-            trigger_source="external",
-            resource_manager_factory=factory,
-        )
+    result = configure_sweep(
+        USB_RESOURCE, 2, 8, "linear", 1, 0.1,
+        trigger_source="external",
+        resource_manager_factory=factory,
+    )
 
-    assert manager.open_calls == []
-    assert session.writes == []
+    assert result.trigger_source == "external"
+    assert len(manager.open_calls) == 1
+    assert "TRIGger1:SOURce EXTernal" in session.writes
     assert manager.close_calls == 1
 
 
@@ -6417,14 +6433,21 @@ def test_burst_start_phase_contributor_visa_readback(configure, dry_run, burst, 
     (configure_prbs, (1000, 0.1)),
     (configure_pulse, (1000, 0.1, 0.0001)),
 ])
-def test_nonzero_burst_start_phase_rejected_before_product_live_visa_io(configure, args):
-    factory = Mock(side_effect=AssertionError("Product Live must reject before VISA I/O"))
-    with pytest.raises(UnsupportedInstrumentError, match="Nonzero Burst start phase"):
-        configure(
-            USB_RESOURCE, *args, burst=GatedBurstConfig(start_phase_deg=45.1),
-            resource_manager_factory=factory,
-        )
-    factory.assert_not_called()
+def test_nonzero_burst_start_phase_is_admitted_in_product_live(configure, args):
+    session = FakeSession(responses_by_command={
+        **PULSE_RESPONSES,
+        "SOURce1:FREQuency?": "1000",
+        "SOURce1:FUNCtion:PULSe:WIDTh?": "0.0001",
+        "SOURce1:FUNCtion:PULSe:TRANsition?": "1e-08",
+    })
+    result = configure(
+        USB_RESOURCE, *args, burst=GatedBurstConfig(start_phase_deg=45.1),
+        resource_manager_factory=RecordingFactory(FakeManager(session)),
+    )
+    assert result.burst.start_phase_deg == 45.1
+    assert result.output_state == "off"
+    assert "SOURce1:BURSt:PHASe 45.1" in session.writes
+    assert "OUTPut1 ON" not in session.writes
 
 
 @pytest.mark.parametrize(
@@ -6541,11 +6564,15 @@ def test_off_grid_or_invalid_trigger_delay_is_rejected_before_visa_io(delay):
      {"burst": CountedBurstConfig(3, trigger_source="bus", trigger_delay_s=0)}),
     (configure_sine_sweep, (2, 8, "linear", 1, 0.1), {"trigger_delay_s": 0}),
 ])
-def test_product_live_rejects_explicit_zero_trigger_delay_before_visa_io(configure, args, options):
-    factory = Mock(side_effect=AssertionError("Trigger Delay must fail before Product Live VISA I/O"))
-    with pytest.raises(UnsupportedInstrumentError, match="Trigger Delay"):
-        configure(USB_RESOURCE, *args, **options, resource_manager_factory=factory)
-    factory.assert_not_called()
+def test_product_live_admits_explicit_zero_trigger_delay(configure, args, options):
+    session = FakeSession(responses_by_command={"SYSTem:ERRor?": '+0,"No error"'})
+    result = configure(
+        USB_RESOURCE, *args, **options,
+        resource_manager_factory=RecordingFactory(FakeManager(session)),
+    )
+    assert result.output_state == "off"
+    assert "TRIGger1:DELay 0" in session.writes
+    assert "OUTPut1 ON" not in session.writes
 
 
 @pytest.mark.parametrize("outcome", ["success", "one-step-mismatch", "timeout", "coupled"])
@@ -6696,15 +6723,37 @@ def test_independent_waveform_readback_never_writes_even_on_query_failure(bad_co
     assert session.close_calls == 1
 
 
-@pytest.mark.parametrize("operation", [
-    visa_module.query_waveform_settings, visa_module.query_output_settings,
-    visa_module.query_sync_settings,
+@pytest.mark.parametrize(("operation", "replies"), [
+    (visa_module.query_waveform_settings, {
+        **STATUS_RESPONSES,
+        "SOURce1:VOLTage:HIGH?": "0.05",
+        "SOURce1:VOLTage:LOW?": "-0.05",
+        "SOURce1:PHASe?": "0",
+        "UNIT:ANGLe?": "DEG",
+    }),
+    (visa_module.query_output_settings, {
+        **STATUS_RESPONSES,
+        "OUTPut1:POLarity?": "NORM",
+        "SOURce1:VOLTage:LIMit:LOW?": "-1",
+        "SOURce1:VOLTage:LIMit:HIGH?": "1",
+        "SOURce1:VOLTage:LIMit:STATe?": "0",
+        "SOURce1:VOLTage:RANGe:AUTO?": "1",
+    }),
+    (visa_module.query_sync_settings, {
+        "OUTPut:SYNC:SOURce?": "CH1",
+        "OUTPut:SYNC?": "0",
+        "OUTPut1:SYNC:MODE?": "NORM",
+        "OUTPut1:SYNC:POLarity?": "NORM",
+    }),
 ])
-def test_settings_readback_product_live_scope_rejects_before_visa(operation):
-    factory = Mock()
-    with pytest.raises(UnsupportedInstrumentError):
-        operation(USB_RESOURCE, resource_manager_factory=factory)
-    factory.assert_not_called()
+def test_settings_readback_is_admitted_and_read_only_in_product_live(operation, replies):
+    session = FakeSession(responses_by_command=replies)
+    result = operation(
+        USB_RESOURCE, resource_manager_factory=RecordingFactory(FakeManager(session))
+    )
+    assert result.identity.model == "33521B"
+    assert session.writes == []
+    assert "SYSTem:ERRor?" not in session.queries
 
 
 @pytest.mark.parametrize("count_reply,expected", [

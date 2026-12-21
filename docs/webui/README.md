@@ -61,8 +61,9 @@ Dry-run and Sim work without an instrument. For live work, explicitly select
 the hardware resource and follow the [WebUI user guide](USER_GUIDE.md).
 
 System VISA requires a separately installed vendor runtime when that backend
-is used. The bundled `@py` backend supports admitted TCPIP/LAN connections.
-Product Live USB requires system VISA.
+is used. The bundled `@py` backend supports TCPIP/LAN connections except for
+the 33512B, which requires System VISA. Product Live USB requires system
+VISA.
 
 Help is available offline in English and Traditional Chinese.
 
@@ -106,7 +107,7 @@ For operating steps, workspaces and feature recipes, use the [User Guide](USER_G
 - WebUI depends on Core, not CLI; do not duplicate SCPI, VISA, model or safety validation.
 - State and readback:
   - Initial Live has no resource. Until model selection or identification, two disabled unknown channel placeholders are shown; confirmed models show applicable channels only.
-  - Live Data is explicitly refreshed, not background monitoring; dual-channel topology is observed only in Simulate.
+  - Live Data is explicitly refreshed, not background monitoring.
   - Settings are retained per context, channel, command and carrier.
   - Read settings copies only fresh compatible values; declining overwrite, failure or cancellation preserves drafts.
   - Latest Successful Result distinguishes observed readback and job results by source, time and validity.

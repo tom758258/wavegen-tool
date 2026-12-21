@@ -702,6 +702,8 @@ def test_worker_dry_run_uses_registered_two_channel_capabilities(model_id, chann
 @pytest.mark.parametrize(
     ("model_id", "channel"),
     [
+        ("keysight-33510b", 1),
+        ("keysight-33510b", 2),
         ("keysight-33512b", 1),
         ("keysight-33512b", 2),
         ("keysight-33521b", 1),
@@ -743,9 +745,9 @@ def test_worker_live_uses_core_product_model_admission(
 
 @pytest.mark.parametrize(
     ("model_id", "channel"),
-    [("keysight-33510b", 1), ("keysight-33521b", 2)],
+    [("keysight-33521b", 2)],
 )
-def test_worker_live_core_rejects_unsupported_model_or_channel(
+def test_worker_live_core_rejects_unsupported_channel(
     model_id, channel, monkeypatch
 ):
     state = Simulated33521BState(model_id=model_id)
@@ -823,7 +825,7 @@ def test_worker_live_expected_model_is_only_a_mismatch_guard(monkeypatch):
     assert state.frequency_hz == 2000
 
 
-def test_worker_live_matching_33510_guard_does_not_bypass_product_policy(
+def test_worker_live_33510b_product_live_succeeds(
     monkeypatch,
 ):
     state = Simulated33521BState(model_id="keysight-33510b")
@@ -859,11 +861,10 @@ def test_worker_live_matching_33510_guard_does_not_bypass_product_policy(
             ),
         )
         assert code == 202
-        failed = _wait_for_job(runtime, accepted["worker_job_id"], "failed")
-        assert failed["context"]["expected_model_id"] == "keysight-33510b"
-        assert failed["error"]["code"] == "unsupported_instrument"
-        assert failed["error"]["details"]["domain_error"]["identity"]["model"] == "33510B"
-        assert failed["error"]["details"]["domain_error"]["identity"]["model_supported"] is False
+        succeeded = _wait_for_job(runtime, accepted["worker_job_id"], "succeeded")
+        assert succeeded["context"]["expected_model_id"] == "keysight-33510b"
+        assert succeeded["result"]["identity"]["model"] == "33510B"
+        assert succeeded["result"]["identity"]["model_supported"] is True
     finally:
         runtime.request_stop()
         assert runtime.wait(timeout=2.0)
@@ -872,7 +873,6 @@ def test_worker_live_matching_33510_guard_does_not_bypass_product_policy(
 @pytest.mark.parametrize(
     ("model_id", "channel", "error_code"),
     [
-        ("keysight-33510b", 1, "unsupported_instrument"),
         ("keysight-33521b", 2, "waveform_parameter_error"),
     ],
 )
@@ -1339,14 +1339,16 @@ def test_worker_independent_readback_preserves_simulated_sweep():
         assert runtime.wait(timeout=2.0)
 
 
-def test_worker_live_cannot_execute_external_sweep_with_write_permission(monkeypatch):
-    import wavegen_tool_core.visa as visa
-
-    def unexpected_visa_io(_library):
-        pytest.fail("External Sweep must be rejected before VISA I/O")
-
-    monkeypatch.setattr(visa, "create_resource_manager", unexpected_visa_io)
-    runtime = WorkerRuntime(_worker_config("live"))
+def test_worker_live_executes_external_sweep_with_write_permission(monkeypatch):
+    state = Simulated33521BState(model_id=MODEL_ID)
+    runtime = WorkerRuntime(WorkerConfig(
+        mode="live", resource=state.resource_name, backend="system",
+        control_port=0, allow_output_writes=True,
+    ))
+    monkeypatch.setattr(
+        runtime, "_factory_kwargs",
+        lambda: {"resource_manager_factory": lambda _library: SimulatedResourceManager(state)},
+    )
     job = _admitted_job(
         runtime, "configure-square-sweep",
         {"start_frequency_hz": 2, "stop_frequency_hz": 8, "spacing": "linear",
@@ -1355,9 +1357,9 @@ def test_worker_live_cannot_execute_external_sweep_with_write_permission(monkeyp
         expected_model_id=MODEL_ID,
     )
 
-    with pytest.raises(WavegenError, match="outside Product Live feature scope") as error:
-        runtime._execute_command(job)
-    assert error.value.code == "unsupported_instrument"
+    result = runtime._execute_command(job)
+    assert result.identity.canonical_model_id == MODEL_ID
+    assert result.trigger_source == "external"
 
 
 def test_worker_arbitrary_http_workflow_validates_files_in_accepted_jobs(tmp_path):
@@ -1619,12 +1621,16 @@ def test_worker_trigger_delay_preserves_http_precision_and_forwards_both_fields(
         assert runtime.wait(timeout=2.0)
 
 
-def test_worker_live_trigger_delay_rejected_before_visa_io(monkeypatch):
-    def forbidden_manager(_library):
-        pytest.fail("Worker Live Trigger Delay must fail before opening VISA")
-
-    monkeypatch.setattr("wavegen_tool_core.visa.create_resource_manager", forbidden_manager)
-    runtime = WorkerRuntime(_worker_config(mode="live"))
+def test_worker_live_trigger_delay_executes(monkeypatch):
+    state = Simulated33521BState(model_id=MODEL_ID)
+    runtime = WorkerRuntime(WorkerConfig(
+        mode="live", resource=state.resource_name, backend="system",
+        control_port=0, allow_output_writes=True,
+    ))
+    monkeypatch.setattr(
+        runtime, "_factory_kwargs",
+        lambda: {"resource_manager_factory": lambda _library: SimulatedResourceManager(state)},
+    )
     runtime.start()
     try:
         arguments = {**_sine_arguments(), "burst": {
@@ -1634,8 +1640,8 @@ def test_worker_live_trigger_delay_rejected_before_visa_io(monkeypatch):
             runtime, "POST", "/command", _payload("configure-sine", arguments, mode="live"),
         )
         assert code == 202
-        result = _wait_for_job(runtime, accepted["worker_job_id"], "failed")
-        assert result["error"]["code"] == "unsupported_instrument"
+        result = _wait_for_job(runtime, accepted["worker_job_id"], "succeeded")
+        assert result["result"]["burst"]["trigger_delay_s"] == 0
     finally:
         runtime.request_stop()
         assert runtime.wait(timeout=2.0)
@@ -1913,20 +1919,69 @@ def test_cancel_racing_job_completion_preserves_actual_outcome(monkeypatch, comm
         assert runtime.wait(3)
 
 
-def test_worker_live_amplitude_ramp_rejected_at_admission():
+def test_worker_live_amplitude_ramp_admitted_and_executes(monkeypatch):
     request = _payload("run-amplitude-ramp", {
-        "start_vpp": 0.1, "stop_vpp": 0.1, "step_vpp": 0.1, "dwell_s": 1,
+        "start_vpp": 0.1, "stop_vpp": 0.1, "step_vpp": 0.1, "dwell_s": 0.01,
         "confirm_output": True,
     }, mode="live")
-    runtime = WorkerRuntime(_worker_config(mode="live"))
+    state = Simulated33521BState(model_id=MODEL_ID)
+    runtime = WorkerRuntime(WorkerConfig(
+        mode="live", resource=state.resource_name, backend="system",
+        control_port=0, allow_output_writes=True,
+    ))
+    monkeypatch.setattr(
+        runtime, "_factory_kwargs",
+        lambda: {"resource_manager_factory": lambda _library: SimulatedResourceManager(state)},
+    )
     runtime.start()
     try:
-        status, rejected = _request(runtime, "POST", "/command", request)
-        assert status == 400
-        assert rejected["worker_job_id"] is None
+        status, accepted = _request(runtime, "POST", "/command", request)
+        assert status == 202
+        finished = _wait_for_job(runtime, accepted["worker_job_id"], "succeeded")
+        assert finished["result"]["status"] == "completed"
+        assert not state.output_enabled
     finally:
         runtime.request_stop()
         assert runtime.wait(3)
+
+
+def test_worker_live_33512b_py_backend_rejected_before_writes(monkeypatch):
+    state = Simulated33521BState(model_id="keysight-33512b")
+
+    class MappingManager:
+        def __init__(self):
+            self.inner = SimulatedResourceManager(state)
+
+        def open_resource(self, _address, **kwargs):
+            return self.inner.open_resource(state.resource_name, **kwargs)
+
+        def list_resources(self):
+            return ("TCPIP0::192.0.2.10::inst0::INSTR",)
+
+        def close(self):
+            self.inner.close()
+
+    runtime = WorkerRuntime(WorkerConfig(
+        mode="live", resource="TCPIP0::192.0.2.10::inst0::INSTR", backend="@py",
+        control_port=0, allow_output_writes=True,
+    ))
+    monkeypatch.setattr(
+        runtime, "_factory_kwargs",
+        lambda: {"resource_manager_factory": lambda _library: MappingManager()},
+    )
+    for command, arguments in (
+        ("identify", {}),
+        ("configure-sine", _sine_arguments()),
+        ("dual-channel-status", {}),
+        ("list-arbitrary-memory", {"channel": 1}),
+        ("readback-waveform", {"channel": 1}),
+    ):
+        job = _admitted_job(runtime, command, arguments, mode="live")
+        with pytest.raises(WavegenError) as error:
+            runtime._execute_command(job)
+        assert error.value.code == "unsupported_connection_scope"
+        runtime._finish_job(job, result={}, error=None)
+    assert not state.output_enabled
 
 
 def test_worker_dual_channel_simulated_state_round_trip():

@@ -225,13 +225,6 @@ const WorkflowEditor = (() => {
       if (mode() === "dry-run" && SettingsEditor.isAdvanced(form.entry)
           && Object.hasOwn(record.arguments,"verify_readback"))
         args.verify_readback = form.values.verify_readback;
-      // Live hides the normal delay editor, not an imported explicit delay.
-      if (mode() === "live" && form.values.delay_enabled) {
-        if (Object.hasOwn(record.arguments, "trigger_delay_s"))
-          args.trigger_delay_s = form.values.trigger_delay_s;
-        if (args.burst && Object.hasOwn(record.arguments.burst ?? {}, "trigger_delay_s"))
-          args.burst.trigger_delay_s = form.values.trigger_delay_s;
-      }
       if (action !== software) delete args.channel;
       record.action = request.action;
       record.arguments = args;
@@ -324,14 +317,6 @@ const WorkflowEditor = (() => {
           field(choices,prefix+"-"+spec.key,name,f.values,spec.key,{...spec,sharedHelpId},changed);
         else field(parent,prefix+"-"+spec.key,name,f.values,spec.key,spec,changed);
       }
-      if (mode() === "live" && f.values.delay_enabled &&
-          (Object.hasOwn(record.arguments, "trigger_delay_s") ||
-           Object.hasOwn(record.arguments.burst ?? {}, "trigger_delay_s"))) {
-        note(parent, tr("Imported explicit trigger delay is not admitted in Live: ",
-          "Live 不允許匯入的明確觸發延遲：") + f.values.trigger_delay_s + " s");
-        field(parent,prefix+"-delay_enabled",label("delay_enabled"),f.values,"delay_enabled",
-          {type:"check",conditional:true},changed);
-      }
       if (f.carrier === "pulse") {
         duty = node("p",null,"muted editor-full"); duty.id=prefix+"-duty"; parent.append(duty); updateDuty();
       }
@@ -344,7 +329,7 @@ const WorkflowEditor = (() => {
         {type:"number",units,integer,defaultValue},refresh);
       const select=(key,name,options,conditional=false,defaultValue)=>field(parent,prefix+"-"+key,name,a,key,{options,conditional,defaultValue},refresh);
       if (channelActions.has(op)) {
-        const groupAllowed=op==="output" && availableChannels().length===2 && mode()!=="live";
+        const groupAllowed=op==="output" && availableChannels().length===2;
         channelField(parent,prefix+"-channel",a,groupAllowed,(focus)=>{
           if(op==="upload-arbitrary" && record.file) {
             // A staged input is scoped to its original channel. The old
@@ -537,9 +522,8 @@ const WorkflowEditor = (() => {
     function choiceReason(item) {
       if(item.entry?.key==="group-output" && availableChannels().length!==2)return h.t("unsupportedModel");
       if(item.entry?.category==="dual-channel" && item.op!=="phase-sync" && availableChannels().length!==2)return h.t("unsupportedModel");
+      if(item.entry?.category==="arbitrary" && model()?.capabilities?.max_arbitrary_sample_rate_hz==null)return h.t("unsupportedModel");
       const metadata=model()?.settings_metadata?.operations;
-      if(mode()==="live" && (["arbitrary","dual-channel"].includes(item.category) || item.op==="phase-sync" ||
-          metadata?.[item.op]?.product_live==="not_admitted"))return h.t("notAdmitted");
       if(item.entry && SettingsEditor.isEditor(item.entry) && SettingsEditor.isAdvanced(item.entry)
         && !SettingsEditor.carriers(item.entry,model()).length)return h.t("unsupportedModel");
       if(item.op!=="wait" && metadata && !metadata[item.op])return h.t("unsupportedModel");

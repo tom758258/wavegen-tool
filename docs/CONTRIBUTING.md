@@ -190,9 +190,8 @@ For Full only, `-Modes` selects any of `static`, `modulation`, `burst`,
 `basic-workflows`, or `dual-channel`.
 Omitting it selects all applicable families; Smoke plus Modes fails closed.
 A subset PASS is not complete admission evidence. The same filtered recipes
-are used by Preflight, PlanOnly, Real Live and reporting. Core-admitted
-Arbitrary/Sequence validation remains contributor-only and needs separate
-physical authorization. Before an actual volatile Clear, the operator must
+are used by Preflight, PlanOnly, Real Live and reporting. Arbitrary/Sequence
+validation needs separate physical authorization. Before an actual volatile Clear, the operator must
 type `CLEAR` after a new destructive-action warning.
 
 Select `-Suite full -Modes basic-workflows` to validate the six Basic
@@ -200,8 +199,7 @@ Workflows independently. Preflight exercises their dry-run and simulator
 results, plus Worker CANCEL and STOP over loopback with a simulator.
 PlanOnly reports workflow output intent and keeps VISA closed. The live
 runner uses the Contributor route and checks workflow results, instrument
-status, safe-off cleanup, and the error queue automatically. Amplitude Ramp
-remains excluded from Product Live and Worker Live.
+status, safe-off cleanup, and the error queue automatically.
 
 Smoke is a
 representative CLI Live sanity check: exact identity, stale-error drain,
@@ -333,8 +331,8 @@ Preflight uses hardware-free dry-run and simulator recipes. PlanOnly lists
 the same intended inventory and explicitly reports `hardware_touched=false`
 and `visa_io_performed=false` without constructing VISA or issuing live SCPI.
 
-Scripts never change Product Live policy. Promotion still requires a separate,
-explicit Core policy change; 33510B remains validation-pending. Evidence stays
+Scripts never change Product Live policy; a support-scope change still
+requires a separate, explicit Core policy and documentation change. Evidence stays
 in the sanitized `shareable/` artifacts.
 
 ## Artifact Privacy
@@ -408,7 +406,7 @@ passing validation != automatic Product Live promotion
 
 Product Live support requires an explicit, independent maintainer decision and
 corresponding runtime metadata and public documentation changes. A passing
-33510B validation run does not make that model Product Live. Do not introduce
+validation run does not by itself change the supported scope. Do not introduce
 automatic promotion, an evidence registry, a contributor database, a lifecycle
 state machine, a bot, or a promotion workflow.
 

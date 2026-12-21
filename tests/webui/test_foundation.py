@@ -289,6 +289,8 @@ class FakeVisa:
 
                 class Session:
                     timeout = None
+                    read_termination = None
+                    write_termination = None
                     read_output = False
                     wrote = False
                     fail_cleanup_close = False
@@ -338,6 +340,11 @@ class FakeVisa:
                         if owner.fail_write and command != "OUTPut1 OFF":
                             raise RuntimeError("Fixture write failure")
                         return real.write(command)
+
+                    def write_raw(self, command):
+                        self.wrote = True
+                        owner.writes.append("write_raw")
+                        return real.write_raw(command)
 
                     def close(self):
                         real.close()
@@ -396,9 +403,13 @@ def test_live_context_policy_authorization_and_refresh_failure():
             assert (await client.get("/api/observation")).json()["scan_job_id"] is None
             assert (await run(client, "identify"))["error"]["code"] == "unsupported_instrument"
             await select(client, expected_model=None)
-            for model in ("UNREGISTERED", "33510B"):
-                visa.idn = "Keysight Technologies," + model + ",fixture,1"
-                assert (await run(client, "identify"))["status"] == "failed"
+            visa.idn = "Keysight Technologies,UNREGISTERED,fixture,1"
+            assert (await run(client, "identify"))["status"] == "failed"
+            # 33510B is Product Live now; identification succeeds and the
+            # detected model is authoritative.
+            visa.idn = "Keysight Technologies,33510B,fixture,1"
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await context(client))["detected_model"] == "keysight-33510b"
             assert visa.writes == []
             visa.idn = visa.simulator.state.idn_response
             assert (await run(client, "identify"))["status"] == "finished"
@@ -1508,9 +1519,11 @@ def test_extended_waveform_planners_and_advanced_mapping():
             await select(client, mode="dry-run")
             models = (await client.get("/api/models")).json()
             for model in models:
+                assert model["product_live"] is True
                 expected = {"system": ["usb", "tcpip"], "@py": ["tcpip"]}
-                if not model["product_live"]:
-                    expected = {"system": [], "@py": []}
+                if model["model_id"] == "keysight-33512b":
+                    # 33512B over @py is contributor-validation only.
+                    expected = {"system": ["usb", "tcpip"], "@py": []}
                 assert model["product_live_connections"] == expected
                 limits = model["settings_metadata"]["limits"]
                 assert limits["counted_burst_max_sine_square_frequency_hz"] == 6e6
@@ -1666,13 +1679,16 @@ def test_extended_live_admission_and_strict_request_fields():
             opens = list(visa.opens)
             assert (await submit(client, "configure-square", frequency_hz=1000,
                                  amplitude_vpp=0.1)).status_code == 403
+            assert visa.opens == opens
+            # Settings readback is Product Live and read-only: it needs no
+            # Live Write Authorization and performs no writes.
             for action, args in (
                 ("readback-waveform", {"channel": 1}),
                 ("readback-output", {"channel": 1}),
                 ("readback-sync", {}),
             ):
-                assert (await submit(client, action, **args)).status_code == 400
-            assert visa.opens == opens
+                job = await run(client, action, **args)
+                assert job["status"] == "finished", job
             assert not visa.writes
             sync_off = await run(client, "sync-output", state="off")
             assert sync_off["status"] == "finished", sync_off
@@ -1681,7 +1697,7 @@ def test_extended_live_admission_and_strict_request_fields():
             assert rejected.status_code == 422
             assert rejected.json()["error"]["code"] == "invalid_request"
             read = await run(client, "read-settings", channel=1)
-            assert set(read["result"]["sources"]) == {"1:basic", "1:advanced"}
+            assert set(read["result"]["sources"]) == {"1:basic", "1:advanced", "1:waveform"}
             await select(client, mode="simulate")
             for bad in (
                 {"frequency_hz": True, "amplitude_vpp": 0.1},
@@ -1689,6 +1705,206 @@ def test_extended_live_admission_and_strict_request_fields():
                 {"frequency_hz": 1000, "amplitude_vpp": 0.1, "am": {"depth_percent": 10}},
             ):
                 assert (await submit(client, "configure-square", **bad)).status_code == 422
+
+    asyncio.run(scenario())
+
+
+def test_live_joint_arbitrary_authorization_and_provenance_isolation():
+    async def scenario():
+        visa = FakeVisa()
+        visa.simulator = SimulatedResourceManagerFactory(
+            Simulated33521BState(model_id="keysight-33512b")
+        )
+        visa.idn = visa.simulator.state.idn_response
+        async with browser(visa) as (client, _app):
+            async def stage(content, channel=1):
+                revision = (await context(client))["revision"]
+                return await client.post(
+                    f"/api/arbitrary/files/csv/{channel}?revision={revision}",
+                    content=content,
+                    headers={"content-type": "application/octet-stream"},
+                )
+
+            async def authorize(value):
+                current = await context(client)
+                response = await client.post("/api/authorization", json={
+                    "revision": current["revision"], "authorized": value,
+                })
+                assert response.status_code == 200, response.text
+
+            csv = b"0\n-1\n1\n0.5\n0\n-0.5\n1\n0\n"
+            # Simulator provenance for the same model/channel must never be
+            # presented as, or pruned by, Live catalog evidence.
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            token = (await stage(csv)).json()["file_token"]
+            uploaded = await run(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_SIM", file_token=token)
+            assert uploaded["status"] == "finished", uploaded
+            known = (await context(client))["readback"]["1:catalog"]["data"]["known_segments"]
+            assert "WAVE_SIM" in known
+
+            # Planning model deliberately differs from the detected model:
+            # Live admission and execution must follow the detected 33512B.
+            await select(client, planning_model="keysight-33521b")
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            current = await context(client)
+            assert current["planning_model"] == "keysight-33521b"
+            assert current["detected_model"] == "keysight-33512b"
+            await authorize(False)
+            # Writes keep Live Write Authorization; group ON also keeps its
+            # confirmation. Reads and group OFF stay authorization-free.
+            for action, args, status, code in (
+                ("configure-tracking", {"mode": "on", "reference_channel": 1},
+                 403, "live_write_not_authorized"),
+                ("clear-arbitrary-memory", {"channel": 1, "confirm_clear": True},
+                 403, "live_write_not_authorized"),
+                ("output", {"channel": "all", "enabled": True},
+                 400, "output_confirmation_required"),
+                ("output", {"channel": "all", "enabled": True, "confirm_output": True},
+                 403, "live_write_not_authorized"),
+                ("sync-output", {"state": "on", "confirm_output": True},
+                 403, "live_write_not_authorized"),
+            ):
+                rejected = await submit(client, action, **args)
+                assert rejected.status_code == status, rejected.text
+                assert rejected.json()["error"]["code"] == code
+            assert (await run(client, "output", channel="all",
+                              enabled=False))["status"] == "finished"
+            topology = await run(client, "dual-channel-status")
+            assert topology["status"] == "finished", topology
+            assert (await context(client))["readback"]["topology"]["state"] == "available"
+            catalog = await run(client, "list-arbitrary-memory", channel=1)
+            assert catalog["status"] == "finished", catalog
+            assert catalog["result"]["known_segments"] == {}
+            assert "WAVE_SIM" not in catalog["result"]["names"]
+
+            await authorize(True)
+            tracked = await run(client, "configure-tracking", mode="on",
+                                reference_channel=1)
+            assert tracked["status"] == "finished", tracked
+            assert tracked["result"]["refresh"]["ok"]
+            assert (await run(client, "configure-tracking",
+                              mode="off"))["status"] == "finished"
+            staged = await stage(csv)
+            assert staged.status_code == 200, staged.text
+            uploaded = await run(client, "upload-arbitrary", channel=1,
+                                 name="WAVE_LIVE",
+                                 file_token=staged.json()["file_token"])
+            assert uploaded["status"] == "finished", uploaded
+            catalog = (await context(client))["readback"]["1:catalog"]["data"]
+            assert "WAVE_LIVE" in catalog["names"]
+            assert catalog["known_segments"] == {}
+            playback = await run(client, "configure-arbitrary", channel=1,
+                                 name="WAVE_LIVE", sample_rate_hz=1e6,
+                                 amplitude_vpp=0.1, offset_v=0, load="50")
+            assert playback["status"] == "finished", playback
+            assert (await submit(client, "clear-arbitrary-memory", channel=1,
+                                 confirm_clear=False)).status_code == 422
+            cleared = await run(client, "clear-arbitrary-memory", channel=1,
+                                confirm_clear=True)
+            assert cleared["status"] == "finished", cleared
+            catalog = (await context(client))["readback"]["1:catalog"]["data"]
+            assert "WAVE_LIVE" not in catalog["names"]
+            assert catalog["known_segments"] == {}
+            rejected = await submit(client, "sync-output", state="on")
+            assert rejected.status_code == 400
+            assert rejected.json()["error"]["code"] == "output_confirmation_required"
+            assert (await run(client, "configure-sync", source_channel=1,
+                              mode="normal", polarity="normal"))["status"] == "finished"
+            assert (await run(client, "sync-output", state="on",
+                              confirm_output=True))["status"] == "finished"
+            assert (await run(client, "sync-output",
+                              state="off"))["status"] == "finished"
+            # Group ON with authorization and confirmation, then group OFF.
+            group = await run(client, "output", channel="all", enabled=True,
+                              confirm_output=True)
+            assert group["status"] == "finished", group
+            assert visa.simulator.state.ch1.output_enabled
+            assert visa.simulator.state.ch2.output_enabled
+            assert (await run(client, "output", channel="all",
+                              enabled=False))["status"] == "finished"
+            # Other-channel modulation refreshes both channels Live.
+            modulated = await run(client, "configure-sine", channel=1, am={
+                "source": "ch2", "depth_percent": 50,
+            })
+            assert modulated["status"] == "finished", modulated
+            sources = modulated["result"]["refresh"]["sources"]
+            assert {"1:waveform", "2:basic", "2:advanced", "2:waveform"} <= set(sources)
+            assert (await run(client, "configure-sine",
+                              channel=1))["status"] == "finished"
+            # Amplitude Ramp is Product Live; confirmation still required.
+            rejected = await submit(
+                client, "run-amplitude-ramp", channel=1, start_vpp=0.1,
+                stop_vpp=0.1, step_vpp=0.1, dwell_s=0.01,
+            )
+            assert rejected.status_code == 400
+            assert rejected.json()["error"]["code"] == "output_confirmation_required"
+            ramp = await run(
+                client, "run-amplitude-ramp", channel=1, start_vpp=0.1,
+                stop_vpp=0.1, step_vpp=0.1, dwell_s=0.01, confirm_output=True,
+            )
+            assert ramp["status"] == "finished", ramp
+            # A Live software sequence may mix joint, Arbitrary catalog and
+            # settings-readback steps; refresh reflects the real device.
+            sequence = await run(client, "run-software-sequence", document={
+                "version": 1, "steps": [
+                    {"action": "configure-tracking",
+                     "arguments": {"mode": "on", "reference_channel": 1}},
+                    {"action": "dual-channel-status", "arguments": {}},
+                    {"action": "list-arbitrary-memory", "arguments": {"channel": 1}},
+                    {"action": "readback-advanced", "arguments": {"channel": 1}},
+                    {"action": "configure-tracking", "arguments": {"mode": "off"}},
+                ],
+            })
+            assert sequence["status"] == "finished", sequence
+            sources = sequence["result"]["refresh"]["sources"]
+            assert {"topology", "1:catalog", "1:advanced"} <= set(sources)
+            assert sources["1:catalog"]["data"]["known_segments"] == {}
+            # Importing a sequence with an Arbitrary upload step is admitted
+            # Live for a detected model that supports Arbitrary.
+            document = {"version": 1, "steps": [{
+                "action": "upload-arbitrary",
+                "arguments": {"channel": 1, "name": "WAVE_IMPORT", "path": "wave.csv"},
+            }]}
+            imported = await client.post("/api/workflows/import", json={
+                "revision": (await context(client))["revision"],
+                "action": "run-software-sequence", "channel": 1,
+                "text": json.dumps(document),
+            })
+            assert imported.status_code == 200, imported.text
+            assert "warning" not in imported.json()
+            assert not visa.simulator.state.output_enabled
+
+            # Simulator evidence survived the Live catalog and Clear.
+            await select(client, mode="simulate", planning_model="keysight-33512b")
+            catalog = await run(client, "list-arbitrary-memory", channel=1)
+            assert "WAVE_SIM" in catalog["result"]["known_segments"]
+
+            # 33512B over @py is rejected by Core at every Live entry point.
+            await select(client, mode="live", backend="@py")
+            writes = list(visa.writes)
+            identified = await run(client, "identify")
+            assert identified["status"] == "failed", identified
+            assert identified["error"]["code"] == "unsupported_connection_scope"
+            assert visa.writes == writes
+            # Arbitrary file reception before Identify fails closed, and a
+            # detected 33510B still rejects Arbitrary by capability.
+            refused = await stage(csv)
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["error"]["code"] == "identify_required"
+            visa.simulator = SimulatedResourceManagerFactory(
+                Simulated33521BState(model_id="keysight-33510b")
+            )
+            visa.idn = visa.simulator.state.idn_response
+            await select(client, backend="system")
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert (await context(client))["detected_model"] == "keysight-33510b"
+            refused = await stage(csv)
+            assert refused.status_code == 400, refused.text
+            assert refused.json()["error"] == {
+                "code": "operation_not_admitted", "reason": "arbitrary_unsupported",
+            }
 
     asyncio.run(scenario())
 
@@ -1842,7 +2058,7 @@ def test_full_settings_conflicts_use_current_overlapping_observations():
     asyncio.run(scenario())
 
 
-def test_minimum_voltage_levels_and_live_feature_rejection_preserve_context():
+def test_minimum_voltage_levels_and_live_features_execute():
     async def scenario():
         async with browser(never_open) as (client, _app):
             await select(client, mode="dry-run")
@@ -1872,7 +2088,6 @@ def test_minimum_voltage_levels_and_live_feature_rejection_preserve_context():
             assert (await run(client, "identify"))["status"] == "finished"
             assert (await run(client, "status", channel=1))["status"] == "finished"
             before = await context(client)
-            opens, writes = list(visa.opens), list(visa.writes)
             for action, fields in (
                 ("configure-square", {
                     "frequency_hz": 1000, "duty_cycle_percent": 50,
@@ -1895,14 +2110,15 @@ def test_minimum_voltage_levels_and_live_feature_rejection_preserve_context():
                     "trigger_source": "external", "trigger_slope": "positive",
                 }),
             ):
+                # Non-sine shape, Trigger Delay, nonzero Burst phase and
+                # External Sweep are Product Live now.
                 job = await run(client, action, channel=1, amplitude_vpp=.1, **fields)
-                assert job["status"] == "failed", job
-                assert job["error"]["code"] == "unsupported_instrument"
+                assert job["status"] == "finished", job
                 after = await context(client)
-                for key in ("detected_model", "authorized", "readback", "revision"):
-                    assert after[key] == before[key]
-                assert after["latest_results"]["status:1"] == before["latest_results"]["status:1"]
-                assert visa.opens == opens and visa.writes == writes
+                assert after["detected_model"] == before["detected_model"]
+                assert after["authorized"] == before["authorized"]
+            assert visa.writes
+            assert not visa.simulator.state.output_enabled
 
     asyncio.run(scenario())
 
@@ -3003,7 +3219,7 @@ def test_workflow_preflight_rejection_invalidates_old_output_evidence():
     asyncio.run(scenario())
 
 
-def test_live_workflow_static_policy_failure_preserves_identity():
+def test_live_workflow_opened_features_and_capability_rejection_preserve_identity():
     async def scenario():
         factory = FakeVisa()
         async with browser(factory) as (client, _app):
@@ -3012,74 +3228,79 @@ def test_live_workflow_static_policy_failure_preserves_identity():
             before = await context(client)
             document = {"version": 1, "steps": [{"action": "configure-square", "arguments": {
                 "channel": 1, "frequency_hz": 1000, "amplitude_vpp": 0.1,
-                "am": {"shape": "square", "modulation_frequency_hz": 10, "depth_percent": 50},
+                "am": {"shape": "square", "modulation_frequency_hz": 10,
+                       "depth_percent": 50},
             }}]}
-            writes, queries = list(factory.writes), list(factory.queries)
             waveform = {"action": document["steps"][0]["action"], "arguments": {
-                key: value for key, value in document["steps"][0]["arguments"].items() if key != "channel"
+                key: value for key, value in document["steps"][0]["arguments"].items()
+                if key != "channel"
             }}
-            for action, arguments, position in (
-                ("run-timed-output", {"channel": 1, "waveform": waveform, "duration_s": 1}, 1),
+            # Non-sine modulation shapes are Product Live in every workflow
+            # entry point; review plans them without instrument I/O.
+            writes, queries = list(factory.writes), list(factory.queries)
+            for action, arguments in (
+                ("run-timed-output", {"channel": 1, "waveform": waveform, "duration_s": 1}),
                 ("run-waveform-sequence", {"channel": 1, "waveforms": [
                     {"waveform": {"action": "configure-sine", "arguments": {
                         "frequency_hz": 1000, "amplitude_vpp": 0.1}}, "duration_s": 1},
                     {"waveform": waveform, "duration_s": 1},
-                ]}, 2),
-                ("run-software-sequence", {"document": {"version": 1, "steps": [
-                    {"action": "wait", "arguments": {"seconds": 0}}, *document["steps"],
-                ]}}, 2),
+                ]}),
+                ("run-software-sequence", {"document": document}),
             ):
                 response = await client.post("/api/workflows/review", json={
-                    "revision": before["revision"], "action": action, "arguments": arguments,
+                    "revision": before["revision"], "action": action,
+                    "arguments": arguments,
                 })
-                assert response.status_code == 422, response.text
-                error = response.json()["error"]
-                assert error["code"] == "unsupported_instrument"
-                assert error["reason"] == "product_live_feature"
-                assert error["details"]["failed_step"]["step"] == position
+                assert response.status_code == 200, response.text
                 assert (await context(client))["active_job"] is None
-            # Plural Core policy reasons must not be mistaken for a lost identity.
+            assert factory.writes == writes and factory.queries == queries
+            # Capability limits still fail closed on the detected 33521B:
+            # other-channel modulation and dual status need two channels.
+            # The rejection must not be mistaken for a lost identity.
+            wait = {"action": "wait", "arguments": {"seconds": 0}}
             cross = {"action": "configure-sine", "arguments": {
                 "frequency_hz": 1000, "amplitude_vpp": 0.1,
                 "am": {"source": "ch2", "depth_percent": 50},
             }}
-            wait = {"action": "wait", "arguments": {"seconds": 0}}
-            for action, arguments, position in (
-                ("run-timed-output", {"channel": 1, "waveform": cross, "duration_s": 1}, 1),
-                ("run-waveform-sequence", {"channel": 1, "waveforms": [
-                    {"waveform": {"action": "configure-sine", "arguments": {
-                        "frequency_hz": 1000, "amplitude_vpp": 0.1}}, "duration_s": 1},
-                    {"waveform": cross, "duration_s": 1},
-                ]}, 2),
-                ("run-software-sequence", {"document": {"version": 1, "steps": [wait, cross]}}, 2),
-                ("run-software-sequence", {"document": {"version": 1, "steps": [
-                    wait, {"action": "dual-channel-status", "arguments": {}},
-                ]}}, 2),
-                ("run-software-sequence", {"document": {"version": 1, "steps": [
-                    wait, {"action": "list-arbitrary-memory", "arguments": {"channel": 1}},
-                ]}}, 2),
+            for steps in (
+                [wait, cross],
+                [wait, {"action": "dual-channel-status", "arguments": {}}],
             ):
+                arguments = {"document": {"version": 1, "steps": steps}}
                 reviewed = await client.post("/api/workflows/review", json={
-                    "revision": before["revision"], "action": action, "arguments": arguments,
+                    "revision": before["revision"],
+                    "action": "run-software-sequence", "arguments": arguments,
                 })
-                submitted = await submit(client, action, **arguments)
-                for response in (reviewed, submitted):
-                    assert response.status_code == 422, response.text
-                    error = response.json()["error"]
-                    assert error["code"] == "unsupported_instrument"
-                    assert error["reason"] == "product_live_feature"
-                    assert error["details"]["failed_step"]["step"] == position
+                assert reviewed.status_code == 422, reviewed.text
+                error = reviewed.json()["error"]
+                assert error["code"] == "waveform_parameter_error"
+                assert error["reason"] == "workflow_two_channel"
+                assert error["details"]["failed_step"]["step"] == 2
+                # Submission admits the document; Core preflight rejects it
+                # before any write and identity is preserved.
+                submitted = await submit(client, "run-software-sequence", **arguments)
+                assert submitted.status_code == 202, submitted.text
+                job = await detail(client, submitted.json()["job_id"])
+                assert job["status"] == "failed", job
+                assert job["error"]["code"] == "waveform_parameter_error"
+                assert job["error"]["reason"] == "workflow_two_channel"
                 assert (await context(client))["active_job"] is None
-            assert factory.writes == writes and factory.queries == queries
-            rejected = await run(client, "run-software-sequence", document=document)
-            assert rejected["status"] == "failed", rejected
-            assert rejected["error"]["code"] == "unsupported_instrument"
-            assert rejected["error"]["reason"] == "product_live_feature"
-            assert rejected["result"]["failed_step"]["step"] == 1
             assert factory.writes == writes
             current = await context(client)
             for key in ("detected_model", "authorized", "revision", "readback"):
                 assert current[key] == before[key]
+            # Arbitrary catalog steps and the opened shape execute Live.
+            catalog = await run(client, "run-software-sequence", document={
+                "version": 1, "steps": [wait, {
+                    "action": "list-arbitrary-memory", "arguments": {"channel": 1},
+                }],
+            })
+            assert catalog["status"] == "finished", catalog
+            executed = await run(client, "run-software-sequence", document=document)
+            assert executed["status"] == "finished", executed
+            assert factory.writes
+            assert not factory.simulator.state.output_enabled
+            writes = list(factory.writes)
             factory.idn = "Keysight Technologies,UNREGISTERED,fixture,1"
             rejected = await run(client, "run-software-sequence", document=document)
             assert rejected["status"] == "failed"

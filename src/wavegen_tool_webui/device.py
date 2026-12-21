@@ -30,7 +30,9 @@ from wavegen_tool_core import (
 )
 from wavegen_tool_core.action_arguments import settings_capability_metadata
 from wavegen_tool_core.arbitrary import ARBITRARY_COMMANDS
-from wavegen_tool_core.backends import normalize_backend, validate_backend_transport
+from wavegen_tool_core.backends import (
+    normalize_backend, product_live_model_backend_supported, validate_backend_transport,
+)
 from wavegen_tool_core.capabilities import capabilities_for_model_id
 from wavegen_tool_core.dual_channel import is_dual_action, uses_other_channel_modulation
 from wavegen_tool_core.errors import (
@@ -263,6 +265,19 @@ def models() -> list[dict]:
                 continue
             transports.append(transport)
         connections[name] = transports
+
+    def product_live_connections(model_id: str) -> dict[str, list[str]]:
+        # Core owns model/backend admission (e.g. 33512B over @py is
+        # contributor-validation only); transport scope comes from
+        # validate_backend_transport above.
+        return {
+            name: (
+                list(transports)
+                if product_live_model_backend_supported(model_id, name) else []
+            )
+            for name, transports in connections.items()
+        }
+
     return [
         {
             **asdict(model_info_for_model_id(model_id)),
@@ -270,9 +285,7 @@ def models() -> list[dict]:
             "settings_metadata": settings_capability_metadata(model_id),
             "software_sequence_actions": sorted(SOFTWARE_SEQUENCE_ACTIONS),
             "product_live": product_live_model_supported(model_id),
-            "product_live_connections": (
-                connections if product_live_model_supported(model_id) else {name: [] for name in connections}
-            ),
+            "product_live_connections": product_live_connections(model_id),
         }
         for model_id in registered_model_ids()
     ]
@@ -545,7 +558,7 @@ class Device:
             record_output_observation(result, identify=True)
             model = result.identity.canonical_model_id
             connection["expected_model_id"] = model
-            readback, _ = read_status(connection, model)
+            readback, _ = read_status(connection, model, topology=True)
             return Outcome(
                 result={"model_id": model, "refresh": refresh_details(readback)},
                 readback=readback,
@@ -586,9 +599,8 @@ class Device:
                 **({"transport": result.transport} if selection.mode == "live" else {}),
             })
 
-        topology = selection.mode == "simulate"
         if action == "read-status":
-            readback, cancelled = read_status(connection, model, stop, topology=topology)
+            readback, cancelled = read_status(connection, model, stop, topology=True)
             result = refresh_details(readback, cancelled=cancelled)
             errors = [entry["error"] for entry in readback.values() if entry["state"] == "error"]
             cleanup_error = readback_cleanup_error(readback)
@@ -647,7 +659,7 @@ class Device:
         readback, _ = read_status(
             connection, model, channel=arguments.channel, basic_only=action == "output",
         )
-        if topology and action == "configure-sine":
+        if action == "configure-sine":
             readback[f"{arguments.channel}:waveform"] = read_source(
                 lambda: query_waveform_settings(channel=arguments.channel, **connection),
                 channel=arguments.channel,
@@ -788,6 +800,8 @@ class Device:
             refresh: set[str] = set()
             read_kinds = {
                 "status": "basic", "readback-advanced": "advanced",
+                "readback-waveform": "waveform", "readback-output": "output",
+                "readback-sync": "sync",
                 "list-arbitrary-memory": "catalog", "dual-channel-status": "topology",
             }
 
@@ -808,27 +822,34 @@ class Device:
                 if op == "output":
                     for selected in all_channels if channel == "all" else (channel,):
                         output_effect(selected)
-                        if channel == "all" and simulate:
+                        if channel == "all":
                             refresh.add(source_key("output", selected))
-                    if channel == "all" and simulate:
+                    if channel == "all":
                         refresh.add("topology")
                 elif op == "upload-arbitrary":
-                    affect(channel, stale=("catalog",), read=("catalog",) if simulate else ())
+                    affect(channel, stale=("catalog",), read=("catalog",))
                 elif op in {"configure-arbitrary", "configure-arbitrary-sequence"}:
                     affect(channel, stale=("basic", "advanced", "waveform", "output"),
-                           read=("basic", "advanced", "output") if simulate else ("basic", "advanced"))
+                           read=("basic", "advanced", "output"))
                     invalidations.add("topology")
                     if op == "configure-arbitrary-sequence" or values.get("load_builtin"):
-                        affect(channel, stale=("catalog",), read=("catalog",) if simulate else ())
+                        affect(channel, stale=("catalog",), read=("catalog",))
+                elif op == "clear-arbitrary-memory":
+                    affect(channel, stale=("basic", "waveform", "advanced", "output", "catalog"),
+                           read=("basic", "advanced", "output", "catalog"))
+                    invalidations.add("topology")
+                elif op in {"configure-sync", "sync-output"}:
+                    invalidations.add("sync")
+                    refresh.add("sync")
                 elif op == "configure-output":
                     affect(channel, stale=("basic", "waveform", "output"),
-                           read=("basic", "waveform", "output") if simulate else ("basic",))
+                           read=("basic", "waveform", "output"))
                     invalidations.add("topology")
                 elif op in WAVEFORM_ACTIONS or op in {"update-sine-amplitude", "run-sine-list-sweep-once"}:
                     channels = all_channels if uses_other_channel_modulation(values) else (channel,)
                     for selected in channels:
                         affect(selected, stale=("basic", "advanced", "waveform", "output"),
-                               read=("basic", "advanced", "waveform") if simulate else ("basic", "advanced"))
+                               read=("basic", "advanced", "waveform"))
                     invalidations.add("topology")
                 elif is_dual_action(op, values) and op != "dual-channel-status":
                     # Joint configuration affects both channels. Phase Sync
@@ -837,14 +858,12 @@ class Device:
                         return
                     for selected in all_channels:
                         affect(selected, stale=("basic", "advanced", "waveform", "output"),
-                               read=("basic", "advanced", "waveform", "output") if simulate else ())
+                               read=("basic", "advanced", "waveform", "output"))
                     invalidations.add("topology")
-                    if simulate:
-                        refresh.add("topology")
+                    refresh.add("topology")
                     if op == "configure-tracking":
                         invalidations.add("sync")
-                        if simulate:
-                            refresh.add("sync")
+                        refresh.add("sync")
 
             # A completed prefix (at most one loop) covers every distinct
             # executed step, even beyond the public 200-result detail cap.
@@ -887,7 +906,8 @@ class Device:
                 for kind, query in (
                     ("basic", query_status), ("advanced", query_advanced_mode),
                     ("waveform", query_waveform_settings), ("output", query_output_settings),
-                    ("catalog", lambda **kwargs: self.arbitrary_catalog(connection, model, kwargs["channel"])),
+                    ("catalog", lambda **kwargs: self.arbitrary_catalog(
+                        connection, model, kwargs["channel"], provenance=simulate)),
                 ):
                     key = source_key(kind, channel)
                     if key in refresh:
@@ -919,12 +939,17 @@ class Device:
             return Outcome(result=public_result(run_dual_channel(
                 action, values, model=selection.planning_model,
             )))
-        if selection.mode != "simulate":
-            raise ValueError("Joint operations require Simulate or Dry-run.")
         connection = self.connection(context)
-        model = selection.planning_model
+        # Live readback scope follows the detected model; the Core result
+        # identity below is authoritative when no model was detected yet.
+        model = connection.get("expected_model_id") or selection.planning_model
         try:
-            result = public_result(run_dual_channel(action, values, **connection))
+            raw_result = run_dual_channel(action, values, **connection)
+            identity = raw_result.get("identity") or {}
+            if identity.get("canonical_model_id"):
+                model = identity["canonical_model_id"]
+                connection["expected_model_id"] = model
+            result = public_result(raw_result)
         except WavegenError as exc:
             if (isinstance(exc, WaveformParameterError) and exc.output_state is None
                     and not exc.cleanup_errors):
@@ -969,7 +994,9 @@ class Device:
             readback=sources, error=readback_cleanup_error(sources),
         )
 
-    def arbitrary_catalog(self, connection: dict, model: str, channel: int) -> dict:
+    def arbitrary_catalog(
+        self, connection: dict, model: str, channel: int, *, provenance: bool = False,
+    ) -> dict:
         scope = (model, channel)
         data = public_result(run_arbitrary("list-arbitrary-memory", {
             "channel": channel,
@@ -979,15 +1006,18 @@ class Device:
         # owns the simulator; Clear (including uncertain Clear) discards
         # that provenance. A truncated list cannot disprove an upload.
         # A complete list can, so remove absent records in that case.
+        # Live catalogs never attach or prune simulator provenance: a real
+        # instrument's memory is not evidence about simulator segments.
         truncated = data["catalog_truncated"]
-        for segment in tuple(self.segment_provenance):
-            if segment[:2] == scope and not truncated and segment[2] not in names:
-                del self.segment_provenance[segment]
-                self.segment_previews.pop(segment, None)
+        if provenance:
+            for segment in tuple(self.segment_provenance):
+                if segment[:2] == scope and not truncated and segment[2] not in names:
+                    del self.segment_provenance[segment]
+                    self.segment_previews.pop(segment, None)
         data["known_segments"] = {
             segment[2]: {**evidence, **self.segment_previews.get(segment, {})}
             for segment, evidence in self.segment_provenance.items()
-            if segment[:2] == scope and (truncated or segment[2] in names)
+            if provenance and segment[:2] == scope and (truncated or segment[2] in names)
         }
         return data
 
@@ -999,18 +1029,24 @@ class Device:
         model = selection.planning_model
         if selection.mode == "dry-run":
             return Outcome(result=public_result(run_arbitrary(action, values, model=model)))
-        if selection.mode != "simulate":
-            raise ValueError("Arbitrary operations require Simulate or Dry-run.")
+        simulate = selection.mode == "simulate"
         connection = self.connection(context)
+        if not simulate:
+            # Detected model is authoritative for Live; planning model is
+            # only a pre-Identify fallback for readback scoping and is
+            # replaced by the Core result identity after the operation.
+            model = connection.get("expected_model_id") or model
         scope = (model, channel)
         def forget_segments():
+            if not simulate:
+                return
             for key in tuple(self.segment_provenance):
                 if key[:2] == scope:
                     del self.segment_provenance[key]
                     self.segment_previews.pop(key, None)
 
         def catalog():
-            return self.arbitrary_catalog(connection, model, channel)
+            return self.arbitrary_catalog(connection, model, channel, provenance=simulate)
 
         key = f"{channel}:catalog"
         if action == "list-arbitrary-memory":
@@ -1034,9 +1070,13 @@ class Device:
             if action == "clear-arbitrary-memory" and not preflight:
                 forget_segments()
             return Outcome(error=public_error(exc, channel=channel), preflight_rejected=preflight)
+        if result.get("canonical_model_id"):
+            model = result["canonical_model_id"]
+            connection["expected_model_id"] = model
+            scope = (model, channel)
         if action == "clear-arbitrary-memory":
             forget_segments()
-        if action == "upload-arbitrary" and arguments.inspection is not None:
+        if simulate and action == "upload-arbitrary" and arguments.inspection is not None:
             segment = (*scope, result["name"])
             self.segment_provenance[segment] = {
                 field: arguments.inspection[field] for field in ("source_id", "sample_count")
@@ -1065,7 +1105,6 @@ class Device:
             return Outcome(result={**public_result(result), "executed": False})
         connection = self.connection(context)
         channel = values.get("channel")
-        simulate = selection.mode == "simulate"
         sources = {}
 
         def read(name, query, selected=channel):
@@ -1087,13 +1126,13 @@ class Device:
             return Outcome(result=entry.get("data"), error=entry.get("error"), readback=sources)
         if action == "read-settings":
             for name, query in (
-                (("basic", query_status), ("advanced", query_advanced_mode))
-                + ((("waveform", query_waveform_settings),) if simulate else ())
+                ("basic", query_status), ("advanced", query_advanced_mode),
+                ("waveform", query_waveform_settings),
             ):
                 if stop.is_set():
                     break
                 read(name, query)
-            cancelled = stop.is_set() and len(sources) < (3 if simulate else 2)
+            cancelled = stop.is_set() and len(sources) < 3
             result = refresh_details(sources, cancelled=cancelled)
             return Outcome(
                 result=result, readback=sources, cancelled=cancelled,
@@ -1111,18 +1150,16 @@ class Device:
         if action in WAVEFORM_ACTIONS:
             read("basic", query_status)
             read("advanced", query_advanced_mode)
-            if simulate:
-                read("waveform", query_waveform_settings)
-                if other_channel_source(values):
-                    read("basic", query_status, 3 - channel)
-                    read("advanced", query_advanced_mode, 3 - channel)
-                    read("waveform", query_waveform_settings, 3 - channel)
+            read("waveform", query_waveform_settings)
+            if other_channel_source(values):
+                read("basic", query_status, 3 - channel)
+                read("advanced", query_advanced_mode, 3 - channel)
+                read("waveform", query_waveform_settings, 3 - channel)
         elif action == "configure-output":
             read("basic", query_status)
-            if simulate:
-                read("output", query_output_settings)
-                read("waveform", query_waveform_settings)
-        elif simulate:
+            read("output", query_output_settings)
+            read("waveform", query_waveform_settings)
+        else:
             read("sync", query_sync_settings, None)
         return Outcome(
             result={**public_result(result), "executed": True,

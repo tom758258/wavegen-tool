@@ -54,9 +54,10 @@ allowlist.
 For live requests, Core opens only the explicit startup resource, resolves the
 detected `*IDN?` manufacturer/model, and applies Product support policy.
 `expected_model_id` is an optional mismatch guard; it cannot replace detected
-identity. Omitting it does not select or imply 33521B. Product Live currently
-admits 33512B and 33521B. The registered 33510B remains hardware-free only and
-cannot use a Worker validation-policy bypass.
+identity. Omitting it does not select or imply 33521B. Product Live supports
+the 33510B, 33512B, and 33521B within each model's capabilities and the
+connection scope in Supported Models; the 33512B requires the `system`
+backend. There is no Worker validation-policy bypass.
 
 For simulator and dry-run requests, `planning_model_id` may select 33510B,
 33512B, or 33521B. This planning context is not a physical identity claim and
@@ -199,8 +200,8 @@ accepts `trigger_slope` (`"positive"` by default or `"negative"`) and requires
 omitting `trigger_timer_s`. An explicit JSON `null` for that field is invalid
 with External. Successful results and dry-run plans report the
 programmed or planned `trigger_slope`, with `null` for other sources. Worker
-supports External Sweep in dry-run and simulation. Core rejects it during
-Product Live execution. List Sweeps use `frequencies_hz` (a JSON array)
+supports External Sweep in Product Live, dry-run, and simulation within the
+model and connection scope. List Sweeps use `frequencies_hz` (a JSON array)
 and the same voltage, phase, load and carrier options as their ordinary
 sweep counterparts. With Immediate, supply `dwell_s`. With Bus, omit it.
 
@@ -208,8 +209,8 @@ Ordinary Sweeps accept top-level `trigger_delay_s`. Counted Burst uses
 `burst.trigger_delay_s`. Supply a JSON number from 0 through 1000 in exact
 4 ns increments, or omit the field to leave the instrument's setting in
 place. Explicit `null` is rejected. Gated Burst and List Sweeps reject this
-field. Dry-run and simulation accept valid delays. Core rejects every
-explicit delay in Worker Live before configuration writes, including zero.
+field. Valid delays, including explicit zero, are accepted in Product Live,
+dry-run, and simulation.
 Successful ordinary Sweep and Counted Burst results report the normalized
 delay in their corresponding fields, or `null` when omitted.
 
@@ -231,18 +232,16 @@ Core validates which combinations the carrier supports.
 | `burst` (Gated) | `mode: "gated"`, optional `polarity`, `start_phase_deg` |
 
 `start_phase_deg` defaults to 0.0 and accepts −360.0 through +360.0 degrees
-in 0.1-degree increments. Core rejects nonzero values during Product Live
-execution before configuration writes. The successful configuration result
+in 0.1-degree increments, including nonzero values in Product Live. The successful configuration result
 includes the normalized `burst.start_phase_deg`. Ordinary waveform
 `phase_deg` remains 0 when Burst is enabled.
 
 The nested `shape` is `"sine"` by default and also accepts `"square"`,
-`"up-ramp"`, `"triangle"`, and `"down-ramp"` in dry-run and simulation.
+`"up-ramp"`, `"triangle"`, and `"down-ramp"`.
 The modulation object's required members must accompany `shape`.
 For example, an AM object can be
 `{"modulation_frequency_hz": 1000, "depth_percent": 50, "shape": "up-ramp"}`.
-Core rejects other values and rejects non-sine shapes during Product Live
-execution before any configuration writes.
+Core rejects other values before any configuration writes.
 
 `verify_readback` is an optional boolean for these static advanced
 configurations, ordinary sweeps and List Sweeps. Successful live or simulated
@@ -263,9 +262,8 @@ and reject `channel`. Results expose `sync_state` and `commands`. Configuration
 also reports `source_channel`, `sync_mode`, and `polarity`. An executed success
 includes `readback_verified: true`. Dry-run `configure-sync` reports
 `executed: false`; `sync-output` is not admitted in dry-run.
-In Product Live, Core rejects Sync configuration and Sync ON during job
-execution. Explicit Sync OFF remains available under the existing live
-model and connection policy.
+Sync configuration and Sync ON/OFF are supported in Product Live under the
+live model and connection policy.
 
 | Arbitrary command | Arguments in addition to the optional `channel` |
 | --- | --- |
@@ -284,8 +282,8 @@ not inspect device memory or verify references to loaded waveforms.
 With `load_builtin: true`, `name` selects a supported [Keysight built-in waveform](../cli/README.md#arbitrary-waveforms-and-sequences).
 The simulator result includes `builtin_loaded: true` when the waveform was
 loaded, or `builtin_loaded: false` when the existing built-in was reused.
-Arbitrary execution is available in simulation. A live request that passes
-admission receives the Core unsupported-instrument error in the job result.
+Arbitrary execution is available in Product Live and simulation on models
+with Arbitrary support; the 33510B rejects Arbitrary operations.
 
 `output` requires `enabled`, which must be a boolean. Optional
 `confirm_output`, when present, must also be a boolean. `confirm_output` is an
@@ -293,10 +291,9 @@ admission safety field and is not passed to Core.
 
 ### Dual-channel arguments
 
-These new operations are admitted only in `dry_run` and `simulate`; Worker
-Live rejects them. Dual-only commands require a registered two-channel model.
-`phase-sync` also accepts the single-channel model. Existing independent
-command arguments and live admission are unchanged.
+These operations are admitted in `live`, `dry_run`, and `simulate` within
+each model's capabilities. Dual-only commands require a registered
+two-channel model. `phase-sync` also accepts the single-channel model.
 
 | Action | Arguments |
 | --- | --- |
@@ -313,7 +310,7 @@ command arguments and live admission are unchanged.
 For AM, FM, PM, PWM and Sum objects, optional `source` defaults to
 `"internal"`. With `"ch1"` or `"ch2"`, omit `modulation_frequency_hz` and
 `shape`, retain the required depth/deviation/amplitude, and use the other
-channel. This is not available in Worker Live. Both affected outputs must
+channel. Both affected outputs must
 be OFF for joint configuration or coupled updates. Tracking activation also
 requires Sync OFF and verifies its reference-channel source and OFF state.
 Tracked Pulse readback uses the existing Pulse timing and phase checks on both
@@ -360,8 +357,9 @@ document cannot create the same name twice on the same channel.
 For a live software sequence, any write step, including an explicit OFF,
 requires Worker startup with `--allow-output-writes`. A step with
 `output.enabled: true` also requires outer `arguments.confirm_output: true`.
-Worker uses Product Live policy and rejects entire documents containing an
-Arbitrary step or a new dual-channel action or other-channel modulation. Other model, feature, and output-state checks complete before
+Worker uses Product Live policy; Arbitrary, dual-channel, and
+other-channel modulation steps follow the detected model's capabilities.
+Other model, feature, and output-state checks complete before
 the sequence sends any setting writes. A stopped Worker drains the admitted
 sequence through its normal completion and output cleanup. Check the dry-run
 total wait before admitting a long-running job.
@@ -393,8 +391,8 @@ or `triangle`. The CLI guide documents limits and parameters for the
 
 Live workflows require `--allow-output-writes`. Workflows that turn output
 on also require `arguments.confirm_output: true`. The preset keeps the
-output OFF. Worker Live rejects Amplitude Ramp before execution. Simulation
-and dry-run accept it. Cancellation is supported for Amplitude Ramp,
+output OFF. Amplitude Ramp is supported in Worker Live, simulation, and
+dry-run. Cancellation is supported for Amplitude Ramp,
 Frequency Step, and Software Sequence.
 
 ## Live Write Safety
@@ -586,4 +584,4 @@ busy retry, process termination, resource discovery, or remote URL support.
 
 ## Independent settings readback commands
 
-`readback-waveform` and `readback-output` accept optional `channel` (default 1); `readback-sync` takes empty arguments and returns the instrument-wide source channel. All three are async jobs in simulate context, require no output-write authorization, and reject live and dry_run contexts. Terminal results carry Core structured settings and identity. See the [Direct CLI JSON contract](wavegen-cli-jsonl-contract.md#independent-settings-readback-results) for the settings keys. These do not alter Worker lifecycle status or existing Software Sequence operations.
+`readback-waveform` and `readback-output` accept optional `channel` (default 1); `readback-sync` takes empty arguments and returns the instrument-wide source channel. All three are async jobs in live and simulate contexts, require no output-write authorization, and reject dry_run contexts. Terminal results carry Core structured settings and identity. See the [Direct CLI JSON contract](wavegen-cli-jsonl-contract.md#independent-settings-readback-results) for the settings keys. These do not alter Worker lifecycle status or existing Software Sequence operations.

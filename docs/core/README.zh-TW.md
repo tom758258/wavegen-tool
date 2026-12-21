@@ -81,7 +81,7 @@ dry-run 或模擬器可明確選擇已註冊的規劃用型號，但該選擇不
 
 ## 明確的雙通道操作
 
-`run_dual_channel(action, arguments, model=...)` 規劃命令。模擬執行使用 `run_dual_channel(action, arguments, resource=..., backend=..., resource_manager_factory=...)` 搭配模擬器 Factory；貢獻者實機驗證使用 `run_dual_channel(action, arguments, resource=..., backend=..., support_policy_mode="validation", expected_model_id=...)`，對精確符合貢獻者驗證範圍的型號執行。
+`run_dual_channel(action, arguments, model=...)` 規劃命令。模擬執行使用 `run_dual_channel(action, arguments, resource=..., backend=..., resource_manager_factory=...)` 搭配模擬器 Factory；實機執行傳入 `resource=...` 與一般 Core 選項，貢獻者驗證另加 `support_policy_mode="validation"` 與 `expected_model_id=...`。
 [CLI 指南](../cli/README.zh-TW.md#雙通道操作) 說明命令，[Worker 合約](../contracts/wavegen-worker-contract.md#dual-channel-arguments) 定義結構化引數。獨立寫入不會繞過一般的獨立通道防護。耦合更新要求兩個輸出皆為 OFF。Group OFF 確認兩個輸出皆為 OFF，不改變拓樸。Software Sequence 使用相同操作，並在清理時確認受影響的輸出皆為 OFF，不會擅自停用耦合、追蹤或 Combine。
 
 ## Workflow 進度觀測與 CSV 檢查
@@ -109,7 +109,7 @@ dry-run 驗證已註冊的規劃用型號、所選通道、請求的組態及安
 | 選擇器 | Core Backend 身分 | 實機傳輸範圍 |
 | --- | --- | --- |
 | 省略、空字串或 `system`（大小寫不敏感） | `system_visa` | USB 與 TCPIP/LAN |
-| `@py` | `pyvisa_py` | 僅 TCPIP/LAN |
+| `@py` | `pyvisa_py` | 僅 TCPIP/LAN，33512B 除外（拒絕） |
 | `@bt` | `pyvisa_bt` | 無 Product Live 或實機驗證開放範圍 |
 
 安裝 VISA 執行環境並不授予型號或連線支援。資源探索是獨立且明確的診斷操作，不會擴大識別／控制的邊界。僅實機探索（live-only discovery）在 `system` Backend 檢查 USB、TCPIP 與 ASRL 候選，在 `@py` 僅檢查 TCPIP 候選；探索到 ASRL 資源不授予其識別或控制支援。
@@ -142,7 +142,7 @@ uv run python -m pytest tests/core -q -p no:cacheprovider --basetemp .tmp_tests/
 - 基本波形僅回傳目前波形及適用設定；振幅保留儀器回報單位，高低電位以伏特表示，相位正規化為度。
 - Advanced Mode 維持僅回報啟用中模式的合約，Burst 相位以度表示。
 - 當 `internal_function` 為 `prbs` 時，既有 `internal_frequency_hz` 欄位表示 bit/s 的位元率；合法 AM 深度可讀至 120%，不擴大設定接收範圍。
-- 這些設定讀回操作支援模擬與明確的貢獻者實機驗證，不屬於 Product Live。模擬時傳入 `resource=...` 與使用模擬器 Factory 的 `resource_manager_factory=...`；貢獻者實機驗證時傳入 `resource=...` 與 `support_policy_mode="validation"`。
+- 這些唯讀設定讀回操作支援 Product Live 與模擬。模擬時傳入 `resource=...` 與使用模擬器 Factory 的 `resource_manager_factory=...`；實機執行傳入 `resource=...` 與一般 Core 選項。
 - 既有 status、任意波形目錄及雙通道檢查維持原有合約。
 
 ## 文件

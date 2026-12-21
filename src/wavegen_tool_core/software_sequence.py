@@ -30,14 +30,12 @@ from .errors import (
     SoftwareSequenceCancelled,
     SoftwareSequenceInterrupted,
     StatusQueryError,
-    UnsupportedInstrumentError,
     VisaCleanupError,
     WaveformParameterError,
     WaveformVerificationError,
     WavegenError,
 )
 from .identity import InstrumentIdentity, SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION
-from .simulator import SimulatedResourceManagerFactory
 
 SOFTWARE_SEQUENCE_ACTION = "run-software-sequence"
 _AMPLITUDE_UPDATE = "update-sine-amplitude"
@@ -277,7 +275,12 @@ def validate_software_sequence(
     document: object, *, require_absolute_path: bool = False, product_live: bool = False,
     _workflow_action: str | None = None,
 ) -> SoftwareSequence:
-    """Validate the document and static safety constraints without device or file I/O."""
+    """Validate the document and static safety constraints without device or file I/O.
+
+    ``product_live`` is retained for call compatibility; the opened steps
+    are no longer rejected in Product Live. Model capability and detected
+    identity checks still apply when planning or executing.
+    """
     if not isinstance(document, Mapping) or document.keys() - {"version", "loop_count", "steps"}:
         raise WaveformParameterError(
             "Software sequence must be an object with version, steps and optional loop_count."
@@ -315,17 +318,9 @@ def validate_software_sequence(
                     f"Software sequence step {index} arguments must be an object."
                 )
             arguments = dict(raw_arguments)
-            if product_live and (is_dual_action(action, arguments) or uses_other_channel_modulation(arguments)):
-                raise UnsupportedInstrumentError("Dual channel operations are outside Product Live feature scope.")
-            if product_live and action in _ARBITRARY_ACTIONS:
-                raise UnsupportedInstrumentError(
-                    "Arbitrary operations are outside Product Live feature scope."
-                )
             if action == _AMPLITUDE_UPDATE:
                 if _workflow_action != "run-amplitude-ramp":
                     raise WaveformParameterError("Amplitude updates require Amplitude Ramp.")
-                if product_live:
-                    raise UnsupportedInstrumentError("Amplitude Ramp is outside Product Live feature scope.")
                 _validate_json_types(arguments)
             elif action == "wait":
                 if arguments.keys() != {"seconds"}:
@@ -407,11 +402,11 @@ def _waveform_arguments(step: _Step, *, readback: bool = False) -> dict[str, obj
     return values
 
 
-def _plan_step(step: _Step, model: str, *, product_live: bool) -> dict[str, object]:
+def _plan_step(step: _Step, model: str, *, product_live: bool = False) -> dict[str, object]:
+    # product_live is retained for call compatibility; planning still
+    # enforces the planning model's capability limits.
     action = step.action
     if is_dual_action(action, step.arguments):
-        if product_live:
-            raise UnsupportedInstrumentError("Dual channel operations are outside Product Live feature scope.")
         return run_dual_channel(action, step.arguments, model=model)
     if action == _FREQUENCY_LIST_ONCE:
         return visa._plan_sine_list_sweep_once(model, step.arguments)
@@ -429,19 +424,6 @@ def _plan_step(step: _Step, model: str, *, product_live: bool) -> dict[str, obje
             visa.dry_run_output if action == "configure-output" else _WAVEFORM_OPERATIONS[action][0]
         )
         result = operation(model, **_waveform_arguments(step))
-        if product_live:
-            configs = tuple(getattr(result, field, None) for field in MODULATION_FIELDS | {"burst"})
-            feature = visa._advanced_mode_validation_only_feature(configs)
-            if action.endswith("-sweep") and not action.endswith("-list-sweep"):
-                _, feature = visa._prepare_live_sweep_source(
-                    result.trigger_source,
-                    result.trigger_delay_s,
-                    waveform="Software sequence sweep",
-                )
-            if feature is not None:
-                raise UnsupportedInstrumentError(
-                    f"{feature} is outside Product Live feature scope."
-                )
         if step.arguments.get("verify_readback"):
             visa._advanced_mode_readback_fields(result.commands, channel=step.arguments["channel"])
         return asdict(result)
@@ -679,13 +661,8 @@ def run_software_sequence(
         raise WaveformParameterError(
             "Software sequence live validation requires an exact expected model."
         )
-    product_live = (resource is None and _product_live_plan) or (
-        resource is not None
-        and support_policy_mode != SUPPORT_POLICY_MODE_VALIDATION
-        and not isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
-    )
     sequence = validate_software_sequence(
-        document, product_live=product_live, _workflow_action=_workflow_action
+        document, _workflow_action=_workflow_action
     )
     options = dict(
         support_policy_mode=support_policy_mode,
@@ -762,7 +739,7 @@ def run_software_sequence(
                 visa._validate_channel(
                     step.arguments["channel"], capabilities, model_info.canonical_model
                 )
-            plan = _plan_step(step, model, product_live=product_live)
+            plan = _plan_step(step, model)
             if step.action == _FREQUENCY_LIST_ONCE:
                 details["total_wait_seconds"] += plan["seconds"] * sequence.loop_count
         except WavegenError as exc:
@@ -927,5 +904,9 @@ def run_software_sequence(
 
 
 def plan_software_sequence(document: object, model: str, *, product_live: bool = False) -> dict[str, object]:
-    """Plan without instrument access, optionally checking Product Live features."""
+    """Plan without instrument access.
+
+    ``product_live`` is retained for call compatibility; the opened steps
+    are admitted in Product Live within the planning model's capabilities.
+    """
     return run_software_sequence(document, model=model, _product_live_plan=product_live)

@@ -285,7 +285,7 @@ def _add_validation_support_policy_argument(
     )
 
 
-def _add_validation_only_live_arguments(
+def _add_live_model_arguments(
     parser: argparse.ArgumentParser,
 ) -> None:
     _add_validation_support_policy_argument(parser)
@@ -825,8 +825,8 @@ def _add_list_sweep_arguments(
     parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     parser.add_argument(
         "--json",
@@ -852,7 +852,7 @@ def _add_arbitrary_parsers(subparsers: Any) -> None:
         parser.add_argument("--resource", help="Explicit VISA resource or WAVEGEN_TOOL_RESOURCE.")
         parser.add_argument("--backend", default="system", help="VISA backend (default: system).")
         parser.add_argument("--dry-run", action="store_true", help="Plan without using VISA.")
-        parser.add_argument("--model", choices=_REGISTERED_MODEL_IDS, default=CANONICAL_MODEL_ID)
+        parser.add_argument("--model", choices=_REGISTERED_MODEL_IDS, default=None)
         parser.add_argument("--json", action="store_true", dest="json_output")
         if command in {"upload-arbitrary", "configure-arbitrary"}:
             parser.add_argument("--name", required=True)
@@ -930,7 +930,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Query and identify one explicit VISA resource.",
     )
     _add_simulate_argument(identify_parser)
-    _add_validation_only_live_arguments(identify_parser)
+    _add_live_model_arguments(identify_parser)
     identify_parser.add_argument(
         "--resource",
         help="USB or TCPIP/LAN VISA resource; defaults to WAVEGEN_TOOL_RESOURCE for live use.",
@@ -953,7 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_simulate_argument(status_parser)
     _add_channel_argument(status_parser)
-    _add_validation_only_live_arguments(status_parser)
+    _add_live_model_arguments(status_parser)
     status_parser.add_argument(
         "--resource",
         help="USB or TCPIP/LAN VISA resource; defaults to WAVEGEN_TOOL_RESOURCE for live use.",
@@ -976,7 +976,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_simulate_argument(readback_parser)
     _add_channel_argument(readback_parser)
-    _add_validation_only_live_arguments(readback_parser)
+    _add_live_model_arguments(readback_parser)
     readback_parser.add_argument(
         "--resource",
         help="Explicit VISA resource; defaults to WAVEGEN_TOOL_RESOURCE for live use.",
@@ -991,7 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
         _add_simulate_argument(settings_parser)
         if command != "readback-sync":
             _add_channel_argument(settings_parser)
-        _add_validation_only_live_arguments(settings_parser)
+        _add_live_model_arguments(settings_parser)
         settings_parser.add_argument(
             "--resource",
             help="Explicit VISA resource; defaults to WAVEGEN_TOOL_RESOURCE for live use.",
@@ -1004,7 +1004,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read and drain the instrument system error queue.",
     )
     _add_simulate_argument(read_errors_parser)
-    _add_validation_only_live_arguments(read_errors_parser)
+    _add_live_model_arguments(read_errors_parser)
     read_errors_parser.add_argument(
         "--resource",
         help="USB or TCPIP/LAN VISA resource; defaults to WAVEGEN_TOOL_RESOURCE for live use.",
@@ -1075,8 +1075,8 @@ def build_parser() -> argparse.ArgumentParser:
     sine_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     sine_parser.add_argument(
         "--json",
@@ -1156,8 +1156,8 @@ def build_parser() -> argparse.ArgumentParser:
     sine_sweep_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     sine_sweep_parser.add_argument(
         "--json",
@@ -1242,8 +1242,8 @@ def build_parser() -> argparse.ArgumentParser:
     square_sweep_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     square_sweep_parser.add_argument(
         "--json",
@@ -1328,8 +1328,8 @@ def build_parser() -> argparse.ArgumentParser:
     ramp_sweep_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     ramp_sweep_parser.add_argument(
         "--json",
@@ -1409,8 +1409,8 @@ def build_parser() -> argparse.ArgumentParser:
     triangle_sweep_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     triangle_sweep_parser.add_argument(
         "--json",
@@ -1510,8 +1510,8 @@ def build_parser() -> argparse.ArgumentParser:
     square_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     square_parser.add_argument(
         "--json",
@@ -1577,8 +1577,8 @@ def build_parser() -> argparse.ArgumentParser:
     ramp_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     ramp_parser.add_argument(
         "--json",
@@ -1639,8 +1639,8 @@ def build_parser() -> argparse.ArgumentParser:
     triangle_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     triangle_parser.add_argument(
         "--json",
@@ -1718,8 +1718,8 @@ def build_parser() -> argparse.ArgumentParser:
     pulse_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     pulse_parser.add_argument(
         "--json",
@@ -1763,8 +1763,8 @@ def build_parser() -> argparse.ArgumentParser:
     dc_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     dc_parser.add_argument(
         "--json",
@@ -1812,8 +1812,8 @@ def build_parser() -> argparse.ArgumentParser:
     noise_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     noise_parser.add_argument(
         "--json",
@@ -1874,8 +1874,8 @@ def build_parser() -> argparse.ArgumentParser:
     prbs_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     prbs_parser.add_argument(
         "--json",
@@ -1942,8 +1942,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_output_parser.add_argument(
         "--model",
         choices=_REGISTERED_MODEL_IDS,
-        default=CANONICAL_MODEL_ID,
-        help="Target model for dry-run or simulation (default: keysight-33521b).",
+        default=None,
+        help="Planning model for dry-run or simulation (default: keysight-33521b); expected model for live use.",
     )
     configure_output_parser.add_argument(
         "--json",
@@ -1970,7 +1970,7 @@ def build_parser() -> argparse.ArgumentParser:
         sync_parser.add_argument("--backend", default="system", help="VISA backend (default: system).")
         sync_parser.add_argument(
             "--model", choices=_REGISTERED_MODEL_IDS,
-            help="Model for hardware-free use (default: keysight-33521b).",
+            help="Planning model for hardware-free use (default: keysight-33521b); expected model for live use.",
         )
         sync_parser.add_argument("--json", action="store_true", dest="json_output")
     sync_config_parser.add_argument("--dry-run", action="store_true", help="Preview SCPI without VISA I/O.")
@@ -1998,7 +1998,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         choices=_REGISTERED_MODEL_IDS,
         default=None,
-        help="Target model for simulation (default: keysight-33521b).",
+        help="Planning model for simulation (default: keysight-33521b); expected model for live use.",
     )
     trigger_parser.add_argument(
         "--json",
@@ -2016,7 +2016,7 @@ def build_parser() -> argparse.ArgumentParser:
     output_parser.add_argument("--channel", type=lambda value: "all" if value == "all" else int(value),
                                choices=(1, 2, "all"), default=1)
     output_parser.add_argument("--dry-run", action="store_true", help="Preview group output without VISA I/O.")
-    _add_validation_only_live_arguments(output_parser)
+    _add_live_model_arguments(output_parser)
     output_parser.add_argument(
         "--resource",
         help="USB or TCPIP/LAN VISA resource; defaults to WAVEGEN_TOOL_RESOURCE for live use.",
@@ -2309,7 +2309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "configure-output",
         "configure-sync",
     } | ARBITRARY_COMMANDS | BASIC_WORKFLOW_COMMANDS | {SOFTWARE_SEQUENCE_ACTION}
-    validation_only_live_commands = {
+    direct_live_commands = {
         "identify",
         "status",
         "readback-advanced",
@@ -2331,14 +2331,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--resource cannot be used with --simulate")
     if args.simulate and args.backend.strip().casefold() != "system":
         parser.error("--simulate requires the system backend")
-    if (
-        args.command == "trigger"
-        and not args.simulate
-        and args.model is not None
-        and not args.validation_allow_pending_live_support
-    ):
-        parser.error("--model requires --simulate or --validation-allow-pending-live-support")
-    if args.command in validation_only_live_commands:
+    # Product Live needs no contributor flag. An explicit --model in live
+    # mode is an expected-model check only; the detected identity stays
+    # authoritative and Core rejects a mismatch. The contributor flag
+    # additionally selects validation policy and still requires --model.
+    if args.command in direct_live_commands:
         if args.simulate and (
             args.validation_allow_pending_live_support
             or (
@@ -2347,7 +2344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         ):
             parser.error(
-                "validation-only live arguments cannot be used with --simulate"
+                "live validation arguments cannot be used with --simulate"
             )
         if (
             args.validation_allow_pending_live_support
@@ -2356,37 +2353,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(
                 "--validation-allow-pending-live-support requires --model"
             )
-        if (
-            args.model is not None
-            and not args.simulate
-            and not args.validation_allow_pending_live_support
-        ):
-            parser.error(
-                "--model requires --validation-allow-pending-live-support"
-            )
     if args.command in BASIC_WORKFLOW_COMMANDS | {SOFTWARE_SEQUENCE_ACTION}:
         if args.validation_allow_pending_live_support:
             if args.dry_run or args.simulate or args.model is None:
                 label = "Software sequence" if args.command == SOFTWARE_SEQUENCE_ACTION else "Workflow"
                 parser.error(f"{label} validation policy requires an explicit --model in live mode")
-        elif args.model is not None and not (args.dry_run or args.simulate):
-            parser.error("--model requires --dry-run, --simulate, or --validation-allow-pending-live-support")
     if args.command == "configure-sync" and args.validation_allow_pending_live_support:
         if args.dry_run or args.simulate or args.model is None:
             parser.error("Sync validation policy requires an explicit --model in live mode")
     if (
         args.command in waveform_commands
-        and not args.dry_run
-        and not args.simulate
-        and args.model not in (None, CANONICAL_MODEL_ID)
-        and not getattr(args, "validation_allow_pending_live_support", False)
-    ):
-        parser.error(
-            "non-default --model selection requires --dry-run or --simulate"
+        and args.model is None
+        and (
+            args.dry_run or args.simulate
+            or getattr(args, "validation_allow_pending_live_support", False)
         )
+    ):
+        # Planning default, and the contributor route's historical implicit
+        # expected model. Plain Product Live keeps model=None unless the
+        # operator explicitly named an expected model.
+        args.model = CANONICAL_MODEL_ID
     # Resolve the user-selected default only for Direct CLI live commands.
     if (
-        (args.command in waveform_commands or args.command in validation_only_live_commands)
+        (args.command in waveform_commands or args.command in direct_live_commands)
         and not args.simulate
         and not getattr(args, "dry_run", False)
         and args.resource is None
@@ -2402,7 +2391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         parser.error("the following arguments are required: --resource or WAVEGEN_TOOL_RESOURCE")
     if (
-        args.command in validation_only_live_commands
+        args.command in direct_live_commands
         and not args.simulate
         and args.resource is None
     ):
@@ -2496,17 +2485,21 @@ def _factory_injection(simulated: bool, factory: Any) -> dict[str, Any]:
     return {}
 
 
-def _validation_live_injection(args: argparse.Namespace) -> dict[str, Any]:
-    if (
-        getattr(args, "dry_run", False)
-        or args.simulate
-        or not args.validation_allow_pending_live_support
-    ):
+def _live_policy_injection(args: argparse.Namespace) -> dict[str, Any]:
+    """Live policy kwargs: detected identity is authoritative.
+
+    An explicit --model becomes an expected-model check in Product Live;
+    the contributor flag additionally selects validation policy (the only
+    route that still admits e.g. 33512B over @py).
+    """
+    if getattr(args, "dry_run", False) or args.simulate:
         return {}
-    return {
-        "support_policy_mode": SUPPORT_POLICY_MODE_VALIDATION,
-        "expected_model_id": args.model,
-    }
+    injection: dict[str, Any] = {}
+    if args.validation_allow_pending_live_support:
+        injection["support_policy_mode"] = SUPPORT_POLICY_MODE_VALIDATION
+    if args.model is not None:
+        injection["expected_model_id"] = args.model
+    return injection
 
 
 def _resolve_cli_voltage_inputs(
@@ -2531,7 +2524,7 @@ def _run_identify(args: argparse.Namespace) -> int:
         result = identify_instrument(
             resource,
             args.backend,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         )
     except WavegenError as exc:
@@ -2662,7 +2655,7 @@ def _run_configure_sine(args: argparse.Namespace) -> int:
             burst=_burst_config_from_args(args),
             sum=_sum_config_from_args(args),
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -2750,7 +2743,7 @@ def _run_configure_sine_sweep(args: argparse.Namespace) -> int:
             trigger_slope=args.trigger_slope,
             channel=args.channel,
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -2842,7 +2835,7 @@ def _run_configure_square_sweep(args: argparse.Namespace) -> int:
             channel=args.channel,
             verify_readback=args.verify_readback,
             verify_waveform_readback=args.verify_waveform_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -2935,7 +2928,7 @@ def _run_configure_ramp_sweep(args: argparse.Namespace) -> int:
             channel=args.channel,
             verify_readback=args.verify_readback,
             verify_waveform_readback=args.verify_waveform_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3026,7 +3019,7 @@ def _run_configure_triangle_sweep(args: argparse.Namespace) -> int:
             trigger_slope=args.trigger_slope,
             channel=args.channel,
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3123,7 +3116,7 @@ def _run_configure_sine_list_sweep(args: argparse.Namespace) -> int:
             trigger_source=args.trigger_source,
             channel=args.channel,
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3166,7 +3159,7 @@ def _run_configure_square_list_sweep(args: argparse.Namespace) -> int:
             trigger_source=args.trigger_source,
             channel=args.channel,
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3209,7 +3202,7 @@ def _run_configure_ramp_list_sweep(args: argparse.Namespace) -> int:
             trigger_source=args.trigger_source,
             channel=args.channel,
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3250,7 +3243,7 @@ def _run_configure_triangle_list_sweep(args: argparse.Namespace) -> int:
             trigger_source=args.trigger_source,
             channel=args.channel,
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3326,7 +3319,7 @@ def _run_configure_square(args: argparse.Namespace) -> int:
             sum=_sum_config_from_args(args),
             verify_readback=args.verify_readback,
             verify_waveform_readback=args.verify_waveform_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3415,7 +3408,7 @@ def _run_configure_ramp(args: argparse.Namespace) -> int:
             sum=_sum_config_from_args(args),
             verify_readback=args.verify_readback,
             verify_waveform_readback=args.verify_waveform_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3503,7 +3496,7 @@ def _run_configure_triangle(args: argparse.Namespace) -> int:
             sum=_sum_config_from_args(args),
             verify_readback=args.verify_readback,
             verify_waveform_readback=args.verify_waveform_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3590,7 +3583,7 @@ def _run_configure_pulse(args: argparse.Namespace) -> int:
             burst=_burst_config_from_args(args),
             sum=_sum_config_from_args(args),
             verify_readback=args.verify_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3665,7 +3658,7 @@ def _run_configure_dc(args: argparse.Namespace) -> int:
             args.load,
             args.backend,
             channel=args.channel,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3731,7 +3724,7 @@ def _run_configure_noise(args: argparse.Namespace) -> int:
             args.load,
             args.backend,
             channel=args.channel,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3805,7 +3798,7 @@ def _run_configure_prbs(args: argparse.Namespace) -> int:
             burst=_burst_config_from_args(args),
             verify_readback=args.verify_readback,
             verify_waveform_readback=args.verify_waveform_readback,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -3882,7 +3875,7 @@ def _run_software_sequence(args: argparse.Namespace) -> int:
             resource, factory = _simulated_target(model) if args.simulate else (args.resource, None)
             return execute(
                 *inputs, resource=resource, backend=args.backend,
-                **_validation_live_injection(args), **_factory_injection(args.simulate, factory),
+                **_live_policy_injection(args), **_factory_injection(args.simulate, factory),
             )
         except KeyboardInterrupt as exc:
             raise SoftwareSequenceInterrupted("Software sequence interrupted.") from exc
@@ -3909,7 +3902,7 @@ def _run_arbitrary(args: argparse.Namespace) -> int:
         )
         return run_arbitrary(
             args.command, arguments, resource=resource, backend=args.backend,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         )
 
@@ -3926,7 +3919,7 @@ def _run_sync(args: argparse.Namespace) -> int:
         resource, factory = (
             _simulated_target(model) if args.simulate else (args.resource, None)
         )
-        options = _validation_live_injection(args) | _factory_injection(args.simulate, factory)
+        options = _live_policy_injection(args) | _factory_injection(args.simulate, factory)
         if args.command == "configure-sync":
             return configure_sync(resource, config, args.backend, **options)
         return set_sync_output(resource, args.state, args.backend, **options)
@@ -3948,7 +3941,7 @@ def _run_configure_output(args: argparse.Namespace) -> int:
             config,
             args.backend,
             channel=args.channel,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -4007,8 +4000,6 @@ def _run_dual_channel(args: argparse.Namespace, parser: argparse.ArgumentParser)
     if args.validation_allow_pending_live_support:
         if args.dry_run or args.simulate or args.model is None:
             parser.error("Contributor validation requires an explicit model and live execution.")
-    elif not (args.dry_run or args.simulate) and args.model is not None:
-        parser.error("--model requires hardware-free execution or Contributor validation")
     if not (args.dry_run or args.simulate):
         if args.resource is None:
             args.resource = os.environ.get("WAVEGEN_TOOL_RESOURCE")
@@ -4031,7 +4022,7 @@ def _run_dual_channel(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return run_dual_channel(args.command, values, model=model)
         resource, factory = _simulated_target(model) if args.simulate else (args.resource, None)
         return run_dual_channel(args.command, values, resource=resource, backend=args.backend,
-                               **_validation_live_injection(args), **_factory_injection(args.simulate, factory))
+                               **_live_policy_injection(args), **_factory_injection(args.simulate, factory))
     return _run_control(args, operation)
 
 
@@ -4048,7 +4039,7 @@ def _run_output(args: argparse.Namespace) -> int:
             args.state,
             args.backend,
             channel=args.channel,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -4065,7 +4056,7 @@ def _run_trigger(args: argparse.Namespace) -> int:
         lambda: send_bus_trigger(
             resource,
             args.backend,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         ),
     )
@@ -4082,7 +4073,7 @@ def _run_status(args: argparse.Namespace) -> int:
             resource,
             args.backend,
             channel=args.channel,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         )
     except WavegenError as exc:
@@ -4145,7 +4136,7 @@ def _run_readback_advanced(args: argparse.Namespace) -> int:
             resource,
             args.backend,
             channel=args.channel,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         )
     except WavegenError as exc:
@@ -4224,7 +4215,7 @@ def _run_settings_readback(args: argparse.Namespace) -> int:
     try:
         result = operation(
             resource, args.backend, **channel,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         )
     except WavegenError as exc:
@@ -4275,7 +4266,7 @@ def _run_read_errors(args: argparse.Namespace) -> int:
             resource,
             args.backend,
             max_reads=args.max_reads,
-            **_validation_live_injection(args),
+            **_live_policy_injection(args),
             **_factory_injection(args.simulate, factory),
         )
     except WavegenError as exc:

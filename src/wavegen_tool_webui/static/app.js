@@ -128,7 +128,7 @@ Object.assign(en, {
   available: "Available", partial: "Partial", unavailable: "Unavailable",
   notRead: "Not read", reading: "Reading", independent: "Independent",
   notImplemented: "Not implemented", unsupportedModel: "Not supported by this model",
-  unsupportedMode: "Unavailable in this mode", notAdmitted: "Product Live not admitted",
+  unsupportedMode: "Unavailable in this mode", notAdmitted: "Not supported for live operation",
   noMatches: "No matching commands", selectCommand: "Select a command",
   selectAdvancedMode: "Select advanced mode", selectWaveform: "Select waveform",
   chooseAdvanced: "Choose Modulation, Burst or Sweep, then a command. No mode is enabled by navigation.",
@@ -146,7 +146,7 @@ Object.assign(en, {
   relationshipRestriction: "Reported channel relationships restrict independent waveform and output operations. Use Manage to review joint settings; no relationship is released automatically.",
   latestContextUnconfirmed: "Result context not confirmed.",
   latestUnavailable: "Result detail unavailable", output_confirmation_required: "Explicit output ON confirmation required.",
-  unsupported_channel: "Channel is not supported.", operation_not_admitted: "Operation is not admitted.",
+  unsupported_channel: "Channel is not supported.", operation_not_admitted: "Operation is not supported for live operation.",
   "status": "Channel Status", "readback-advanced": "Advanced Mode Readback", "read-errors": "Read Errors",
   "trigger": "Bus Trigger", "dual-channel-status": "Dual Channel Status",
 });
@@ -161,7 +161,7 @@ Object.assign(zh, {
   available: "可用", partial: "部分可用", unavailable: "不可用",
   notRead: "尚未讀取", reading: "讀取中", independent: "獨立",
   notImplemented: "尚未實作", unsupportedModel: "此型號不支援",
-  unsupportedMode: "目前模式不支援", notAdmitted: "尚未開放實機",
+  unsupportedMode: "目前模式不支援", notAdmitted: "實機操作不支援",
   noMatches: "沒有符合的指令", selectCommand: "選擇指令",
   selectAdvancedMode: "選擇進階模式", selectWaveform: "選擇波形",
   chooseAdvanced: "請選擇調變、突發或掃頻，再選擇指令。導覽不會啟用模式。",
@@ -179,7 +179,7 @@ Object.assign(zh, {
   relationshipRestriction: "讀回的通道關係會限制獨立波形設定及輸出操作。請使用「管理」檢視聯合設定；不會自動解除通道關係。",
   latestContextUnconfirmed: "結果所屬的裝置設定尚未確認。",
   latestUnavailable: "無法取得結果明細", output_confirmation_required: "需明確確認開啟輸出。",
-  unsupported_channel: "不支援此通道。", operation_not_admitted: "尚未允許此操作。",
+  unsupported_channel: "不支援此通道。", operation_not_admitted: "實機操作不支援此操作。",
   "status": "通道狀態", "readback-advanced": "進階模式讀回", "read-errors": "讀取錯誤",
   "trigger": "匯流排觸發", "dual-channel-status": "雙通道狀態",
 });
@@ -194,7 +194,7 @@ Object.assign(en, {
   burstDelayUnknown: "Stored delay is unknown; timing uses an illustrative zero-delay origin.",
   sweepTimeOrigin: "Time zero is the sweep start, not the trigger.",
   sweepDelayKnown: "Trigger delay (s):", sweepDelayUnknown: "Stored trigger delay is unknown.",
-  noCompatible: "No compatible current readback values.", fullReadUnavailable: "Complete settings readback is unavailable in Product Live.",
+  noCompatible: "No compatible current readback values.",
   waveformOffWarning: "Applying changes may replace the active operating mode and leaves the selected main output OFF.",
   outputOffWarning: "Only selected settings are written; values shown are editable settings, not confirmed readback. Applying leaves the selected main output OFF.",
   syncOffWarning: "Sync configuration leaves Sync OFF and does not change the main outputs.",
@@ -223,7 +223,7 @@ Object.assign(zh, {
   burstDelayUnknown: "既有延遲未知；時序以示意零延遲為起點。",
   sweepTimeOrigin: "時間零點為掃頻開始，並非觸發時刻。",
   sweepDelayKnown: "觸發延遲（秒）：", sweepDelayUnknown: "既有觸發延遲未知。",
-  noCompatible: "沒有相容的目前讀回值。", fullReadUnavailable: "Product Live 尚不支援完整設定讀回。",
+  noCompatible: "沒有相容的目前讀回值。",
   waveformOffWarning: "套用可能取代目前運作模式，並保持所選主輸出關閉。",
   outputOffWarning: "僅寫入勾選的設定；欄位顯示的是編輯值，不代表已確認的讀回。套用後所選主輸出保持關閉。",
   syncOffWarning: "設定 Sync 後 Sync 保持關閉，不變更主輸出。",
@@ -283,7 +283,7 @@ Object.assign(en, {
   reason_arbitrary_rate_coupling: "Arbitrary sample rate coupling must be confirmed OFF before configuring playback.",
   reason_joint_outputs_off: "All affected main outputs must be confirmed OFF.",
   reason_workflow_output_off: "Every affected output must be confirmed OFF before running.",
-  reason_product_live_feature: "This feature is not admitted in Product Live.",
+  reason_product_live_feature: "This feature is not supported for live operation on this connection.",
   reason_workflow_channel: "The selected model does not support this step's channel.",
   reason_workflow_two_channel: "This operation requires a two-channel model.",
   reason_arbitrary_unsupported: "The selected model does not support Arbitrary operations.",
@@ -362,7 +362,7 @@ Object.assign(zh, {
   reason_arbitrary_rate_coupling: "設定播放前，須確認任意波形取樣率耦合已關閉。",
   reason_joint_outputs_off: "所有受影響的主輸出必須確認為 OFF。",
   reason_workflow_output_off: "執行前所有受影響的輸出必須確認為 OFF。",
-  reason_product_live_feature: "此功能尚未開放實機操作（Product Live）。",
+  reason_product_live_feature: "此連線不支援此功能的實機操作。",
   reason_workflow_channel: "所選型號不支援此步驟的通道。",
   reason_workflow_two_channel: "此操作需要雙通道型號。",
   reason_arbitrary_unsupported: "所選型號不支援任意波形操作。",
@@ -568,11 +568,12 @@ Object.assign(en, {
   "modelHeading": "Model",
   "timeHeading": "Time",
   "toolState": "WebUI State",
-  "workflowPurpose": "Review the selected workflow and run only admitted actions.",
+  "workflowPurpose": "Review the selected workflow and run supported actions.",
   "settingsPurpose": "Edit and apply the selected settings; readback appears in the result below.",
   "readPurpose": "Read or inspect the selected instrument information.",
-  "controlPurpose": "Explicitly execute the selected control when admitted.",
-  "supportLimits": "Product Live is operation- and parameter-restricted.",
+  "controlPurpose": "Explicitly execute the selected control when supported.",
+  "supportLimits": "Live support depends on the model and connection shown.",
+  "supportUnavailableBackend": "Not supported on this backend",
   "readbackValue": "Value"
 });
 Object.assign(zh, {
@@ -608,11 +609,12 @@ Object.assign(zh, {
   "modelHeading": "型號",
   "timeHeading": "時間",
   "toolState": "WebUI 狀態",
-  "workflowPurpose": "檢查所選工作流程，僅執行已接收的操作。",
+  "workflowPurpose": "檢查所選工作流程，僅執行支援的操作。",
   "settingsPurpose": "編輯及套用所選設定；讀回結果呈現於工作區下方。",
   "readPurpose": "讀取或查看所選儀器資訊。",
   "controlPurpose": "在符合條件時明確執行所選控制。",
-  "supportLimits": "實機支援受個別操作及參數限制。",
+  "supportLimits": "實機支援依型號與所示連線方式而定。",
+  "supportUnavailableBackend": "此後端不支援實機操作",
   "readbackValue": "數值"
 });
 Object.assign(en, {
@@ -783,8 +785,8 @@ const workspacePurposes = {
     "明確發送匯流排觸發；不代表播放已完成。"
   ],
   "sync-output": [
-    "Inspect or configure admitted Sync settings and explicitly control its output.",
-    "查看或設定已接收的同步訊號參數並明確控制輸出。"
+    "Inspect or configure Sync settings and explicitly control its output.",
+    "查看或設定同步訊號參數並明確控制輸出。"
   ],
   "phase-sync": [
     "Synchronize applicable phases without measuring physical alignment.",
@@ -1300,7 +1302,7 @@ function entryReason(entry) {
   const model = currentModel();
   if (entry.category === "workflows") {
     if (!model) return "identify_required";
-    if (context.mode === "live" && (model.product_live === false || entry.key === "amplitude-ramp")) return "notAdmitted";
+    if (context.mode === "live" && model.product_live === false) return "notAdmitted";
     return "";
   }
   if (entry.category === "dual-channel" && model && model.capabilities.channel_count !== 2) return "unsupportedModel";
@@ -1316,12 +1318,10 @@ function entryReason(entry) {
   if (metadata?.operations && !actions.some(action => metadata.operations[action])) {
     return "unsupportedModel";
   }
-  if (context.mode === "live") {
-    if (model.product_live === false || stage4Keys.has(entry.key) || entry.category === "dual-channel"
-        || (metadata?.operations && !actions.some(action =>
-          ["admitted", "parameter_restricted"].includes(metadata.operations[action]?.product_live)))) {
-      return "notAdmitted";
-    }
+  if (context.mode === "live" && (model.product_live === false
+      || (metadata?.operations && !actions.some(action =>
+        ["admitted", "parameter_restricted"].includes(metadata.operations[action]?.product_live))))) {
+    return "notAdmitted";
   }
   if (context.mode === "dry-run" && ["read", "output", "trigger", "diagnostics"].includes(entry.editor)) {
     return "unsupportedMode";
@@ -1360,7 +1360,6 @@ function actionReason(action, channel = null, enabled = false) {
   const group = action === "output" && channel === "all";
   const stage4 = group || stage4Actions.has(action);
   if (stage4) {
-    if (live) return "notAdmitted";
     if (arbitraryActions.has(action)) {
       if (model.capabilities.max_arbitrary_sample_rate_hz == null) return "unsupportedModel";
     } else if (action !== "phase-sync" && model.capabilities.channel_count !== 2) return "unsupportedModel";
@@ -1373,11 +1372,11 @@ function actionReason(action, channel = null, enabled = false) {
     if (resourceReason) return resourceReason;
     if (!context.detected_model || model.product_live === false) return "notAdmitted";
     const scope = model.settings_metadata?.operations?.[action]?.product_live;
-    if (scope === "not_admitted" || ["dual-channel-status", "configure-sync", "readback-waveform",
-      "readback-output", "readback-sync"].includes(action) || (action === "sync-output" && enabled)) return "notAdmitted";
-    if (editorConfigureActions.has(action) || action === "trigger" || (["output", "sync-output"].includes(action) && enabled)) {
-      if (!context.authorized) return "live_write_not_authorized";
-    }
+    if (scope === "not_admitted") return "notAdmitted";
+    const write = editorConfigureActions.has(action) || action === "trigger"
+      || (stage4 && action !== "list-arbitrary-memory" && !(group && !enabled))
+      || (["output", "sync-output"].includes(action) && enabled);
+    if (write && !context.authorized) return "live_write_not_authorized";
   }
   if (context.mode === "dry-run" && !stage4 && !editorConfigureActions.has(action) && action !== "dual-channel-status") return "unsupportedMode";
   if (action === "dual-channel-status" && model.capabilities.channel_count !== 2) return "unsupportedModel";
@@ -1552,7 +1551,7 @@ function operationPrecondition(action, args = {}) {
     : action === "configure-arbitrary-sequence" ? args.document?.name : undefined;
   if (s4Name(newName) && s4CatalogNames(observed(args.channel+":catalog"))
       .some(name => s4BaseName(name).toLowerCase() === newName.toLowerCase())) return "arbitraryNameExists";
-  // Preserve legal OFF and contributor receiver reconfiguration. Core
+  // Preserve legal OFF and receiver reconfiguration. Core
   // decides unobserved relationships, limits, and complex recovery conditions.
   if (count === 2 && (action === "output" && args.enabled || action === "sync-output" && args.state === "on"
           || editorConfigureActions.has(action) && action !== "configure-tracked-waveform"
@@ -1647,7 +1646,7 @@ function syncOutputSwitch() {
   return {toggle:$("sync-state-toggle"),on:$("sync-on"),off:$("sync-off"),
     label:()=>s4("Sync","同步"),read:()=>{
       const record=context?.readback?.sync;
-      return !hostInvalid&&!mutationUncertain&&context?.mode==="simulate"&&sourceCurrent(record,"sync")
+      return !hostInvalid&&!mutationUncertain&&context?.mode!=="dry-run"&&sourceCurrent(record,"sync")
         ? record.data?.settings?.sync_state : "unknown";
     },onLabel:()=>t("syncTurnOn"),offLabel:()=>t("syncTurnOff"),
     invalidOn:()=>Boolean(operationPrecondition("sync-output",{state:"on"})),
@@ -1655,7 +1654,7 @@ function syncOutputSwitch() {
 }
 function topologyState(key) {
   const record=context?.readback?.topology;
-  if(hostInvalid||mutationUncertain||context?.mode!=="simulate"||!sourceCurrent(record,"topology"))return "unknown";
+  if(hostInvalid||mutationUncertain||context?.mode==="dry-run"||!sourceCurrent(record,"topology"))return "unknown";
   const value=key==="frequency_coupling"?record.data?.frequency_coupling?.enabled:record.data?.voltage_coupling;
   return value===true?"on":value===false?"off":"unknown";
 }
@@ -2107,7 +2106,7 @@ function renderDeviceSummary() {
   const support = !live ? t("planningOnly") : !detected || !model ? t("identityUnconfirmed")
     : !model.product_live ? t("planningOnly") : transports.length
       ? t("liveSupported") + " · " + transports.map(x => ({usb:"USB",tcpip:"TCPIP (LAN)"}[x] ?? x)).join(" / ") + " · " + t("supportLimits")
-      : s4("No admitted connection for selected backend","所選後端無支援的實機連線方式");
+      : s4("No live connection for selected backend","所選後端無支援的實機連線方式");
   const write = dirty ? s4("Locked: resource input not confirmed","已鎖定：資源輸入尚未確認")
     : trusted && live && context?.authorized ? t("writesAuthorized") : t("writesLocked");
   const scan = active?.action === "scan" && !terminal.has(active.status) ? "scanning" : scanResourcesLoaded
@@ -2156,7 +2155,7 @@ function rememberOperatingChoice(key) {
   if (operatingChoices.size > draftLimit) operatingChoices.delete(operatingChoices.keys().next().value);
 }
 function observedOperatingEntry(channel, records = context?.readback ?? {}, current = sourceCurrent) {
-  const mainKey = channel + (context?.mode === "simulate" ? ":waveform" : ":basic");
+  const mainKey = channel + ":waveform";
   const advancedKey = channel + ":advanced";
   const basicKey = channel + ":basic";
   const main = current(records[mainKey], mainKey) ? records[mainKey]
@@ -2396,12 +2395,12 @@ function valueLabel(key) {
     "catalog_truncated": ["Catalog truncated","目錄已截斷"], "known_segments": ["Known segments","已知波形片段"],
     "names": ["Names","名稱"], "settings": ["Settings","設定"], "verification": ["Verification","驗證"],
     "verified": ["Verified","已驗證"], "expected": ["Expected","預期"], "actual": ["Actual","實際"],
-    "product_live_connections": ["Product Live connections", "實機支援連線"],
+    "product_live_connections": ["Live connections", "實機支援連線"],
     "completed_step_executions": ["Completed executions", "已完成執行單位"],
     "execution_units": ["Execution units", "執行單位"],
     "registered_models": ["Registered models", "已註冊型號"],
     "channel_count": ["Channel count", "通道數"],
-    "product_live": ["Product Live", "實機支援"],
+    "product_live": ["Live support", "實機支援"],
     "display_name": ["Display name", "顯示名稱"],
     "capabilities": ["Capabilities", "能力規格"],
     "settings_metadata": ["Settings metadata", "設定中繼資料"],
@@ -2409,7 +2408,7 @@ function valueLabel(key) {
     "operations": ["Operations", "操作"],
     "limits": ["Limits", "限制"],
     "parameter_choices": ["Parameter choices", "參數選項"],
-    "product_live_parameter_restrictions": ["Product Live parameter restrictions", "實機參數限制"],
+    "product_live_parameter_restrictions": ["Live parameter limits", "實機參數限制"],
     "modulation_sources": ["Modulation sources", "調變來源"],
     "configurable_by_channel": ["Configurable by channel", "依通道可設定"],
     "max_arbitrary_sample_rate_hz": ["Maximum arbitrary sample rate (Sa/s)", "任意波形最大取樣率 (Sa/s)"],
@@ -2847,15 +2846,14 @@ function renderCurrentEvidence(panel, entry, evidence, sharedBasic = null) {
   for (const [key,record] of evidence) {
     const block = document.createElement("div"); block.className = "workspace-evidence";
     const heading = document.createElement("p"); heading.className = "muted";
-    const availability = (key === "sync" || key === "topology" || key.endsWith(":catalog"))
-      && context?.mode === "live" ? t("unavailable") : sourceLabel(record,key);
+    const availability = sourceLabel(record,key);
     heading.textContent = detailReadbackLabel(key) + " · " + t("readback") + " · " + availability
       + (record?.last_success_at ? " · " + t("lastRead") + ": " + displayTime(record.last_success_at) : "");
     block.append(heading);
     if (record?.error) resultMessage(block,t("readbackPartial"),"error");
     if (key.endsWith(":catalog") && entry?.category === "arbitrary") {
       if(entry.key!=="arbitrary-memory")s4CatalogView(block,Number(key.split(":")[0]),{summary:false});
-    } else if (key === "topology" && entry?.key === "dual-channel-status" && context?.mode !== "live") {
+    } else if (key === "topology" && entry?.key === "dual-channel-status") {
       s4DualStatus(block);
     } else if (record?.data) {
       const {channel,...data} = record.data;
@@ -3380,7 +3378,7 @@ function s4PhaseReadback() {
   const lines=[];
   for (let ch=1;ch<=count;ch++) {
     const key=ch+":waveform", record=context?.readback?.[key];
-    const phase=context?.mode==="simulate" && sourceCurrent(record,key) ? record.data.settings?.phase_deg : null;
+    const phase=sourceCurrent(record,key) ? record.data.settings?.phase_deg : null;
     lines.push(s4Node("p","CH"+ch+": "+(s4Finite(phase)?operatorValue("phase_deg",phase):t("unknown"))));
   }
   target.replaceChildren(...lines);
@@ -4490,8 +4488,8 @@ function editorPayload(preview = false, values = editorDraft?.values) {
 
 function editorReadAction(entry) {
   if (!context || context.mode === "dry-run" || (entry.key === "tracking" && entryReason(entry))) return null;
-  if (entry.key === "sync-output") return context.mode === "simulate" ? "readback-sync" : null;
-  if (entry.key === "output-setup") return context.mode === "simulate" ? "readback-output" : "status";
+  if (entry.key === "sync-output") return "readback-sync";
+  if (entry.key === "output-setup") return "readback-output";
   // A waveform preview also needs fresh active-mode evidence. Read both
   // sources in the existing explicit selected-channel foreground job.
   return "read-settings";
@@ -4500,9 +4498,8 @@ function editorReadAction(entry) {
 function editorSourceKeys(entry) {
   const prefix = ($("channel").value || "1") + ":";
   if (entry.key === "sync-output") return ["sync"];
-  if (entry.key === "output-setup") return [prefix + (context?.mode === "simulate" ? "output" : "basic")];
-  return [prefix + (context?.mode === "simulate" ? "waveform" : "basic"),
-    prefix + "advanced"];
+  if (entry.key === "output-setup") return [prefix + "output"];
+  return [prefix + "waveform", prefix + "advanced"];
 }
 
 function editorDirty(draft) {
@@ -4534,7 +4531,7 @@ function editorReadRecords(job, action, channel) {
 function editorReadValues(entry, carrier, records, channel, omitted) {
   if (entry.key === "sync-output") return SettingsEditor.readbackValues(entry,carrier,records.sync?.data);
   if (entry.key === "output-setup") {
-    const key = channel + (context?.mode === "simulate" ? ":output" : ":basic");
+    const key = channel + ":output";
     return SettingsEditor.readbackValues(entry,carrier,records[key]?.data);
   }
   const main = records[channel + ":waveform"] ?? records[channel + ":basic"];
@@ -4727,7 +4724,7 @@ function renderStaticFieldHelp() {
   const help = {
     "planning-model": ["Choose a registered model for Simulate or Dry-run, not a physical identity.","選擇模擬或預演使用的已登錄機型，不代表實機身分。"],
     backend: ["Select the VISA backend for an explicit Live resource.","選擇明確實機資源使用的 VISA 後端。"],
-    authorized: ["Permit admitted Live writes; Core safety checks still apply.","允許已支援的實機寫入；仍須符合 Core 安全檢查。"],
+    authorized: ["Permit supported Live writes; Core safety checks still apply.","允許已支援的實機寫入；仍須符合 Core 安全檢查。"],
     resources: ["Select an explicitly scanned resource to identify it.","選擇經明確掃描的資源進行辨識。"],
     "command-filter": ["Filter commands in the current category.","篩選目前分類內的指令。"],
     "detail-readback-source": ["Inspect retained current-context evidence without another instrument query.","檢視目前情境保留的讀回資料，不會再次查詢儀器。"],
@@ -5986,8 +5983,9 @@ function renderSupported() {
   const body = document.createElement("tbody");
   for (const model of models) {
     const row = document.createElement("tr");
-    for (const value of [model.display_name, model.product_live_connections?.[supportBackend]?.map(x => ({usb:"USB",tcpip:"TCPIP (LAN)"}[x] ?? x)).join(" / ") || "—",
-      t(model.product_live ? "liveSupported" : "planningOnly")]) {
+    const connections = model.product_live_connections?.[supportBackend] ?? [];
+    for (const value of [model.display_name, connections.map(x => ({usb:"USB",tcpip:"TCPIP (LAN)"}[x] ?? x)).join(" / ") || "—",
+      t(!model.product_live ? "planningOnly" : connections.length ? "liveSupported" : "supportUnavailableBackend")]) {
       const cell = document.createElement("td");
       cell.textContent = value; row.append(cell);
     }

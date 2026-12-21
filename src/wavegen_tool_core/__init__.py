@@ -7,7 +7,9 @@ from wavegen_tool_core.backends import (
     SYSTEM_BACKEND,
     VisaBackend,
     normalize_backend,
+    product_live_model_backend_supported,
     validate_backend_transport,
+    validate_product_live_model_backend,
 )
 from wavegen_tool_core.errors import (
     ErrorQueueQueryError,
@@ -327,6 +329,7 @@ __all__ = [
     "normalize_serial_baud_rate",
     "normalize_serial_termination",
     "parse_idn",
+    "product_live_model_backend_supported",
     "query_advanced_mode",
     "query_waveform_settings",
     "query_output_settings",
@@ -339,4 +342,5 @@ __all__ = [
     "set_output",
     "set_sync_output",
     "validate_backend_transport",
+    "validate_product_live_model_backend",
 ]

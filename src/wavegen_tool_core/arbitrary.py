@@ -15,13 +15,11 @@ import sys
 from wavegen_tool_core._keysight_builtin import BUILTIN_ARBITRARY_PATHS
 from wavegen_tool_core.capabilities import WavegenCapabilities
 from wavegen_tool_core.errors import (
-    UnsupportedInstrumentError,
     VisaWriteError,
     WaveformParameterError,
     WaveformVerificationError,
 )
 from wavegen_tool_core.identity import SUPPORT_POLICY_MODE_PRODUCT
-from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 from wavegen_tool_core.transport import USB_TRANSPORT
 from wavegen_tool_core.visa import (
     SYSTEM_ERROR_QUERY,
@@ -703,7 +701,7 @@ def run_arbitrary(
     expected_model_id: str | None = None,
     resource_manager_factory: ResourceManagerFactory | None = None,
 ) -> dict[str, object]:
-    """Plan or simulate Arbitrary operations, or execute them in validation mode."""
+    """Plan Arbitrary operations, or execute them on an admitted instrument."""
     if command not in ARBITRARY_COMMANDS:
         raise WaveformParameterError("Unknown Arbitrary operation.")
     if (model is None) == (resource is None):
@@ -712,14 +710,6 @@ def run_arbitrary(
         )
     if arguments.keys() - (_ARGUMENT_FIELDS[command] | {"channel"}):
         raise WaveformParameterError("Unsupported argument for this Arbitrary operation.")
-    if (
-        resource is not None
-        and support_policy_mode == SUPPORT_POLICY_MODE_PRODUCT
-        and not isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
-    ):
-        raise UnsupportedInstrumentError(
-            "Arbitrary operations are outside Product Live feature scope."
-        )
     channel = _validate_channel(arguments.get("channel", 1))
     source = f"SOURce{channel}"
     playback = sequence = name = builtin_path = None

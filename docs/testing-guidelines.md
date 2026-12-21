@@ -348,8 +348,8 @@ Real Live recipes cover it. Update the affected validation recipes or document
 why they remain deliberately deferred; lack of hardware does not prevent
 preparing bounded recipes with fake VISA and hardware-free plans. Test the
 changed boundary, shared integration and necessary safety gates rather than
-adding unrelated permanent matrices. Contributor-only Arbitrary/Sequence
-validation does not grant Product Live permission. A Clear recipe lists the
+adding unrelated permanent matrices. Validation does not by itself change
+the supported scope. A Clear recipe lists the
 potentially destructive operation in PlanOnly and requires separate explicit
 confirmation immediately before its Real Live command. No unattended Clear.
 
@@ -359,8 +359,7 @@ invocation per sequence, with hardware-free dry-run and simulation checks,
 a PlanOnly inventory, and automatic Real Full verification of the applicable
 settings, output states, and cleanup. Product Live and Contributor Validation
 use the same required configuration readback for equivalent steps. Arbitrary
-cases apply only to models that support Arbitrary and use the contributor live
-route. The existing `sequence` mode covers native
+cases apply only to models that support Arbitrary. The existing `sequence` mode covers native
 Arbitrary sequences. Software Sequence execution does not reset the instrument.
 The bounded Real Live Full reset is performed by the runner before each
 independent case, including cases selected through `-Modes software-sequence`.
@@ -409,11 +408,11 @@ or incorrect.
 ### Evidence
 
 Only a complete applicable Full run can be considered for a separate Product
-Live policy decision; selected-mode subsets and contributor-only Arbitrary
-cases never automatically qualify. Hardware-free testing is not real evidence.
-Full PASS is eligible evidence for a separate Product Live policy decision,
-never automatic promotion. 33510B stays validation-pending until an explicit
-Core policy change. Use the existing private/shareable evidence boundary.
+Live policy decision; selected-mode subsets never automatically qualify.
+Hardware-free testing is not real evidence. Full PASS is eligible evidence
+for a separate Product Live policy decision, never automatic promotion or a
+support-scope change by itself. Use the existing private/shareable evidence
+boundary.
 
 ## Test Output Locations
 

@@ -63,7 +63,7 @@ separate installation step.
 - It explicitly calls `pyvisa.ResourceManager("@ivi")`.
 - Explicit `--backend @py` calls `pyvisa.ResourceManager("@py")`.
 - `PYVISA_LIBRARY` cannot override the selected wrapper or specify a custom VISA library for Wavegen. If the requested backend cannot load, the operation fails without fallback.
-- Product Live still admits `system` with USB or TCPIP/LAN and `@py` with TCPIP/LAN; `@py` with USB is rejected, and `@bt` has no Product Live scope.
+- Product Live admits `system` with USB or TCPIP/LAN and `@py` with TCPIP/LAN, except that the 33512B requires `system` (`@py` is rejected for that model); `@py` with USB is rejected, and `@bt` has no Product Live scope.
 
 ## Safe Quick Start
 
@@ -393,8 +393,8 @@ uv run wavegen-tool readback-output --simulate --model keysight-33521b --channel
 uv run wavegen-tool readback-sync --simulate --model keysight-33512b --json
 ```
 
-- Each command is read-only, has no dry-run result, and is restricted to simulation or explicit contributor live validation. Simulated use accepts `--model` (default `keysight-33521b`).
-- For the latter use the explicit model, validation-policy flag, and operator-selected resource.
+- Each command is read-only, has no dry-run result, and is available in Product Live and simulation. Simulated use accepts `--model` (default `keysight-33521b`).
+- Live use follows the model and connection scope in Supported Models.
 - Worker simulation retains state between jobs; separate Direct CLI simulator processes do not.
 - The offline `capabilities` response includes additive `settings_metadata` for editor operations, parameters, units, choices, nominal limits and support scope.
 - Use `modulation_sources.configurable_by_channel` for actual source tokens; `readable_only_values` identifies states not accepted by configuration.
@@ -510,8 +510,8 @@ Select the internal modulation shape with `--am-shape`, `--fm-shape`,
 `--pm-shape`, `--pwm-shape`, or `--sum-shape`. Each accepts `sine` (the
 default), `square` (fixed 50% duty cycle), `up-ramp`, `triangle`, or
 `down-ramp`. Supply the required options for that mode when setting a shape.
-Product Live requires the `sine` shape. Dry-run and simulation accept all
-five shapes for the supported carriers.
+All five shapes are accepted for the supported carriers in Product Live,
+dry-run, and simulation.
 
 Key limits and relationships are:
 
@@ -620,9 +620,7 @@ Burst is finite-only and mutually exclusive with modulation modes.
 `--burst-trigger-delay-s` requires `--burst-count` and the options for the
 selected trigger source. It accepts 0 through 1000 seconds in exact 4 ns
 increments. Omitting it leaves the instrument's stored delay in place.
-Explicitly passing `0` programs zero seconds. This option is available in
-dry-run, simulation, and Direct CLI contributor validation. Product Live
-and Worker Live reject every explicit value, including zero.
+Explicitly passing `0` programs zero seconds.
 
 Gated Burst uses:
 
@@ -635,8 +633,7 @@ leave output off and affect only the selected channel.
 Both modes accept `--burst-start-phase-deg`. The range is −360.0° through
 +360.0° in 0.1° increments, and the default is 0.0°. The ordinary waveform
 `--phase-deg`, where available, must remain 0° when Burst is enabled.
-Product Live supports a Burst start phase of 0°. Nonzero values are available
-in dry-run, simulation, and Direct CLI contributor validation.
+Nonzero Burst start phase values are supported within the range above.
 
 The following are **alternative** Sine previews, not options to combine.
 Immediate Counted Burst supplies a period:
@@ -707,7 +704,7 @@ Required sweep options are:
 - A Timer interval must be 0.000001 through 8000 seconds and at least the complete sweep, hold, and return duration.
 - Only External accepts `--trigger-slope`, which defaults to `positive` and is always programmed.
 - Omit `--trigger-timer-s` with External.
-- External Sweep is available in dry-run, simulation, and contributor validation.
+- External Sweep is supported within the model and connection scope.
 
 `--trigger-delay-s` uses the same range and access rules as Counted Burst
 delay. It applies to linear and logarithmic sweeps with any otherwise
@@ -759,9 +756,9 @@ sweep, hold, and return time.
 
 ## Arbitrary Waveforms and Sequences
 
-Arbitrary commands are available in dry-run and simulator modes for 33512B
-Channels 1 and 2 and 33521B Channel 1. See
-[Supported Models](../core/supported-models.md) for the Product Live scope.
+Arbitrary commands are available for 33512B Channels 1 and 2 and 33521B
+Channel 1. The 33510B does not support Arbitrary. See
+[Supported Models](../core/supported-models.md) for the connection scope.
 
 Create a UTF-8 CSV of at least eight samples with one numeric value per row
 and no header. Values must be finite and within `[-1, 1]`. Use a name that
@@ -918,7 +915,7 @@ uv run wavegen-tool run-software-sequence --file sequence.json --simulate --mode
 - Total scheduled dwell is at most 600 seconds, plus instrument communication time.
 - Output stays enabled between amplitude updates.
 - The instrument retains its current autorange setting and may produce transients when its hardware changes range.
-- The ramp is available in dry-run, simulation, and the explicit Direct CLI Contributor route.
+- The ramp is available in Product Live, dry-run, and simulation.
 
 ### Frequency Step
 
@@ -1053,8 +1050,8 @@ simulated Worker to retain Sync settings across commands. Instrument readback
 reports connector state and settings. Carrier timing depends on the active
 waveform and operating mode.
 
-Product Live supports explicit Sync OFF. For live Sync configuration or Sync ON,
-use the Direct CLI [contributor validation workflow](../CONTRIBUTING.md#real-live).
+Sync configuration and Sync ON/OFF are supported in Product Live within
+the model and connection scope.
 
 ### `trigger`
 
@@ -1091,10 +1088,8 @@ affect **every armed channel**, not only Channel 1.
 
 ## Dual-Channel Operations
 
-These operations are supported in dry-run and simulation for 33510B/33512B;
-`phase-sync` is also supported for 33521B. Contributor validation requires the
-existing explicit resource, expected model and contributor authorization.
-They do not extend Product Live or Worker Live support. A simulator process
+These operations are supported in Product Live, dry-run, and simulation for
+33510B/33512B; `phase-sync` is also supported for 33521B. A simulator process
 starts with fresh state; use a software sequence or persistent Worker for
 dependent operations.
 
@@ -1277,8 +1272,8 @@ fatal Worker error.
 
 The Worker is a loopback-only local HTTP control plane. Model admission follows
 Core: dry-run and simulator requests accept registered 33510B, 33512B, and
-33521B planning models, while Product Live admits 33512B and 33521B. The
-33510B remains unavailable for Product Live.
+33521B planning models, and Product Live supports all three models within
+their capabilities and connection scope (the 33512B requires `system`).
 
 Start a simulated Worker:
 
@@ -1485,7 +1480,7 @@ Preflight and PlanOnly before an authorized Real Live run.
 - 33512B admits CH1/CH2 Arbitrary; 33521B admits CH1; 33510B has no Arbitrary capability.
 - All-target Preflight selects applicable recipes per Core capabilities; explicitly requesting unsupported Arbitrary/Sequence on one target is refused.
 - A selected subset PASS only proves that subset.
-- Arbitrary/Sequence physical execution uses the contributor-only Core path, not ordinary CLI or Worker Product Live.
+- Arbitrary/Sequence cases run through the same Core operations as ordinary CLI and Worker Product Live on Arbitrary-capable models.
 - Real Full alone can reset between independent cases, explicitly enable output for authorized cases, and must independently confirm safe OFF.
 - The selected-channel volatile Clear erases ALL segments and sequences: PlanOnly identifies it, and Real Live requires the operator to type `CLEAR` separately at that exact step.
 
@@ -1548,9 +1543,9 @@ Examples from the repository root:
 ```
 
 Remove `-PlanOnly` only during a separately authorized, interactive physical
-session. Do not treat Preflight, PlanOnly, simulation, selected-mode Real Live,
-or contributor-only Arbitrary cases as automatic Product Live admission. These
-scripts are contributor tools, not normal requirements for every pull request.
+session. Do not treat Preflight, PlanOnly, simulation, or selected-mode Real
+Live as changing the supported scope in Supported Models. These scripts are
+contributor tools, not normal requirements for every pull request.
 
 - `smoke` is the representative per-channel Sine sanity check; **smoke PASS !=
   all implemented features validated**. `full` validates the implemented
@@ -1572,10 +1567,8 @@ scripts are contributor tools, not normal requirements for every pull request.
 - Preflight Full, PlanOnly Full, and Real Full must all pass, with all
   required cases PASS, successful cleanup, outputs confirmed safe OFF, a clean
   final error queue, and successfully generated shareable evidence. For
-  currently admitted Product Live families this is eligible evidence for a
-  separate model/revision review, not automatic promotion; contributor-only
-  Arbitrary/Sequence results do not open Product Live, and 33510B remains
-  validation-pending.
+  supported Product Live families this is eligible evidence for a separate
+  model/revision review; it does not by itself change the supported scope.
 
 Hardware-free LAN plan using PyVISA-py (the supplied resource must be an
 explicit TCPIP VISA resource; it is not opened):

@@ -243,7 +243,9 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status", "trigger"],
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
-    }, { model_id: "keysight-33512b", display_name: "33512B", capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
+    }, { model_id: "keysight-33512b", display_name: "33512B", product_live: true,
+      product_live_connections: {system:["usb","tcpip"],"@py":[]},
+      capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status", "trigger"],
       settings_metadata: {limits:{frequency_hz:[1e-6,20e6],ramp_triangle_max_frequency_hz:200e3,voltage_by_load:{
@@ -573,6 +575,7 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   assert.ok(ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
   ui.get("support-py").listeners.get("click")();
   assert.ok(!ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
+  assert.ok(ui.get("info-content").textContent.includes("Not supported on this backend"));
   assert.equal(ui.context.backend, "system");
   ui.document.listeners.get("keydown")({key:"Escape"});
   assert.equal(ui.get("info").hidden,true);
@@ -1945,7 +1948,7 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
         assert.equal(other.args[key].source, "ch2");
         assert.ok(!("shape" in other.args[key]));
         assert.ok(!("modulation_frequency_hz" in other.args[key]));
-        assert.equal(editorApi.payload(entry, carrier, draft, meta, "live", 1), null);
+        assert.equal(editorApi.payload(entry, carrier, draft, meta, "live", 1).args[key].source, "ch2");
       }
     }
   }
@@ -1955,7 +1958,7 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
   assert.ok(!("trigger_delay_s" in omitted));
   draft.delay_enabled = true;
   assert.equal(editorApi.payload(counted, "sine", draft, meta, "simulate", 1).args.burst.trigger_delay_s, 0);
-  assert.ok(!("trigger_delay_s" in editorApi.payload(counted, "sine", draft, meta, "live", 1).args.burst));
+  assert.equal(editorApi.payload(counted, "sine", draft, meta, "live", 1).args.burst.trigger_delay_s, 0);
   for (const [input, factor, expected] of [
     ["0", 1e-9, 0], ["4", 1e-9, 4e-9], ["8", 1e-9, 8e-9], ["12", 1e-9, 12e-9],
     ["28", 1e-9, 28e-9], ["100", 1e-9, 100e-9], ["1000", 1e-9, 1e-6],
@@ -1971,7 +1974,7 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
       else {
         assert.equal((result.args.burst ?? result.args).trigger_delay_s, expected);
         const live = editorApi.payload(entry, "sine", values, meta, "live", 1).args;
-        assert.ok(!("trigger_delay_s" in (live.burst ?? live)));
+        assert.equal((live.burst ?? live).trigger_delay_s, expected);
       }
     }
   }
@@ -1984,6 +1987,14 @@ test("shared editor covers admitted carrier shapes and omits inapplicable fields
   const gated = {...counted, key: "gated"};
   assert.deepEqual(editorApi.payload(gated, "sine", draft, meta, "simulate", 1).args.burst,
     {start_phase_deg: 0, polarity: "normal", mode: "gated"});
+  const liveAm = {key: "am", advanced: "am", category: "modulation", actions};
+  const amDraft = {...editorApi.defaults(liveAm, "sine"), shape: "square"};
+  assert.equal(editorApi.payload(liveAm, "sine", amDraft, meta, "live", 1).args.am.shape, "square");
+  const phaseDraft = {...editorApi.defaults(counted, "sine"), start_phase_deg: 90};
+  assert.equal(editorApi.payload(counted, "sine", phaseDraft, meta, "live", 1).args.burst.start_phase_deg, 90);
+  const sweepEntry = {key: "frequency-sweep", category: "sweep", actions: ["configure-sine-sweep"]};
+  const sweepDraft = {...editorApi.defaults(sweepEntry, "sine"), trigger_source: "external"};
+  assert.equal(editorApi.payload(sweepEntry, "sine", sweepDraft, meta, "live", 1).args.trigger_source, "external");
   for (const key of ["frequency-sweep", "list-sweep"]) {
     const entry = {key, category: "sweep", actions: ["configure-sine-sweep"]};
     const d = editorApi.defaults(entry, "sine");
@@ -2745,7 +2756,7 @@ test("periodic preview preserves peaks at large absolute phase boundaries", () =
 });
 
 
-test("joint workspaces retain explicit group and coupling payloads and keep Live gated", async () => {
+test("joint workspaces retain explicit group and coupling payloads and open Live", async () => {
   let accept = false;
   const prompts = [];
   const ui = browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"},
@@ -2860,11 +2871,19 @@ test("joint workspaces retain explicit group and coupling payloads and keep Live
     detected_model:"keysight-33512b",authorized:true}});
   await settled();
   live.get("category-dual-channel").listeners.get("click")();
-  assert.equal(live.get("workspace-reason").textContent,"Product Live not admitted");
+  assert.equal(live.get("workspace-reason").textContent,"");
   live.get("category-arbitrary").listeners.get("click")();
   live.get("command-list").children.flatMap(p=>p.children).find(b=>b.id==="command-native-sequence").listeners.get("click")();
   live.inspect().refresh();
+  assert.equal(live.get("workspace-reason").textContent,"");
   assert.ok(live.requests.every(x=>x.method==="GET"));
+  const unauthorized=browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
+    detected_model:"keysight-33512b",authorized:false}});
+  await settled();
+  unauthorized.get("category-dual-channel").listeners.get("click")();
+  const writeButtons=descendants(unauthorized.get("workspace-extra-actions")).filter(n=>n.listeners?.has("click"));
+  assert.ok(writeButtons.some(n=>n.disabled));
+  assert.ok(writeButtons.some(n=>!n.disabled)); // Group OFF needs no write authorization.
 });
 
 test("tracked editor and arbitrary previews preserve physical units, bounds and unknown timing", () => {
@@ -3567,7 +3586,7 @@ test("joint preview honors model capability, readback evidence, uncertainty and 
   for (const [fixture,allowed] of [
     [single,false],
     [browser({selection:{mode:"live",resource:"TCPIP::fixture::INSTR",
-      detected_model:"keysight-33512b",authorized:true}}),false],
+      detected_model:"keysight-33512b",authorized:true}}),true],
     [browser({selection:{mode:"dry-run",planning_model:"keysight-33512b"}}),false],
     [browser({selection:{planning_model:"keysight-33512b"}}),true],
   ]) {
@@ -4516,7 +4535,7 @@ test("workflow output channel choices respect model and Live policy", async () =
   for (const [selection, expected] of [
     [{planning_model:"keysight-33521b"}, ["1"]],
     [{planning_model:"keysight-33512b"}, ["1","2","all"]],
-    [{planning_model:"keysight-33512b",mode:"live",detected_model:"keysight-33512b",resource:"fixture",authorized:true}, ["1","2"]],
+    [{planning_model:"keysight-33512b",mode:"live",detected_model:"keysight-33512b",resource:"fixture",authorized:true}, ["1","2","all"]],
   ]) {
     const ui=browser({selection});
     await settled();
@@ -4634,7 +4653,7 @@ test("nested workflow native import preserves review until confirmed replacement
 
 test("workflow review rejection retains structured reason and translates on language change", async () => {
   for(const [code,reason,english,chinese,limit] of [
-    ["unsupported_instrument","product_live_feature","not admitted in Product Live","尚未開放實機操作"],
+    ["unsupported_instrument","product_live_feature","not supported for live operation on this connection","此連線不支援此功能的實機操作"],
     ["waveform_parameter_error","workflow_channel","does not support this step's channel","不支援此步驟的通道"],
     ["waveform_parameter_error","workflow_two_channel","requires a two-channel model","需要雙通道型號"],
     ["waveform_parameter_error","arbitrary_unsupported","does not support Arbitrary operations","不支援任意波形操作"],
@@ -6668,8 +6687,7 @@ test("instrument-wide trigger evidence preserves configuration and workflow trig
     scoped.setJobs([historical]);scoped.setDetail(historical.job_id,historical);
     await settled();
     openWorkspace(scoped,"arbitrary","native-sequence");await settled();
-    assert.equal(scoped.get("latest-result").textContent.includes("Bus Trigger (instrument-wide)"),mode==="simulate");
-    if(mode==="live") assert.ok(scoped.get("workspace-info").textContent.includes("Product Live not admitted"));
+    assert.equal(scoped.get("latest-result").textContent.includes("Bus Trigger (instrument-wide)"),true);
     scoped.get("history").children[0].children[0].children[0].listeners.get("click")();
     await settled();
     const detail=JSON.parse(scoped.get("result").textContent);

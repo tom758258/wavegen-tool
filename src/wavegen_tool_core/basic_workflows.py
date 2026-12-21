@@ -7,9 +7,8 @@ from decimal import Decimal, localcontext
 from threading import Event
 
 from . import visa
-from .errors import UnsupportedInstrumentError, WaveformParameterError
-from .identity import SUPPORT_POLICY_MODE_PRODUCT, SUPPORT_POLICY_MODE_VALIDATION
-from .simulator import SimulatedResourceManagerFactory
+from .errors import WaveformParameterError
+from .identity import SUPPORT_POLICY_MODE_PRODUCT
 from .software_sequence import (
     SoftwareSequence,
     WorkflowProgress,
@@ -188,9 +187,11 @@ def basic_workflow_document(action: str, arguments: Mapping[str, object]) -> dic
 def validate_basic_workflow(
     action: str, arguments: Mapping[str, object], *, product_live: bool = False,
 ) -> SoftwareSequence:
-    """Validate the request document and Product Live feature boundary without I/O."""
-    if action == AMPLITUDE_RAMP and product_live:
-        raise UnsupportedInstrumentError("Amplitude Ramp is outside Product Live feature scope.")
+    """Validate the request document without I/O.
+
+    ``product_live`` is retained for call compatibility; the opened features
+    are no longer rejected in Product Live.
+    """
     return validate_software_sequence(
         basic_workflow_document(action, arguments), product_live=product_live,
         _workflow_action=action,
@@ -212,12 +213,6 @@ def run_basic_workflow(
     output_observer: WorkflowOutputObserver | None = None,
 ) -> dict[str, object]:
     """Plan or run a named workflow with the standard sequence safety checks."""
-    if (
-        action == AMPLITUDE_RAMP and resource is not None
-        and support_policy_mode != SUPPORT_POLICY_MODE_VALIDATION
-        and not isinstance(resource_manager_factory, SimulatedResourceManagerFactory)
-    ):
-        raise UnsupportedInstrumentError("Amplitude Ramp is outside Product Live feature scope.")
     result = run_software_sequence(
         basic_workflow_document(action, arguments), model=model, resource=resource,
         backend=backend, support_policy_mode=support_policy_mode,

@@ -25,7 +25,7 @@ backend, model support, channel, and requested operation. Live use is fail-close
 - [Basic Workflows](docs/cli/README.md#basic-workflows) for timed output,
   amplitude ramps, output cycles, waveform sequences, frequency steps, and presets
 - Named arbitrary-waveform CSV upload, playback, native sequences, and
-  selected-channel volatile memory management in dry-run and simulation
+  selected-channel volatile memory management
 - Selected-channel status, output configuration, output control, and bounded
   error-queue reads
 - Explicit USB or TCPIP/LAN Product Live access through admitted VISA backends
@@ -41,17 +41,16 @@ rules, and practical examples.
 
 | Model | Channels | Dry-run | Simulator | Product Live |
 | --- | ---: | ---: | ---: | ---: |
-| Keysight/Agilent 33510B | 2 | Yes | Yes | No |
+| Keysight/Agilent 33510B | 2 | Yes | Yes | Yes |
 | Keysight/Agilent 33512B | 2 | Yes | Yes | Yes |
 | Keysight/Agilent 33521B | 1 | Yes | Yes | Yes |
 
-The 33510B is a registered hardware-free profile with a separate contributor
-validation route; it is not Product Live.
-
-Product Live admission does not mean
-that every command, backend, or transport combination has been independently
-verified on hardware. The [supported-models matrix](docs/core/supported-models.md)
-is authoritative for model, transport, backend, and feature boundaries.
+All three models support Product Live within their instrument capabilities:
+the 33510B has no Arbitrary support, and the single-channel 33521B has no
+dual-channel operations. The 33512B supports Product Live through the
+`system` backend only; `@py` is not supported for that model. See the
+[supported-models matrix](docs/core/supported-models.md) for the authoritative
+model, transport, backend, and feature boundaries.
 
 ## Project Structure
 
@@ -110,7 +109,7 @@ separate installation is required.
 | Backend | USB Product Live | TCPIP/LAN Product Live |
 | --- | --- | --- |
 | `system` (default) | Yes | Yes |
-| `@py` | No | Yes |
+| `@py` | No | Yes, except 33512B |
 | `@bt` | No | No |
 
 The default `--backend system` explicitly selects IVI (`@ivi`); `--backend @py`

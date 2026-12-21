@@ -52,7 +52,7 @@ Appearance cycles through System, Light and Dark. Language switches between Engl
 
 The WebUI starts in Live with no selected resource. Use Supported Devices to check model and connection support.
 
-- For Live, select System VISA for USB or LAN, or PyVISA-py for LAN.
+- For Live, select System VISA for USB or LAN, or PyVISA-py for LAN. PyVISA-py is not supported with the 33512B; use System VISA for that model.
 - Scan device lists resources for explicit selection. A listed ASRL resource cannot be used for Live control; discovery does not grant identify or control support for it.
 - You can also enter the exact address and press Enter to identify it.
 - An unsubmitted edit locks operations for that resource until you confirm the edit or restore the previous selection.
@@ -62,9 +62,9 @@ The WebUI starts in Live with no selected resource. Use Supported Devices to che
 
 ## Supported Devices
 
-- Keysight 33510B: two channels, up to 20 MHz; Simulate and Dry-run only. No Arbitrary support.
-- Keysight 33512B: two channels, up to 20 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 160 MSa/s.
-- Keysight 33521B: one channel, up to 30 MHz; supported Live operations, Simulate and Dry-run. Arbitrary in Simulate and Dry-run, up to 250 MSa/s.
+- Keysight 33510B: two channels, up to 20 MHz; Live, Simulate and Dry-run. No Arbitrary support.
+- Keysight 33512B: two channels, up to 20 MHz; Live through System VISA only, Simulate and Dry-run. Arbitrary up to 160 MSa/s.
+- Keysight 33521B: one channel, up to 30 MHz; Live, Simulate and Dry-run. Arbitrary up to 250 MSa/s. No dual-channel operations.
 
 Applicable frequencies and other limits depend on waveform and settings.
 
@@ -81,13 +81,13 @@ See [Supported Models](../core/supported-models.md) for the complete model, back
 ## Live Data
 
 - Select Read live data to refresh explicitly; there is no background monitoring. Until a model is selected or identified, two channel placeholders show unknown state and disabled controls; confirmed models show applicable channels only.
-- Check source, time and validity. Unknown, stale or failed reads are not safe-off; never substitute draft settings for readback. Dual-channel topology is observed only in Simulate.
+- Check source, time and validity. Unknown, stale or failed reads are not safe-off; never substitute draft settings for readback.
 - After changing or re-identifying a device, old results remain in Job History only; viewing them does not change the draft or device.
 
 ## Set a Waveform or Change Output
 
 - In Waveform Setup, choose the channel, operating mode and waveform. Enter frequency, amplitude, offset and load where applicable. Use the units and limits beside each field.
-- Read settings reads the applicable settings without writing to the instrument. Simulate supports full waveform, output and Sync settings readback; Live uses admitted Basic and Advanced readback.
+- Read settings reads the applicable settings without writing to the instrument, including full waveform, output and Sync settings readback in Live and Simulate.
 - Only fresh, compatible values from the read are filled in, including partial results. Confirm before replacing unapplied edits. Declining the confirmation, a failed read or a cancelled read leaves the settings unchanged.
 - Apply sends the draft settings and leaves the affected outputs OFF. Output Setup changes selected groups independently, including load, polarity, voltage bounds and autorange. Check each group you intend to change. Enabling voltage limits requires both bounds. When changing load and bounds together, set the limit state explicitly.
 - Output ON is a separate action and requires confirmation. Check the channel, load, levels and physical connections before enabling real output.
@@ -106,11 +106,11 @@ Open operations by category; entries without an executable editor show the reaso
 - Modulation in Waveform Setup offers AM, AM-DSSC, FM, PM, FSK, BPSK, PWM and Sum where supported. Choose a carrier, source and modulation parameters such as depth or deviation.
 - In Operating Mode, choose Burst, then select Counted or Gated from Type. For Counted, set the count and timing, then choose the trigger source. For Gated, configure the supported gate parameters.
 - Sweep offers Linear, Logarithmic and List. Use start, stop and sweep time for a range, or enter the frequencies and dwell (Immediate trigger only) for a list.
-- Sync contains Sync Output and Phase Sync. Sync configuration and Sync ON are available in Simulate, with configuration planning in Dry-run. Supported Live contexts allow explicit Sync OFF.
+- Sync contains Sync Output and Phase Sync. Sync configuration and Sync ON/OFF are available in Live and Simulate, with configuration planning in Dry-run. Sync ON requires write authorization and confirmation.
 - Bus Trigger is an action inside Waveform Setup. For example, choose Burst, Counted, then Bus as the trigger source. In supported modes, the same button appears beside a BUS trigger source in Tracking Counted Burst and Native Arbitrary Sequence. Bus Trigger sends a trigger to all channels waiting for BUS and does not wait for playback to finish. Editing a trigger field does not confirm the instrument's active source.
 - System Information shows the selected model and available device information. Diagnostics explicitly drains a bounded number of error entries. Channel Status shows available channel observations. To read advanced-mode settings in Simulate or Live, use Read settings in Waveform Setup and inspect the available readback in Latest Successful Result or Result Detail. Advanced Mode Readback is not a separate workspace.
 
-Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, PM, PWM and Sum, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps. The workspace explains unavailable actions.
+Other-channel modulation, non-sine modulation shapes, nonzero Burst start phase, explicit Trigger Delay, and external triggering for ordinary sweeps follow the detected model's capabilities. The workspace explains unavailable actions.
 
 ### Dual-Channel Operations and Phase Sync
 
@@ -120,7 +120,7 @@ Live restricts other-channel modulation, non-sine modulation shapes for AM, FM, 
 - Group Output controls both channels. Confirm Group ON explicitly. Switching may occur at different times on each channel.
 - Phase Sync establishes a common phase reference. With the main outputs OFF, set the desired phases, synchronize, and enable output separately if needed. On a single-channel model, Phase Sync can synchronize the main waveform with an internal Sum signal. Read settings to check programmed phases.
 
-Joint coupling, tracking, combine, group output, Phase Sync and Dual Channel Status are available in supported Simulate and Dry-run contexts. Dual-channel topology is observed only in Simulate; in Dry-run, Dual Channel Status is a plan, not an observed state.
+Joint coupling, tracking, combine, group output, Phase Sync and Dual Channel Status are available in supported Live, Simulate and Dry-run contexts. In Dry-run, Dual Channel Status is a plan, not an observed state.
 
 ### Arbitrary Waveforms and Native Sequences
 
@@ -136,7 +136,7 @@ Open the Workflows category in the Command Workbench and select the operation yo
 - Quick Output Preset applies fixed Sine, Square or Triangle settings and leaves output OFF.
 - Timed Output configures one waveform, enables it for the chosen duration, then turns it OFF. Use Category and a waveform button to replace the current choice.
 - Output Cycle repeats ON and OFF on the existing waveform. Enter both durations and the cycle count. The last OFF duration is included.
-- Amplitude Ramp steps the amplitude of a sine while output stays ON. Set start, stop, step, carrier frequency and dwell. Available in Simulate and Dry-run.
+- Amplitude Ramp steps the amplitude of a sine while output stays ON. Set start, stop, step, carrier frequency and dwell.
 - Frequency Step runs a single native sine frequency list from start to stop, with the chosen step and dwell, including a dwell at the last point. It turns output OFF and returns to continuous frequency.
 - Waveform Sequence runs up to 62 timed waveform entries in order. For example, add Sine for 1 s, Square for 2 s and Triangle for 1 s. Expand a card to change its duration or waveform parameters.
 - Software Sequence combines up to 250 ordered operations and waits. Use Category to choose an operation, then configure its channel and parameters on the card.
