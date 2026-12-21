@@ -614,6 +614,26 @@ def _observe_output_targets(observer: WorkflowOutputObserver | None, channels):
         yield
 
 
+@contextmanager
+def _observe_status_output(observer: WorkflowOutputObserver, channel: int):
+    # Admission can fail with a known identity before the output query.
+    # Preserve this step's reading if a later field or session close fails.
+    observed = False
+
+    def record(identity, selected, state):
+        nonlocal observed
+        observed = True
+        observer(identity, selected, state)
+
+    try:
+        with _observe_output_targets(record, ()):
+            yield
+    except WavegenError as exc:
+        if not observed:
+            _notify_output_observer(observer, exc.identity, channel, None)
+        raise
+
+
 def _cleanup(
     resource: str, backend: str | None, options: dict, channels: set[int], *, group: bool = False,
     output_observer: WorkflowOutputObserver | None = None,
@@ -851,6 +871,9 @@ def run_software_sequence(
                         attempted.add(step.arguments["channel"])
                 if output_observer is None:
                     result = _execute_step(step, resource, backend, options, cancel_event, attempted)
+                elif step.action == "status":
+                    with _observe_status_output(output_observer, step.arguments["channel"]):
+                        result = _execute_step(step, resource, backend, options, cancel_event, attempted)
                 else:
                     targets = (
                         all_channels if (
@@ -864,11 +887,7 @@ def run_software_sequence(
                         with _observe_output_targets(output_observer, targets):
                             result = _execute_step(step, resource, backend, options, cancel_event, attempted)
                     except WavegenError as exc:
-                        # An identified Status session reports its own read, even
-                        # when a later field fails. Keep the unidentified fallback.
-                        if step.action == "status" and exc.identity is None:
-                            _notify_output_observer(output_observer, None, step.arguments["channel"], None)
-                        elif step.action in {"read-errors", "readback-advanced", "trigger"}:
+                        if step.action in {"read-errors", "readback-advanced", "trigger"}:
                             _notify_output_observer(output_observer, exc.identity, None,
                                                     "seen" if exc.identity else None)
                         elif targets and exc.identity is None and not isinstance(

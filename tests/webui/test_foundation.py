@@ -1488,6 +1488,41 @@ def test_launcher_output_risk_uses_actual_read_identity(scenario):
     asyncio.run(exercise())
 
 
+def test_launcher_retains_rejected_workflow_status_until_that_device_is_off():
+    async def exercise():
+        visa = FakeVisa()
+        original = visa.simulator, visa.idn
+        replacement = SimulatedResourceManagerFactory(Simulated33521BState(model_id="keysight-33512b"))
+        other = replacement, replacement.state.idn_response
+        async with browser(visa) as (client, app):
+            await select(client, resource=FAKE_RESOURCE)
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert app.state.jobs.shutdown_warnings() == []
+
+            # The first Status reads OFF. The next session rejects the new
+            # model before it can query any output on that device.
+            visa.workflow_switch_after_read = other
+            status = {"action": "status", "arguments": {"channel": 1}}
+            job = await run(client, "run-software-sequence", document={
+                "version": 1, "steps": [status, status],
+            })
+            assert job["error"]["code"] == "unsupported_instrument"
+            assert job["result"]["completed_step_executions"] == 1
+            await select(client, mode="dry-run")
+            assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+
+            await select(client, mode="live", resource=FAKE_RESOURCE)
+            visa.simulator, visa.idn = original
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+            visa.simulator, visa.idn = other
+            assert (await run(client, "identify"))["status"] == "finished"
+            assert app.state.jobs.shutdown_warnings() == []
+            assert not visa.writes
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("disconnect", [False, True])
 @pytest.mark.parametrize("revocation", ["discard", "context", "job"])
 def test_review_retains_input_until_last_reader_finishes(monkeypatch, disconnect, revocation):
