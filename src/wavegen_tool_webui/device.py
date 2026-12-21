@@ -51,6 +51,7 @@ from wavegen_tool_core.identity import (
 )
 from wavegen_tool_core.simulator import SimulatedResourceManagerFactory
 from wavegen_tool_core.transport import TCPIP_TRANSPORT, USB_TRANSPORT
+from wavegen_tool_core.visa import observe_main_outputs
 
 from wavegen_tool_webui.settings import (
     SETTINGS_ACTIONS, WAVEFORM_ACTIONS, SettingsArguments, configure, joint_action,
@@ -196,12 +197,21 @@ _output_observations: ContextVar[list[tuple[str | None, str | None, int | None, 
 def capture_output_observations(operation, *args) -> Outcome:
     """Collect existing Core identity evidence inside one foreground worker."""
     observations: list[tuple[str | None, str | None, int | None, str | None]] = []
+    action, context, arguments, *_ = args
+
+    def observe(identity: InstrumentIdentity, channel: int, state: str | None) -> None:
+        observations.append((identity.canonical_model_id, identity.serial, channel, state))
+
     token = _output_observations.set(observations)
     try:
         try:
-            outcome = operation(*args)
+            # Workflows already collect their own ordered execution evidence.
+            if context.selection.mode == "live" and not isinstance(arguments, WorkflowArguments):
+                with observe_main_outputs(observe):
+                    outcome = operation(*args)
+            else:
+                outcome = operation(*args)
         except WavegenError as exc:
-            action, _context, arguments, *_ = args
             channel = selected_channel(arguments)
             preflight = isinstance(exc, ProductLiveFeatureError)
             if not preflight:

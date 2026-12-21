@@ -220,7 +220,14 @@ def _error_free(session):
 
 
 def _outputs(session, channels=(1, 2)):
-    return {str(ch): "on" if _state(session, f"OUTPut{ch}?") else "off" for ch in channels}
+    states = {}
+    for ch in channels:
+        # Keep partial observations if a later channel cannot be queried.
+        visa._record_main_output(ch, None)
+        state = "on" if _state(session, f"OUTPut{ch}?") else "off"
+        visa._record_main_output(ch, state)
+        states[str(ch)] = state
+    return states
 
 
 def _require_off(session, channels, *, preflight_action=None):

@@ -1392,12 +1392,12 @@ def test_launcher_waits_for_offline_review_file_reader(monkeypatch, disconnect):
 
 
 @pytest.mark.parametrize("scenario", [
-    "workflow-status", "known-failed-status", "known-failed-on", "dual-partial-read",
+    "workflow-status", "known-failed-status", "known-failed-on", "dual-partial-read", "phase-sync",
 ])
 def test_launcher_output_risk_uses_actual_read_identity(scenario):
     async def exercise():
         visa = FakeVisa()
-        model = "keysight-33512b" if scenario == "dual-partial-read" else "keysight-33521b"
+        model = "keysight-33512b" if scenario in {"dual-partial-read", "phase-sync"} else "keysight-33521b"
         original = SimulatedResourceManagerFactory(Simulated33521BState(model_id=model))
         replacement = SimulatedResourceManagerFactory(Simulated33521BState(model_id=model))
         original_idn = original.state.idn_response
@@ -1419,6 +1419,15 @@ def test_launcher_output_risk_uses_actual_read_identity(scenario):
                 assert result["status"] == "finished"
                 assert result["result"]["results"][0]["output_state"] == "on"
                 assert (await context(client))["readback"]["1:basic"]["data"]["output_state"] == "off"
+            elif scenario == "phase-sync":
+                before = (await context(client))["readback"]
+                rejected = await run(client, "phase-sync")
+                assert rejected["error"]["reason"] == "joint_outputs_off"
+                assert (await context(client))["readback"] == before
+                assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+                assert (await run(client, "status", channel=2))["status"] == "finished"
+                assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
+                visa.simulator, visa.idn = replacement, replacement_idn
             elif scenario == "known-failed-status":
                 visa.fail_read = True
                 assert (await run(client, "status", channel=1))["status"] == "failed"
@@ -1438,7 +1447,7 @@ def test_launcher_output_risk_uses_actual_read_identity(scenario):
                 assert snapshot["readback"]["2:basic"]["data"]["output_state"] == "off"
             assert visa.writes == writes
             assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
-            if scenario in {"workflow-status", "dual-partial-read"}:
+            if scenario in {"workflow-status", "dual-partial-read", "phase-sync"}:
                 assert (await run(client, "read-status"))["status"] == "finished"
                 assert app.state.jobs.shutdown_warnings() == ["live_output_unconfirmed"]
                 assert "fixture-read-replacement" not in json.dumps(await context(client))

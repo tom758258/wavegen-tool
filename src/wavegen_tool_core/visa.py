@@ -353,6 +353,35 @@ def _observe_runtime_identity(observer: Callable[[InstrumentIdentity], None] | N
         _runtime_identity_observer.reset(token)
 
 
+_main_output_observer: ContextVar[Callable[[int, str | None], None] | None] = (
+    ContextVar("main_output_observer", default=None)
+)
+
+
+@contextmanager
+def observe_main_outputs(observer: Callable[[InstrumentIdentity, int, str | None], None]):
+    """Bind direct output observations to the identity of each admitted session."""
+    def bind(identity):
+        _main_output_observer.set(lambda channel, state: observer(identity, channel, state))
+
+    token = _main_output_observer.set(None)
+    try:
+        with _observe_runtime_identity(bind):
+            yield
+    finally:
+        _main_output_observer.reset(token)
+
+
+def _record_main_output(channel: int, state: str | None) -> None:
+    observer = _main_output_observer.get()
+    if observer is not None:
+        try:
+            observer(channel, state)
+        except Exception:
+            # Like workflow progress, observation cannot interrupt instrument control.
+            pass
+
+
 @dataclass(frozen=True)
 class IdentificationResult:
     """A successful recognized-model identification."""
@@ -8950,6 +8979,13 @@ def _readback_choice(session: VisaSession, command: str, choices: dict[str, str]
         raise StatusQueryError(f"Settings query {command} returned an unknown value.") from exc
 
 
+def _readback_main_output(session: VisaSession, channel: int) -> str:
+    _record_main_output(channel, None)
+    state = _readback_choice(session, f"OUTPut{channel}?", _SYNC_STATE_REPLIES)
+    _record_main_output(channel, state)
+    return state
+
+
 def _readback_number(
     session: VisaSession, command: str, *,
     minimum: float | None = None, maximum: float | None = None,
@@ -9005,7 +9041,7 @@ def query_waveform_settings(
         output = f"OUTPut{selected}"
         function = _readback_choice(session, source + ":FUNCtion?", _BASIC_READBACK_FUNCTIONS)
         settings: dict[str, object] = {
-            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "output_state": _readback_main_output(session, selected),
             "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
             "offset_v": _readback_number(session, source + ":VOLTage:OFFSet?"),
         }
@@ -9107,7 +9143,7 @@ def query_output_settings(
         source = f"SOURce{selected}:VOLTage"
         output = f"OUTPut{selected}"
         settings = {
-            "output_state": _readback_choice(session, output + "?", _SYNC_STATE_REPLIES),
+            "output_state": _readback_main_output(session, selected),
             "load": _parse_status_load(_readback_query(session, output + ":LOAD?")),
             "polarity": _readback_choice(session, output + ":POLarity?", _SYNC_POLARITY_REPLIES),
             "voltage_limit_low": _readback_number(session, source + ":LIMit:LOW?"),

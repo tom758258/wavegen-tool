@@ -34,6 +34,7 @@ from wavegen_tool_core.visa import (
     _parse_error_queue_entry,
     _parse_status_number,
     _parse_status_output,
+    _record_main_output,
     _require_hardware_free_model,
     _run_on_supported_instrument,
     _validate_channel,
@@ -408,7 +409,10 @@ def _complete_write(session: VisaSession) -> None:
 
 
 def _require_output_off(session: VisaSession, channel: int) -> None:
-    if _parse_status_output(session.query(f"OUTPut{channel}?")) != "off":
+    _record_main_output(channel, None)
+    state = _parse_status_output(session.query(f"OUTPut{channel}?"))
+    _record_main_output(channel, state)
+    if state != "off":
         raise WaveformVerificationError("Selected output must be OFF for this Arbitrary operation.")
 
 
@@ -611,6 +615,7 @@ def _apply_playback(
             "Arbitrary sample rate exceeds the instrument's current limit."
         )
     _require_no_error(session, before_write=True)
+    _record_main_output(channel, None)
     session.write(f"OUTPut{channel} OFF")
     _require_output_off(session, channel)
     loaded_builtin = builtin_path is not None and builtin_match is None
@@ -798,6 +803,7 @@ def run_arbitrary(
             # Reading the error queue consumes an entry. Reject a prior
             # error here so it cannot be attributed to the destructive write.
             _require_no_error(session, before_write=True)
+            _record_main_output(channel, None)
             session.write(f"OUTPut{channel} OFF")
             _require_output_off(session, channel)
             session.write(f"{source}:DATA:VOLatile:CLEar")
