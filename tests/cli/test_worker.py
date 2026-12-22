@@ -581,6 +581,16 @@ def test_worker_shared_simulator_state_persists_across_commands():
         read_job = _wait_for_job(runtime, read_accepted["worker_job_id"], "succeeded")
         assert read_job["result"]["errors"][0]["message"] == "fixture"
         assert runtime.simulator_state.error_queue == []
+
+        runtime.simulator_state.error_queue.extend(['-222,"private diagnostic"', 'bad'])
+        code, accepted = _request(runtime, "POST", "/command", _payload("read-errors"))
+        assert code == 202
+        job = _wait_for_job(runtime, accepted["worker_job_id"], "failed")
+        assert job["result"] is None and job["error"]["code"] == "error_queue_query_error"
+        drain = job["error"]["details"]["domain_error"]["error_queue"]
+        assert drain["errors"] == [{"code": -222}]
+        assert drain["read_count"] == 2 and not drain["empty_confirmed"]
+        assert "private diagnostic" not in json.dumps(job)
     finally:
         runtime.request_stop()
         assert runtime.wait(timeout=2.0)

@@ -903,6 +903,17 @@ class ErrorQueueResult:
     empty_confirmed: bool
     limit_reached: bool
 
+    def diagnostics(self) -> dict[str, object]:
+        """Report consumed codes and drain progress without raw instrument text."""
+        return {
+            "errors": [{"code": entry.code} for entry in self.errors],
+            "has_errors": bool(self.errors),
+            "read_count": self.read_count,
+            "max_reads": self.max_reads,
+            "empty_confirmed": self.empty_confirmed,
+            "limit_reached": self.limit_reached,
+        }
+
 
 @dataclass(frozen=True)
 class WaveformSettingsResult:

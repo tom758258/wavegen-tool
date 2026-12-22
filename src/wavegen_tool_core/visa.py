@@ -1969,7 +1969,8 @@ def _run_sine_list_sweep_once(
         plan = _SingleListSweep(dry_run_sine_list_sweep(context.identity.canonical_model_id, **arguments))
         channel = plan.sweep.channel
         output = f"OUTPut{channel}"
-        _check_independent_channel_guard(session, _capabilities_for_identity(context.identity), context)
+        capabilities = _capabilities_for_identity(context.identity)
+        _check_independent_channel_guard(session, capabilities, context)
         check_cancel()
         # Restore these selected-channel trigger settings after the workflow.
         continuous, count, delay = plan.trigger_settings()
@@ -1987,7 +1988,15 @@ def _run_sine_list_sweep_once(
         try:
             for command in plan.setup():
                 session.write(command)
-            _verify_configuration_readback(session, context, plan.readback(), label="Frequency Step")
+            replies = _verify_configuration_readback(session, context, plan.readback(), label="Frequency Step")
+            try:
+                _readback._validate_list_readback(
+                    replies, channel, capabilities.max_sine_square_pulse_noise_frequency_hz,
+                    steps=plan.sweep.frequencies_hz,
+                )
+            except StatusQueryError as exc:
+                # plan.readback() has confirmed the selected output is OFF.
+                raise WaveformVerificationError(str(exc), output_state="off") from exc
             _check_frequency_step_errors(session, "configuration")
             check_cancel()
             on, list_mode, initiate = plan.start()
@@ -3124,11 +3133,10 @@ def configure_pulse(
                 )
 
         check_timing(pulse_timing)
-        if other or verify_readback:
-            try:
-                _validate_pulse_timing(*pulse_timing, capabilities=capabilities)
-            except WaveformParameterError as exc:
-                raise WaveformVerificationError(str(exc), output_state=output_state) from exc
+        try:
+            _validate_pulse_timing(*pulse_timing, capabilities=capabilities)
+        except WaveformParameterError as exc:
+            raise WaveformVerificationError(str(exc), output_state=output_state) from exc
         _verify_pulse_readback(
             "phase",
             phase,
@@ -3169,7 +3177,7 @@ def configure_pulse(
             float(readback_width),
             float(readback_leading),
             float(readback_trailing),
-            readback_phase,
+            float(readback_phase),
             normalized_am,
             normalized_pwm,
             normalized_sum,
@@ -4183,13 +4191,14 @@ def _write_to_supported_instrument(
         for command in _channelize_commands(commands, selected_channel):
             session.write(command)
         _check_trigger_delay_configuration(session, commands, before_writes=False)
+        verified = None
         if verify_readback:
-            _verify_advanced_mode_configuration(
+            verified = _verify_advanced_mode_configuration(
                 session, context, commands, selected_channel=selected_channel
             )
         if waveform_readback_headers:
             _verify_waveform_configuration(
-                session, context, commands, waveform_readback_headers, selected_channel
+                session, context, commands, waveform_readback_headers, selected_channel, verified,
             )
 
     context, _ = _run_on_supported_instrument(
@@ -4334,9 +4343,13 @@ def _verify_other_channel_modulation(
                        "FUNCtion:PULSe:WIDTh")
         if prefix + suffix in settings and prefix + suffix not in verified
     }
-    _verify_configuration_readback(session, context, fields, label="Other-channel carrier", output_state="off")
+    verified.update(_verify_configuration_readback(
+        session, context, fields, label="Other-channel carrier", output_state="off",
+    ))
+    _readback._verify_waveform_limits(context, selected_channel, settings, verified, output_state="off")
     _check_other_channel_frequency(session, context, selected_channel)
     _check_levels(session, selected_channel, *_signal_levels(session, selected_channel))
+    return verified
 
 
 def _prepare_and_write_to_supported_instrument(
@@ -4393,15 +4406,16 @@ def _prepare_and_write_to_supported_instrument(
         for command in channel_commands:
             session.write(command)
         _check_trigger_delay_configuration(session, commands, before_writes=False)
+        verified = None
         if other:
-            _verify_other_channel_modulation(session, context, commands, selected_channel)
+            verified = _verify_other_channel_modulation(session, context, commands, selected_channel)
         elif verify_readback:
-            _verify_advanced_mode_configuration(
+            verified = _verify_advanced_mode_configuration(
                 session, context, commands, selected_channel=selected_channel
             )
         if waveform_readback_headers:
             _verify_waveform_configuration(
-                session, context, commands, waveform_readback_headers, selected_channel
+                session, context, commands, waveform_readback_headers, selected_channel, verified,
             )
         if recovering and not other:
             _verify_other_channel_release(session, selected_channel)
@@ -4523,18 +4537,19 @@ def read_error_queue(
                             identity=identity,
                         )
                         primary_cause = exc
-                    if primary_error is None:
-                        result = ErrorQueueResult(
-                            resource=resource_name,
-                            backend=backend_selection.name,
-                            transport=transport,
-                            identity=identity,
-                            errors=tuple(errors),
-                            read_count=read_count,
-                            max_reads=normalized_max_reads,
-                            empty_confirmed=empty_confirmed,
-                            limit_reached=limit_reached,
-                        )
+                    # Each received reply has already left the FIFO, including
+                    # a malformed final reply. Never retry a destructive read.
+                    result = ErrorQueueResult(
+                        resource=resource_name,
+                        backend=backend_selection.name,
+                        transport=transport,
+                        identity=identity,
+                        errors=tuple(errors),
+                        read_count=read_count,
+                        max_reads=normalized_max_reads,
+                        empty_confirmed=empty_confirmed,
+                        limit_reached=limit_reached,
+                    )
     except KeyboardInterrupt as exc:
         primary_error = exc
         raise
@@ -4549,16 +4564,18 @@ def read_error_queue(
 
     if primary_error is not None:
         primary_error.attach_cleanup_errors(cleanup_errors)
-        if primary_cause is not None:
-            raise primary_error from primary_cause
-        raise primary_error
-    if cleanup_errors:
-        raise VisaCleanupError(
+    elif cleanup_errors:
+        primary_error = VisaCleanupError(
             "VISA cleanup failed: " + "; ".join(cleanup_errors) + ".",
             backend=backend_selection.name,
             transport=transport,
             identity=identity,
         )
+    if primary_error is not None:
+        primary_error.error_queue_result = result
+        if primary_cause is not None:
+            raise primary_error from primary_cause
+        raise primary_error
     if result is None:  # pragma: no cover - defensive invariant
         raise RuntimeError("error queue query completed without a result or error")
     return result

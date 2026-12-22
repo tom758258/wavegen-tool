@@ -641,6 +641,12 @@ def test_selected_controls_and_diagnostics_keep_live_authorization_and_core_guar
             remaining = await run(client, "read-errors", max_reads=2)
             assert remaining["result"]["errors"] == [{"code": -200}]
             assert remaining["result"]["empty_confirmed"] is True
+            visa.simulator.state.error_queue.extend(['-222,"private fixture"', 'bad'])
+            failed = await run(client, "read-errors", max_reads=3)
+            assert failed["status"] == "failed"
+            assert failed["result"]["errors"] == [{"code": -222}]
+            assert failed["result"]["read_count"] == 2 and not failed["result"]["empty_confirmed"]
+            assert "private fixture" not in json.dumps(failed)
             assert not visa.writes
 
             denied = await submit(client, "output", channel=1, enabled=True, confirm_output=True)

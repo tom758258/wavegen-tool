@@ -285,6 +285,7 @@ def _step_failure(
                 "step": index,
                 "action": action_name,
                 "error": _error_summary(cause),
+                **(_step_summary(cause.error_queue_result, preview=False) if cause.error_queue_result else {}),
             },
         ),
     )

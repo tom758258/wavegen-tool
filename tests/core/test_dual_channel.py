@@ -1024,6 +1024,27 @@ def test_tracked_pulse_rejects_common_readback_error(joint, monkeypatch, advance
     assert state.tracking == "ON"
 
 
+@pytest.mark.parametrize("waveform,settings,suffix,reply", [
+    ("pulse", {"pulse_width_s": 16e-9, "edge_time_s": 10e-9}, "PULSe:WIDTh?", "15.95e-9"),
+    ("square", {"duty_cycle_percent": 99.99}, "SQUare:DCYCle?", "99.991"),
+])
+def test_tracked_waveform_checks_limits_even_when_both_channels_match(
+    joint, monkeypatch, waveform, settings, suffix, reply,
+):
+    state, _, run = joint
+    run("configure-tracking", mode="on")
+    query = SimulatedResource.query
+
+    def drift(session, command):
+        return reply if command.endswith(suffix) else query(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", drift)
+    with pytest.raises(WaveformVerificationError):
+        run("configure-tracked-waveform", waveform=waveform,
+            arguments={"frequency_hz": 1000, "amplitude_vpp": 0.1, **settings})
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
 def test_tracking_activation_rejects_small_pulse_copy_error(joint, monkeypatch):
     state, options, run = joint
     visa.configure_pulse(frequency_hz=1000, amplitude_vpp=0.1,
@@ -1994,6 +2015,27 @@ def test_tracking_rejects_invalid_reference_frequency_before_copy(joint, monkeyp
     assert state.tracking == "OFF"
     state.ch2.frequency_hz = 1000
     assert run("configure-tracking", mode="on", reference_channel=2)["readback_verified"]
+
+
+@pytest.mark.parametrize("tracking", [True, False])
+def test_subminimum_list_dwell_blocks_tracking_and_group_on(joint, monkeypatch, tracking):
+    state, _, run = joint
+    state.ch1.frequency_mode = "LIST"
+    state.ch1.list_frequencies_hz = (1000, 2000)
+    query = SimulatedResource.query
+    writes = []
+
+    def drift(session, command):
+        return "0.00000099999999999999999" if command.endswith("LIST:DWELl?") else query(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", drift)
+    monkeypatch.setattr(SimulatedResource, "write", lambda self, command: writes.append(command))
+    with pytest.raises(WavegenError):
+        if tracking:
+            run("configure-tracking", mode="on")
+        else:
+            run("output", channel="all", enabled=True)
+    assert not writes
 
 
 @pytest.mark.parametrize("mode,field,invalid", [

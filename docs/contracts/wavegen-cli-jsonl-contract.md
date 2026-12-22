@@ -57,7 +57,10 @@ Result families add fields appropriate to the command:
   function, frequency or bit rate, amplitude, bandwidth, offset, and load.
   For Arbitrary playback, it reports `sample_rate_hz` with `frequency_hz: null`.
 - `read-errors` returns bounded error entries, read counts, empty/limit flags,
-  and identity/backend context.
+  and identity/backend context. If a later read or cleanup fails, `success`
+  stays false and `errors` retains the codes already parsed without instrument
+  text. `read_count` counts received replies, including a malformed reply.
+  A timeout adds no reply. Only a parsed no-error entry confirms an empty queue.
 - waveform, sweep, List Sweep, output-configuration, and output-control
   results identify `action`, selected `channel`, normalized request values,
   output state, and relevant waveform-specific fields.
@@ -150,7 +153,8 @@ Its `steps` array contains one ordered plan per input step. Simulation and
 live successes have `status: "completed"`, `executed: true`, and `results`
 with details for the first 200 completed executions, identified by one-based
 `loop` and `step`. Completed counts cover every execution. Error-queue steps
-report numeric error codes and bounded-read status. Sequence results omit
+report numeric error codes and bounded-read status. A failed drain retains
+these fields on `failed_step` and does not advance the completed count. Sequence results omit
 raw instrument identity, local CSV paths, and waveform samples.
 
 Executed runs report `cleanup.attempted_channels`, `confirmed_off_channels`,

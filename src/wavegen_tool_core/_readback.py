@@ -7,6 +7,7 @@ import csv
 from decimal import Context, Decimal, InvalidOperation
 from fractions import Fraction
 from io import StringIO
+from itertools import pairwise
 import math
 import re
 from typing import TYPE_CHECKING
@@ -213,12 +214,12 @@ def _parse_pulse_timing(response: object) -> Fraction:
     return value
 
 
-def _parse_pulse_verification_number(response: object) -> float:
-    return float(_parse_pulse_timing(response))
+def _parse_pulse_verification_number(response: object) -> Fraction:
+    return _parse_pulse_timing(response)
 
 
-def _parse_phase_verification_number(response: object) -> float:
-    return float(_parse_scpi_decimal(response))
+def _parse_phase_verification_number(response: object) -> Fraction:
+    return Fraction(_parse_scpi_decimal(response))
 
 
 def _query_pulse_verification(
@@ -245,23 +246,35 @@ def _query_pulse_verification(
         ) from exc
 
 
+def _pulse_values_match(
+    expected: Fraction, observed: float | Fraction, rel_tolerance: float, abs_tolerance: float,
+) -> bool:
+    # Compare transmitted and reported decimals without rounding either side
+    # of the inclusive 100 ps and 1 microhertz boundaries to binary floats.
+    if not isinstance(observed, Fraction):
+        observed = Fraction(str(observed))
+    tolerance = max(
+        _command_fraction(abs_tolerance),
+        _command_fraction(rel_tolerance) * max(abs(expected), abs(observed)),
+    )
+    return abs(expected - observed) <= tolerance
+
+
 def _validate_pulse_edge_maximum(
     requested: float,
-    maximum: float,
+    maximum: float | Fraction,
     label: str,
     context: IdentificationResult,
 ) -> None:
-    if requested <= maximum or math.isclose(
-        requested,
-        maximum,
-        rel_tol=PULSE_TIMING_REL_TOLERANCE,
-        abs_tol=PULSE_TIMING_ABS_TOLERANCE_S,
+    expected = _command_fraction(requested)
+    if expected <= maximum or _pulse_values_match(
+        expected, maximum, PULSE_TIMING_REL_TOLERANCE, PULSE_TIMING_ABS_TOLERANCE_S,
     ):
         return
     raise WaveformVerificationError(
         f"Requested {label} edge time "
         f"{_format_scpi_number(requested)} s exceeds instrument maximum "
-        f"{_format_scpi_number(maximum)} s.",
+        f"{_format_scpi_number(float(maximum))} s.",
         backend=context.backend,
         transport=context.transport,
         identity=context.identity,
@@ -270,23 +283,19 @@ def _validate_pulse_edge_maximum(
 
 def _verify_pulse_readback(
     field: str,
-    requested: float,
+    requested: float | Fraction,
     actual: float | Fraction,
     *,
     rel_tolerance: float,
     abs_tolerance: float,
     context: IdentificationResult,
 ) -> None:
-    if math.isclose(
-        requested,
-        actual,
-        rel_tol=rel_tolerance,
-        abs_tol=abs_tolerance,
-    ):
+    expected = requested if isinstance(requested, Fraction) else _command_fraction(requested)
+    if _pulse_values_match(expected, actual, rel_tolerance, abs_tolerance):
         return
     raise WaveformVerificationError(
         f"Pulse readback mismatch for {field}: requested "
-        f"{_format_scpi_number(requested)}, actual {_format_scpi_number(float(actual))}.",
+        f"{_format_scpi_number(float(requested))}, actual {_format_scpi_number(float(actual))}.",
         backend=context.backend,
         transport=context.transport,
         identity=context.identity,
@@ -323,12 +332,18 @@ def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
     unit = _readback_choice(session, "UNIT:ANGLe?", {
         "DEG": "DEG", "DEGREE": "DEG", "RAD": "RAD", "RADIAN": "RAD",
     })
-    value = _readback_number(session, command)
-    phase = math.degrees(value) if unit == "RAD" else value
+    return _phase_degrees(_readback_query(session, command), command, unit), unit
+
+
+def _phase_degrees(response: str, command: str, unit: str) -> float:
+    if unit.startswith("DEG"):
+        return _parse_status_number(response, command, minimum=-limits.PHASE_MAX_ABS_DEG,
+                                    maximum=limits.PHASE_MAX_ABS_DEG)
+    phase = math.degrees(_parse_status_number(response, command))
     if not math.isfinite(phase) or abs(phase) > limits.PHASE_MAX_ABS_DEG + 1e-9:
         raise StatusQueryError(f"Settings query {command} returned an invalid phase.")
-    # Allow harmless conversion rounding at the +/-360 degree endpoints.
-    return max(-limits.PHASE_MAX_ABS_DEG, min(limits.PHASE_MAX_ABS_DEG, phase)), unit
+    # Allow harmless conversion rounding only for radians at the endpoints.
+    return max(-limits.PHASE_MAX_ABS_DEG, min(limits.PHASE_MAX_ABS_DEG, phase))
 
 
 _ADVANCED_MODULATION_PREFIXES = (
@@ -553,7 +568,7 @@ def _read_advanced_mode_session(
                 )
             else:
                 fields["rate_hz"] = number(
-                    prefix + active + ":INTernal:RATE"
+                    prefix + active + ":INTernal:RATE", minimum=0.0,
                 )
         specific = {
             "AM": ("depth_percent", "DEPTh"),
@@ -654,19 +669,13 @@ def _read_advanced_mode_session(
             f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
         )
     elif active == "LIST":
-        response = raw(prefix + "LIST:FREQuency")
-        points = response.split(",", FREQUENCY_LIST_MAX_POINTS)
-        if len(points) > FREQUENCY_LIST_MAX_POINTS:
-            raise StatusQueryError("Advanced Mode LIST has too many frequencies.")
-        parse_rate = Fraction if exact_timing else float
-        fields["frequencies_hz"] = [
-            parse_rate(_parse_status_decimal(
-                point, "LIST frequency", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
-                maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
-            ))
-            for point in points
-        ]
-        fields["dwell_s"] = number(prefix + "LIST:DWELl")
+        points = _list_frequencies(
+            raw(prefix + "LIST:FREQuency"), capabilities.max_sine_square_pulse_noise_frequency_hz,
+        )
+        fields["frequencies_hz"] = points if exact_timing else [float(point) for point in points]
+        # Keep the original precision until we know whether dwell is active.
+        dwell = _parse_status_decimal(raw(prefix + "LIST:DWELl"), "LIST dwell")
+        fields["dwell_s"] = Fraction(dwell) if exact_timing else float(dwell)
     else:
         raise StatusQueryError(
             "Advanced Mode frequency mode is unsupported.",
@@ -682,7 +691,7 @@ def _read_advanced_mode_session(
     # Bus retains a dwell setting but does not use it.
     if (
         active == "LIST" and trigger == "immediate"
-        and not FREQUENCY_LIST_MIN_DWELL_S <= fields["dwell_s"] <= FREQUENCY_LIST_MAX_DWELL_S
+        and not Decimal(str(FREQUENCY_LIST_MIN_DWELL_S)) <= dwell <= Decimal(str(FREQUENCY_LIST_MAX_DWELL_S))
     ):
         raise StatusQueryError("Invalid List Sweep dwell time.")
     if trigger == "timer":
@@ -697,6 +706,36 @@ def _read_advanced_mode_session(
     return selected, active, fields
 
 
+def _list_frequencies(response: str, maximum: float) -> list[Fraction]:
+    points = response.split(",", FREQUENCY_LIST_MAX_POINTS)
+    if len(points) > FREQUENCY_LIST_MAX_POINTS:
+        raise StatusQueryError("Advanced Mode LIST has too many frequencies.")
+    return [
+        Fraction(_parse_status_decimal(
+            point, "LIST frequency", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ, maximum=maximum,
+        ))
+        for point in points
+    ]
+
+
+def _validate_list_readback(
+    replies: dict[str, str], channel: int, maximum: float, *, steps: tuple[float, ...] | None = None,
+) -> Fraction:
+    """Check the list before use. Only generated steps require strict ordering."""
+    source = f"SOURce{channel}:"
+    points = _list_frequencies(replies[source + "LIST:FREQuency"], maximum)
+    if source + "LIST:DWELl" in replies:
+        _parse_status_decimal(replies[source + "LIST:DWELl"], "LIST dwell",
+                              minimum=FREQUENCY_LIST_MIN_DWELL_S, maximum=FREQUENCY_LIST_MAX_DWELL_S)
+    if steps is not None:
+        _parse_status_decimal(replies[source + "FREQuency"], "Frequency Step start",
+                              minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ, maximum=maximum)
+        ascending = steps[0] < steps[-1]
+        if any(a >= b if ascending else a <= b for a, b in pairwise(points)):
+            raise StatusQueryError("Frequency Step readback lost its step direction.")
+    return max(points)
+
+
 def _validate_advanced_readback(
     commands: tuple[str, ...], replies: dict[str, str], capabilities: WavegenCapabilities,
     channel: int, pulse_timing: tuple[Fraction, Fraction, Fraction, Fraction] | None,
@@ -706,8 +745,6 @@ def _validate_advanced_readback(
     timer = f"TRIGger{channel}:TIMer"
     mode = next((name for name in _ADVANCED_MODULATION_PREFIXES
                  if f"{source}{name}:STATe" in replies), None)
-    if mode is None:
-        return  # Sweep and List have separate timing rules.
 
     def number(header: str, minimum: float | None = None, maximum: float | None = None) -> Fraction:
         value = Fraction(_parse_scpi_decimal(replies[header]))
@@ -716,10 +753,37 @@ def _validate_advanced_readback(
             raise WaveformParameterError(f"{header} returned {replies[header].strip()[:80]} outside its permitted range.")
         return value
 
-    prefix = source + mode + ":"
     plan = dict(command.split(" ", 1) for command in commands if " " in command)
     carrier = {"SIN": "sine", "SQUare": "square", "RAMP": "ramp", "TRIangle": "triangle",
                "PRBS": "prbs", "PULSe": "pulse"}[plan[source + "FUNCtion"]]
+    if mode is None:
+        maximum = _modulation_max_frequency(carrier, capabilities)
+        if source + "LIST:FREQuency" in replies:
+            peak = _validate_list_readback(replies, channel, maximum)
+        else:
+            frequency = source + "FREQuency"
+            start, stop = frequency + ":STARt", frequency + ":STOP"
+            points = [number(key, FREQUENCY_LIST_MIN_FREQUENCY_HZ, maximum) for key in (start, stop)]
+            if (points[0] < points[1]) != (Fraction(plan[start]) < Fraction(plan[stop])):
+                raise WaveformParameterError("Sweep readback reversed direction.")
+            peak = max(points)
+            sweep = source + "SWEep:"
+            spacing = _canonical_readback_enum(replies[sweep + "SPACing"]).lower()
+            limit = _maximum_sweep_time(spacing)
+            duration = (
+                number(sweep + "TIME", SINE_SWEEP_MIN_TIME_S, limit)
+                + number(sweep + "HTIMe", 0, SINE_SWEEP_HOLD_RETURN_MAX_TIME_S)
+                + number(sweep + "RTIMe", 0, SINE_SWEEP_HOLD_RETURN_MAX_TIME_S)
+            )
+            if duration > limit:
+                raise WaveformParameterError("Sweep readback exceeds the total time limit.")
+            if timer in replies and number(timer, TRIGGER_MIN_TIMER_S, TRIGGER_MAX_TIMER_S) < duration:
+                raise WaveformParameterError("Trigger timer is too short for the observed sweep.")
+        if carrier == "square":
+            _validate_square_duty(Fraction(plan[source + "FUNCtion:SQUare:DCYCle"]), peak)
+        return
+
+    prefix = source + mode + ":"
 
     def carrier_rate() -> Fraction:
         if pulse_timing is not None:
@@ -807,7 +871,7 @@ def _configuration_readback_matches(header: str, expected: str, response: str) -
     if header.endswith(":LIST:FREQuency"):
         try:
             expected_points = tuple(float(item.strip()) for item in expected.split(","))
-            actual_points = tuple(float(_parse_scpi_decimal(item)) for item in actual.split(","))
+            actual_points = tuple(float(_parse_scpi_decimal(item)) for item in actual.split(",", FREQUENCY_LIST_MAX_POINTS))
         except (ValueError, OverflowError):
             return False
         return (
@@ -896,23 +960,68 @@ def _verify_configuration_readback(
     return replies
 
 
+def _verify_waveform_limits(
+    context: IdentificationResult, channel: int, settings: dict[str, str], replies: dict[str, str],
+    *, output_state: str | None = None, frequency: Fraction | None = None,
+) -> None:
+    """Check observed fields against their limits, using the plan for unqueried dependencies."""
+    source = f"SOURce{channel}:"
+    function = source + "FUNCtion:"
+    values = settings | replies
+    capabilities = _capabilities_for_identity(context.identity)
+    ranges = {
+        source + "PHASe": (-limits.PHASE_MAX_ABS_DEG, limits.PHASE_MAX_ABS_DEG),
+        function + "RAMP:SYMMetry": limits.RAMP_SYMMETRY_RANGE_PERCENT,
+        function + "NOISe:BANDwidth": (0.001, capabilities.max_sine_square_pulse_noise_frequency_hz),
+    }
+    try:
+        for header, (low, high) in ranges.items():
+            if header in replies:
+                _parse_status_decimal(replies[header], header, minimum=low, maximum=high)
+        header = function + "PRBS:TRANsition:BOTH"
+        if header in replies:
+            _validate_prbs_timing(
+                Fraction(_parse_scpi_decimal(values[function + "PRBS:BRATe"])),
+                Fraction(_parse_scpi_decimal(replies[header])),
+            )
+        header = source + "FREQuency"
+        if header in replies:
+            maximum = (limits.RAMP_TRIANGLE_MAX_FREQUENCY_HZ
+                       if settings[source + "FUNCtion"] in {"RAMP", "TRIangle"}
+                       else capabilities.max_sine_square_pulse_noise_frequency_hz)
+            _parse_status_decimal(replies[header], header, minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+                                  maximum=maximum)
+        header = function + "SQUare:DCYCle"
+        if header in replies:
+            peak = frequency if frequency is not None else Fraction(values[source + "FREQuency"])
+            if source + "FREQuency:STARt" in values:
+                peak = max(Fraction(values[source + "FREQuency:" + end]) for end in ("STARt", "STOP"))
+            elif source + "FM:DEViation" in values:
+                peak += Fraction(values[source + "FM:DEViation"])
+            elif source + "FSKey:FREQuency" in values:
+                peak = max(peak, Fraction(values[source + "FSKey:FREQuency"]))
+            _validate_square_duty(Fraction(_parse_scpi_decimal(replies[header])), peak)
+    except (StatusQueryError, WaveformParameterError, ValueError) as exc:
+        raise WaveformVerificationError(
+            f"Invalid waveform readback for {header}? {exc}", backend=context.backend,
+            transport=context.transport, identity=context.identity, output_state=output_state,
+        ) from exc
+
+
 def _verify_waveform_configuration(
     session: VisaSession,
     context: IdentificationResult,
     commands: tuple[str, ...],
     headers: tuple[str, ...],
     selected_channel: int,
+    verified: dict[str, str] | None = None,
 ) -> None:
-    settings = {
-        header: value
-        for header, _, value in (command.partition(" ") for command in commands)
-    }
+    plan = _channelize_commands(commands, selected_channel)
+    settings = dict(command.split(" ", 1) for command in plan if " " in command)
     channel_headers = _channelize_commands(headers, selected_channel)
-    fields = {
-        channel_header: settings[header]
-        for header, channel_header in zip(headers, channel_headers, strict=True)
-    }
-    _verify_configuration_readback(session, context, fields, label="Waveform setting")
+    fields = {header: settings[header] for header in channel_headers}
+    replies = _verify_configuration_readback(session, context, fields, label="Waveform setting")
+    _verify_waveform_limits(context, selected_channel, settings | (verified or {}), replies)
 
 
 def _verify_advanced_mode_configuration(
@@ -935,7 +1044,7 @@ def _verify_advanced_mode_configuration(
         _validate_advanced_readback(
             plan, replies, _capabilities_for_identity(context.identity), selected_channel, pulse_timing,
         )
-    except WaveformParameterError as exc:
+    except (WaveformParameterError, StatusQueryError) as exc:
         raise WaveformVerificationError(
             f"Channel {selected_channel} Advanced Mode readback is invalid. {exc}",
             output_state=output_state,

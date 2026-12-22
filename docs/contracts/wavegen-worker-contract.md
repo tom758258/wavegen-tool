@@ -152,7 +152,11 @@ Channel 2. The Worker does not maintain a model/channel allowlist.
 
 `read-errors` accepts optional `max_reads`, default `20`. It must be a
 non-boolean integer from `1` through `100`. Execution drains the instrument
-error queue. `identify` and `read-errors` reject `channel` as an unknown or
+error queue. A failed drain keeps `result` null. When available,
+`error.details.domain_error.error_queue` contains consumed codes in `errors`,
+`has_errors`, `read_count`, `max_reads`, `empty_confirmed` and `limit_reached`.
+It omits raw replies and instrument messages.
+`identify` and `read-errors` reject `channel` as an unknown or
 inapplicable argument.
 
 Waveform arguments and defaults are shown below. For the voltage-bearing

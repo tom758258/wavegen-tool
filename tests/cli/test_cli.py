@@ -390,6 +390,34 @@ def test_validation_direct_routes_forward_policy_and_expected_model(
     assert json.loads(capsys.readouterr().out)["success"] is True
 
 
+@pytest.mark.parametrize("failure,count,code", [("timeout", 1, 30), ("malformed", 2, 30), ("close", 2, 25)])
+def test_read_errors_failure_preserves_consumed_codes(monkeypatch, capsys, failure, count, code):
+    session = FakeSession(close_error=RuntimeError("close"))
+    query = session.query
+    replies = iter(['-222,"private diagnostic"', "bad" if failure == "malformed" else '+0,"No error"'])
+
+    def read(command):
+        if command != "SYSTem:ERRor?":
+            return query(command)
+        session.queries.append(command)
+        if failure == "timeout" and session.queries.count(command) == 2:
+            raise TimeoutError()
+        return next(replies)
+
+    monkeypatch.setattr(session, "query", read)
+    install_fake_manager(monkeypatch, FakeManager(session))
+    assert main(["read-errors", "--resource", USB_RESOURCE, "--json"]) == code
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert not payload["success"] and payload["has_errors"]
+    assert [entry["code"] for entry in payload["errors"]] == [-222]
+    assert payload["read_count"] == count and not payload["limit_reached"]
+    assert payload["empty_confirmed"] is (failure == "close")
+    assert "session close failed" in payload["error"]
+    assert "private diagnostic" not in captured.out and not captured.err
+    assert session.queries.count("SYSTem:ERRor?") == 2
+
+
 def test_read_errors_cli_query_error_returns_exit_code_30(monkeypatch, capsys):
     def fake_read_error_queue(*args, **kwargs):
         raise ErrorQueueQueryError(
