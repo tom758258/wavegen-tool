@@ -1045,6 +1045,22 @@ def test_tracked_waveform_checks_limits_even_when_both_channels_match(
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
 
+def test_tracked_pulse_compares_radian_readbacks_without_rounding_one_channel(joint):
+    state, options, run = joint
+    visa.configure_pulse(frequency_hz=1000, amplitude_vpp=0.1, pulse_width_s=200e-6,
+                         phase_deg=30, **options)
+    state.angle_unit = "RAD"
+    assert run("configure-tracking", mode="on")["readback_verified"]
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+    assert run("output", channel="all", enabled=True)["output_state"] == "on"
+    run("output", channel="all", enabled=False)
+
+    state.ch2.phase_deg += 1e-10
+    with pytest.raises(WaveformVerificationError):
+        run("output", channel="all", enabled=True)
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
 def test_tracking_activation_rejects_small_pulse_copy_error(joint, monkeypatch):
     state, options, run = joint
     visa.configure_pulse(frequency_hz=1000, amplitude_vpp=0.1,

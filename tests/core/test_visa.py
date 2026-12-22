@@ -4736,6 +4736,31 @@ def test_sweep_verification_enforces_observed_limits(configure, args, options, q
     assert "OUTPut1 ON" not in session.writes
 
 
+@pytest.mark.parametrize("duty", ["16.001", "16", None])
+def test_square_sweep_checks_duty_at_observed_peak(duty):
+    # At the observed peak the minimum is 16.00016%. Both replies are
+    # within the comparison tolerance of the requested 16%.
+    query = "SOURce1:FUNCtion:SQUare:DCYCle?"
+    session = EchoAdvancedReadbackSession(
+        responses_by_command={"SOURce1:FREQuency:STOP?": "10000100", query: duty},
+    )
+
+    def configure():
+        return configure_square_sweep(
+            USB_RESOURCE, 100, 10e6, "linear", 1, 0.1, duty_cycle_percent=16,
+            verify_readback=True, verify_waveform_readback=duty is not None,
+            resource_manager_factory=RecordingFactory(FakeManager(session)),
+        )
+
+    if duty == "16.001":
+        assert configure().output_state == "off"
+    else:
+        with pytest.raises(WaveformVerificationError):
+            configure()
+    assert session.queries.count(query) == (0 if duty is None else 1)
+    assert "OUTPut1 ON" not in session.writes
+
+
 def test_external_sweep_slope_readback_mismatch_leaves_output_off():
     session = EchoAdvancedReadbackSession(responses_by_command={"TRIGger1:SLOPe?": "NEG"})
     manager = FakeManager(session)

@@ -922,6 +922,7 @@ def run_software_sequence(
             cause = SoftwareSequenceInterrupted("Software sequence interrupted.").attach_cleanup_errors(
                 getattr(exc, "cleanup_errors", ())
             )
+            cause.error_queue_result = getattr(exc, "error_queue_result", None)
         elif isinstance(exc, WavegenError):
             cause = exc
         else:

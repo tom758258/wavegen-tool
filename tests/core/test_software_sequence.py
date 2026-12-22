@@ -685,18 +685,39 @@ def test_square_workflow_requires_duty_cycle_readback(fake_instrument, monkeypat
     assert not state.ch1.output_enabled
 
 
-def test_failed_error_queue_step_retains_consumed_codes(fake_instrument):
-    state, _, _ = fake_instrument
-    state.error_queue = ['-222,"private diagnostic"', 'bad', '-100,"remaining"']
+@pytest.mark.parametrize("failure", ["malformed", "interrupt", "close-interrupt"])
+def test_failed_error_queue_step_retains_consumed_codes(fake_instrument, monkeypatch, failure):
+    state, _, queries = fake_instrument
+    second = "bad" if failure == "malformed" else '+0,"empty"'
+    state.error_queue = ['-222,"private diagnostic"', second, '-100,"remaining"']
+    query, close = SimulatedResource.query, SimulatedResource.close
+
+    def read(session, command):
+        if failure == "interrupt" and command == "SYSTem:ERRor?" and queries.count(command) == 2:
+            raise KeyboardInterrupt
+        return query(session, command)
+
+    def finish(session):
+        if failure == "close-interrupt" and "SYSTem:ERRor?" in queries:
+            raise KeyboardInterrupt
+        return close(session)
+
+    monkeypatch.setattr(SimulatedResource, "query", read)
+    monkeypatch.setattr(SimulatedResource, "close", finish)
     with pytest.raises(SoftwareSequenceError) as error:
-        run_software_sequence(_document(_step("read-errors")), resource=state.resource_name)
+        run_software_sequence(_document(WAIT, _step("read-errors")), resource=state.resource_name)
     details = error.value.details
-    assert details["completed_step_executions"] == 0
+    assert details["completed_step_executions"] == 1
+    assert details["failed_step"]["step"] == 2
+    if failure != "malformed":
+        assert error.value.code == "interrupted"
     assert details["failed_step"]["error_codes"] == [-222]
-    assert details["failed_step"]["read_count"] == 2
-    assert not details["failed_step"]["empty_confirmed"]
+    assert details["failed_step"]["read_count"] == (1 if failure == "interrupt" else 2)
+    assert details["failed_step"]["empty_confirmed"] is (failure == "close-interrupt")
+    assert bool(error.value.cleanup_errors) is (failure == "close-interrupt")
     assert "private diagnostic" not in json.dumps(details)
-    assert state.error_queue == ['-100,"remaining"']
+    assert queries.count("SYSTem:ERRor?") == 2
+    assert state.error_queue == ([second] if failure == "interrupt" else []) + ['-100,"remaining"']
 
 
 def test_frequency_step_uses_list_sweep_limits_and_dwell(fake_instrument, monkeypatch):

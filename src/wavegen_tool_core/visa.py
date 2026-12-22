@@ -4194,7 +4194,8 @@ def _write_to_supported_instrument(
         verified = None
         if verify_readback:
             verified = _verify_advanced_mode_configuration(
-                session, context, commands, selected_channel=selected_channel
+                session, context, commands, selected_channel=selected_channel,
+                pending_waveform_headers=waveform_readback_headers,
             )
         if waveform_readback_headers:
             _verify_waveform_configuration(
@@ -4411,7 +4412,8 @@ def _prepare_and_write_to_supported_instrument(
             verified = _verify_other_channel_modulation(session, context, commands, selected_channel)
         elif verify_readback:
             verified = _verify_advanced_mode_configuration(
-                session, context, commands, selected_channel=selected_channel
+                session, context, commands, selected_channel=selected_channel,
+                pending_waveform_headers=waveform_readback_headers,
             )
         if waveform_readback_headers:
             _verify_waveform_configuration(
@@ -4537,30 +4539,36 @@ def read_error_queue(
                             identity=identity,
                         )
                         primary_cause = exc
-                    # Each received reply has already left the FIFO, including
-                    # a malformed final reply. Never retry a destructive read.
-                    result = ErrorQueueResult(
-                        resource=resource_name,
-                        backend=backend_selection.name,
-                        transport=transport,
-                        identity=identity,
-                        errors=tuple(errors),
-                        read_count=read_count,
-                        max_reads=normalized_max_reads,
-                        empty_confirmed=empty_confirmed,
-                        limit_reached=limit_reached,
-                    )
+                    finally:
+                        # Received replies have already left the FIFO. Keep
+                        # progress even on interrupt, without retrying a read.
+                        result = ErrorQueueResult(
+                            resource=resource_name,
+                            backend=backend_selection.name,
+                            transport=transport,
+                            identity=identity,
+                            errors=tuple(errors),
+                            read_count=read_count,
+                            max_reads=normalized_max_reads,
+                            empty_confirmed=empty_confirmed,
+                            limit_reached=limit_reached,
+                        )
     except KeyboardInterrupt as exc:
         primary_error = exc
+        exc.error_queue_result = result
         raise
     finally:
-        cleanup_errors = _close_visa_resources(
-            session,
-            manager,
-            backend=backend_selection.name,
-            transport=transport,
-            primary_error=primary_error,
-        )
+        try:
+            cleanup_errors = _close_visa_resources(
+                session,
+                manager,
+                backend=backend_selection.name,
+                transport=transport,
+                primary_error=primary_error,
+            )
+        except KeyboardInterrupt as exc:
+            exc.error_queue_result = result
+            raise
 
     if primary_error is not None:
         primary_error.attach_cleanup_errors(cleanup_errors)

@@ -739,6 +739,7 @@ def _validate_list_readback(
 def _validate_advanced_readback(
     commands: tuple[str, ...], replies: dict[str, str], capabilities: WavegenCapabilities,
     channel: int, pulse_timing: tuple[Fraction, Fraction, Fraction, Fraction] | None,
+    *, pending_waveform_headers: tuple[str, ...] = (),
 ) -> None:
     """Enforce hard limits even when every reply is close to the requested value."""
     source = f"SOURce{channel}:"
@@ -779,8 +780,11 @@ def _validate_advanced_readback(
                 raise WaveformParameterError("Sweep readback exceeds the total time limit.")
             if timer in replies and number(timer, TRIGGER_MIN_TIMER_S, TRIGGER_MAX_TIMER_S) < duration:
                 raise WaveformParameterError("Trigger timer is too short for the observed sweep.")
-        if carrier == "square":
-            _validate_square_duty(Fraction(plan[source + "FUNCtion:SQUare:DCYCle"]), peak)
+        # When duty is also queried, _verify_waveform_limits checks it against
+        # these observed endpoints. Use the plan only for an unqueried duty.
+        duty = source + "FUNCtion:SQUare:DCYCle"
+        if carrier == "square" and duty not in pending_waveform_headers:
+            _validate_square_duty(Fraction(plan[duty]), peak)
         return
 
     prefix = source + mode + ":"
@@ -1032,6 +1036,7 @@ def _verify_advanced_mode_configuration(
     selected_channel: int,
     output_state: str | None = None,
     pulse_timing: tuple[Fraction, Fraction, Fraction, Fraction] | None = None,
+    pending_waveform_headers: tuple[str, ...] = (),
 ) -> dict[str, str]:
     """Independently compare active mode settings without changing output state."""
 
@@ -1043,6 +1048,7 @@ def _verify_advanced_mode_configuration(
     try:
         _validate_advanced_readback(
             plan, replies, _capabilities_for_identity(context.identity), selected_channel, pulse_timing,
+            pending_waveform_headers=_channelize_commands(pending_waveform_headers, selected_channel),
         )
     except (WaveformParameterError, StatusQueryError) as exc:
         raise WaveformVerificationError(

@@ -831,15 +831,16 @@ def _tracking_settings(session, context, channel, function):
     return fields, mode, advanced
 
 
-def _verify_tracked_pulse_value(field, actual, expected, context):
-    """Use the same timing and phase verification as independent Pulse."""
+def _verify_tracked_pulse_value(field, actual, expected, context, *, commanded=False):
+    """Apply command precision only when comparing against a programmed value."""
     parser = (visa._parse_phase_verification_number if field == "phase_deg"
               else visa._parse_pulse_verification_number)
     try:
         if not isinstance(actual, Fraction):
             actual = parser(str(actual))
-        if isinstance(expected, str):
-            expected = parser(expected)
+        if not commanded and not isinstance(expected, Fraction):
+            # Both observations can include a radians-to-degrees conversion.
+            expected = parser(str(expected))
     except ValueError as exc:
         raise WaveformVerificationError(f"Invalid tracked Pulse {field} readback.") from exc
     tolerance = {
@@ -1268,7 +1269,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                 if expected is not None:
                     if plan["waveform"] == "pulse" and field in {"frequency_hz", "phase_deg"}:
                         observed = rates[str(ch)] if field == "frequency_hz" else actual[field]
-                        _verify_tracked_pulse_value(field, observed, expected, context)
+                        _verify_tracked_pulse_value(field, observed, expected, context, commanded=True)
                     else:
                         _equal(actual[field], expected, f"CH{ch} tracked {field}")
             if plan["waveform"] == "pulse":
@@ -1277,7 +1278,9 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                     ("PULSe:TRANsition:LEADing", "leading_edge_s"),
                     ("PULSe:TRANsition:TRAiling", "trailing_edge_s"),
                 ):
-                    _verify_tracked_pulse_value(suffix, settings[ch][0][suffix], getattr(wave, field), context)
+                    _verify_tracked_pulse_value(
+                        suffix, settings[ch][0][suffix], getattr(wave, field), context, commanded=True,
+                    )
             if hasattr(wave, "voltage_v"):
                 _equal(actual["offset_v"], wave.voltage_v, f"CH{ch} tracked DC voltage")
         # Check other waveform-specific values with the existing generic
