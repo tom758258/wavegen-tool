@@ -16,6 +16,7 @@ import time
 import traceback
 import uuid
 
+from wavegen_tool_cli._stdio import diagnostic, discard_failed_buffer, write_event
 from wavegen_tool_core import (
     SYSTEM_BACKEND,
     OutputConfig,
@@ -190,6 +191,7 @@ class WorkerRuntime:
         self.run_id = str(uuid.uuid4())
         self._condition = threading.Condition(threading.RLock())
         self._event_lock = threading.Lock()
+        self._stdout_failed = False
         self._server: _WorkerHTTPServer | None = None
         self._server_thread: threading.Thread | None = None
         self._runner_thread: threading.Thread | None = None
@@ -244,7 +246,7 @@ class WorkerRuntime:
             if not self._server_started.wait(timeout=2.0):
                 raise RuntimeError("Worker HTTP server did not start.")
             self._wait_until_serving()
-            self._emit_event(
+            if not self._emit_event(
                 "ready",
                 control_port=self.control_port,
                 command_url=self.command_url,
@@ -252,7 +254,8 @@ class WorkerRuntime:
                 stop_url=self.stop_url,
                 cancel_url=self.cancel_url,
                 features=worker_features(),
-            )
+            ):
+                raise OSError("Cannot report Worker readiness.")
             self._runner_thread.start()
         except Exception:
             server = self._server
@@ -312,8 +315,10 @@ class WorkerRuntime:
                 self._service_status = "stopping"
                 self._stop_ack_pending = True
         try:
-            if first_request:
-                self._emit_event("stop_requested")
+            if first_request and not self._emit_event("stop_requested"):
+                if acknowledge is not None:
+                    raise OSError("Cannot report Worker stop.")
+                return
             if acknowledge is not None:
                 acknowledge()
         finally:
@@ -354,17 +359,19 @@ class WorkerRuntime:
                 accepted_at=_timestamp(),
                 cancel_event=threading.Event() if command.command in CANCELLABLE_COMMANDS else None,
             )
+            # Publish under the admission lock before exposing work to the runner.
+            if not self._emit_event(
+                "job_accepted",
+                worker_job_id=job.worker_job_id,
+                job_id=job.job_id,
+                command=job.command,
+            ):
+                raise OSError("Cannot report job acceptance.")
             if command.context["mode"] == "simulate":
                 self._simulator_state = simulator_state
             self._active_job = job
             self._service_status = "busy"
             self._accepted_jobs += 1
-            self._emit_event(
-                "job_accepted",
-                worker_job_id=job.worker_job_id,
-                job_id=job.job_id,
-                command=job.command,
-            )
             self._condition.notify_all()
         return "accepted", job
 
@@ -447,12 +454,14 @@ class WorkerRuntime:
                     job = self._active_job
                     job.state = "running"
                     job.started_at = _timestamp()
-                self._emit_event(
+                if not self._emit_event(
                     "job_started",
                     worker_job_id=job.worker_job_id,
                     job_id=job.job_id,
                     command=job.command,
-                )
+                ):
+                    self._finish_job(job, result=None, error=self._fatal_error)
+                    break
                 try:
                     result = self._execute_command(job)
                 except WavegenError as exc:
@@ -472,7 +481,7 @@ class WorkerRuntime:
                     )
                     self._finish_job(job, result=None, error=error, cancelled=cancelled and not cleanup_failed)
                 except Exception:
-                    traceback.print_exc(file=sys.stderr)
+                    diagnostic(traceback.format_exc())
                     error = common_error(
                         "worker", "internal_error", "unexpected internal failure."
                     )
@@ -514,7 +523,8 @@ class WorkerRuntime:
                 self._succeeded_jobs += 1
             else:
                 self._failed_jobs += 1
-            self._service_status = "stopping" if self._stop_requested else "ready"
+            if self._fatal_error is None:
+                self._service_status = "stopping" if self._stop_requested else "ready"
             self._condition.notify_all()
 
     def _execute_command(self, job: JobRecord) -> object:
@@ -988,8 +998,7 @@ class WorkerRuntime:
             except Exception as exc:  # pragma: no cover - server lifecycle failure
                 self._set_fatal(exc)
 
-    def _set_fatal(self, exc: BaseException, *, emit_summary: bool = False) -> None:
-        traceback.print_exception(exc, file=sys.stderr)
+    def _record_fatal(self) -> None:
         with self._condition:
             self._fatal_error = common_error(
                 "worker", "internal_error", "unexpected internal failure."
@@ -998,6 +1007,10 @@ class WorkerRuntime:
             self._stop_requested = True
             self._exit_code = 3
             self._condition.notify_all()
+
+    def _set_fatal(self, exc: BaseException, *, emit_summary: bool = False) -> None:
+        self._record_fatal()
+        diagnostic("".join(traceback.format_exception(exc)))
         self._emit_event("error", scope="worker", fatal=True, error=self._fatal_error)
         if emit_summary:
             self._emit_summary()
@@ -1020,7 +1033,7 @@ class WorkerRuntime:
             }
         self._emit_event("summary", **payload)
 
-    def _emit_event(self, event: str, **fields: object) -> None:
+    def _emit_event(self, event: str, **fields: object) -> bool:
         payload: dict[str, object] = {
             "schema_version": WORKER_SCHEMA_VERSION,
             "event": event,
@@ -1029,11 +1042,23 @@ class WorkerRuntime:
             "timestamp_utc": _timestamp(),
         }
         payload.update(fields)
+        line = json.dumps(_json_safe(payload), separators=(",", ":"))
+        failure = None
         with self._event_lock:
-            print(
-                json.dumps(_json_safe(payload), separators=(",", ":")),
-                flush=True,
-            )
+            if not self._stdout_failed:
+                try:
+                    write_event(line)
+                    return True
+                except (OSError, ValueError) as exc:
+                    self._stdout_failed = True
+                    discard_failed_buffer(sys.stdout)
+                    failure = exc
+        # Admission takes the condition before the event lock. Never invert that order
+        # or try to publish a fatal event over the same failed pipe.
+        self._record_fatal()
+        if failure is not None:
+            diagnostic(f"Worker stdout failed: {failure}\n")
+        return False
 
 
 class _WorkerHTTPServer(ThreadingHTTPServer):
@@ -1055,7 +1080,7 @@ class _WorkerRequestHandler(BaseHTTPRequestHandler):
         try:
             payload = self.server.runtime.status_payload()
         except Exception:
-            traceback.print_exc(file=sys.stderr)
+            diagnostic(traceback.format_exc())
             self._send_json(500, self._error_envelope("status_failed", "Status request failed."))
             return
         self._send_json(200, payload)
@@ -1067,7 +1092,7 @@ class _WorkerRequestHandler(BaseHTTPRequestHandler):
             try:
                 self._handle_stop()
             except Exception:
-                traceback.print_exc(file=sys.stderr)
+                diagnostic(traceback.format_exc())
                 self._send_json(500, self._error_envelope("stop_failed", "Stop request failed."))
         elif self.path == "/cancel":
             self._handle_cancel()
@@ -1137,7 +1162,7 @@ class _WorkerRequestHandler(BaseHTTPRequestHandler):
             )
             return
         except Exception:
-            traceback.print_exc(file=sys.stderr)
+            diagnostic(traceback.format_exc())
             self._send_json(
                 500,
                 _request_error(
@@ -1257,7 +1282,7 @@ class _WorkerRequestHandler(BaseHTTPRequestHandler):
         try:
             accepted = self.server.runtime.request_cancel(job_id)
         except Exception:
-            traceback.print_exc(file=sys.stderr)
+            diagnostic(traceback.format_exc())
             error = common_error("worker", "cancel_failed", "Cancel request failed.")
             self._send_json(500, dict(response, status="error", error=error))
             return
@@ -1343,7 +1368,7 @@ def run_worker(config: WorkerConfig) -> int:
     try:
         runtime.start()
     except Exception as exc:
-        print(f"Worker startup failed: {exc}", file=sys.stderr)
+        diagnostic(f"Worker startup failed: {exc}\n")
         runtime.fail_startup(exc)
         return 3
     try:

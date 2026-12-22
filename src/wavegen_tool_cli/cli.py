@@ -132,6 +132,7 @@ from wavegen_tool_cli.lifecycle_client import (
     run_worker_stop,
 )
 from wavegen_tool_cli.manifest import run_manifest
+from wavegen_tool_cli._stdio import diagnostic
 from wavegen_tool_cli.worker import run_worker, validate_worker_startup
 
 
@@ -913,10 +914,18 @@ def _add_sequence_parsers(subparsers: Any) -> None:
                 )
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def _print_message(self, message, file=None):
+        if message and file is sys.stderr:
+            diagnostic(message)
+        else:
+            super()._print_message(message, file)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser without touching VISA."""
 
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="wavegen-tool",
         description="Safely identify and control an explicitly selected waveform generator.",
     )

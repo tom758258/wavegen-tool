@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
+import sys
 import threading
 import time
 
@@ -1293,6 +1294,32 @@ def test_worker_handler_failure_uses_common_error(monkeypatch, endpoint, method_
         assert runtime.wait(timeout=2.0)
 
 
+class _BrokenOutput:
+    def write(self, text):
+        raise BrokenPipeError()
+
+
+def test_worker_failed_acceptance_never_runs_after_stdout_recovers(monkeypatch):
+    runtime = WorkerRuntime(_worker_config())
+    calls = []
+    monkeypatch.setattr(runtime, "_execute_command", lambda job: calls.append(job.command))
+    runtime.start()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", _BrokenOutput())
+            code, reply = _request(
+                runtime, "POST", "/command", _payload("configure-sine", _sine_arguments())
+            )
+        assert code == 500 and reply["worker_job_id"] is None
+    finally:
+        runtime.request_stop()
+        assert runtime.wait(3)
+    status = runtime.status_payload()
+    assert status["worker_state"] == "failed" and runtime.exit_code == 3
+    assert status["active_job"] is None and status["last_job"] is None
+    assert runtime.simulator_state is None and not calls
+
+
 def test_worker_fatal_startup_preserves_error_summary_and_exit(monkeypatch, capsys):
     def fail_bind(*args):
         raise OSError("fixture bind failure")
@@ -1677,7 +1704,8 @@ def test_worker_live_trigger_delay_executes(monkeypatch):
         assert runtime.wait(timeout=2.0)
 
 
-def test_software_sequence_worker_drains_busy_job_before_stopping(monkeypatch, capsys):
+@pytest.mark.parametrize("broken_stdout", [False, True])
+def test_software_sequence_worker_drains_busy_job_before_stopping(monkeypatch, capsys, broken_stdout):
     waiting = threading.Event()
     release = threading.Event()
     original_wait = threading.Event.wait
@@ -1701,14 +1729,20 @@ def test_software_sequence_worker_drains_busy_job_before_stopping(monkeypatch, c
         assert _request(runtime, "POST", "/command", _payload("run-software-sequence", {"document": document}))[0] == 202
         assert waiting.wait(2)
         assert _request(runtime, "POST", "/command", _payload("status"))[1]["reason"] == "busy"
-        assert _request(runtime, "POST", "/stop", {})[0] == 202
+        if broken_stdout:
+            monkeypatch.setattr(sys, "stdout", _BrokenOutput())
+        assert _request(runtime, "POST", "/stop", {})[0] == (500 if broken_stdout else 202)
         assert runtime.simulator_state.ch1.output_enabled
     finally:
         release.set()
         runtime.request_stop()
         assert runtime.wait(5)
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    terminal, = [event for event in events if event["event"] == "job_finished"]
+    if broken_stdout:
+        assert runtime.exit_code == 3 and runtime.status_payload()["status"] == "error"
+        terminal = runtime.status_payload()["last_job"]
+    else:
+        terminal, = [event for event in events if event["event"] == "job_finished"]
     assert terminal["state"] == "succeeded"
     assert terminal["result"]["completed_step_executions"] == 3
     assert terminal["result"]["cleanup"]["confirmed_off_channels"] == [1]
