@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { version } = require("./package.json");
 
 // Exercise the actual controller without launching Electron or an instrument.
 function controller({ verified, replies, response = 0, window, onDialog, startHost,
@@ -154,7 +155,7 @@ function renderer({ url = "http://127.0.0.1:8030/", load, probe } = {}) {
       on(name, callback) { listeners.set(name, callback); },
       setWindowOpenHandler(callback) { listeners.set("open-window", callback); },
       getURL() { return url; },
-      executeJavaScript: probe ?? (async () => ({ hostId: "child", version: "0.1.0" })),
+      executeJavaScript: probe ?? (async () => ({ hostId: "child", version })),
     },
     on(name, callback) { listeners.set(name, callback); },
     loadURL: load ?? (async () => {}),
@@ -281,7 +282,7 @@ test("early Quit with unconfirmed nonzero Host exit still requires abnormal clos
 test("main window waits for initialized same-Host renderer, not the static shell", async () => {
   let probes = 0;
   const view = renderer({ probe: async () => ++probes === 1
-    ? { version: "—" } : { hostId: "child", version: "0.1.0" } });
+    ? { version: "—" } : { hostId: "child", version } });
   const c = controller({ verified: true, replies: [], window: view.window });
   await c.reopen();
   assert.equal(probes, 2);
@@ -306,7 +307,7 @@ test("invalid or stalled renderer times out or fails without showing a main wind
   const never = () => new Promise(() => {});
   for (const options of [
     { probe: async () => ({ version: "—" }) }, // Static HTML, script missing.
-    { probe: async () => ({ hostId: "other", version: "0.1.0" }) },
+    { probe: async () => ({ hostId: "other", version }) },
     { probe: async () => ({ hostId: "child", version: "other" }) },
     { url: "http://127.0.0.1:8031/" },
     { url: "http://127.0.0.1:8030/static/help/webui.html" },
@@ -341,7 +342,7 @@ test("Quit cancels stalled startup and uses the ordinary private shutdown once",
     assert.deepEqual(c.calls, ["verify", "prepare_shutdown", "shutdown", "quit"]);
     assert.equal(view.destroyed, true);
     assert.equal(c.recovery.length, 0);
-    release({ hostId: "child", version: "0.1.0" });
+    release({ hostId: "child", version });
     await Promise.resolve();
     assert.equal(view.visible, false);
   }

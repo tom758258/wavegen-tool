@@ -238,7 +238,7 @@ GitHub Actions 的 **Build Windows** 可手動執行。
 
 ## 文件
 
-- [變更紀錄（Changelog）](CHANGELOG.md)
+- [變更紀錄（Changelog）](CHANGELOG.zh-TW.md)
 - [Core 技術文件](docs/core/README.zh-TW.md)
 - [Core 整合介面](docs/core/integration.zh-TW.md)
 - [支援型號](docs/core/supported-models.zh-TW.md)
