@@ -168,6 +168,60 @@ uv run wavegen-tool list-resources --backend system
 - Worker Live 及實機驗證腳本需要明確的 Resource 引數。
 - 訊號設定後保持 OFF，直到另行執行 `output --state on`。
 
+### WebUI Launcher
+
+從儲存庫根目錄啟動本機 WebUI，並以系統預設瀏覽器開啟：
+
+```powershell
+uv run --locked --extra webui wavegen-tool-webui-launcher
+```
+
+Launcher 需要 Tk，管理自己的 loopback Host（預設從連接埠 8030 搜尋），
+確認 Host 身分後才開啟瀏覽器，並保留小型控制視窗。關閉瀏覽器不會關閉
+Launcher。生命週期細節請見
+[WebUI / Desktop 技術文件](docs/webui/README.zh-TW.md)。
+
+### WebUI Server
+
+不使用 Tk，直接啟動伺服器：
+
+```powershell
+uv run --locked --extra webui wavegen-tool-webui --port 8030
+```
+
+直接伺服器僅綁定 `127.0.0.1`，指定連接埠被占用時不會搜尋其他連接埠，
+由操作人員自行管理程序，Launcher 不會接管。
+
+### Desktop 開發模式
+
+安裝 Python 環境後，從儲存庫根目錄啟動 Electron Desktop：
+
+```powershell
+Set-Location .\desktop
+npm ci
+npm start
+```
+
+`npm ci` 依 lockfile 安裝 Desktop 依賴，`npm start` 啟動 Electron；
+Electron 使用既有 WebUI 與自己的私有 Host，WebUI 本身無須另外建立 npm
+前端建置流程。Desktop 預設使用專案 `.venv` 的 Python，或將
+`WAVEGEN_DESKTOP_PYTHON` 設為已安裝此工作副本及 `webui` 選用依賴的其他
+直譯器。指定固定連接埠時，在 `npm start` 後加上 `-- --port 8031`。
+執行後續根目錄指令前，請先回到儲存庫根目錄。Desktop 開發採用專案現有
+Node.js 22.x 且至少 22.12 的環境基準。
+
+| 介面 | Python | Node.js / npm | 其他需求 |
+| --- | --- | --- | --- |
+| CLI 原始碼 | 需要 | 不需要 | CLI 相關依賴 |
+| WebUI Server | 需要 | 不需要 | `webui` extra |
+| WebUI Launcher | 需要 | 不需要 | `webui` extra、Tk |
+| Desktop 原始碼 | 需要 | 需要 | WebUI 環境及 Electron |
+| Windows Desktop 發行版 | 不需另裝 | 不需另裝 | 完整解壓縮 ZIP |
+
+專案需要 Python 3.10 或更新版本；下方含 Tcl/Tk 的 64 位元 Python 3.13
+是 Windows 發行建置需求，不是一般使用者的最低需求。實機 VISA Backend
+依上方 Backend 表格處理。
+
 ### Windows Desktop
 
 前往 [GitHub Releases](https://github.com/tom758258/wavegen-tool/releases)，
@@ -197,10 +251,8 @@ Backend，不另行定義元件套件。
 在 Windows x64 安裝含 Tcl/Tk 的 64 位元 Python 3.13、Node.js 22.12 或更新的
 22.x 版本，以及 uv。從儲存庫根目錄執行
 `uv sync --python 3.13 --all-extras --locked --link-mode=copy` 與
-`npm --prefix desktop ci` 準備環境；`npm --prefix desktop start` 從原始碼
-啟動桌面版（預設使用 `.venv` 的 Python，或將 `WAVEGEN_DESKTOP_PYTHON` 設為
-已安裝此工作副本及 `webui` 選用依賴的其他直譯器完整路徑；指定連接埠時
-加上 `-- --port 8031`）。
+`npm --prefix desktop ci` 準備發行環境。從原始碼啟動 Desktop 進行開發，
+請見上方 [Desktop 開發模式](#desktop-開發模式)。
 
 | 從儲存庫根目錄執行 | 輸出 |
 | --- | --- |
