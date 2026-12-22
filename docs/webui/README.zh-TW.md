@@ -217,7 +217,7 @@ Preview 是草稿或讀回的本機顯示，不發出儀器指令。Review 屬�
 | 讀回來源 | 無 | 模擬器狀態 | 實體儀器 |
 | 寫入授權 | 不涉及 | 不涉及 | 寫入需要 |
 
-- Dry-run 可規劃波形、Sweep、Output Setup 與 Sync 設定、雙通道操作、Arbitrary、雙通道狀態及工作流程；Scan、Identify、讀取、Diagnostics、Trigger 與 Output／Sync ON/OFF 在 Dry-run 不可用。
+- Dry-run 可規劃波形、Sweep、Output Setup 與 Sync 設定、雙通道操作（包括 Group ON/OFF 與 Phase Sync 的計畫）、Arbitrary、雙通道狀態及工作流程；Scan、Identify、讀取、Diagnostics、Trigger 與單通道 Output／Sync ON/OFF 在 Dry-run 不可用。
 - Simulate 在 Host 內保留各型號一份記憶體狀態。Scan 與 Identify 不可用；System Information 與模擬讀回可用。模擬結果不等於實機驗證。
 - Live 需要明確選取資源並成功識別。實際 `*IDN?` 身分決定型號；預期型號選擇只是不一致防護，不能覆寫實際識別型號。
 - Preview 本身不會執行實機操作。
@@ -274,12 +274,17 @@ FSK 與 BPSK 僅限內部來源。
 **Burst** 分為 Counted 與 Gated，載波為 Sine、Square、Ramp、Triangle、
 Pulse 與 PRBS。Counted Burst 設定 count（PRBS 以 bits 計）、trigger
 source（immediate、bus、timer 或 external）、start phase 與選用的明確
-trigger delay。Gated Burst 設定 polarity 與 start phase，沒有 trigger
+trigger delay。條件欄位依 trigger source 出現：immediate 增加 burst
+period、timer 增加 trigger timer、external 增加 trigger slope（positive
+或 negative）。Gated Burst 設定 polarity 與 start phase，沒有 trigger
 source 欄位。
 
 **Sweep** 載波僅 Sine、Square、Ramp 與 Triangle。Linear 與 Logarithmic
-設定 start／stop frequency、sweep time、hold、return、trigger source 與
-選用的 trigger delay。List Sweep 設定頻率清單與 immediate 或 bus trigger。
+設定 start／stop frequency、sweep time、hold、return、trigger source
+（immediate、bus、timer 或 external）與選用的 trigger delay；timer 增加
+trigger timer、external 增加 trigger slope（positive 或 negative）。
+List Sweep 設定頻率清單與 immediate 或 bus trigger，immediate 增加
+dwell time。
 
 **Trigger 與 Sync。** Bus Trigger 沒有獨立分類：trigger source 選 bus
 時出現在 Waveform Setup（Counted Burst、Sweep 與 List Sweep），亦出現在
@@ -287,7 +292,7 @@ Tracking Counted Burst 與 bus trigger 的 Native Sequence。它是全儀器的
 明確操作，不等待播放完成；編輯 trigger 欄位不等於已確認實際來源，
 其結果與通道設定分開。Sync Output 在 Sync 分類設定（source channel、
 normal 或 carrier mode、polarity）；Sync ON 須授權並確認，Sync OFF 為
-明確操作，Dry-run 僅可規劃設定。
+明確操作。Dry-run 不提供 Sync ON/OFF，改為規劃 Sync 設定與 Phase Sync。
 
 **Output Setup** 以五個勾選框選擇寫入 load、polarity、voltage limits、
 limits enabled 與 autorange。未勾選欄位停用。電壓上下限成對選取：
@@ -316,15 +321,16 @@ Group ON 須確認，兩主輸出須先 OFF，且不保證兩通道同時切換�
 **Arbitrary** 支援 33512B（雙通道）與 33521B；33510B 分類顯示不可用。
 Arbitrary Waveform 播放有三種來源：
 
-- **CSV**：選取檔案，由 Host 檢查 sample count、範圍與 allocation，命名 segment，上傳 CSV，再套用播放。檢查、上傳與套用是分開的步驟，檢查有效不保證儀器記憶體足夠。
+- **CSV**：選取檔案，由 Host 檢查 sample count、範圍與 allocation，命名 segment，上傳 CSV，再套用播放。檢查、上傳與套用是分開的步驟，檢查有效不保證儀器記憶體足夠。Dry-run 僅規劃上傳與播放，不會上傳至儀器。
 - **Built-in**：CARDIAC、EXP_RISE、EXP_FALL、GAUSSIAN、HAVERSINE、LORENTZ、D_LORENTZ、NEG_RAMP 與 SINC。
-- **Memory**：通道目錄中的既有 segment 名稱。
+- **Memory**：通道目錄中的既有 segment 名稱。Dry-run 沒有目錄可選，改為手動輸入規劃波形名稱（Planned segment name），且不驗證該名稱是否存在於儀器記憶體。
 
 播放設定 sample rate、amplitude、offset 與 load，套用後輸出保持 OFF。
 Segment 名稱以英文字母開頭，使用英數與底線，最多 12 字元。已確認
 Arbitrary 的通道快捷入口開啟播放。
 
-Arbitrary Memory 讀取目錄，回報 segment 名稱、free points 與截斷旗標；
+Simulate 與 Live 下，Arbitrary Memory 讀取目錄，回報 segment 名稱、
+free points 與截斷旗標；
 不是總記憶體使用量，也不下載樣本。Clear memory 須明確確認，清除該
 通道全部 volatile segments 與 sequences 並恢復預設，輸出保持 OFF。
 
@@ -390,9 +396,11 @@ read-settings Job，以及 Quick Output Preset 以外的 running 工作流程。
 與讀回完成。清理失敗不是成功取消。關閉瀏覽器或中斷事件串流不會停止
 Job。
 
-Cleanup 結果回報 `attempted_channels`、`confirmed_off_channels` 與
-`errors`。已嘗試 OFF 不等於已確認 OFF，未確認 OFF 不等於安全關閉。
-終態區分完成、取消與失敗，並附逐通道嘗試／確認 OFF 結果。
+工作流程的 Cleanup 結果回報 `attempted_channels`、
+`confirmed_off_channels` 與 `errors`；此 Cleanup 結構僅出現在工作流程
+結果，一般 Job 終態沒有此欄位。已嘗試 OFF 不等於已確認 OFF，未確認
+OFF 不等於安全關閉。工作流程終態區分完成、取消與失敗，並附逐通道
+嘗試／確認 OFF 結果。
 
 ## 語言、外觀與說明
 

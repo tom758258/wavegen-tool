@@ -233,7 +233,7 @@ a confirmed model shows only its applicable channels.
 | Readback source | None | Simulator state | Physical instrument |
 | Write authorization | Not applicable | Not applicable | Required for writes |
 
-- Dry-run plans waveform, sweep, output setup, and sync settings, dual-channel operations, Arbitrary, dual-channel status, and workflows. Scan, Identify, reads, Diagnostics, Trigger, and Output or Sync ON/OFF are not available in Dry-run.
+- Dry-run plans waveform, sweep, output setup, and sync settings, dual-channel operations (including Group ON/OFF and Phase Sync as plans), Arbitrary, dual-channel status, and workflows. Scan, Identify, reads, Diagnostics, Trigger, and single-channel Output or Sync ON/OFF are not available in Dry-run.
 - Simulate keeps one in-memory state per model inside the Host. Scan and Identify are not available; System Information and simulated readback are. Simulated results are not real-instrument validation.
 - Live requires an explicitly selected resource and successful identification. The detected `*IDN?` identity decides the model; an expected-model selection is only a mismatch guard and cannot override the detected model.
 - Preview never executes a live operation by itself.
@@ -292,13 +292,17 @@ on dual-channel models, the other channel; FSK and BPSK are internal only.
 **Burst** is Counted or Gated on Sine, Square, Ramp, Triangle, Pulse, and
 PRBS carriers. Counted Burst sets the count (bits for PRBS), trigger source
 (immediate, bus, timer, or external), start phase, and an optional explicit
-trigger delay. Gated Burst sets polarity and start phase and has no trigger
-source field.
+trigger delay. The conditional fields follow the trigger source: immediate
+adds the burst period, timer adds the trigger timer, and external adds the
+trigger slope (positive or negative). Gated Burst sets polarity and start
+phase and has no trigger source field.
 
 **Sweep** uses Sine, Square, Ramp, and Triangle carriers. Linear and
 logarithmic sweeps set start and stop frequency, sweep time, hold, return,
-trigger source, and an optional trigger delay. List Sweep sets a frequency
-list and an immediate or bus trigger.
+trigger source (immediate, bus, timer, or external), and an optional trigger
+delay; timer adds the trigger timer and external adds the trigger slope
+(positive or negative). List Sweep sets a frequency list and an immediate
+or bus trigger, and immediate adds the dwell time.
 
 **Trigger and Sync.** Bus Trigger has no separate category: it appears in
 Waveform Setup when the trigger source is bus (Counted Burst, Sweep, and
@@ -308,7 +312,8 @@ playback to finish; editing a trigger field is not confirmed instrument
 state, and its result is distinct from channel settings. Sync Output is
 configured in the Sync category (source channel, normal or carrier mode,
 polarity); Sync ON requires authorization and confirmation, Sync OFF is an
-explicit operation, and Dry-run can only plan the settings.
+explicit operation. In Dry-run, Sync ON/OFF are not available; the Sync
+settings and Phase Sync are planned instead.
 
 **Output Setup** uses five write-selection checkboxes for load, polarity,
 voltage limits, limits enabled, and autorange. Unchecked fields stay
@@ -346,17 +351,17 @@ a plan, not an observation.
 the 33510B category shows as unavailable. Arbitrary Waveform playback has
 three sources:
 
-- **CSV**: choose a file, let the Host inspect sample count, range, and allocation, name the segment, upload the CSV, then apply playback. Inspection, upload, and apply are separate steps, and a valid inspection does not guarantee enough instrument memory.
+- **CSV**: choose a file, let the Host inspect sample count, range, and allocation, name the segment, upload the CSV, then apply playback. Inspection, upload, and apply are separate steps, and a valid inspection does not guarantee enough instrument memory. In Dry-run the upload and playback are only planned; nothing is uploaded to an instrument.
 - **Built-in**: CARDIAC, EXP_RISE, EXP_FALL, GAUSSIAN, HAVERSINE, LORENTZ, D_LORENTZ, NEG_RAMP, and SINC.
-- **Memory**: an existing segment name from the channel catalog.
+- **Memory**: an existing segment name from the channel catalog. In Dry-run there is no catalog to choose from: enter a planned segment name manually, and the name is not verified against any instrument memory.
 
 Playback sets sample rate, amplitude, offset, and load, and leaves the output
 off after applying. Segment names start with a letter, use letters, digits,
 and underscores, and are at most 12 characters. A confirmed Arbitrary channel
 shortcut opens playback.
 
-Arbitrary Memory reads the catalog, which reports segment names, free
-points, and a truncation flag; it is not total memory usage and does not
+In Simulate and Live, Arbitrary Memory reads the catalog, which reports
+segment names, free points, and a truncation flag; it is not total memory usage and does not
 download samples. Clear memory requires an explicit confirmation and clears
 all volatile segments and sequences on that channel, restoring defaults with
 the output kept off.
@@ -438,10 +443,12 @@ until cleanup and readback finish. A cleanup failure is not a successful
 cancellation. Closing the browser or disconnecting the event stream does not
 stop a job.
 
-Cleanup results report `attempted_channels`, `confirmed_off_channels`, and
-`errors`. An attempted OFF is not a confirmed OFF, and an unconfirmed OFF is
-not safe-off. Terminal results distinguish completion, cancellation, and
-failure together with the per-channel attempted and confirmed OFF outcome.
+Workflow cleanup results report `attempted_channels`,
+`confirmed_off_channels`, and `errors`; this cleanup structure appears only
+in workflow results, not in ordinary job terminal results. An attempted OFF
+is not a confirmed OFF, and an unconfirmed OFF is not safe-off. Workflow
+terminal results distinguish completion, cancellation, and failure together
+with the per-channel attempted and confirmed OFF outcome.
 
 ## Language, Appearance and Help
 
