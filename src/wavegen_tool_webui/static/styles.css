@@ -377,7 +377,12 @@ details[open] > summary::after { background-size:8px 2px,0 0; }
 .device-options-panel .value { min-height:34px; padding:6px 10px; background:var(--panel-soft); border:1px solid var(--line); border-radius:var(--radius-sm); overflow-wrap:anywhere; }
 .field-help { display:block; color:var(--muted); font-size:11px; font-weight:400; line-height:1.45; white-space:normal; overflow-wrap:anywhere; }
 .device-resource-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start; gap:14px; padding:14px 16px 16px; }
-.live-resource-field { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:8px; }
+.live-resource-field { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+@media (width > 700px) {
+  .live-resource-field { row-gap:5px; }
+  .live-resource-field > label { grid-row:1 / span 3; grid-template-rows:subgrid; }
+  .live-resource-field > button { grid-area:2 / 2; }
+}
 .supported-devices-header { justify-content:space-between; align-items:center; }
 .supported-devices-header h3 { flex:0 1 auto; }
 .supported-devices-tabs { display:inline-flex; max-width:100%; margin-left:auto; border:1px solid var(--line); border-radius:var(--radius-sm); overflow:hidden; }
