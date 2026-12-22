@@ -57,8 +57,3 @@ First formal release of Wavegen Tool.
   hardware-free test suite and Desktop Node tests in the acceptance run,
   builds once from a checked clean-HEAD snapshot, and re-verifies artifact
   hashes through staging and Draft download.
-
-## 0.1.0
-
-Historical development version. This entry does not imply a published
-release; see the repository history for implementation changes.
