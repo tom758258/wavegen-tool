@@ -1,3 +1,4 @@
+from decimal import localcontext
 from inspect import Parameter, signature
 
 import pytest
@@ -128,6 +129,14 @@ def test_sweep_checks_duration_and_distinct_endpoints_as_sent(plan):
                 spacing="linear", sweep_time_s=0.1, hold_time_s=0.2, trigger_source="timer")
     result = plan("keysight-33521b", **args, trigger_timer_s=0.3)
     assert "TRIGger1:TIMer 0.3" in result.commands
+    with localcontext() as ctx:
+        ctx.prec = 6
+        ctx.clear_flags()
+        with pytest.raises(WaveformParameterError):
+            plan("keysight-33521b", **dict(args, sweep_time_s=0.10000001), trigger_timer_s=0.3)
+        with pytest.raises(WaveformParameterError):
+            plan("keysight-33521b", 100, 5000, "linear", 8000, 0.1, hold_time_s=0.001)
+        assert not any(ctx.flags.values())
     with pytest.raises(WaveformParameterError):
         plan("keysight-33521b", **args, trigger_timer_s=0.299999999999999)
     args.update(start_frequency_hz=1, stop_frequency_hz=1.0000000000000002)

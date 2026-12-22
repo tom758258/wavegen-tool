@@ -3960,7 +3960,9 @@ def _run_software_sequence(args: argparse.Namespace) -> int:
                 **_live_policy_injection(args), **_factory_injection(args.simulate, factory),
             )
         except KeyboardInterrupt as exc:
-            raise SoftwareSequenceInterrupted("Software sequence interrupted.") from exc
+            raise SoftwareSequenceInterrupted("Software sequence interrupted.").attach_cleanup_errors(
+                getattr(exc, "cleanup_errors", ())
+            ) from exc
 
     return _run_control(args, operation)
 

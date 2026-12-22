@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from decimal import Decimal
+from fractions import Fraction
 from itertools import islice
 
 from wavegen_tool_core._limits import (
@@ -21,7 +21,7 @@ from wavegen_tool_core._limits import (
     TRIGGER_MIN_TIMER_S,
 )
 from wavegen_tool_core._validation import (
-    _command_decimal,
+    _command_fraction,
     _format_scpi_number,
     _normalize_finite_number,
     _normalize_trigger_delay,
@@ -391,8 +391,13 @@ def _prepare_triangle_list_sweep(
     )
 
 
-def _sweep_duration(sweep: float, hold: float, return_time: float) -> Decimal:
-    return _command_decimal(sweep) + _command_decimal(hold) + _command_decimal(return_time)
+def _sweep_duration(sweep: float, hold: float, return_time: float) -> Fraction:
+    return _command_fraction(sweep) + _command_fraction(hold) + _command_fraction(return_time)
+
+
+def _maximum_sweep_time(spacing: str) -> float:
+    return (SINE_SWEEP_LINEAR_MAX_TIME_S if spacing == "linear"
+            else SINE_SWEEP_LOGARITHMIC_MAX_TIME_S)
 
 
 def _prepare_sweep_timing(
@@ -409,11 +414,7 @@ def _prepare_sweep_timing(
         "sweep time",
         waveform=waveform,
     )
-    maximum_sweep_time = (
-        SINE_SWEEP_LINEAR_MAX_TIME_S
-        if normalized_spacing == "linear"
-        else SINE_SWEEP_LOGARITHMIC_MAX_TIME_S
-    )
+    maximum_sweep_time = _maximum_sweep_time(normalized_spacing)
     if not SINE_SWEEP_MIN_TIME_S <= sweep_time <= maximum_sweep_time:
         raise WaveformParameterError(
             f"{waveform} time must be between 0.001 s and "
@@ -440,7 +441,7 @@ def _prepare_sweep_timing(
             f"{waveform} return time must be between 0 s and 3600 s."
         )
     total_time_s = _sweep_duration(sweep_time, hold_time, return_time)
-    if total_time_s > maximum_sweep_time:
+    if total_time_s > _command_fraction(maximum_sweep_time):
         raise WaveformParameterError(
             f"{waveform} total time must not exceed "
             f"{_format_scpi_number(maximum_sweep_time)} s for "
@@ -509,7 +510,7 @@ def _prepare_trigger(
     trigger_timer_s: object = None,
     *,
     waveform: str,
-    minimum_timer_s: Decimal | None = None,
+    minimum_timer_s: Fraction | None = None,
     allow_external: bool = False,
 ) -> tuple[str, float | None]:
     source = _normalize_trigger_source(
@@ -534,7 +535,7 @@ def _prepare_trigger(
         raise WaveformParameterError(
             f"{waveform} trigger timer must be between 0.000001 s and 8000 s."
         )
-    if minimum_timer_s is not None and _command_decimal(timer) < minimum_timer_s:
+    if minimum_timer_s is not None and _command_fraction(timer) < minimum_timer_s:
         raise WaveformParameterError(
             f"{waveform} trigger timer is too short for the configured operation."
         )
@@ -548,7 +549,7 @@ def _prepare_sweep_trigger(
     trigger_delay_s: object,
     *,
     waveform: str,
-    minimum_timer_s: Decimal,
+    minimum_timer_s: Fraction,
 ) -> tuple[str, float | None, str | None, float | None]:
     source, timer = _prepare_trigger(
         trigger_source,

@@ -8,6 +8,7 @@ from contextvars import ContextVar
 import csv
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation as InvalidOperation
+from fractions import Fraction
 from io import StringIO
 import math
 from time import monotonic
@@ -68,6 +69,7 @@ from wavegen_tool_core._sweep import (
     _build_list_sweep_commands as _build_list_sweep_commands,
     _build_sweep_tail as _build_sweep_tail,
     _build_trigger_commands,
+    _maximum_sweep_time,
     _normalize_frequency_list,
     _normalize_list_dwell as _normalize_list_dwell,
     _normalize_sine_sweep_spacing as _normalize_sine_sweep_spacing,
@@ -89,7 +91,7 @@ from wavegen_tool_core._sweep import (
 )
 from wavegen_tool_core._validation import (
     _channelize_commands,
-    _command_decimal,
+    _command_fraction,
     _format_scpi_number,
     _normalize_burst_start_phase,
     _normalize_finite_number,
@@ -2763,7 +2765,6 @@ def configure_ramp_sweep(
         resource,
         backend,
         commands,
-        output_state_after_writes="off",
         channel=channel,
         independent_channel_guard=True,
         verify_readback=verify_readback,
@@ -2947,7 +2948,6 @@ def configure_triangle_sweep(
         resource,
         backend,
         commands,
-        output_state_after_writes="off",
         channel=channel,
         independent_channel_guard=True,
         verify_readback=verify_readback,
@@ -3190,7 +3190,7 @@ class _SingleListSweep:
 
     @property
     def seconds(self) -> float:
-        return float(Decimal(str(self.sweep.dwell_s)) * len(self.sweep.frequencies_hz))
+        return float(Fraction(str(self.sweep.dwell_s)) * len(self.sweep.frequencies_hz))
 
     def trigger_settings(self) -> dict[str, str]:
         channel = self.sweep.channel
@@ -3272,7 +3272,11 @@ def _wait_for_counted_list(
     initiated = 1 << (channel + 2)
     while True:
         try:
-            condition = int(session.query(_OPERATION_CONDITION_QUERY))
+            reply = session.query(_OPERATION_CONDITION_QUERY).strip()
+            digits = reply[1:] if reply.startswith(("+", "-")) else reply
+            if not digits.isascii() or not digits.isdecimal():
+                raise ValueError("Invalid operation condition register.")
+            condition = int(reply)
             if not 0 <= condition <= 65535:
                 raise ValueError("Invalid operation condition register.")
         except Exception as exc:
@@ -4005,10 +4009,11 @@ def _validate_modulation_exclusive(
 
 def _prepare_counted_burst(
     carrier: str,
-    carrier_rate_hz: float,
+    carrier_rate_hz: float | Fraction,
     config: BurstConfig | None,
     *modulations: object,
     ordinary_phase_deg: float | None = None,
+    readback: bool = False,
 ) -> tuple[BurstConfig | None, tuple[str, ...]]:
     if config is None:
         return None, ()
@@ -4066,13 +4071,16 @@ def _prepare_counted_burst(
         raise WaveformParameterError(
             "Burst trigger source must be immediate, bus, timer, or external."
         )
-    if (
-        trigger_source in {"immediate", "timer"}
-        and carrier_rate_hz < BURST_MIN_CARRIER_RATE_HZ
-    ):
-        raise WaveformParameterError(
-            "Burst carrier frequency or PRBS bit rate must be at least 0.002001 Hz."
-        )
+    if trigger_source in {"immediate", "timer"}:
+        # Existing rates and times are exact readbacks. Only new settings
+        # are subject to the precision of the outgoing command.
+        minimum_rate = _command_fraction(BURST_MIN_CARRIER_RATE_HZ) if readback else BURST_MIN_CARRIER_RATE_HZ
+        if carrier_rate_hz < minimum_rate:
+            raise WaveformParameterError(
+                "Burst carrier frequency or PRBS bit rate must be at least 0.002001 Hz."
+            )
+        rate = carrier_rate_hz if readback else _command_fraction(carrier_rate_hz)
+        minimum_period = config.count / rate + _command_fraction(BURST_PERIOD_MARGIN_S)
     if (
         carrier in {"sine", "square"}
         and carrier_rate_hz > BURST_MAX_SINE_SQUARE_FREQUENCY_HZ
@@ -4080,11 +4088,6 @@ def _prepare_counted_burst(
         raise WaveformParameterError(
             "Burst Sine and Square carrier frequency must not exceed 6000000 Hz."
         )
-    minimum_period = (
-        config.count / _command_decimal(carrier_rate_hz) + _command_decimal(BURST_PERIOD_MARGIN_S)
-        if trigger_source in {"immediate", "timer"}
-        else None
-    )
     trigger_slope: str | None = None
     if config.trigger_slope is not None:
         if not isinstance(config.trigger_slope, str):
@@ -4116,7 +4119,8 @@ def _prepare_counted_burst(
             raise WaveformParameterError(
                 "Burst period must be between 0.000001 s and 8000 s."
             )
-        if _command_decimal(period) < minimum_period:
+        duration = config.period_s if readback else _command_fraction(period)
+        if duration < minimum_period:
             raise WaveformParameterError(
                 "Burst period must be at least count divided by carrier frequency or "
                 "PRBS bit rate plus 0.000001 s."
@@ -4139,8 +4143,10 @@ def _prepare_counted_burst(
             trigger_source,
             config.trigger_timer_s,
             waveform="Burst",
-            minimum_timer_s=minimum_period,
         )
+        duration = config.trigger_timer_s if readback else _command_fraction(trigger_timer)
+        if duration < minimum_period:
+            raise WaveformParameterError("Burst trigger timer is too short for the configured operation.")
     else:
         if config.period_s is not None:
             raise WaveformParameterError(
@@ -5762,7 +5768,9 @@ def configure_pulse(
         )
         for command in channel_advanced:
             write_pulse_command(command, "off")
-        _check_trigger_delay_configuration(session, advanced_commands, before_writes=False)
+        _check_trigger_delay_configuration(
+            session, advanced_commands, before_writes=False, output_state=output_state,
+        )
         if other:
             _verify_other_channel_modulation(
                 session, context, advanced_commands, selected_channel, carrier_commands=commands
@@ -5772,7 +5780,7 @@ def configure_pulse(
                 session,
                 context,
                 advanced_commands,
-                selected_channel=selected_channel,
+                selected_channel=selected_channel, output_state=output_state,
             )
         if recovering and not other:
             _verify_other_channel_release(session, selected_channel)
@@ -5965,7 +5973,6 @@ def configure_dc(
         resource,
         backend,
         commands,
-        output_state_after_writes="off",
         channel=channel,
         independent_channel_guard=True,
         resource_manager_factory=resource_manager_factory,
@@ -6141,7 +6148,6 @@ def configure_prbs(
         resource,
         backend,
         (*commands, *burst_commands),
-        output_state_after_writes="off",
         channel=channel,
         independent_channel_guard=True,
         verify_readback=verify_readback,
@@ -6250,7 +6256,8 @@ def set_output(
         (f"OUTPut1 {normalized_state.upper()}",),
         channel=channel,
         independent_channel_guard=True,
-        output_state_after_writes=normalized_state,
+        # Keep the possible ON warning on teardown failure. OFF was not read back.
+        output_state_after_writes="on" if normalized_state == "on" else None,
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
@@ -7207,7 +7214,7 @@ def _select_active_advanced_mode(choice, prefix: str) -> str:
 
 
 def _read_advanced_mode_session(
-    session: VisaSession, context: IdentificationResult, channel: int,
+    session: VisaSession, context: IdentificationResult, channel: int, *, exact_timing: bool = False,
 ) -> tuple[int, str, dict[str, object]]:
     capabilities = _capabilities_for_identity(context.identity)
     selected = _validate_channel(
@@ -7251,6 +7258,10 @@ def _read_advanced_mode_session(
         header: str, *, minimum: float | None = None, maximum: float | None = None,
     ) -> float:
         return _parse_status_number(raw(header), header + "?", minimum=minimum, maximum=maximum)
+
+    def timing(header: str, *, minimum: float, maximum: float) -> float | Fraction:
+        value = _parse_status_decimal(raw(header), header + "?", minimum=minimum, maximum=maximum)
+        return Fraction(value) if exact_timing else float(value)
 
     try:
         active = _select_active_advanced_mode(choice, prefix)
@@ -7343,15 +7354,15 @@ def _read_advanced_mode_session(
                 frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
             )
             fields["trigger_source"] = trigger
-            fields["trigger_delay_s"] = number(
+            fields["trigger_delay_s"] = timing(
                 f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
             )
             if trigger == "immediate":
-                fields["period_s"] = number(
+                fields["period_s"] = timing(
                     prefix + "BURSt:INTernal:PERiod", minimum=BURST_MIN_PERIOD_S, maximum=BURST_MAX_PERIOD_S,
                 )
             elif trigger == "timer":
-                fields["trigger_timer_s"] = number(
+                fields["trigger_timer_s"] = timing(
                     f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
                 )
             elif trigger == "external":
@@ -7370,22 +7381,23 @@ def _read_advanced_mode_session(
             prefix + "FREQuency:STOP", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
             maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
         )
+        if fields["start_frequency_hz"] == fields["stop_frequency_hz"]:
+            raise StatusQueryError("Sweep start and stop frequencies must be distinct.")
         fields["spacing"] = choice(
             prefix + "SWEep:SPACing",
             frozenset({"LINEAR", "LOGARITHMIC"}),
         )
-        fields["sweep_time_s"] = number(
+        fields["sweep_time_s"] = timing(
             prefix + "SWEep:TIME", minimum=SINE_SWEEP_MIN_TIME_S,
-            maximum=(SINE_SWEEP_LINEAR_MAX_TIME_S if fields["spacing"] == "linear"
-                     else SINE_SWEEP_LOGARITHMIC_MAX_TIME_S),
+            maximum=_maximum_sweep_time(fields["spacing"]),
         )
-        fields["hold_time_s"] = number(
+        fields["hold_time_s"] = timing(
             prefix + "SWEep:HTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
         )
-        fields["return_time_s"] = number(
+        fields["return_time_s"] = timing(
             prefix + "SWEep:RTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
         )
-        fields["trigger_delay_s"] = number(
+        fields["trigger_delay_s"] = timing(
             f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
         )
     elif active == "LIST":
@@ -7420,7 +7432,7 @@ def _read_advanced_mode_session(
     ):
         raise StatusQueryError("Invalid List Sweep dwell time.")
     if trigger == "timer":
-        fields["trigger_timer_s"] = number(
+        fields["trigger_timer_s"] = timing(
             f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
         )
     elif trigger == "external":
@@ -7473,6 +7485,7 @@ def _verify_advanced_mode_configuration(
     commands: tuple[str, ...],
     *,
     selected_channel: int,
+    output_state: str | None = None,
 ) -> None:
     """Independently compare active mode settings without changing output state."""
 
@@ -7480,7 +7493,7 @@ def _verify_advanced_mode_configuration(
     _verify_configuration_readback(
         session, context,
         dict(zip(_channelize_commands(tuple(fields), selected_channel), fields.values())),
-        label="Advanced Mode",
+        label="Advanced Mode", output_state=output_state,
     )
 
 
@@ -7504,8 +7517,11 @@ def _verify_waveform_configuration(
 
 
 def _verify_configuration_readback(
-    session: VisaSession, context: IdentificationResult, fields: dict[str, str], *, label: str
+    session: VisaSession, context: IdentificationResult, fields: dict[str, str], *,
+    label: str, output_state: str | None = None,
 ) -> None:
+    # Fields describe one channel. A successful OFF write alone is not an observation.
+    sweep_endpoint = None
     for header, expected in fields.items():
         query = f"{header}?"
         checking_output = header in {"OUTPut1", "OUTPut2"}
@@ -7517,33 +7533,41 @@ def _verify_configuration_readback(
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
-                output_state=None if checking_output else "off",
+                output_state=None if checking_output else output_state,
             ) from exc
+        if checking_output:
+            reply = _canonical_readback_enum(actual) if isinstance(actual, str) else ""
+            output_state = {"ON": "on", "OFF": "off"}.get(reply)
         if not isinstance(actual, str) or not _configuration_readback_matches(
             header, expected, actual
         ):
             actual_label = repr(actual)[:120]
-            state = "off"
-            if checking_output:
-                reply = _canonical_readback_enum(actual) if isinstance(actual, str) else ""
-                state = {"ON": "on", "OFF": "off"}.get(reply)
             raise WaveformVerificationError(
                 f"{label} readback mismatch for {query}: "
                 f"expected {expected!r}, actual {actual_label}.",
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
-                output_state=state,
+                output_state=output_state,
             )
+        if header.endswith((":FREQuency:STARt", ":FREQuency:STOP")):
+            endpoint = Decimal(actual.strip())
+            if sweep_endpoint == endpoint:
+                raise WaveformVerificationError(
+                    "Sweep start and stop readbacks must be distinct.",
+                    backend=context.backend, transport=context.transport,
+                    identity=context.identity, output_state=output_state,
+                )
+            sweep_endpoint = endpoint
 
 
 def _check_trigger_delay_configuration(
-    session: VisaSession, commands: tuple[str, ...], *, before_writes: bool
+    session: VisaSession, commands: tuple[str, ...], *, before_writes: bool,
+    output_state: str | None = None,
 ) -> None:
     if not any(command.startswith("TRIGger1:DELay ") for command in commands):
         return
     stage = "before" if before_writes else "after"
-    output_state = None if before_writes else "off"
     try:
         entry = _parse_error_queue_entry(session.query(SYSTEM_ERROR_QUERY))
     except ErrorQueueQueryError as exc:
@@ -7751,7 +7775,7 @@ def _verify_other_channel_modulation(
                        "FUNCtion:PULSe:WIDTh")
         if prefix + suffix in settings
     }
-    _verify_configuration_readback(session, context, fields, label="Other-channel carrier")
+    _verify_configuration_readback(session, context, fields, label="Other-channel carrier", output_state="off")
     _check_other_channel_frequency(session, context, selected_channel)
     _check_levels(session, selected_channel, *_signal_levels(session, selected_channel))
 
@@ -7828,7 +7852,6 @@ def _prepare_and_write_to_supported_instrument(
         resource,
         backend,
         prepare_and_write,
-        output_state_after_operation="off",
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,

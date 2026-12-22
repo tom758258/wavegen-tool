@@ -538,7 +538,7 @@ def _execute_step(
             # Verify the configuration before a later step overwrites or uses it.
             _verify_static_sequence_step(resource, backend, function, configured, options)
     except (Exception, KeyboardInterrupt):
-        if function is not None or action == "configure-pulse":
+        if action in _WAVEFORM_OPERATIONS:
             # A configuration failure can leave output ON, even before an ON step.
             cleanup_channels.add(args["channel"])
         raise

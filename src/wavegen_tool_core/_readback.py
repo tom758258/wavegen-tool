@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
+from fractions import Fraction
 import math
 import re
 from typing import TYPE_CHECKING
@@ -49,32 +50,40 @@ def _parse_scpi_decimal(response: object, *, allow_infinity: bool = False) -> De
     if not isinstance(response, str) or not _SCPI_NUMBER.fullmatch(response.strip()):
         raise ValueError("Invalid SCPI number.")
     try:
-        value = Decimal(response.strip())
+        value = Decimal(response.strip(), context=Context(traps=[InvalidOperation]))
     except InvalidOperation as exc:
         raise ValueError("Invalid SCPI number.") from exc
+    if not value.is_finite():
+        raise ValueError("Non-finite SCPI number.")
     if allow_infinity and value == _SCPI_INFINITY:
         return value
     number = float(value)
-    if abs(number) >= float(_SCPI_INFINITY) or (value and number == 0):
+    if not math.isfinite(number) or abs(number) >= float(_SCPI_INFINITY) or (value and number == 0):
         raise ValueError("SCPI number is out of range.")
     return value
 
 
-def _parse_status_decimal(response: object, field: str, *, allow_infinity: bool = False) -> Decimal:
+def _parse_status_decimal(
+    response: object, field: str, *, allow_infinity: bool = False,
+    minimum: float | None = None, maximum: float | None = None,
+) -> Decimal:
     try:
-        return _parse_scpi_decimal(response, allow_infinity=allow_infinity)
+        value = _parse_scpi_decimal(response, allow_infinity=allow_infinity)
     except ValueError as exc:
         raise StatusQueryError(f"Malformed status response for {field}.") from exc
+    if (
+        minimum is not None and value < Decimal(str(minimum))
+        or maximum is not None and value > Decimal(str(maximum))
+    ):
+        raise StatusQueryError(f"Invalid number for {field}.")
+    return value
 
 
 def _parse_status_number(
     response: object, field: str, *,
     minimum: float | None = None, maximum: float | None = None,
 ) -> float:
-    value = float(_parse_status_decimal(response, field))
-    if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
-        raise StatusQueryError(f"Invalid number for {field}.")
-    return value
+    return float(_parse_status_decimal(response, field, minimum=minimum, maximum=maximum))
 
 
 def _parse_status_unit(response: object) -> str:
@@ -249,6 +258,10 @@ def _canonical_readback_enum(value: str) -> str:
     return _READBACK_ENUM_ALIASES.get(normalized, normalized)
 
 
+def _trigger_delay_matches(actual: Fraction, expected: Fraction) -> bool:
+    return abs(actual - expected) <= Fraction(1, 1_000_000_000)
+
+
 def _configuration_readback_matches(header: str, expected: str, response: str) -> bool:
     actual = response.strip()
     if not actual:
@@ -288,9 +301,7 @@ def _configuration_readback_matches(header: str, expected: str, response: str) -
     if header.endswith((":BURSt:NCYCles", ":COUNt")):
         return exact == Decimal(expected) and exact == exact.to_integral_value()
     if header.startswith("TRIGger") and header.endswith(":DELay"):
-        delay = Decimal(expected)
-        tolerance = Decimal("1e-9")
-        return delay - tolerance <= exact <= delay + tolerance
+        return _trigger_delay_matches(Fraction(exact), Fraction(expected))
     actual_number = float(exact)
     return math.isclose(
         expected_number, actual_number, rel_tol=1e-4, abs_tol=1e-12

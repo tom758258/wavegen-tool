@@ -1583,6 +1583,33 @@ def test_software_sequence_json_error_includes_invalid_step_location(tmp_path, c
     assert (failed["loop"], failed["step"], failed["action"]) == (1, 2, "unknown-command")
 
 
+@pytest.mark.parametrize("interrupted_session", [1, 2])
+def test_software_sequence_preflight_interrupt_reports_cleanup(tmp_path, monkeypatch, capsys, interrupted_session):
+    closed = 0
+
+    def close_session(session):
+        nonlocal closed
+        closed += 1
+        if closed == interrupted_session:
+            raise KeyboardInterrupt
+
+    def close_manager(manager):
+        if closed == interrupted_session:
+            raise OSError
+
+    monkeypatch.setattr(SimulatedResource, "close", close_session)
+    monkeypatch.setattr(SimulatedResourceManager, "close", close_manager)
+    path = tmp_path / "sequence.json"
+    path.write_text(json.dumps({"version": 1, "steps": [{"action": "configure-pulse", "arguments": {
+        "frequency_hz": 1000, "amplitude_vpp": 0.1, "pulse_width_s": 0.0001,
+    }}]}), encoding="utf-8")
+    assert main(["run-software-sequence", "--file", str(path), "--simulate", "--json"]) == 130
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"].startswith("interrupted:")
+    assert "session close interrupted" in payload["error"]
+    assert "ResourceManager close failed" in payload["error"]
+
+
 def test_software_sequence_ctrl_c_during_wait_returns_failure_and_confirms_off(tmp_path, monkeypatch, capsys):
     from wavegen_tool_core.software_sequence import time as sequence_time
 

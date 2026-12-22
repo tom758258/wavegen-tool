@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 import math
 
 from wavegen_tool_core._limits import (
@@ -277,6 +278,6 @@ def _format_scpi_number(value: float) -> str:
     return format(value, ".15g")
 
 
-def _command_decimal(value: float) -> Decimal:
-    """Use the same significant digits for timing checks as for the command."""
-    return Decimal(_format_scpi_number(value))
+def _command_fraction(value: float) -> Fraction:
+    """Calculate with the exact SCPI command, independent of Decimal context."""
+    return Fraction(_format_scpi_number(value))

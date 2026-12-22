@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import contextmanager
+from fractions import Fraction
 import math
 
 from . import visa
 from ._keysight_builtin import BUILTIN_ARBITRARY_PATHS
-from ._sweep import _sweep_duration
+from ._readback import _trigger_delay_matches
 from .errors import (
     VisaCleanupError, VisaWriteError,
     WaveformParameterError, WaveformVerificationError, WavegenError,
@@ -198,6 +199,11 @@ def _numeric(session, command):
     return visa._parse_status_number(_query(session, command), command)
 
 
+def _read_rate(session, command, *, exact=True, **limits):
+    rate = visa._parse_status_decimal(_query(session, command), command, **limits)
+    return Fraction(rate) if exact else float(rate)
+
+
 def _state(session, command):
     response = _query(session, command)
     if response not in ("0", "1", "OFF", "ON"):
@@ -383,16 +389,12 @@ def _coupled_modulation_shape(session, prefix, mode, source):
     return shape
 
 
-def _checked_trigger_delay(ch, delay, *, label):
-    if not 0 <= delay <= 1000:
+def _checked_trigger_delay(delay: Fraction, *, label: str) -> float:
+    step = Fraction(visa.TRIGGER_DELAY_STEP_NS, 1_000_000_000)
+    rounded = round(delay / step) * step
+    if not _trigger_delay_matches(delay, rounded):
         raise WaveformVerificationError(f"Invalid {label} trigger delay readback.")
-    # Match the existing 1 ns readback tolerance and canonical 4 ns grid.
-    rounded = round(delay * 250_000_000) * 4 / 1e9
-    if not visa._configuration_readback_matches(
-        f"TRIGger{ch}:DELay", str(rounded), str(delay),
-    ):
-        raise WaveformVerificationError(f"Invalid {label} trigger delay readback.")
-    return rounded
+    return float(rounded)
 
 
 def _check_coupled_frequencies(session, values, context, *, current=False):
@@ -405,20 +407,17 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
         if mode != "CW":
             if not current:
                 raise WaveformParameterError("Frequency coupling updates require CW frequency mode.")
-            _, active, settings = visa._read_advanced_mode_session(session, context, ch)
+            _, active, settings = visa._read_advanced_mode_session(session, context, ch, exact_timing=True)
             if active == "SWEEP":
                 points = (settings["start_frequency_hz"], settings["stop_frequency_hz"])
-                _, sweep_time, hold_time, return_time, _ = visa._prepare_sweep_timing(
-                    settings["spacing"], settings["sweep_time_s"],
-                    settings["hold_time_s"], settings["return_time_s"], waveform="Group output",
-                )
-                visa._prepare_sweep_trigger(
-                    settings["trigger_source"], settings.get("trigger_timer_s"),
-                    settings.get("trigger_slope"),
-                    _checked_trigger_delay(ch, settings["trigger_delay_s"], label="Sweep"),
-                    waveform="Group output",
-                    minimum_timer_s=_sweep_duration(sweep_time, hold_time, return_time),
-                )
+                # Individual fields are range-checked at readback. Do not round
+                # existing settings to the precision of a new command.
+                duration = settings["sweep_time_s"] + settings["hold_time_s"] + settings["return_time_s"]
+                if duration > visa._maximum_sweep_time(settings["spacing"]):
+                    raise WaveformParameterError("Group output sweep exceeds the total time limit.")
+                if settings["trigger_source"] == "timer" and settings["trigger_timer_s"] < duration:
+                    raise WaveformParameterError("Group output trigger timer is too short for the sweep.")
+                _checked_trigger_delay(settings["trigger_delay_s"], label="Sweep")
             elif active == "LIST":
                 points = visa._normalize_frequency_list(settings["frequencies_hz"], waveform="Group output")
                 if settings["trigger_source"] == "immediate":
@@ -436,8 +435,10 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                 _frequency_limit(session, ch, point, caps)
         else:
             if current:
-                frequency = _numeric(session, prefix + ":FREQuency?")
-            _frequency_limit(session, ch, frequency, caps)
+                frequency = _read_rate(session, prefix + ":FREQuency?")
+            _frequency_limit(session, ch, float(frequency), caps)
+        burst_rate = frequency
+        frequency = float(frequency)
         duty_frequency = frequency
         if _state(session, prefix + ":FM:STATe?"):
             source = _modulation_source(session, ch, "FM")
@@ -542,14 +543,14 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                         source="internal" if source == "INTERNAL" else source.lower(),
                     )
                     visa._prepare_pwm(frequency, width, leading, trailing, config, capabilities=caps)
-        _check_burst_settings(session, context, ch, carrier, frequency)
+        _check_burst_settings(session, context, ch, carrier, burst_rate)
 
 
 def _check_burst_settings(session, context, ch, carrier, rate):
     """Validate active Burst readback without changing the current angle unit."""
     if not _state(session, _source(ch) + ":BURSt:STATe?"):
         return
-    _, mode, settings = visa._read_advanced_mode_session(session, context, ch)
+    _, mode, settings = visa._read_advanced_mode_session(session, context, ch, exact_timing=True)
     if mode != "BURST" or carrier == "dc":
         raise WaveformVerificationError("Invalid active Burst configuration.")
     # Noise can use gated Burst, but its start phase has no effect.
@@ -569,14 +570,17 @@ def _check_burst_settings(session, context, ch, carrier, rate):
     else:
         if carrier == "noise":
             raise WaveformParameterError("Noise only supports gated Burst.")
-        rounded_delay = _checked_trigger_delay(ch, settings["trigger_delay_s"], label="Burst")
+        rounded_delay = _checked_trigger_delay(settings["trigger_delay_s"], label="Burst")
         config = visa.CountedBurstConfig(
             count=settings["count"], trigger_source=settings["trigger_source"],
             period_s=settings.get("period_s"), trigger_timer_s=settings.get("trigger_timer_s"),
             trigger_slope=settings.get("trigger_slope"),
             start_phase_deg=phase, trigger_delay_s=rounded_delay,
         )
-    visa._prepare_counted_burst(carrier, rate, config)
+    # For coupling updates the rate may come from the proposed command.
+    if not isinstance(rate, Fraction):
+        rate = visa._command_fraction(rate)
+    visa._prepare_counted_burst(carrier, rate, config, readback=True)
 
 
 def _check_current_frequency_settings(session, context, ch):
@@ -616,7 +620,7 @@ def _check_current_frequency_settings(session, context, ch):
         )
         _check_burst_settings(session, context, ch, carrier, bandwidth)
     elif carrier == "prbs":
-        rate = _numeric(session, prefix + ":FUNCtion:PRBS:BRATe?")
+        rate = _read_rate(session, prefix + ":FUNCtion:PRBS:BRATe?")
         visa._prepare_prbs(
             rate, 0.1, _query(session, prefix + ":FUNCtion:PRBS:DATA?"), 0,
             _numeric(session, prefix + ":FUNCtion:PRBS:TRANsition:BOTH?"), 50,
@@ -635,7 +639,7 @@ def _check_other_channel_frequency(session, context, ch):
         if _modulation_source(session, ch, mode) != f"CH{3-ch}":
             continue
         # Reuse the current/proposed frequency, modulation and timing checks.
-        _check_coupled_frequencies(session, {ch: _numeric(session, prefix + ":FREQuency?")}, context)
+        _check_coupled_frequencies(session, {ch: _read_rate(session, prefix + ":FREQuency?")}, context)
 
 
 def _voltage_readback(session, ch):
@@ -732,7 +736,8 @@ def _check_combine(session, receiver, source):
     _check_levels(session, receiver, low + other_low - offset, high + other_high - offset)
 
 
-def _status(session):
+def _status(session, context, *, exact_frequency=False):
+    caps = visa._capabilities_for_identity(context.identity)
     frequency, voltage, tracking, combine = _topology(session)
     angle_unit = _query(session, "UNIT:ANGLe?")
     if angle_unit not in {"DEG", "DEGREE", "RAD", "RADIAN"}:
@@ -745,17 +750,19 @@ def _status(session):
     for ch in (1, 2):
         prefix = _source(ch)
         function = _query(session, prefix + ":FUNCtion?")
-        _function_name(function)
+        periodic = _function_name(function) not in {"dc", "noise", "prbs", "arbitrary"}
         low, high, offset = _voltage_readback(session, ch)
         channels[str(ch)] = {
             "output_state": _outputs(session, (ch,))[str(ch)],
             "function": function,
-            "frequency_hz": (None if function in {"DC", "NOIS", "NOISE", "PRBS", "ARB"}
-                             else _numeric(session, prefix + ":FREQuency?")),
+            "frequency_hz": _read_rate(
+                session, prefix + ":FREQuency?", exact=exact_frequency,
+                minimum=visa.FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+                maximum=visa._maximum_waveform_frequency(function, caps),
+            ) if periodic else None,
             "amplitude_vpp": high - low,
             "offset_v": offset,
-            "phase_deg": (None if function in {"DC", "NOIS", "NOISE", "PRBS", "ARB"}
-                          else phase_factor * _numeric(session, prefix + ":PHASe?")),
+            "phase_deg": phase_factor * _numeric(session, prefix + ":PHASe?") if periodic else None,
             "load": visa._parse_status_load(session.query(f"OUTPut{ch}:LOAD?")),
             "amplitude_unit": visa._parse_status_unit(session.query(prefix + ":VOLTage:UNIT?")),
             "autorange_enabled": _state(session, prefix + ":VOLTage:RANGe:AUTO?"),
@@ -844,7 +851,7 @@ def _check_frequency_relation(status, context):
     value = settings["ratio"] if mode == "ratio" else settings["offset_hz"]
     _check_frequency_setting(mode, value, context)
     expected = values[1] * value if mode == "ratio" else values[1] + value
-    _equal(values[2], expected, "Coupled frequency relation")
+    _equal(float(values[2]), expected, "Coupled frequency relation")
     return values
 
 
@@ -1000,7 +1007,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
     channels = plan["channels"]
     commands = plan["commands"]
     if action == "dual-channel-status":
-        return _status(session)
+        return _status(session, context)
     if action == "output":
         if plan["requested_output_state"] == "off":
             _off_all(session)
@@ -1014,7 +1021,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         tracking_mode, _reference = _tracking_state(
             tracking, context.identity.canonical_model_id)
         if frequency or voltage or tracking_mode != "OFF":
-            status = _status(session)
+            status = _status(session, context, exact_frequency=frequency)
             _require_status_off(status, channels)
             _equal(_status_topology(status), topology, "Group output topology")
             if frequency:
@@ -1089,7 +1096,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         if tracked or frequency:
             raise WaveformParameterError("Disable tracking or existing frequency coupling first.")
         ref = plan["reference_channel"]
-        original = _numeric(session, f"SOURce{ref}:FREQuency?")
+        original = _read_rate(session, f"SOURce{ref}:FREQuency?")
         mode = plan["coupling_mode"]
         value = plan["ratio"] if mode == "ratio" else plan["offset_hz"]
         other = original * value if mode == "ratio" else original + value
@@ -1151,7 +1158,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
             raise WaveformParameterError("Sync output must be OFF before changing its source by tracking.")
         load = visa._parse_status_load(session.query(f"OUTPut{ref}:LOAD?"))
         _check_levels(session, 3-ref, *_signal_levels(session, ref), load=load)
-        status = _status(session)
+        status = _status(session, context)
         _require_status_off(status, channels)
         _equal(_status_topology(status), (frequency, voltage, tracking, combine), "Tracking topology")
         tracking_reference = status["channel_status"][str(ref)]
@@ -1222,7 +1229,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         )
     _error_free(session)
     _require_off(session, channels)
-    result = _status(session)
+    result = _status(session, context)
     _require_status_off(result, channels)
     actual_topology = _status_topology(result)
     _verify_topology_transition((frequency, voltage, tracking, combine), actual_topology,
@@ -1308,7 +1315,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                         _equal(_state(session, header.replace("SOURce1:", f"SOURce{ch}:") + "?"),
                                False, "Tracked inactive mode")
     for ch, value in expected_frequency.items():
-        _equal(result["channel_status"][str(ch)]["frequency_hz"], value, f"Channel {ch} frequency")
+        _equal(result["channel_status"][str(ch)]["frequency_hz"], float(value), f"Channel {ch} frequency")
     return dict(result, output_state="off", readback_verified=True)
 
 

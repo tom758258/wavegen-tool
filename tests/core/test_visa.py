@@ -1,3 +1,4 @@
+from decimal import FloatOperation, Inexact, localcontext
 from unittest.mock import Mock
 
 import pyvisa
@@ -3122,13 +3123,21 @@ def test_internal_counted_burst_rejects_below_minimum_carrier_rate(burst) -> Non
 
 @pytest.mark.parametrize("source,field", [("timer", "trigger_timer_s"), ("immediate", "period_s")])
 def test_counted_burst_minimum_duration_is_inclusive(source, field):
-    def plan(seconds):
+    def plan(seconds, frequency=100_000):
         burst = CountedBurstConfig(1, trigger_source=source, **{field: seconds})
-        return dry_run_sine("keysight-33521b", 100_000, 0.1, burst=burst)
+        return dry_run_sine("keysight-33521b", frequency, 0.1, burst=burst)
 
-    assert getattr(plan(11e-6).burst, field) == 11e-6
-    with pytest.raises(WaveformParameterError):
-        plan(10.999e-6)
+    with localcontext() as ctx:
+        ctx.prec = 6
+        ctx.traps[Inexact] = True
+        ctx.clear_flags()
+        assert getattr(plan(11e-6).burst, field) == 11e-6
+        assert getattr(plan(1, 3).burst, field) == 1
+        with pytest.raises(WaveformParameterError):
+            plan(10.999e-6)
+        with pytest.raises(WaveformParameterError):
+            plan(11e-6, 99999.99)
+        assert not any(ctx.flags.values())
 
 
 def test_counted_burst_timer_reuses_minimum_duration_validation() -> None:
@@ -3520,20 +3529,21 @@ def test_control_write_failure_is_domain_error_and_resources_are_closed():
     assert pulse_manager.close_calls == 1
 
 
-def test_output_on_cleanup_failure_preserves_possible_output_state():
+@pytest.mark.parametrize("state,expected", [("on", "on"), ("off", None)])
+def test_output_cleanup_failure_preserves_possible_output_state(state, expected):
     session = FakeSession(close_error=RuntimeError("session close failed"))
     manager = FakeManager(session)
 
     with pytest.raises(VisaCleanupError) as error:
         set_output(
             USB_RESOURCE,
-            "on",
+            state,
             resource_manager_factory=RecordingFactory(manager),
         )
 
-    assert error.value.output_state == "on"
-    assert "selected output may remain on" in str(error.value)
-    assert session.writes == ["OUTPut1 ON"]
+    assert error.value.output_state == expected
+    assert ("selected output may remain on" in str(error.value)) == (state == "on")
+    assert session.writes == [f"OUTPut1 {state.upper()}"]
     assert session.close_calls == 1
     assert manager.close_calls == 1
 
@@ -4522,7 +4532,7 @@ def test_waveform_setting_readback_checks_programmed_value(
         with pytest.raises(WaveformVerificationError) as error:
             configure(USB_RESOURCE, *args, **settings)
         assert query in str(error.value)
-        assert error.value.output_state == "off"
+        assert error.value.output_state is None
 
     assert query in session.queries
     assert session.writes[0] == f"OUTPut{options.get('channel', 1)} OFF"
@@ -4614,6 +4624,20 @@ def test_external_sweep_uses_detected_identity_from_non_simulator_manager(
     assert manager.close_calls == 1
 
 
+@pytest.mark.parametrize("field,reply", [("STARt", "100.001"), ("STOP", "100")])
+def test_sweep_rejects_equal_readback_endpoints_within_individual_tolerances(field, reply):
+    session = EchoAdvancedReadbackSession(
+        responses_by_command={f"SOURce1:FREQuency:{field}?": reply},
+    )
+    with pytest.raises(WaveformVerificationError) as error:
+        configure_sine_sweep(
+            USB_RESOURCE, 100, 100.001, "linear", 0.1, 0.1,
+            verify_readback=True, resource_manager_factory=RecordingFactory(FakeManager(session)),
+        )
+    assert error.value.output_state is None
+    assert "OUTPut1 ON" not in session.writes
+
+
 def test_external_sweep_slope_readback_mismatch_leaves_output_off():
     session = EchoAdvancedReadbackSession(responses_by_command={"TRIGger1:SLOPe?": "NEG"})
     manager = FakeManager(session)
@@ -4625,7 +4649,7 @@ def test_external_sweep_slope_readback_mismatch_leaves_output_off():
             support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
             resource_manager_factory=RecordingFactory(manager),
         )
-    assert error.value.output_state == "off"
+    assert error.value.output_state is None
     assert session.writes[0] == "OUTPut1 OFF"
     assert "OUTPut1 ON" not in session.writes
     assert session.close_calls == manager.close_calls == 1
@@ -4655,7 +4679,7 @@ def test_advanced_mode_readback_compares_modulation_shape(response, matches):
     else:
         with pytest.raises(WaveformVerificationError, match="AM:INTernal:FUNCtion") as error:
             configure()
-        assert error.value.output_state == "off"
+        assert error.value.output_state is None
 
     assert "SOURce1:AM:INTernal:FUNCtion NRAMp" in session.writes
     assert query in session.queries
@@ -4801,7 +4825,7 @@ def test_burst_start_phase_contributor_visa_readback(configure, dry_run, burst, 
     else:
         with pytest.raises(WaveformVerificationError, match="BURSt:PHASe") as error:
             execute()
-        assert error.value.output_state == "off"
+        assert error.value.output_state is None
 
     assert session.writes == list(plan.commands)
     phase_write = f"SOURce1:BURSt:PHASe {burst.start_phase_deg:g}"
@@ -4981,13 +5005,16 @@ def test_contributor_trigger_delay_checks_readback_and_instrument_safety(outcome
     manager = FakeManager(session)
 
     def configure():
-        return configure_ramp_sweep(
-            USB_RESOURCE, 2, 8, "logarithmic", 1, 0.1, channel=2,
-            trigger_source="timer", trigger_timer_s=2, trigger_delay_s=0.1,
-            verify_readback=True,
-            support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
-            resource_manager_factory=RecordingFactory(manager),
-        )
+        with localcontext() as ctx:
+            ctx.prec = 6
+            ctx.traps[FloatOperation] = ctx.traps[Inexact] = True
+            return configure_ramp_sweep(
+                USB_RESOURCE, 2, 8, "logarithmic", 1, 0.1, channel=2,
+                trigger_source="timer", trigger_timer_s=2, trigger_delay_s=0.1,
+                verify_readback=True,
+                support_policy_mode=SUPPORT_POLICY_MODE_VALIDATION,
+                resource_manager_factory=RecordingFactory(manager),
+            )
 
     if outcome == "coupled":
         with pytest.raises(WaveformVerificationError):
@@ -5001,7 +5028,7 @@ def test_contributor_trigger_delay_checks_readback_and_instrument_safety(outcome
         else:
             with pytest.raises(WaveformVerificationError, match=query.removesuffix("?")) as error:
                 configure()
-            assert error.value.output_state == "off"
+            assert error.value.output_state is None
         assert session.writes[-4:] == [
             "TRIGger2:DELay 0.1", "TRIGger2:TIMer 2",
             "TRIGger2:SOURce TIMer", "SOURce2:FREQuency:MODE SWEep",
@@ -5051,7 +5078,7 @@ def test_trigger_delay_configuration_reports_queued_errors(configure, args, mode
         assert session.writes == []
     else:
         assert "after configuration" in str(error.value)
-        assert error.value.output_state == "off"
+        assert error.value.output_state == ("off" if configure is configure_pulse else None)
         assert session.queries.count(queue_query) == 2
         assert session.writes[0] == "OUTPut1 OFF"
         assert "TRIGger1:DELay 0.1" in session.writes

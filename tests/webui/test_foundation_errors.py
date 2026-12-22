@@ -90,12 +90,14 @@ def test_operation_error_preserves_only_safe_core_evidence():
             assert visa.writes[0] == "OUTPut1 OFF"
             visa.fail_write = False
             visa.fail_write_cleanup = True
+            visa.queries.clear()
             cleanup = await run(client, "configure-sine")
             assert cleanup["status"] == "failed"
             assert cleanup["error"]["cleanup_failed"] is True
             assert cleanup["error"]["stage"] == "operation"
             assert cleanup["error"]["channel"] == 1
-            assert cleanup["error"]["output_state"] == "off"
+            assert "OUTPut1?" not in visa.queries
+            assert cleanup["error"]["output_state"] is None
             assert FAKE_RESOURCE not in json.dumps(cleanup)
             assert "Fixture write session cleanup failure" not in json.dumps(cleanup)
             assert not visa.simulator.state.output_enabled

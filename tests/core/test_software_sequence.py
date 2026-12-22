@@ -339,7 +339,18 @@ def test_failed_on_is_cleaned_up_and_original_and_cleanup_errors_survive(
     assert len(details["cleanup"]["errors"]) == 2
 
 
-def test_failed_pulse_before_on_attempts_and_confirms_cleanup(fake_instrument, monkeypatch):
+@pytest.mark.parametrize("step,failed_query,expected_state", [
+    (_step("configure-pulse", frequency_hz=1000, amplitude_vpp=0.1, pulse_width_s=100e-6),
+     "SOURce1:FUNCtion?", "on"),
+    (_step("configure-sine-sweep", start_frequency_hz=100, stop_frequency_hz=5000, spacing="linear",
+           sweep_time_s=0.1, amplitude_vpp=0.1, verify_readback=True),
+     "SOURce1:FREQuency:STARt?", None),
+    (_step("configure-ramp-list-sweep", frequencies_hz=[100, 200], dwell_s=0.1,
+           amplitude_vpp=0.1, verify_readback=True), "SOURce1:LIST:FREQuency?", None),
+])
+def test_failed_configuration_before_on_attempts_and_confirms_cleanup(
+    fake_instrument, monkeypatch, step, failed_query, expected_state,
+):
     state, writes, _ = fake_instrument
     write = SimulatedResource.write
 
@@ -350,19 +361,20 @@ def test_failed_pulse_before_on_attempts_and_confirms_cleanup(fake_instrument, m
 
     query = SimulatedResource.query
 
-    def fail_after_output_read(session, command):
-        if command == "SOURce1:FUNCtion?" and state.ch1.output_enabled:
+    def fail_readback(session, command):
+        if command == failed_query and state.ch1.output_enabled:
             raise TimeoutError()
         return query(session, command)
 
     monkeypatch.setattr(SimulatedResource, "write", unexpected_on)
-    monkeypatch.setattr(SimulatedResource, "query", fail_after_output_read)
-    step = _step("configure-pulse", frequency_hz=1000, amplitude_vpp=0.1, pulse_width_s=100e-6)
+    monkeypatch.setattr(SimulatedResource, "query", fail_readback)
     with pytest.raises(SoftwareSequenceError) as error:
         run_software_sequence(_document(step), resource=state.resource_name)
-    assert error.value.cause.output_state == "on"
+    assert isinstance(error.value.cause, visa.WaveformVerificationError)
+    assert error.value.cause.output_state == expected_state
+    assert error.value.details["cleanup"]["attempted_channels"] == [1]
     assert error.value.details["cleanup"]["confirmed_off_channels"] == [1]
-    assert writes[-1] == "OUTPut1 OFF" and not state.ch1.output_enabled
+    assert writes.count("OUTPut1 OFF") == 2 and not state.ch1.output_enabled
 
 
 def test_cleanup_failure_alone_fails_the_run_and_checks_other_channel(fake_instrument, monkeypatch):
@@ -777,6 +789,25 @@ def test_frequency_step_preserves_output_evidence_when_both_off_writes_fail(
     assert error.value.cleanup_errors and error.value.details["cleanup"]["errors"]
     assert not error.value.details["cleanup"]["confirmed_off_channels"]
     assert writes.count("OUTPut1 OFF") == 3 and "OUTPut1 ON" not in writes
+
+
+@pytest.mark.parametrize("reply", ["0_0", "０", "0.0", "65536"])
+def test_frequency_step_rejects_invalid_completion_register(fake_instrument, monkeypatch, reply):
+    from wavegen_tool_core import run_basic_workflow
+
+    state, writes, _ = fake_instrument
+    query = SimulatedResource.query
+
+    def invalid_condition(session, command):
+        return reply if command == "STATus:OPERation:CONDition?" else query(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", invalid_condition)
+    arguments = {"start_frequency_hz": 10, "stop_frequency_hz": 20, "frequency_step_hz": 10, "dwell_s": 0.001}
+    with pytest.raises(SoftwareSequenceError) as error:
+        run_basic_workflow("run-frequency-step", arguments, resource=state.resource_name)
+    assert isinstance(error.value.cause, visa.StatusQueryError)
+    assert "OUTPut1 ON" in writes and not state.ch1.output_enabled
+    assert error.value.details["cleanup"]["confirmed_off_channels"] == [1]
 
 
 @pytest.mark.parametrize("failure", [
