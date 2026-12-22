@@ -1210,9 +1210,10 @@ def test_worker_successful_job_is_memory_first_without_filesystem_artifacts(
     send = worker_module._WorkerRequestHandler._send_json
 
     def observe_terminal(event, **fields):
-        emit(event, **fields)
-        if event == "job_finished":
+        emitted = emit(event, **fields)
+        if emitted and event == "job_finished":
             terminal_emitted.set()
+        return emitted
 
     def delay_acceptance(handler, status, payload):
         if handler.path == "/command" and status == 202:
