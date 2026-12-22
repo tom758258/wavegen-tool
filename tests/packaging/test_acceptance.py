@@ -496,27 +496,27 @@ def test_verify_accepted_rejects_wrong_commit_failed_missing_and_tampered(
     report_path.write_text(json.dumps(report), encoding="utf-8")
     acceptance.verify_accepted(folder, report_path)
 
-    for mutate in (
-        lambda r: r.update(commit="b" * 40),
-        lambda r: r.update(status="failed"),
-        lambda r: r["checks"].update(tests="not_run"),
-        lambda r: r["local_test_checks"].update(pytest="not_run"),
-        lambda r: r["test_results"]["pytest"].update(skipped=1, passed=9),
+    for reason, mutate in (
+        ("report does not pass", lambda r: r.update(commit="b" * 40)),
+        ("report does not pass", lambda r: r.update(status="failed")),
+        ("report does not pass", lambda r: r.update(version="9.9.9")),
+        ("checks are incomplete", lambda r: r["checks"].update(tests="not_run")),
+        ("tests did not both pass", lambda r: r["local_test_checks"].update(pytest="not_run")),
+        ("pytest result", lambda r: r["test_results"]["pytest"].update(skipped=1, passed=9)),
         # Malformed types must not pass by equality: bool is an int
         # subclass, 2.0 == 2, and an infinite duration is not a duration.
-        lambda r: r["test_results"]["pytest"].update(tests=True, passed=True),
-        lambda r: r["test_results"]["pytest"].update(failures=False),
-        lambda r: r["test_results"]["desktop_node"].update(
-            tests=2.0, **{"pass": 2.0}),
-        lambda r: r["stages"][0].update(duration_seconds=float("inf")),
-        lambda r: r.update(version="9.9.9"),
+        ("pytest result", lambda r: r["test_results"]["pytest"].update(tests=True, passed=True)),
+        ("pytest result", lambda r: r["test_results"]["pytest"].update(failures=False)),
+        ("Desktop Node result", lambda r: r["test_results"]["desktop_node"].update(
+            tests=2.0, **{"pass": 2.0})),
+        ("stages are incomplete", lambda r: r["stages"][0].update(duration_seconds=float("inf"))),
     ):
         candidate = json.loads(json.dumps(report))
         mutate(candidate)
         report_path.write_text(json.dumps(candidate), encoding="utf-8")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match=reason):
             acceptance.verify_accepted(folder, report_path)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match=reason):
             acceptance.stage_accepted(folder, report_path, work / "staging-x")
         assert not (work / "staging-x").exists()
     report_path.write_text(json.dumps(report), encoding="utf-8")
@@ -524,18 +524,18 @@ def test_verify_accepted_rejects_wrong_commit_failed_missing_and_tampered(
     wheel = folder / f"wavegen_tool-{APP_VERSION}-py3-none-any.whl"
     original = wheel.read_bytes()
     wheel.write_bytes(b"tampered")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="checksums did not match"):
         acceptance.verify_accepted(folder, report_path)
     wheel.write_bytes(original)
     checksums = (folder / "checksums.txt").read_bytes()
     (folder / "checksums.txt").unlink()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="artifact is missing"):
         acceptance.verify_accepted(folder, report_path)
     (folder / "checksums.txt").write_bytes(checksums)
     staging = work / "staging"
     acceptance.stage_accepted(folder, report_path, staging)
     (staging / "checksums.txt").write_text("tampered\n", encoding="ascii")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="checksums did not match"):
         acceptance.verify_accepted(folder, report_path, staging=staging)
     with pytest.raises(RuntimeError, match="fresh"):
         acceptance.stage_accepted(folder, report_path, staging)
@@ -674,7 +674,7 @@ def test_linked_ancestor_cannot_delete_or_stage_outside(tmp_path, monkeypatch):
     make_link(link, outside)
     monkeypatch.setattr(acceptance, "WORK", work)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="outside its allowed root|traverse a link"):
         acceptance.remove_owned_tree(link / "sentinel.txt", work)
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
@@ -695,7 +695,7 @@ def test_linked_ancestor_cannot_delete_or_stage_outside(tmp_path, monkeypatch):
     report_path = tmp_path / "report.json"
     report_path.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setattr(acceptance, "clean_head", lambda: "a" * 40)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="outside its allowed root|traverse a link"):
         acceptance.stage_accepted(folder, report_path, link / "staging")
     assert sentinel.read_text(encoding="utf-8") == "keep"
     assert not (outside / "staging").exists()
@@ -718,7 +718,7 @@ def test_build_release_refuses_existing_and_linked_output(tmp_path, monkeypatch)
     sentinel.write_text("keep", encoding="utf-8")
     linked_parent = tmp_path / "linked-release"
     make_link(linked_parent, outside)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="traverse a link"):
         acceptance.build_release(linked_parent / "0.1.0")
     assert sentinel.read_text(encoding="utf-8") == "keep"
     assert not (outside / "0.1.0").exists()
