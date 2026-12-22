@@ -6,6 +6,7 @@ import argparse
 import json
 from importlib.metadata import version
 
+from wavegen_tool_cli.worker_commands import SUPPORTED_WORKER_COMMANDS
 from wavegen_tool_cli.worker_protocol import (
     WORKER_COMPATIBILITY_POLICY,
     WORKER_SCHEMA_VERSION,
@@ -35,6 +36,10 @@ def build_tool_manifest(*, tool_version: str | None = None) -> dict[str, object]
         },
         "execution": {"model": "multi_job", "context_binding": "per_command"},
         "features": worker_features(),
+        "commands": {
+            command: {"kind": "async_job"}
+            for command in sorted(SUPPORTED_WORKER_COMMANDS)
+        },
     }
 
 

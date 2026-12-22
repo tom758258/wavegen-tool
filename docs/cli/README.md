@@ -222,7 +222,9 @@ uv run wavegen-tool user-guide --lang zh-TW
 ### `manifest`
 
 Print static tool identity and Worker protocol compatibility without starting a
-Worker or performing VISA I/O. The JSON form uses schema version 2; without
+Worker or performing VISA I/O. The JSON form uses schema version 2 and its
+top-level `commands` object lists every supported Worker domain command with
+its kind (`async_job`), so an orchestrator can check them offline; without
 `--json` it prints a short text summary (tool name/version and Worker protocol
 schema versions) instead:
 
