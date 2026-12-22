@@ -254,15 +254,16 @@ def _normalize_output_bool(value: object, label: str) -> bool:
 
 
 def _validate_vpp_levels(
-    amplitude: float,
-    offset: float,
+    amplitude: float | Fraction,
+    offset: float | Fraction,
     load: str,
     waveform: str,
 ) -> None:
     amplitude_min, amplitude_max, voltage_limit = VPP_LEVEL_LIMITS_BY_LOAD[
         "50" if load == "50" else "high-z"
     ]
-    if not amplitude_min <= amplitude <= amplitude_max:
+    minimum = _command_fraction(amplitude_min) if isinstance(amplitude, Fraction) else amplitude_min
+    if not minimum <= amplitude <= amplitude_max:
         raise WaveformParameterError(
             f"{waveform} amplitude for {load} load must be between "
             f"{amplitude_min:g} Vpp and {amplitude_max:g} Vpp."

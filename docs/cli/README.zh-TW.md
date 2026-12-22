@@ -846,6 +846,8 @@ uv run wavegen-tool configure-output `
 - 選項為 `--load <1..10000|high-z>`、`--polarity {normal,inverted}`、`--voltage-limit-low`、`--voltage-limit-high`、`--voltage-limits {on,off}` 及 `--autorange {on,off}`。
 - 啟用限制需要完整的 low/high 組合，且 high 至少比 low 高 0.001 V。
 - 限制啟用時變更負載，需要在同一請求中明確停用或完整重新設定限制。
+- 變更負載時若未指定 `--voltage-limits`，執行時須先確認所選通道的電壓限制已停用，才會寫入。離線試跑無法確認此狀態。
+- 若嘗試停用限制後更新失敗，工具不會自動重新啟用限制。開啟輸出前，請讀回並確認負載、電壓上下限與限制狀態。
 - 不支援 `ONCE` autorange。
 
 ### `output`
@@ -996,6 +998,7 @@ uv run wavegen-tool configure-sine --simulate --frequency-hz 1000 `
 - 成功執行驗證時，Direct CLI JSON 增加 `readback_verified: true`，文字輸出增加 `Advanced Mode readback: PASS`。
 - 不相符、格式不正確的回應或查詢失敗會回傳波形驗證錯誤（exit code 29），在可取得時包含預期及實際值。
 - 只有本次設定明確設定 Trigger Delay 時，驗證才查詢該延遲。
+- 調變與 Burst 的讀回值即使在比對容差內，仍須符合各項限制。驗證會採用檢查所需的載波設定，例如以實際讀回的頻率或 PRBS 位元率計算 Burst 最短週期。Burst 起始相位須與設定值相符。
 
 明確提供 delay 時，即使沒有 `--verify-readback`，仍會在設定前後檢查儀器錯誤佇列。每次檢查至多讀取一項。若首次檢查發現佇列內的錯誤，命令會回報並在寫入任何設定前停止。第二次檢查回報寫入後讀到的任何錯誤。使用 `read-errors` 檢查剩餘項目。
 

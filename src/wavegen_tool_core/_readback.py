@@ -8,12 +8,22 @@ import math
 import re
 from typing import TYPE_CHECKING
 
-from wavegen_tool_core._limits import PHASE_MAX_ABS_DEG
+from wavegen_tool_core import _limits as limits
+from wavegen_tool_core._modulation import (
+    _minimum_burst_period,
+    _modulation_max_frequency,
+    _validate_bpsk_phase_shift,
+    _validate_fm_deviation,
+    _validate_pm_deviation,
+    _validate_pm_frequency,
+    _validate_pwm_deviation,
+)
 from wavegen_tool_core._modulation_shapes import MODULATION_SHAPE_SCPI
-from wavegen_tool_core._validation import _normalize_output_load
+from wavegen_tool_core._validation import _command_fraction, _normalize_output_load, _validate_vpp_levels
 from wavegen_tool_core.errors import StatusQueryError, WaveformParameterError
 
 if TYPE_CHECKING:
+    from wavegen_tool_core.capabilities import WavegenCapabilities
     from wavegen_tool_core.visa import VisaSession
 
 
@@ -103,11 +113,15 @@ def _parse_status_load(response: object) -> str:
         raise StatusQueryError("Malformed status response for output-load setting.") from exc
 
 
-def _parse_pulse_verification_number(response: object) -> float:
-    value = float(_parse_scpi_decimal(response))
+def _parse_pulse_timing(response: object) -> Fraction:
+    value = Fraction(_parse_scpi_decimal(response))
     if value <= 0:
         raise ValueError("response must be a positive number")
     return value
+
+
+def _parse_pulse_verification_number(response: object) -> float:
+    return float(_parse_pulse_timing(response))
 
 
 def _parse_phase_verification_number(response: object) -> float:
@@ -145,10 +159,10 @@ def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
     })
     value = _readback_number(session, command)
     phase = math.degrees(value) if unit == "RAD" else value
-    if not math.isfinite(phase) or abs(phase) > PHASE_MAX_ABS_DEG + 1e-9:
+    if not math.isfinite(phase) or abs(phase) > limits.PHASE_MAX_ABS_DEG + 1e-9:
         raise StatusQueryError(f"Settings query {command} returned an invalid phase.")
     # Allow harmless conversion rounding at the +/-360 degree endpoints.
-    return max(-PHASE_MAX_ABS_DEG, min(PHASE_MAX_ABS_DEG, phase)), unit
+    return max(-limits.PHASE_MAX_ABS_DEG, min(limits.PHASE_MAX_ABS_DEG, phase)), unit
 
 
 _ADVANCED_MODULATION_PREFIXES = (
@@ -166,7 +180,7 @@ _ADVANCED_MODULATION_PREFIXES = (
 def _advanced_mode_readback_fields(
     commands: tuple[str, ...], *, channel: int = 1
 ) -> dict[str, str]:
-    """Select only the active mode's settings from an already validated SCPI plan."""
+    """Select the active mode and the carrier fields needed for its limits."""
 
     source = f"SOURce{channel}:"
     trigger = f"TRIGger{channel}:"
@@ -215,6 +229,20 @@ def _advanced_mode_readback_fields(
         header, separator, expected = command.partition(" ")
         if separator and any(header.startswith(prefix) for prefix in prefixes):
             selected[header] = expected
+    # Include the carrier values needed to check joint limits. Pulse timing
+    # already has dedicated verification and is passed through by its caller.
+    dependencies = ()
+    if active == "FM" or source + "PM:INTernal:FREQuency" in selected:
+        dependencies = (source + "FREQuency",)
+    elif source + "BURSt:NCYCles" in selected and source + "FUNCtion PULSe" not in commands:
+        dependencies = (source + "FREQuency", source + "FUNCtion:PRBS:BRATe")
+    elif active == "SUM":
+        dependencies = (source + "VOLTage", source + "VOLTage:OFFSet")
+    if dependencies:
+        for command in commands:
+            header, _, value = command.partition(" ")
+            if header in dependencies:
+                selected[header] = value
     if not selected:
         raise WaveformParameterError("No active Advanced Mode settings to verify.")
     return selected
@@ -258,6 +286,84 @@ def _canonical_readback_enum(value: str) -> str:
     return _READBACK_ENUM_ALIASES.get(normalized, normalized)
 
 
+def _validate_advanced_readback(
+    commands: tuple[str, ...], replies: dict[str, str], capabilities: WavegenCapabilities,
+    channel: int, pulse_timing: tuple[Fraction, Fraction, Fraction, Fraction] | None,
+) -> None:
+    """Enforce hard limits even when every reply is close to the requested value."""
+    source = f"SOURce{channel}:"
+    timer = f"TRIGger{channel}:TIMer"
+    mode = next((name for name in _ADVANCED_MODULATION_PREFIXES
+                 if f"{source}{name}:STATe" in replies), None)
+    if mode is None:
+        return  # Sweep and List have separate timing rules.
+
+    def number(header: str, minimum: float | None = None, maximum: float | None = None) -> Fraction:
+        value = Fraction(_parse_scpi_decimal(replies[header]))
+        if (minimum is not None and value < _command_fraction(minimum)
+                or maximum is not None and value > _command_fraction(maximum)):
+            raise WaveformParameterError(f"{header} returned {replies[header].strip()[:80]} outside its permitted range.")
+        return value
+
+    prefix = source + mode + ":"
+    plan = dict(command.split(" ", 1) for command in commands if " " in command)
+    carrier = {"SIN": "sine", "SQUare": "square", "RAMP": "ramp", "TRIangle": "triangle",
+               "PRBS": "prbs", "PULSe": "pulse"}[plan[source + "FUNCtion"]]
+
+    def carrier_rate() -> Fraction:
+        if pulse_timing is not None:
+            return pulse_timing[0]
+        if carrier == "prbs":
+            return number(source + "FUNCtion:PRBS:BRATe", *limits.PRBS_BIT_RATE_RANGE_BPS)
+        return number(source + "FREQuency", limits.MODULATION_MIN_FREQUENCY_HZ,
+                      _modulation_max_frequency(carrier, capabilities))
+
+    internal = prefix + "INTernal:FREQuency"
+    if internal in replies:
+        shape = _MODULATION_SHAPE_READBACK[plan[prefix + "INTernal:FUNCtion"].upper()]
+        frequency = number(internal, limits.MODULATION_MIN_FREQUENCY_HZ,
+                           _modulation_max_frequency(shape, capabilities))
+        if mode == "PM":
+            _validate_pm_frequency(carrier_rate(), frequency)
+
+    if mode == "AM":
+        number(prefix + "DEPTh", 0, limits.AM_MAX_CONFIG_DEPTH_PERCENT)
+    elif mode == "FM":
+        _validate_fm_deviation(carrier, carrier_rate(), number(prefix + "DEViation"), capabilities)
+    elif mode == "PM":
+        _validate_pm_deviation(number(prefix + "DEViation"))
+    elif mode == "FSKey":
+        number(prefix + "INTernal:RATE", limits.FSK_MIN_RATE_HZ, limits.FSK_MAX_RATE_HZ)
+        number(prefix + "FREQuency", limits.MODULATION_MIN_FREQUENCY_HZ,
+               _modulation_max_frequency(carrier, capabilities))
+    elif mode == "BPSK":
+        number(prefix + "INTernal:RATE", limits.BPSK_MIN_RATE_HZ, limits.BPSK_MAX_RATE_HZ)
+        _validate_bpsk_phase_shift(number(prefix + "PHASe"))
+    elif mode == "PWM":
+        if pulse_timing is None:
+            raise WaveformParameterError("PWM verification requires pulse timing readback.")
+        _validate_pwm_deviation(*pulse_timing, number(prefix + "DEViation"))
+    elif mode == "SUM":
+        percent = number(prefix + "AMPLitude", 0, limits.SUM_MAX_AMPLITUDE_PERCENT)
+        load = "50" if plan[f"OUTPut{channel}:LOAD"] == "50" else "high-z"
+        _validate_vpp_levels(number(source + "VOLTage") * (1 + percent / 100),
+                             number(source + "VOLTage:OFFSet"), load, "Sum")
+    elif mode == "BURSt" and prefix + "NCYCles" in replies:
+        rate = carrier_rate()
+        count = number(prefix + "NCYCles")
+        if carrier in {"sine", "square"} and rate > limits.BURST_MAX_SINE_SQUARE_FREQUENCY_HZ:
+            raise WaveformParameterError("Burst carrier exceeds its maximum frequency.")
+        if prefix + "INTernal:PERiod" in replies:
+            duration = number(prefix + "INTernal:PERiod", limits.BURST_MIN_PERIOD_S, limits.BURST_MAX_PERIOD_S)
+        elif timer in replies:
+            duration = number(timer, limits.TRIGGER_MIN_TIMER_S, limits.TRIGGER_MAX_TIMER_S)
+        else:
+            return
+        if (rate < _command_fraction(limits.BURST_MIN_CARRIER_RATE_HZ)
+                or duration < _minimum_burst_period(int(count), rate)):
+            raise WaveformParameterError("Burst period or trigger timer is too short for the carrier.")
+
+
 def _trigger_delay_matches(actual: Fraction, expected: Fraction) -> bool:
     return abs(actual - expected) <= Fraction(1, 1_000_000_000)
 
@@ -298,6 +404,8 @@ def _configuration_readback_matches(header: str, expected: str, response: str) -
         exact = _parse_scpi_decimal(actual)
     except ValueError:
         return False
+    if header.endswith(":BURSt:PHASe"):
+        return exact == Decimal(expected)
     if header.endswith((":BURSt:NCYCles", ":COUNt")):
         return exact == Decimal(expected) and exact == exact.to_integral_value()
     if header.startswith("TRIGger") and header.endswith(":DELay"):

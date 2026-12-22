@@ -85,9 +85,10 @@ def _prepare_output(config: OutputConfig) -> tuple[
         )
 
     # Cross-field rules
-    if has_load and normalized_limits_enabled is True and not (has_low and has_high):
+    if normalized_limits_enabled is True and not (has_low and has_high):
         raise WaveformParameterError(
-            "Output load and voltage limits cannot be enabled without a complete low/high pair."
+            "Enabling output voltage limits requires a complete low/high pair.",
+            internal_reason="output_limits_pair",
         )
     if has_load and (has_low or has_high) and normalized_limits_enabled is None:
         raise WaveformParameterError(

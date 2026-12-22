@@ -268,7 +268,7 @@ def _modulation_source(session, channel, mode):
     return value
 
 
-def _active_other_source(session, channel):
+def _active_other_source(session, channel, *, group_on=False):
     def choice(header, allowed):
         value = visa._canonical_readback_enum(_query(session, header + "?"))
         if value not in allowed:
@@ -278,9 +278,13 @@ def _active_other_source(session, channel):
     mode = visa._select_active_advanced_mode(choice, _source(channel) + ":")
     if mode in {"FSKey", "BPSK"}:
         choice(f"SOURce{channel}:{mode}:SOURce", frozenset({"INTERNAL", "EXTERNAL"}))
-    return mode in {"AM", "FM", "PM", "PWM", "SUM"} and (
-        _modulation_source(session, channel, mode) == f"CH{3-channel}"
-    )
+    if mode not in {"AM", "FM", "PM", "PWM", "SUM"}:
+        return False
+    source = _modulation_source(session, channel, mode)
+    if group_on and source == "INTERNAL" and mode in {"AM", "SUM"}:
+        # Panel settings can include functions outside configuration admission.
+        _read_rate(session, f"SOURce{channel}:{mode}:INTernal:FREQuency?", minimum=0)
+    return source == f"CH{3-channel}"
 
 
 def _tracking_state(tracking, model_id):
@@ -306,7 +310,7 @@ def _tracking_state(tracking, model_id):
     return None, None
 
 
-def _check_topology(session, topology, model_id):
+def _check_topology(session, topology, model_id, *, group_on=False):
     frequency, voltage, tracking, combine = topology
     mode, _reference = _tracking_state(tracking, model_id)
     if mode is None or (
@@ -316,7 +320,7 @@ def _check_topology(session, topology, model_id):
         )
     ) or all(source != "NONE" for source in combine):
         raise WaveformVerificationError("Inconsistent or conflicting dual channel topology.")
-    other_sources = [_active_other_source(session, ch) for ch in (1, 2)]
+    other_sources = [_active_other_source(session, ch, group_on=group_on) for ch in (1, 2)]
     if all(other_sources) or (mode != "OFF" and any(other_sources)):
         raise WaveformVerificationError("Conflicting other-channel modulation routes.")
 
@@ -458,7 +462,7 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                     shape=_coupled_modulation_shape(session, prefix, "FM", source),
                     source="internal" if source == "INTERNAL" else source.lower(),
                 )
-                visa._prepare_fm(carrier, frequency, config, capabilities=caps)
+                visa._prepare_fm(carrier, frequency, config, capabilities=caps, readback=True)
                 duty_frequency = frequency + config.deviation_hz
         if _state(session, prefix + ":PM:STATe?"):
             source = _modulation_source(session, ch, "PM")
@@ -476,7 +480,7 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                     shape=_coupled_modulation_shape(session, prefix, "PM", source),
                     source="internal" if source == "INTERNAL" else source.lower(),
                 )
-                visa._prepare_pm(carrier, frequency, config, capabilities=caps)
+                visa._prepare_pm(carrier, frequency, config, capabilities=caps, readback=True)
                 if source != "INTERNAL":
                     modulation_frequency = visa._other_channel_pm_source_frequency(
                         session, context, 3-ch, frequency_hz=values.get(3-ch)
@@ -542,7 +546,7 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                         shape=_coupled_modulation_shape(session, prefix, "PWM", source),
                         source="internal" if source == "INTERNAL" else source.lower(),
                     )
-                    visa._prepare_pwm(frequency, width, leading, trailing, config, capabilities=caps)
+                    visa._prepare_pwm(frequency, width, leading, trailing, config, capabilities=caps, readback=True)
         _check_burst_settings(session, context, ch, carrier, burst_rate)
 
 
@@ -1016,7 +1020,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
             return {"output_states": actual, "output_state": "off"}
         _require_off(session, channels)
         topology = _topology(session)
-        _check_topology(session, topology, context.identity.canonical_model_id)
+        _check_topology(session, topology, context.identity.canonical_model_id, group_on=True)
         frequency, voltage, tracking, combined = topology
         tracking_mode, _reference = _tracking_state(
             tracking, context.identity.canonical_model_id)
@@ -1198,7 +1202,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         selected = plan["channel"]
         original = tuple(command.replace(f"SOURce{selected}:", "SOURce1:").replace(
             f"TRIGger{selected}:", "TRIGger1:"
-        ) for command in commands)
+        ).replace(f"OUTPut{selected}:", "OUTPut1:") for command in commands)
         # Reuse the independent configuration's explicit-delay pre-write gate.
         # The existing joint error check below still checks the queue after writes.
         visa._check_trigger_delay_configuration(session, original, before_writes=True)
@@ -1229,7 +1233,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         )
     _error_free(session)
     _require_off(session, channels)
-    result = _status(session, context)
+    result = _status(session, context, exact_frequency=plan.get("waveform") == "pulse")
     _require_status_off(result, channels)
     actual_topology = _status_topology(result)
     _verify_topology_transition((frequency, voltage, tracking, combine), actual_topology,
@@ -1266,6 +1270,14 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
     elif action == "configure-tracked-waveform":
         tracking_mode, _reference = _tracking_state(
             tracking, context.identity.canonical_model_id)
+        # Keep the unrounded Pulse rates for PWM and Burst limits. The
+        # tracking comparison and public channel status use floats.
+        pulse_rates = {}
+        if plan["waveform"] == "pulse":
+            for key, status in result["channel_status"].items():
+                if status["frequency_hz"] is not None:
+                    pulse_rates[key] = status["frequency_hz"]
+                    status["frequency_hz"] = float(status["frequency_hz"])
         settings = _verify_tracking_pair(session, context, result, tracking_mode == "INV")
         wave = _tracked_plan(context.identity.canonical_model_id, arguments)
         for ch in (1, 2):
@@ -1307,7 +1319,18 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                     {key.replace(f"SOURce{selected}:", f"SOURce{ch}:"): value for key, value in fields.items()},
                     label="Tracked waveform")
             if has_advanced:
-                visa._verify_advanced_mode_configuration(session, context, original, selected_channel=ch)
+                pulse_timing = None
+                if plan["waveform"] == "pulse":
+                    pulse = settings[ch][0]
+                    pulse_timing = (
+                        pulse_rates[str(ch)],
+                        Fraction(pulse["PULSe:WIDTh"]),
+                        Fraction(pulse["PULSe:TRANsition:LEADing"]),
+                        Fraction(pulse["PULSe:TRANsition:TRAiling"]),
+                    )
+                visa._verify_advanced_mode_configuration(
+                    session, context, original, selected_channel=ch, pulse_timing=pulse_timing,
+                )
             for command in original:
                 if command.endswith(":STATe OFF"):
                     header = command.split(" ", 1)[0]

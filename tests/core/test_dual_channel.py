@@ -268,6 +268,34 @@ def test_tracking_release_requires_same_reference_channel(model, reference):
         "1": "off", "2": "off"}
 
 
+def test_interrupted_tracking_sequence_reports_failed_sync_recovery(joint, monkeypatch):
+    state, options, _ = joint
+    write, query = SimulatedResource.write, SimulatedResource.query
+
+    def change_sync(self, command):
+        if command == "OUTPut:SYNC OFF":
+            raise OSError()
+        result = write(self, command)
+        if command == "SOURce1:TRACk ON":
+            state.sync_enabled = True
+        return result
+
+    def interrupt(self, command):
+        if command == "OUTPut:SYNC?" and state.sync_enabled:
+            raise KeyboardInterrupt
+        return query(self, command)
+
+    monkeypatch.setattr(SimulatedResource, "write", change_sync)
+    monkeypatch.setattr(SimulatedResource, "query", interrupt)
+    document = {"version": 1, "steps": [{"action": "configure-tracking", "arguments": {"mode": "on"}}]}
+    with pytest.raises(SoftwareSequenceError) as caught:
+        run_software_sequence(document, **options)
+    assert caught.value.code == "interrupted"
+    assert state.sync_enabled
+    assert caught.value.details["cleanup"]["confirmed_off_channels"] == [1, 2]
+    assert any("Sync" in message for message in caught.value.cleanup_errors)
+
+
 def test_tracking_software_sequence_reference_channel(joint):
     state, options, _ = joint
 
@@ -1935,6 +1963,8 @@ def test_group_on_preserves_current_non_cw_and_nonperiodic_modes(joint, monkeypa
     ("output", "pwm", "external", "pwm_deviation_s", 0.0002),
     ("output", "am", "external", "am_depth_percent", -1),
     ("output", "sum", "external", "sum_amplitude_percent", -1),
+    ("output", "am", "internal", "am_internal_frequency_hz", -1),
+    ("output", "sum", "internal", "sum_internal_frequency_hz", -1),
 ])
 def test_joint_modulation_validates_active_parameters_before_writes(
     joint, monkeypatch, operation, kind, source, field, invalid,

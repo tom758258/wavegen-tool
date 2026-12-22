@@ -4192,6 +4192,40 @@ def test_configure_output_happy_path_exact_plan():
     assert session.writes == list(result.commands)
 
 
+@pytest.mark.parametrize("state, error", [("1", WaveformParameterError), ("?", StatusQueryError), ("0", None)])
+def test_load_change_requires_confirmed_disabled_limits_or_explicit_state(state, error):
+    session = FakeSession(
+        response="Keysight Technologies,33512B,MY00000000,1.00",
+        responses_by_command={"SOURce2:VOLTage:LIMit:STATe?": state},
+    )
+    factory = RecordingFactory(FakeManager(session))
+    if error:
+        with pytest.raises(error):
+            configure_output(USB_RESOURCE, OutputConfig(load=1000), channel=2, resource_manager_factory=factory)
+        assert not session.writes
+    else:
+        configure_output(USB_RESOURCE, OutputConfig(load=1000), channel=2, resource_manager_factory=factory)
+        assert session.writes == ["OUTPut2 OFF", "OUTPut2:LOAD 1000", "OUTPut2 OFF"]
+
+
+def test_incomplete_load_change_warns_without_reenabling_limits():
+    session = FakeSession(close_error=OSError())
+    write = session.write
+
+    def fail_high(command):
+        if command.startswith("SOURce1:VOLTage:LIMit:HIGH "):
+            raise OSError()
+        write(command)
+
+    session.write = fail_high
+    config = OutputConfig(load=1000, voltage_limit_low=-1, voltage_limit_high=1, voltage_limits_enabled=True)
+    with pytest.raises(VisaWriteError, match="voltage limits") as caught:
+        configure_output(USB_RESOURCE, config, resource_manager_factory=RecordingFactory(FakeManager(session)))
+    assert "SOURce1:VOLTage:LIMit:STATe OFF" in session.writes
+    assert "SOURce1:VOLTage:LIMit:STATe ON" not in session.writes
+    assert caught.value.cleanup_errors
+
+
 def test_configure_output_polarity_only_does_not_disable_limits():
     config = OutputConfig(polarity="inverted")
     result = dry_run_output("keysight-33512b", config, channel=1)
@@ -4220,6 +4254,7 @@ def test_configure_output_load_only_and_high_z():
         (OutputConfig(voltage_limit_low=1), False),
         (OutputConfig(voltage_limit_high=1), False),
         (OutputConfig(), False),
+        (OutputConfig(voltage_limits_enabled=True), False),
         (OutputConfig(load=1000, voltage_limits_enabled=True), False),
         (OutputConfig(load=1000, voltage_limit_low=-1, voltage_limit_high=1), False),
         (OutputConfig(voltage_limit_low=1, voltage_limit_high=1), False),
@@ -4685,6 +4720,69 @@ def test_advanced_mode_readback_compares_modulation_shape(response, matches):
     assert query in session.queries
     assert "OUTPut1 ON" not in session.writes
     assert session.close_calls == manager.close_calls == 1
+
+
+@pytest.mark.parametrize("configure, frequency, options", [
+    (configure_sine, 1000, {"pm": PMConfig(49.99999999999999, 5)}),
+    (configure_sine, 19999999.999999996, {"fm": FMConfig(10, 100000.00000000373)}),
+    (configure_pulse, 1000, {"pulse_width_s": 0.0002, "edge_time_s": 1e-8,
+                             "pwm": PWMConfig(2, 0.00019998399999999997)}),
+])
+def test_modulation_rejects_unsafe_rounded_commands_before_io(configure, frequency, options):
+    factory = Mock(spec=SimulatedResourceManagerFactory, model_id="keysight-33512b")
+    with pytest.raises(WaveformParameterError):
+        configure(USB_RESOURCE, frequency, 0.1, **options, resource_manager_factory=factory)
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("options, query, reply", [
+    ({"burst": CountedBurstConfig(1, 0.001001)}, "SOURce1:BURSt:INTernal:PERiod?", "0.00100099"),
+    ({"burst": CountedBurstConfig(1, trigger_source="timer", trigger_timer_s=0.001001)},
+     "TRIGger1:TIMer?", "0.00100099999999999999"),
+    ({"burst": GatedBurstConfig(start_phase_deg=45.1)}, "SOURce1:BURSt:PHASe?", "45.1001"),
+    ({"am": AMConfig(10, 100)}, "SOURce1:AM:DEPTh?", "100.001"),
+    ({"fm": FMConfig(10, 1000)}, "SOURce1:FM:DEViation?", "1000.01"),
+    ({"pm": PMConfig(49.999, 5)}, "SOURce1:PM:INTernal:FREQuency?", "50"),
+    ({"fsk": FSKConfig(2000, 1e6)}, "SOURce1:FSKey:INTernal:RATE?", "1000001"),
+    ({"bpsk": BPSKConfig(360, 10)}, "SOURce1:BPSK:PHASe?", "360.01"),
+    ({"sum": SumConfig(10, 100)}, "SOURce1:SUM:AMPLitude?", "100.001"),
+])
+def test_advanced_readback_tolerance_cannot_override_limits(options, query, reply):
+    session = EchoAdvancedReadbackSession(responses_by_command={query: reply})
+    with pytest.raises(WaveformVerificationError):
+        configure_sine(USB_RESOURCE, 1000, 0.1, **options, verify_readback=True,
+                       resource_manager_factory=RecordingFactory(FakeManager(session)))
+    assert query in session.queries
+    assert "OUTPut1 ON" not in session.writes
+
+
+@pytest.mark.parametrize("options, query, reply, valid", [
+    ({"pwm": PWMConfig(2, 0.000199983)}, "SOURce1:PWM:DEViation?", "0.00019998399999999999", True),
+    ({"pwm": PWMConfig(2, 0.000199983)}, "SOURce1:PWM:DEViation?", "0.000199984", False),
+    ({"burst": CountedBurstConfig(1, 0.001001)}, "SOURce1:FREQuency?", "999.99999999999999999", False),
+])
+def test_pulse_advanced_readback_preserves_timing_precision(options, query, reply, valid):
+    session = EchoAdvancedReadbackSession(responses_by_command={
+        **PULSE_RESPONSES,
+        "SOURce1:FREQuency?": "1000",
+        "SOURce1:FUNCtion:PULSe:WIDTh?": "0.0002",
+        "SOURce1:FUNCtion:PULSe:TRANsition?": "1e-8",
+        query: reply,
+    })
+
+    def configure():
+        return configure_pulse(
+            USB_RESOURCE, 1000, 0.1, 0.0002, edge_time_s=1e-8, **options, verify_readback=True,
+            resource_manager_factory=RecordingFactory(FakeManager(session)),
+        )
+
+    if valid:
+        assert configure().output_state == "off"
+    else:
+        with pytest.raises(WaveformVerificationError) as caught:
+            configure()
+        assert caught.value.output_state == "off"
+    assert session.queries.count(query) == 1
 
 
 def test_advanced_mode_readback_queries_written_settings_in_same_session():

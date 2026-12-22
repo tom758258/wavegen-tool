@@ -56,6 +56,12 @@ from wavegen_tool_core.capabilities import WavegenCapabilities
 from wavegen_tool_core.errors import WaveformParameterError
 
 
+def _modulation_max_frequency(shape: str, capabilities: WavegenCapabilities) -> float:
+    if shape in {"sine", "square"}:
+        return capabilities.max_sine_square_pulse_noise_frequency_hz
+    return RAMP_TRIANGLE_MAX_FREQUENCY_HZ
+
+
 def _normalize_modulation_shape_and_frequency(
     shape: object,
     value: object,
@@ -72,11 +78,7 @@ def _normalize_modulation_shape_and_frequency(
         "modulation frequency",
         waveform=modulation,
     )
-    maximum_frequency = (
-        capabilities.max_sine_square_pulse_noise_frequency_hz
-        if shape in {"sine", "square"}
-        else RAMP_TRIANGLE_MAX_FREQUENCY_HZ
-    )
+    maximum_frequency = _modulation_max_frequency(shape, capabilities)
     if not MODULATION_MIN_FREQUENCY_HZ <= frequency <= maximum_frequency:
         raise WaveformParameterError(
             f"{modulation} modulation frequency must be between 0.000001 Hz and "
@@ -187,20 +189,18 @@ def _validate_frequency_modulation_carrier(carrier: str, mode: str) -> None:
 
 
 def _validate_fm_deviation(
-    carrier: str, carrier_frequency: float, deviation: float,
+    carrier: str, carrier_frequency: float | Fraction, deviation: float | Fraction,
     capabilities: WavegenCapabilities,
 ) -> None:
-    function_maximum = (
-        capabilities.max_sine_square_pulse_noise_frequency_hz
-        if carrier in {"sine", "square"}
-        else RAMP_TRIANGLE_MAX_FREQUENCY_HZ
-    )
+    function_maximum = _modulation_max_frequency(carrier, capabilities)
     maximum_deviation = min(
         FM_MAX_DEVIATION_HZ,
         carrier_frequency,
-        function_maximum + FM_UPPER_FREQUENCY_MARGIN_HZ - carrier_frequency,
+        Fraction(function_maximum + FM_UPPER_FREQUENCY_MARGIN_HZ) - carrier_frequency,
     )
-    if not MODULATION_MIN_FREQUENCY_HZ <= deviation <= maximum_deviation:
+    minimum = (_command_fraction(MODULATION_MIN_FREQUENCY_HZ)
+               if isinstance(deviation, Fraction) else MODULATION_MIN_FREQUENCY_HZ)
+    if not minimum <= deviation <= maximum_deviation:
         raise WaveformParameterError(
             "FM deviation must be at least 0.000001 Hz and no more "
             "than the minimum of 15000000 Hz, the carrier frequency, and the "
@@ -214,6 +214,7 @@ def _prepare_fm(
     config: FMConfig | None,
     *,
     capabilities: WavegenCapabilities,
+    readback: bool = False,
 ) -> tuple[FMConfig | None, tuple[str, ...]]:
     if config is None:
         return None, ()
@@ -233,6 +234,10 @@ def _prepare_fm(
         waveform="FM",
     )
     _validate_fm_deviation(carrier, carrier_frequency, deviation, capabilities)
+    if not readback:
+        _validate_fm_deviation(
+            carrier, _command_fraction(carrier_frequency), _command_fraction(deviation), capabilities,
+        )
 
     normalized = FMConfig(
         modulation_frequency_hz=modulation_frequency,
@@ -249,10 +254,17 @@ def _prepare_fm(
     return normalized, commands
 
 
-def _validate_pm_deviation(deviation: float) -> None:
+def _validate_pm_deviation(deviation: float | Fraction) -> None:
     if not 0 <= deviation <= PHASE_MODULATION_MAX_DEG:
         raise WaveformParameterError(
             "PM deviation must be between 0 and 360 degrees."
+        )
+
+
+def _validate_pm_frequency(carrier: float | Fraction, modulation: float | Fraction) -> None:
+    if carrier <= 20 * modulation:
+        raise WaveformParameterError(
+            "PM carrier frequency must be greater than 20 times the modulation frequency."
         )
 
 
@@ -262,6 +274,7 @@ def _prepare_pm(
     config: PMConfig | None,
     *,
     capabilities: WavegenCapabilities,
+    readback: bool = False,
 ) -> tuple[PMConfig | None, tuple[str, ...]]:
     if config is None:
         return None, ()
@@ -281,10 +294,10 @@ def _prepare_pm(
         waveform="PM",
     )
     _validate_pm_deviation(deviation)
-    if modulation_frequency is not None and carrier_frequency <= 20 * modulation_frequency:
-        raise WaveformParameterError(
-            "PM carrier frequency must be greater than 20 times the modulation frequency."
-        )
+    if modulation_frequency is not None:
+        _validate_pm_frequency(carrier_frequency, modulation_frequency)
+        if not readback:
+            _validate_pm_frequency(_command_fraction(carrier_frequency), _command_fraction(modulation_frequency))
 
     normalized = PMConfig(
         modulation_frequency_hz=modulation_frequency,
@@ -350,7 +363,7 @@ def _prepare_fsk(
     return normalized, commands
 
 
-def _validate_bpsk_phase_shift(phase_shift: float) -> None:
+def _validate_bpsk_phase_shift(phase_shift: float | Fraction) -> None:
     if not 0 <= phase_shift <= PHASE_MODULATION_MAX_DEG:
         raise WaveformParameterError(
             "BPSK phase shift must be between 0 and 360 degrees."
@@ -390,8 +403,8 @@ def _prepare_bpsk(
 
 
 def _validate_pwm_deviation(
-    carrier_frequency_hz: float, pulse_width_s: float,
-    leading_edge_s: float, trailing_edge_s: float, deviation: float,
+    carrier_frequency_hz: float | Fraction, pulse_width_s: float | Fraction,
+    leading_edge_s: float | Fraction, trailing_edge_s: float | Fraction, deviation: float | Fraction,
 ) -> None:
     if not 0 <= deviation <= PWM_MAX_DEVIATION_S:
         raise WaveformParameterError(
@@ -399,13 +412,9 @@ def _validate_pwm_deviation(
         )
 
     period = 1 / carrier_frequency_hz
-    edge_allowance = 0.8 * leading_edge_s + 0.8 * trailing_edge_s
-    maximum_deviation = min(
-        pulse_width_s - PULSE_MIN_WIDTH_S,
-        period - pulse_width_s - PULSE_MIN_WIDTH_S,
-        pulse_width_s - edge_allowance,
-        period - pulse_width_s - edge_allowance,
-    )
+    edge_allowance = Fraction(4, 5) * leading_edge_s + Fraction(4, 5) * trailing_edge_s
+    margin = max(_command_fraction(PULSE_MIN_WIDTH_S), edge_allowance)
+    maximum_deviation = min(pulse_width_s, period - pulse_width_s) - margin
     if maximum_deviation <= 0 or deviation >= maximum_deviation:
         raise WaveformParameterError(
             "PWM width deviation must be strictly less than the available "
@@ -421,6 +430,7 @@ def _prepare_pwm(
     config: PWMConfig | None,
     *,
     capabilities: WavegenCapabilities,
+    readback: bool = False,
 ) -> tuple[PWMConfig | None, tuple[str, ...]]:
     if config is None:
         return None, ()
@@ -436,6 +446,12 @@ def _prepare_pwm(
     _validate_pwm_deviation(
         carrier_frequency_hz, pulse_width_s, leading_edge_s, trailing_edge_s, deviation,
     )
+    if not readback:
+        _validate_pwm_deviation(
+            _command_fraction(carrier_frequency_hz), _command_fraction(pulse_width_s),
+            _command_fraction(leading_edge_s), _command_fraction(trailing_edge_s),
+            _command_fraction(deviation),
+        )
 
     normalized = PWMConfig(
         modulation_frequency_hz=modulation_frequency,
@@ -483,6 +499,8 @@ def _prepare_sum(
 
     effective_vpp = amplitude_vpp * (1 + amplitude_percent / 100)
     _validate_vpp_levels(effective_vpp, offset_v, load, f"{carrier.title()} Sum")
+    command_vpp = _command_fraction(amplitude_vpp) * (1 + _command_fraction(amplitude_percent) / 100)
+    _validate_vpp_levels(command_vpp, _command_fraction(offset_v), load, f"{carrier.title()} Sum")
 
     normalized = SumConfig(
         modulation_frequency_hz=frequency,
@@ -498,6 +516,10 @@ def _prepare_sum(
         "SOURce1:SUM:STATe ON",
     )
     return normalized, commands
+
+
+def _minimum_burst_period(count: int, rate: Fraction) -> Fraction:
+    return count / rate + _command_fraction(BURST_PERIOD_MARGIN_S)
 
 
 def _prepare_counted_burst(
@@ -573,7 +595,7 @@ def _prepare_counted_burst(
                 "Burst carrier frequency or PRBS bit rate must be at least 0.002001 Hz."
             )
         rate = carrier_rate_hz if readback else _command_fraction(carrier_rate_hz)
-        minimum_period = config.count / rate + _command_fraction(BURST_PERIOD_MARGIN_S)
+        minimum_period = _minimum_burst_period(config.count, rate)
     if (
         carrier in {"sine", "square"}
         and carrier_rate_hz > BURST_MAX_SINE_SQUARE_FREQUENCY_HZ

@@ -4846,7 +4846,7 @@ def configure_pulse(
             trailing_edge,
             normalized_load,
             phase,
-            commands,
+            carrier_plan,
             normalized_am,
             am_commands,
             normalized_pwm,
@@ -4856,7 +4856,7 @@ def configure_pulse(
             normalized_burst,
             burst_commands,
         ) = prepare_configuration(capabilities)
-        commands = _channelize_commands(commands, selected_channel)
+        commands = _channelize_commands(carrier_plan, selected_channel)
         advanced_commands = (*am_commands, *pwm_commands, *sum_commands, *burst_commands)
         channel_advanced = _channelize_commands(advanced_commands, selected_channel)
         other = _other_channel_modulation_precheck(session, (*commands, *channel_advanced), selected_channel, context)
@@ -4942,14 +4942,14 @@ def configure_pulse(
             session,
             f"{source_prefix}:FREQuency?",
             "frequency",
-            _parse_pulse_verification_number,
+            _readback._parse_pulse_timing,
             output_state=output_state,
         )
         readback_width = _query_pulse_verification(
             session,
             f"{source_prefix}:FUNCtion:PULSe:WIDTh?",
             "pulse width",
-            _parse_pulse_verification_number,
+            _readback._parse_pulse_timing,
             output_state=output_state,
         )
         if edge_time is not None:
@@ -4957,7 +4957,7 @@ def configure_pulse(
                 session,
                 f"{source_prefix}:FUNCtion:PULSe:TRANsition?",
                 "BOTH edge",
-                _parse_pulse_verification_number,
+                _readback._parse_pulse_timing,
                 output_state=output_state,
             )
             readback_leading = readback_edge
@@ -4967,14 +4967,14 @@ def configure_pulse(
                 session,
                 f"{source_prefix}:FUNCtion:PULSe:TRANsition:LEADing?",
                 "leading edge",
-                _parse_pulse_verification_number,
+                _readback._parse_pulse_timing,
                 output_state=output_state,
             )
             readback_trailing = _query_pulse_verification(
                 session,
                 f"{source_prefix}:FUNCtion:PULSe:TRANsition:TRAiling?",
                 "trailing edge",
-                _parse_pulse_verification_number,
+                _readback._parse_pulse_timing,
                 output_state=output_state,
             )
         readback_phase = _query_pulse_verification(
@@ -5056,16 +5056,16 @@ def configure_pulse(
         _check_trigger_delay_configuration(
             session, advanced_commands, before_writes=False, output_state=output_state,
         )
+        pulse_timing = (readback_frequency, readback_width, readback_leading, readback_trailing)
         if other:
             _verify_other_channel_modulation(
-                session, context, advanced_commands, selected_channel, carrier_commands=commands
+                session, context, (*carrier_plan, *advanced_commands), selected_channel,
+                pulse_timing=pulse_timing,
             )
         elif verify_readback:
             _verify_advanced_mode_configuration(
-                session,
-                context,
-                advanced_commands,
-                selected_channel=selected_channel, output_state=output_state,
+                session, context, (*carrier_plan, *advanced_commands),
+                selected_channel=selected_channel, output_state=output_state, pulse_timing=pulse_timing,
             )
         if recovering and not other:
             _verify_other_channel_release(session, selected_channel)
@@ -5074,10 +5074,10 @@ def configure_pulse(
             offset,
             edge_time,
             normalized_load,
-            readback_frequency,
-            readback_width,
-            readback_leading,
-            readback_trailing,
+            float(readback_frequency),
+            float(readback_width),
+            float(readback_leading),
+            float(readback_trailing),
             readback_phase,
             normalized_am,
             normalized_pwm,
@@ -5687,6 +5687,7 @@ def _attempt_sync_off(session: VisaSession, error: WavegenError | KeyboardInterr
         if isinstance(error, WavegenError):
             error.attach_cleanup_errors(error.cleanup_errors + (failure,))
         else:
+            error.cleanup_errors = (*getattr(error, "cleanup_errors", ()), failure)
             error.args = (f"{error} {failure}".strip(),)
     return failure is None
 
@@ -5825,30 +5826,47 @@ def configure_output(
 ) -> OutputConfigurationResult:
     """Validate and configure selected-channel output load/polarity/limits/autorange."""
 
-    def prepare_configuration(
-        capabilities: WavegenCapabilities,
-    ) -> tuple[tuple[object, ...], tuple[str, ...]]:
-        values = _prepare_output(config)
-        return values[:-1], values[-1]
+    load, polarity, low, high, limits_enabled, autorange_enabled, commands = _prepare_output(config)
 
-    context, prepared = _prepare_and_write_to_supported_instrument(
+    def apply_output(session: VisaSession, context: IdentificationResult) -> tuple[str, ...]:
+        capabilities = _capabilities_for_identity(context.identity)
+        selected = _validate_channel(channel, capabilities, context.identity.model)
+        _check_independent_channel_guard(session, capabilities, context)
+        limit_state = f"SOURce{selected}:VOLTage:LIMit:STATe"
+        if load is not None and limits_enabled is None:
+            if _readback_choice(session, limit_state + "?", _SYNC_STATE_REPLIES) == "on":
+                raise WaveformParameterError(
+                    "To change load with voltage limits enabled, explicitly disable limits "
+                    "or enable them with a complete low/high pair.",
+                    internal_reason="output_load_limits",
+                )
+        channel_commands = _channelize_commands(commands, selected)
+        limits_off_attempted = False
+        for command in channel_commands:
+            # A failed write may already have reached the instrument. Never
+            # restore limits automatically over a partially updated range.
+            if command == limit_state + " OFF":
+                limits_off_attempted = True
+            try:
+                session.write(command)
+            except Exception as exc:
+                if not limits_off_attempted:
+                    raise
+                raise VisaWriteError(
+                    f"Channel {selected} output update failed. The voltage limits may be OFF. "
+                    "Read back and confirm the load, both bounds and limit state before enabling output.",
+                    internal_reason="output_limits_unconfirmed",
+                ) from exc
+        return channel_commands
+
+    context, channel_commands = _run_on_supported_instrument(
         resource,
         backend,
-        prepare_configuration,
-        channel=channel,
-        independent_channel_guard=True,
+        apply_output,
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
     )
-    (
-        load,
-        polarity,
-        low,
-        high,
-        limits_enabled,
-        autorange_enabled,
-    ) = prepared
     return OutputConfigurationResult(
         resource=context.resource,
         backend=context.backend,
@@ -5862,7 +5880,7 @@ def configure_output(
         voltage_limit_high=high,
         voltage_limits_enabled=limits_enabled,
         autorange_enabled=autorange_enabled,
-        commands=_channelize_commands(_prepare_output(config)[-1], channel),
+        commands=channel_commands,
     )
 
 
@@ -5945,7 +5963,7 @@ def _validate_pulse_edge_maximum(
 def _verify_pulse_readback(
     field: str,
     requested: float,
-    actual: float,
+    actual: float | Fraction,
     *,
     rel_tolerance: float,
     abs_tolerance: float,
@@ -5960,7 +5978,7 @@ def _verify_pulse_readback(
         return
     raise WaveformVerificationError(
         f"Pulse readback mismatch for {field}: requested "
-        f"{_format_scpi_number(requested)}, actual {_format_scpi_number(actual)}.",
+        f"{_format_scpi_number(requested)}, actual {_format_scpi_number(float(actual))}.",
         backend=context.backend,
         transport=context.transport,
         identity=context.identity,
@@ -6650,15 +6668,25 @@ def _verify_advanced_mode_configuration(
     *,
     selected_channel: int,
     output_state: str | None = None,
-) -> None:
+    pulse_timing: tuple[Fraction, Fraction, Fraction, Fraction] | None = None,
+) -> dict[str, str]:
     """Independently compare active mode settings without changing output state."""
 
-    fields = _advanced_mode_readback_fields(commands, channel=1)
-    _verify_configuration_readback(
-        session, context,
-        dict(zip(_channelize_commands(tuple(fields), selected_channel), fields.values())),
-        label="Advanced Mode", output_state=output_state,
+    plan = _channelize_commands(commands, selected_channel)
+    fields = _advanced_mode_readback_fields(plan, channel=selected_channel)
+    replies = _verify_configuration_readback(
+        session, context, fields, label="Advanced Mode", output_state=output_state,
     )
+    try:
+        _readback._validate_advanced_readback(
+            plan, replies, _capabilities_for_identity(context.identity), selected_channel, pulse_timing,
+        )
+    except WaveformParameterError as exc:
+        raise WaveformVerificationError(
+            f"Channel {selected_channel} Advanced Mode readback is invalid. {exc}",
+            output_state=output_state,
+        ) from exc
+    return replies
 
 
 def _verify_waveform_configuration(
@@ -6683,7 +6711,8 @@ def _verify_waveform_configuration(
 def _verify_configuration_readback(
     session: VisaSession, context: IdentificationResult, fields: dict[str, str], *,
     label: str, output_state: str | None = None,
-) -> None:
+) -> dict[str, str]:
+    replies = {}
     # Fields describe one channel. A successful OFF write alone is not an observation.
     sweep_endpoint = None
     for header, expected in fields.items():
@@ -6723,6 +6752,8 @@ def _verify_configuration_readback(
                     identity=context.identity, output_state=output_state,
                 )
             sweep_endpoint = endpoint
+        replies[header] = actual
+    return replies
 
 
 def _check_trigger_delay_configuration(
@@ -6909,7 +6940,7 @@ def _other_channel_modulation_precheck(session, commands, channel, context):
 
 
 def _verify_other_channel_modulation(
-    session, context, commands, selected_channel, *, carrier_commands=None
+    session, context, commands, selected_channel, *, pulse_timing=None
 ):
     from .dual_channel import (
         _check_levels, _check_other_channel_frequency, _equal, _error_free,
@@ -6917,13 +6948,13 @@ def _verify_other_channel_modulation(
     )
 
     _error_free(session)
-    _verify_advanced_mode_configuration(session, context, commands, selected_channel=selected_channel)
+    verified = _verify_advanced_mode_configuration(
+        session, context, commands, selected_channel=selected_channel, pulse_timing=pulse_timing,
+    )
     _require_off(session, (1, 2))
     # A successful modulation readback is not sufficient if a carrier write
-    # was ignored or clipped. Pulse already checks timing before enabling its
-    # advanced mode; use its separate, channelized carrier plan here too.
-    if carrier_commands is None:
-        carrier_commands = _channelize_commands(commands, selected_channel)
+    # was ignored or clipped. Check the remaining carrier fields once.
+    carrier_commands = _channelize_commands(commands, selected_channel)
     settings = dict(command.split(" ", 1) for command in carrier_commands if " " in command)
     prefix = f"SOURce{selected_channel}:"
     function = prefix + "FUNCtion"
@@ -6937,7 +6968,7 @@ def _verify_other_channel_modulation(
         for suffix in ("FREQuency", "VOLTage:UNIT", "VOLTage", "VOLTage:OFFSet",
                        "PHASe", "FUNCtion:SQUare:DCYCle", "FUNCtion:RAMP:SYMMetry",
                        "FUNCtion:PULSe:WIDTh")
-        if prefix + suffix in settings
+        if prefix + suffix in settings and prefix + suffix not in verified
     }
     _verify_configuration_readback(session, context, fields, label="Other-channel carrier", output_state="off")
     _check_other_channel_frequency(session, context, selected_channel)
