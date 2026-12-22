@@ -63,6 +63,7 @@ def test_launcher_preferences_round_trip_and_fall_back(monkeypatch, tmp_path):
     assert set(directory.iterdir()) == before
 
 
+@pytest.mark.posix_only
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows uses APPDATA")
 def test_launcher_preferences_ignore_relative_xdg_config_home(monkeypatch, tmp_path):
     home, first, second = (tmp_path / name for name in ("home", "first", "second"))

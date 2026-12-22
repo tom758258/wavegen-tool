@@ -56,6 +56,7 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = [
     "frontend_node: WebUI frontend runtime tests requiring Node.js",
+    "posix_only: tests requiring POSIX behavior (excluded from Windows release acceptance)",
     "hardware: tests requiring real instrument hardware (excluded from release acceptance)",
 ]
 

@@ -2927,6 +2927,7 @@ def test_preflight_failure_reasons_come_from_new_shareable_report(artifact_root)
             assert result[name] == [], name
 
 
+@pytest.mark.posix_only
 def test_preflight_pointer_under_nonenumerable_root(artifact_root, fake_git):
     # Integration: _preflight pre-created write+execute only. Preflight
     # still creates its run directory under it, publishes, and writes

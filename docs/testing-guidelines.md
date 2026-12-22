@@ -146,10 +146,8 @@ behavior with fake VISA or the Core simulator; see
 
 ## Release Acceptance
 
-Formal release acceptance always runs the complete hardware-free suite in the
-current run: the fixed `pytest tests -m "not hardware"` command (only
-explicitly `hardware`-marked cases may be deselected; unexpected deselection,
-skips, missing or zero cases block acceptance), then the Desktop Node tests.
+Formal release acceptance runs every hardware-free pytest case applicable to
+Windows in the current run, followed by the Desktop Node tests.
 Results from earlier runs, caches or CI are never reused, and there is no
 test-mode selection. After the tests pass, acceptance builds once from a
 source snapshot bound to the checked clean HEAD, verifies distribution
@@ -189,18 +187,20 @@ acceptance's complete hardware-free suite; daily CI adds no step for them.
 
 ### Formal Acceptance
 
-Every formal acceptance run executes the complete hardware-free test suite in
+Every formal acceptance run executes the full Windows hardware-free suite in
 that run; results from earlier runs, caches or CI are never reused. There is
 no test-mode selection. The fixed pytest command is:
 
 ```powershell
-.\.venv\Scripts\python.exe -E -s -m pytest tests -q -rs -m "not hardware" `
+.\.venv\Scripts\python.exe -E -s -m pytest tests -q -rs -m "not hardware and not posix_only" `
   --strict-markers -p no:cacheprovider -p scripts._required_pytest `
   --basetemp <run>\pytest-no-hardware --junitxml <run>\release-pytest.xml
 ```
 
-Only cases explicitly marked `hardware` may be deselected. Unexpected
-deselection, skips, missing or zero cases, and failures block acceptance.
+The release plugin allows deselection of `hardware` cases on all platforms
+and `posix_only` cases only on Windows. Reserve `posix_only` for tests that
+require POSIX behavior. Unexpected deselection, skips, missing or zero cases,
+errors and failures block acceptance.
 Desktop Node tests run after pytest. Optional `-OutputRoot` selects the
 acceptance output directory below `.tmp_tests/`.
 

@@ -13,6 +13,7 @@ import tempfile
 import tarfile
 from pathlib import Path
 from unittest.mock import Mock
+import xml.etree.ElementTree as ET
 import zipfile
 
 import pytest
@@ -108,7 +109,7 @@ def test_required_desktop_node_suite(tmp_path, monkeypatch, outcome):
     def run(*args, **kwargs):
         assert args[0] == acceptance.PYTHON
         assert args[1:13] == ("-E", "-s", "-m", "pytest", "tests", "-q", "-rs",
-                              "-m", "not hardware", "--strict-markers",
+                              "-m", "not hardware and not posix_only", "--strict-markers",
                               "-p", "no:cacheprovider")
         assert args[13:15] == ("-p", "scripts._required_pytest")
         assert Path(args[args.index("--basetemp") + 1]).name == "pytest-no-hardware"
@@ -191,16 +192,30 @@ def test_required_collection_cannot_be_filtered(tmp_path, monkeypatch):
         "import pytest\n"
         "def test_selected(): pass\n"
         "def test_other(): pass\n"
-        "@pytest.mark.hardware\ndef test_hardware(): pass\n",
+        "@pytest.mark.hardware\ndef test_hardware(): pass\n"
+        "@pytest.mark.posix_only\ndef test_posix(): pass\n",
         encoding="utf-8")
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                "-p", "scripts._required_pytest", "--basetemp", str(tmp_path / "nested"),
                str(cases)]
-    for extra, expected in ((["-m", "not hardware"], 0), (["-k", "selected"], 4),
-                            (["-m", "not hardware", "-k", "selected"], 4)):
+    report = tmp_path / "cases.xml"
+    command.extend(["--strict-markers", "--junitxml", str(report)])
+    windows_filter = ["-m", "not hardware and not posix_only"]
+    required = {"test_selected", "test_other"}
+    for extra, expected in (
+        (["-m", "not hardware"], required | {"test_posix"}),
+        (windows_filter, required if sys.platform == "win32" else None),
+        (["-k", "selected"], None),
+        (["-m", "not hardware", "-k", "selected"], None),
+        (windows_filter + ["-k", "selected"], None),
+    ):
         result = subprocess.run(command + extra, cwd=Path(__file__).resolve().parents[2],
                                 env=env, capture_output=True, text=True, timeout=30)
-        assert result.returncode == expected, result.stdout + result.stderr
+        if expected is None:
+            assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
+        else:
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert {case.attrib["name"] for case in ET.parse(report).iter("testcase")} == expected
 
 
 @pytest.mark.parametrize("failure", ["startup", "health", "close_timeout", None])

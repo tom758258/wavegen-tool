@@ -1,6 +1,6 @@
 """Build and verify Windows artifacts using the repository's locked environment.
 
-Formal release acceptance always runs the complete no-hardware pytest suite
+Formal release acceptance always runs the complete Windows no-hardware pytest suite
 and the Desktop Node tests in the current run, then builds once from a source
 snapshot bound to the checked committed HEAD. Results from earlier runs are
 never consulted. Only the artifacts built and verified by that same run are
@@ -610,14 +610,15 @@ def verify_node_report(output):
 
 
 def run_required_tests(run_dir, checks=None, results=None):
-    """Run the fixed full no-hardware pytest suite once, then Desktop Node tests."""
+    """Run the fixed Windows no-hardware pytest suite once, then Desktop Node tests."""
     checks = {} if checks is None else checks
     results = {} if results is None else results
     checks.update(pytest="not_run", desktop_node="not_run")
     checks["pytest"] = "failed"
     junit = run_dir / "release-pytest.xml"
     env = required_test_env()
-    run(PYTHON, "-E", "-s", "-m", "pytest", "tests", "-q", "-rs", "-m", "not hardware",
+    run(PYTHON, "-E", "-s", "-m", "pytest", "tests", "-q", "-rs",
+        "-m", "not hardware and not posix_only",
         "--strict-markers", "-p", "no:cacheprovider", "-p", "scripts._required_pytest",
         "--basetemp", run_dir / "pytest-no-hardware", "--junitxml", junit, env=env)
     results["pytest"] = verify_pytest_report(junit)
