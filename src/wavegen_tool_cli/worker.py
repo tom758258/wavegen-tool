@@ -1403,6 +1403,8 @@ def _wavegen_error_payload(error: WavegenError) -> dict[str, object]:
     }
     if isinstance(error, SoftwareSequenceError):
         payload["sequence"] = error.details
+    if error.error_queue_result is not None:
+        payload["error_queue"] = error.error_queue_result.diagnostics()
     for name in ("backend", "transport", "output_state"):
         value = getattr(error, name, None)
         if value is not None:

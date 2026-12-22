@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ._results import ErrorQueueResult
 
 
 class WavegenError(Exception):
     """Base class for expected Core failures."""
 
     code = "wavegen_error"
+    error_queue_result: ErrorQueueResult | None = None
 
     def __init__(
         self,

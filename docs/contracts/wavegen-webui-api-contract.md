@@ -169,6 +169,8 @@ dual-status requests are rejected before execution. Dry-run dual status returns
 a plan, not observed topology. Error-queue reading is an explicit bounded
 drain: result codes, `has_errors`, `read_count`, `max_reads`,
 `empty_confirmed`, and `limit_reached` distinguish reading from queue state.
+A failed drain can retain these fields in the job result when replies were
+already consumed. The job remains failed and its error describes the failure.
 Raw instrument error text is excluded from generic browser results.
 - `GET /api/observation` captures `context`, bounded recent `jobs` (newest
   first), and the current retained `scan_job_id` (or null) together on the

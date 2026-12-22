@@ -5169,12 +5169,10 @@ def _error_queue_error_payload(
         "transport": error.transport,
         "manufacturer": getattr(identity, "manufacturer", None),
         "model": getattr(identity, "model", None),
-        "errors": [],
-        "read_count": 0,
-        "max_reads": max_reads,
-        "has_errors": False,
-        "empty_confirmed": False,
-        "limit_reached": False,
+        **(error.error_queue_result.diagnostics() if error.error_queue_result else {
+            "errors": [], "read_count": 0, "max_reads": max_reads,
+            "has_errors": False, "empty_confirmed": False, "limit_reached": False,
+        }),
         "error": _error_text(error),
     }
 
@@ -5864,6 +5862,11 @@ def _human_error_queue_success(result: Any) -> str:
 
 def _human_error(error: WavegenError) -> str:
     lines = [f"Error [{error.code}]: {_error_message(error)}"]
+    cause = error.cause if isinstance(error, SoftwareSequenceError) else error
+    if drain := cause.error_queue_result:
+        lines.append(f"Reads: {drain.read_count}/{drain.max_reads}")
+        if drain.errors:
+            lines.append("Instrument error codes: " + ", ".join(str(entry.code) for entry in drain.errors))
     if isinstance(error, SoftwareSequenceError):
         if step := error.details.get("failed_step"):
             lines.append(f"Loop {step['loop']}, step {step['step']} ({step['action']}).")

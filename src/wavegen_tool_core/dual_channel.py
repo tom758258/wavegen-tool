@@ -10,7 +10,7 @@ import math
 from . import visa
 from ._keysight_builtin import BUILTIN_ARBITRARY_PATHS
 from ._modulation import _modulation_max_frequency, _validate_pm_frequency
-from ._readback import _trigger_delay_matches
+from ._readback import _phase_degrees, _trigger_delay_matches, _verify_waveform_limits
 from ._waveforms import _validate_prbs_timing, _validate_pulse_timing, _validate_square_duty
 from .errors import (
     VisaCleanupError, VisaWriteError,
@@ -441,9 +441,7 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                 _checked_trigger_delay(settings["trigger_delay_s"], label="Sweep")
             elif active == "LIST":
                 points = settings["frequencies_hz"]
-                if settings["trigger_source"] == "immediate":
-                    visa._normalize_list_dwell(settings["dwell_s"], waveform="Group output")
-                elif settings["trigger_source"] == "timer":
+                if settings["trigger_source"] == "timer":
                     visa._prepare_trigger(
                         "timer", settings["trigger_timer_s"], waveform="Group output",
                     )
@@ -701,7 +699,10 @@ def _status(session, context, *, exact_frequency=False):
     angle_unit = _query(session, "UNIT:ANGLe?")
     if angle_unit not in {"DEG", "DEGREE", "RAD", "RADIAN"}:
         raise WaveformVerificationError("Unknown phase angle unit.")
-    phase_factor = 180 / math.pi if angle_unit.startswith("RAD") else 1
+
+    def phase(command):
+        return _phase_degrees(_query(session, command), command, angle_unit)
+
     mode = _query(session, f"SOURce1:{_FREQ}:MODE?")
     if mode not in {"RAT", "RATIO", "OFFS", "OFFSET"}:
         raise WaveformVerificationError("Unknown frequency coupling mode.")
@@ -723,7 +724,7 @@ def _status(session, context, *, exact_frequency=False):
             ) if periodic else None,
             "amplitude_vpp": high - low,
             "offset_v": offset,
-            "phase_deg": phase_factor * _numeric(session, prefix + ":PHASe?") if periodic else None,
+            "phase_deg": phase(prefix + ":PHASe?") if periodic else None,
             "load": visa._parse_status_load(session.query(f"OUTPut{ch}:LOAD?")),
             "amplitude_unit": visa._parse_status_unit(session.query(prefix + ":VOLTage:UNIT?")),
             "autorange_enabled": _state(session, prefix + ":VOLTage:RANGe:AUTO?"),
@@ -830,12 +831,16 @@ def _tracking_settings(session, context, channel, function):
     return fields, mode, advanced
 
 
-def _verify_tracked_pulse_value(field, actual, expected, context):
-    """Use the same timing and phase verification as independent Pulse."""
+def _verify_tracked_pulse_value(field, actual, expected, context, *, commanded=False):
+    """Apply command precision only when comparing against a programmed value."""
     parser = (visa._parse_phase_verification_number if field == "phase_deg"
               else visa._parse_pulse_verification_number)
     try:
-        actual, expected = parser(str(actual)), parser(str(expected))
+        if not isinstance(actual, Fraction):
+            actual = parser(str(actual))
+        if not commanded and not isinstance(expected, Fraction):
+            # Both observations can include a radians-to-degrees conversion.
+            expected = parser(str(expected))
     except ValueError as exc:
         raise WaveformVerificationError(f"Invalid tracked Pulse {field} readback.") from exc
     tolerance = {
@@ -1172,7 +1177,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                     query = header.replace(f"SOURce{plan['channel']}", f"SOURce{ch}")
                     if edge == "BOTH":
                         query = query.removesuffix(":BOTH")
-                    maximum = _numeric(session, query + "? MAXimum")
+                    maximum = _read_fraction(session, query + "? MAXimum")
                     visa._validate_pulse_edge_maximum(float(value), maximum, edge, context)
         mark_configuration_write()
         session.write(command)
@@ -1190,7 +1195,8 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         )
     _error_free(session)
     _require_off(session, channels)
-    result = _status(session, context, exact_frequency=bool(expected_frequency) or plan.get("waveform") == "pulse")
+    exact = bool(expected_frequency) or plan.get("waveform") in {"pulse", "square"}
+    result = _status(session, context, exact_frequency=exact)
     _require_status_off(result, channels)
     actual_topology = _status_topology(result)
     _verify_topology_transition((frequency, voltage, tracking, combine), actual_topology,
@@ -1245,13 +1251,13 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
     elif action == "configure-tracked-waveform":
         tracking_mode, _reference = _tracking_state(
             tracking, context.identity.canonical_model_id)
-        # Keep the unrounded Pulse rates for PWM and Burst limits. The
+        # Keep the unrounded rates for Pulse timing and Square duty limits. The
         # tracking comparison and public channel status use floats.
-        pulse_rates = {}
-        if plan["waveform"] == "pulse":
+        rates = {}
+        if plan["waveform"] in {"pulse", "square"}:
             for key, status in result["channel_status"].items():
                 if status["frequency_hz"] is not None:
-                    pulse_rates[key] = status["frequency_hz"]
+                    rates[key] = status["frequency_hz"]
                     status["frequency_hz"] = float(status["frequency_hz"])
         settings = _verify_tracking_pair(session, context, result, tracking_mode == "INV")
         wave = _tracked_plan(context.identity.canonical_model_id, arguments)
@@ -1262,7 +1268,8 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                 expected = getattr(wave, field, None)
                 if expected is not None:
                     if plan["waveform"] == "pulse" and field in {"frequency_hz", "phase_deg"}:
-                        _verify_tracked_pulse_value(field, actual[field], expected, context)
+                        observed = rates[str(ch)] if field == "frequency_hz" else actual[field]
+                        _verify_tracked_pulse_value(field, observed, expected, context, commanded=True)
                     else:
                         _equal(actual[field], expected, f"CH{ch} tracked {field}")
             if plan["waveform"] == "pulse":
@@ -1271,7 +1278,9 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                     ("PULSe:TRANsition:LEADing", "leading_edge_s"),
                     ("PULSe:TRANsition:TRAiling", "trailing_edge_s"),
                 ):
-                    _verify_tracked_pulse_value(suffix, settings[ch][0][suffix], getattr(wave, field), context)
+                    _verify_tracked_pulse_value(
+                        suffix, settings[ch][0][suffix], getattr(wave, field), context, commanded=True,
+                    )
             if hasattr(wave, "voltage_v"):
                 _equal(actual["offset_v"], wave.voltage_v, f"CH{ch} tracked DC voltage")
         # Check other waveform-specific values with the existing generic
@@ -1289,20 +1298,30 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                 _equal(result["channel_status"][str(ch)]["amplitude_unit"], "VPP", "Tracked voltage unit")
             if "SOURce1:FREQuency:MODE CW" in original and not has_advanced:
                 _equal(settings[ch][1], "CW", "Tracked frequency mode")
-            if plan["waveform"] != "pulse":
-                visa._verify_configuration_readback(session, context,
+            if fields:
+                replies = visa._verify_configuration_readback(session, context,
                     {key.replace(f"SOURce{selected}:", f"SOURce{ch}:"): value for key, value in fields.items()},
                     label="Tracked waveform")
+                source = f"SOURce{ch}:"
+                observed = {source + "FUNCtion:" + key: value for key, value in settings[ch][0].items()}
+                for snapshot in (observed, replies):
+                    _verify_waveform_limits(context, ch, {}, snapshot, frequency=rates.get(str(ch)))
+            pulse_timing = None
+            if plan["waveform"] == "pulse":
+                pulse = settings[ch][0]
+                pulse_timing = (
+                    rates[str(ch)],
+                    Fraction(pulse["PULSe:WIDTh"]),
+                    Fraction(pulse["PULSe:TRANsition:LEADing"]),
+                    Fraction(pulse["PULSe:TRANsition:TRAiling"]),
+                )
+                if not has_advanced:
+                    try:
+                        caps = visa._capabilities_for_identity(context.identity)
+                        _validate_pulse_timing(*pulse_timing, capabilities=caps)
+                    except WaveformParameterError as exc:
+                        raise WaveformVerificationError(f"Invalid tracked Pulse readback. {exc}") from exc
             if has_advanced:
-                pulse_timing = None
-                if plan["waveform"] == "pulse":
-                    pulse = settings[ch][0]
-                    pulse_timing = (
-                        pulse_rates[str(ch)],
-                        Fraction(pulse["PULSe:WIDTh"]),
-                        Fraction(pulse["PULSe:TRANsition:LEADing"]),
-                        Fraction(pulse["PULSe:TRANsition:TRAiling"]),
-                    )
                 visa._verify_advanced_mode_configuration(
                     session, context, original, selected_channel=ch, pulse_timing=pulse_timing,
                 )

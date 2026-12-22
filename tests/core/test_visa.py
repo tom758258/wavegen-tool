@@ -2332,6 +2332,34 @@ def test_pulse_verification_error_preserves_output_evidence(reply, timeout, stat
     assert "OUTPut1 ON" not in session.writes
 
 
+@pytest.mark.parametrize("frequency,width,edge,query,reply,valid", [
+    (1e-6, 100e-6, 10e-9, "FREQuency?", "0.5e-6", False),
+    (13_333_333.333333336, 37.5e-9, 30e-9, "FREQuency?", "13333333.333333336", False),
+    (1000, 16e-9, 10e-9, "FUNCtion:PULSe:WIDTh?", "15.95e-9", False),
+    (1000, 100e-6, 8.4e-9, "FUNCtion:PULSe:TRANsition?", "8.35e-9", False),
+    (1000, 100e-6, 10e-9, "FUNCtion:PULSe:WIDTh?", "99.9999e-6", True),
+    (1000, 100e-6, 10e-9, "FUNCtion:PULSe:WIDTh?", "99.999899999999999e-6", False),
+    (10000, 50e-6, 10e-9, "FREQuency?", "10000.000001", True),
+    (10000, 50e-6, 10e-9, "FREQuency?", "10000.0000010000001", False),
+    (1000, 100e-6, 10e-9, "FUNCtion:PULSe:TRANsition? MAXimum", "9.9e-9", True),
+    (1000, 100e-6, 10e-9, "FUNCtion:PULSe:TRANsition? MAXimum", "9.8999999999999999e-9", False),
+])
+def test_pulse_limits_and_inclusive_tolerance(frequency, width, edge, query, reply, valid):
+    session = FakeSession(responses_by_command={
+        **PULSE_RESPONSES, "SOURce1:FREQuency?": str(frequency),
+        "SOURce1:FUNCtion:PULSe:WIDTh?": str(width),
+        "SOURce1:FUNCtion:PULSe:TRANsition?": str(edge), "SOURce1:" + query: reply,
+    })
+    factory = RecordingFactory(FakeManager(session))
+    if valid:
+        configure_pulse(USB_RESOURCE, frequency, 0.1, width, edge_time_s=edge, resource_manager_factory=factory)
+    else:
+        with pytest.raises(WaveformVerificationError) as error:
+            configure_pulse(USB_RESOURCE, frequency, 0.1, width, edge_time_s=edge, resource_manager_factory=factory)
+        assert error.value.output_state == (None if query.endswith("MAXimum") else "off")
+    assert "OUTPut1 ON" not in session.writes
+
+
 def test_configure_pulse_identifies_then_writes_safe_channel_one_sequence():
     session = FakeSession(
         responses_by_command={
@@ -2661,7 +2689,8 @@ def test_configure_pulse_accepts_float_equal_width_window_boundary():
     session = FakeSession(
         responses_by_command={
             **PULSE_RESPONSES,
-            "SOURce1:FREQuency?": "13333333.333333336",
+            # The actual 15-digit command leaves room for two 37.5 ns intervals.
+            "SOURce1:FREQuency?": "13333333.3333333",
             "SOURce1:FUNCtion:PULSe:WIDTh?": "3.75e-08",
             "SOURce1:FUNCtion:PULSe:TRANsition?": "3e-08",
         }
@@ -2691,7 +2720,7 @@ def test_configure_pulse_accepts_float_equal_width_window_boundary():
     ]
     assert session.writes[0] == "OUTPut1 OFF"
     assert "OUTPut1 ON" not in session.writes
-    assert result.frequency_hz == 13_333_333.333333336
+    assert result.frequency_hz == 13_333_333.3333333
     assert result.pulse_width_s == 37.5e-9
     assert result.edge_time_s == 30e-9
     assert result.phase_deg == 0.0
@@ -4547,6 +4576,14 @@ class EchoAdvancedReadbackSession(FakeSession):
         pytest.param(configure_ramp_sweep, (2, 8, "logarithmic", 0.1, 0.1),
                      {"symmetry_percent": 30, "verify_readback": True},
                      "SOURce1:FUNCtion:RAMP:SYMMetry?", "100", id="ramp-sweep-symmetry"),
+        pytest.param(configure_square, (20e6, 0.1), {"duty_cycle_percent": 32},
+                     "SOURce1:FUNCtion:SQUare:DCYCle?", "31.999", id="square-width-limit"),
+        pytest.param(configure_triangle, (1000, 0.1), {"phase_deg": 360},
+                     "SOURce1:PHASe?", "360.01", id="phase-limit"),
+        pytest.param(configure_ramp_sweep, (2, 8, "linear", 0.1, 0.1), {"symmetry_percent": 100},
+                     "SOURce1:FUNCtion:RAMP:SYMMetry?", "100.001", id="symmetry-limit"),
+        pytest.param(configure_prbs, (10000, 0.1, "PN9"), {"edge_time_s": 8.4e-9},
+                     "SOURce1:FUNCtion:PRBS:TRANsition:BOTH?", "8.3995e-9", id="prbs-min-edge"),
     ],
 )
 @pytest.mark.parametrize("settings_match", [True, False], ids=["matches", "stale"])
@@ -4674,6 +4711,53 @@ def test_sweep_rejects_equal_readback_endpoints_within_individual_tolerances(fie
             verify_readback=True, resource_manager_factory=RecordingFactory(FakeManager(session)),
         )
     assert error.value.output_state is None
+    assert "OUTPut1 ON" not in session.writes
+
+
+@pytest.mark.parametrize("configure,args,options,query,reply", [
+    (configure_sine_sweep, (100, 100.001, "linear", 1, 0.1), {}, "SOURce1:FREQuency:STOP?", "99.999"),
+    (configure_square_sweep, (100, 1000, "linear", 1, 0.1),
+     {"trigger_source": "timer", "trigger_timer_s": 1}, "TRIGger1:TIMer?", "0.99999"),
+    (configure_ramp_sweep, (100, 200000, "linear", 1, 0.1), {}, "SOURce1:FREQuency:STOP?", "200001"),
+    (configure_triangle_sweep, (100, 200, "logarithmic", 499, 0.1),
+     {"hold_time_s": 1}, "SOURce1:SWEep:HTIMe?", "1.00001"),
+    (configure_triangle_list_sweep, ([100, 200000], 0.1),
+     {"trigger_source": "bus"}, "SOURce1:LIST:FREQuency?", "100,200001"),
+    (visa_module.configure_sine_list_sweep, ([100, 100], 0.1),
+     {"dwell_s": 1e-6}, "SOURce1:LIST:DWELl?", "9.9999e-7"),
+])
+def test_sweep_verification_enforces_observed_limits(configure, args, options, query, reply):
+    session = EchoAdvancedReadbackSession()
+    factory = RecordingFactory(FakeManager(session))
+    configure(USB_RESOURCE, *args, **options, verify_readback=True, resource_manager_factory=factory)
+    session.responses_by_command[query] = reply
+    with pytest.raises(WaveformVerificationError):
+        configure(USB_RESOURCE, *args, **options, verify_readback=True, resource_manager_factory=factory)
+    assert "OUTPut1 ON" not in session.writes
+
+
+@pytest.mark.parametrize("duty", ["16.001", "16", None])
+def test_square_sweep_checks_duty_at_observed_peak(duty):
+    # At the observed peak the minimum is 16.00016%. Both replies are
+    # within the comparison tolerance of the requested 16%.
+    query = "SOURce1:FUNCtion:SQUare:DCYCle?"
+    session = EchoAdvancedReadbackSession(
+        responses_by_command={"SOURce1:FREQuency:STOP?": "10000100", query: duty},
+    )
+
+    def configure():
+        return configure_square_sweep(
+            USB_RESOURCE, 100, 10e6, "linear", 1, 0.1, duty_cycle_percent=16,
+            verify_readback=True, verify_waveform_readback=duty is not None,
+            resource_manager_factory=RecordingFactory(FakeManager(session)),
+        )
+
+    if duty == "16.001":
+        assert configure().output_state == "off"
+    else:
+        with pytest.raises(WaveformVerificationError):
+            configure()
+    assert session.queries.count(query) == (0 if duty is None else 1)
     assert "OUTPut1 ON" not in session.writes
 
 
@@ -5062,6 +5146,22 @@ def test_independent_advanced_readback_only_queries_active_mode(
         assert all("DEPTh?" not in query for query in session.queries)
     assert session.writes == []
     assert session.close_calls == manager.close_calls == 1
+
+
+@pytest.mark.parametrize("mode", ["FSKey", "BPSK"])
+def test_independent_keying_readback_rejects_negative_internal_rate(mode):
+    session = FakeSession(responses_by_command={
+        "SOURce1:FREQuency:MODE?": "CW", f"SOURce1:{mode}:STATe?": "1",
+        f"SOURce1:{mode}:SOURce?": "INT", f"SOURce1:{mode}:INTernal:RATE?": "-1",
+        f"SOURce1:{mode}:FREQuency?": "100", f"SOURce1:{mode}:PHASe?": "45",
+    })
+    factory = RecordingFactory(FakeManager(session))
+    with pytest.raises(StatusQueryError):
+        visa_module.query_advanced_mode(USB_RESOURCE, resource_manager_factory=factory)
+    session.responses_by_command[f"SOURce1:{mode}:INTernal:RATE?"] = "1e-6"
+    result = visa_module.query_advanced_mode(USB_RESOURCE, resource_manager_factory=factory)
+    assert result.settings["rate_hz"] == 1e-6
+    assert not session.writes
 
 
 def test_independent_advanced_readback_fails_ambiguous_and_invalid_mode():

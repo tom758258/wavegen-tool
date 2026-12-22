@@ -285,6 +285,7 @@ def _step_failure(
                 "step": index,
                 "action": action_name,
                 "error": _error_summary(cause),
+                **(_step_summary(cause.error_queue_result, preview=False) if cause.error_queue_result else {}),
             },
         ),
     )
@@ -921,6 +922,7 @@ def run_software_sequence(
             cause = SoftwareSequenceInterrupted("Software sequence interrupted.").attach_cleanup_errors(
                 getattr(exc, "cleanup_errors", ())
             )
+            cause.error_queue_result = getattr(exc, "error_queue_result", None)
         elif isinstance(exc, WavegenError):
             cause = exc
         else:

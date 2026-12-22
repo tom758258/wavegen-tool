@@ -685,6 +685,41 @@ def test_square_workflow_requires_duty_cycle_readback(fake_instrument, monkeypat
     assert not state.ch1.output_enabled
 
 
+@pytest.mark.parametrize("failure", ["malformed", "interrupt", "close-interrupt"])
+def test_failed_error_queue_step_retains_consumed_codes(fake_instrument, monkeypatch, failure):
+    state, _, queries = fake_instrument
+    second = "bad" if failure == "malformed" else '+0,"empty"'
+    state.error_queue = ['-222,"private diagnostic"', second, '-100,"remaining"']
+    query, close = SimulatedResource.query, SimulatedResource.close
+
+    def read(session, command):
+        if failure == "interrupt" and command == "SYSTem:ERRor?" and queries.count(command) == 2:
+            raise KeyboardInterrupt
+        return query(session, command)
+
+    def finish(session):
+        if failure == "close-interrupt" and "SYSTem:ERRor?" in queries:
+            raise KeyboardInterrupt
+        return close(session)
+
+    monkeypatch.setattr(SimulatedResource, "query", read)
+    monkeypatch.setattr(SimulatedResource, "close", finish)
+    with pytest.raises(SoftwareSequenceError) as error:
+        run_software_sequence(_document(WAIT, _step("read-errors")), resource=state.resource_name)
+    details = error.value.details
+    assert details["completed_step_executions"] == 1
+    assert details["failed_step"]["step"] == 2
+    if failure != "malformed":
+        assert error.value.code == "interrupted"
+    assert details["failed_step"]["error_codes"] == [-222]
+    assert details["failed_step"]["read_count"] == (1 if failure == "interrupt" else 2)
+    assert details["failed_step"]["empty_confirmed"] is (failure == "close-interrupt")
+    assert bool(error.value.cleanup_errors) is (failure == "close-interrupt")
+    assert "private diagnostic" not in json.dumps(details)
+    assert queries.count("SYSTem:ERRor?") == 2
+    assert state.error_queue == ([second] if failure == "interrupt" else []) + ['-100,"remaining"']
+
+
 def test_frequency_step_uses_list_sweep_limits_and_dwell(fake_instrument, monkeypatch):
     from wavegen_tool_core import run_basic_workflow
 
@@ -789,6 +824,36 @@ def test_frequency_step_preserves_output_evidence_when_both_off_writes_fail(
     assert error.value.cleanup_errors and error.value.details["cleanup"]["errors"]
     assert not error.value.details["cleanup"]["confirmed_off_channels"]
     assert writes.count("OUTPut1 OFF") == 3 and "OUTPut1 ON" not in writes
+
+
+@pytest.mark.parametrize("channel,start,stop,field,reply", [
+    (2, 100, 200, "LIST:DWELl", "9.9999e-7"),
+    (1, 100, 20e6, "LIST:FREQuency", "100,20000001"),
+    (1, 20e6, 100, "FREQuency", "20000001"),
+    (1, 10e6, 10000100, "LIST:FREQuency", "10000000,10000000"),
+    (2, 10000100, 10e6, "LIST:FREQuency", "10000000,10000100"),
+])
+def test_frequency_step_rejects_unsafe_readback_before_start(
+    fake_instrument, monkeypatch, channel, start, stop, field, reply,
+):
+    from wavegen_tool_core import run_basic_workflow
+
+    state, writes, _ = fake_instrument
+    query = SimulatedResource.query
+
+    def drift(session, command):
+        return reply if command == f"SOURce{channel}:{field}?" else query(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", drift)
+    arguments = dict(channel=channel, start_frequency_hz=start, stop_frequency_hz=stop,
+                     frequency_step_hz=abs(stop - start), dwell_s=1e-6)
+    with pytest.raises(SoftwareSequenceError) as error:
+        run_basic_workflow("run-frequency-step", arguments, resource=state.resource_name)
+    assert isinstance(error.value.cause, visa.WaveformVerificationError)
+    assert f"OUTPut{channel} ON" not in writes
+    assert f"SOURce{channel}:FREQuency:MODE LIST" not in writes
+    assert f"INITiate{channel}:IMMediate" not in writes
+    assert error.value.details["cleanup"]["confirmed_off_channels"] == [channel]
 
 
 @pytest.mark.parametrize("reply", ["0_0", "０", "0.0", "65536"])

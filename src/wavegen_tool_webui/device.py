@@ -228,6 +228,8 @@ def capture_output_observations(operation, *args) -> Outcome:
                                       output_related=related or action == "identify")
             outcome = Outcome(error=public_error(exc, channel=channel),
                               preflight_rejected=preflight)
+            if exc.error_queue_result is not None:
+                outcome.result = exc.error_queue_result.diagnostics()
         outcome.output_observations = tuple(observations)
         return outcome
     finally:
@@ -705,12 +707,7 @@ class Device:
         if action == "read-errors":
             result = read_error_queue(**connection, max_reads=arguments.max_reads)
             record_output_observation(result)
-            # Instrument-provided text may contain private command or identity data.
-            # Keep diagnostic codes and bounded drain evidence in generic job results.
-            data = public_result(result)
-            data["errors"] = [{"code": entry.code} for entry in result.errors]
-            data["has_errors"] = bool(result.errors)
-            return Outcome(result=data)
+            return Outcome(result={"backend": result.backend, "transport": result.transport, **result.diagnostics()})
 
         if action == "trigger":
             triggered = send_bus_trigger(**connection)

@@ -52,6 +52,7 @@ from wavegen_tool_core._validation import (
     _normalize_trigger_delay,
     _validate_vpp_levels,
 )
+from wavegen_tool_core._waveforms import _validate_square_duty
 from wavegen_tool_core.capabilities import WavegenCapabilities
 from wavegen_tool_core.errors import WaveformParameterError
 
@@ -179,6 +180,22 @@ def _prepare_am(
         "SOURce1:AM:STATe ON",
     )
     return normalized, commands
+
+
+def _validate_modulated_square_duty(
+    frequency: float, duty: float, fm: FMConfig | None, fsk: FSKConfig | None,
+) -> None:
+    """Check both the requested peak and the peak of the transmitted operands."""
+    if fm is not None:
+        peak = frequency + fm.deviation_hz
+        command_peak = _command_fraction(frequency) + _command_fraction(fm.deviation_hz)
+    elif fsk is not None:
+        peak = max(frequency, fsk.hop_frequency_hz)
+        command_peak = _command_fraction(peak)
+    else:
+        return
+    _validate_square_duty(duty, peak)
+    _validate_square_duty(_command_fraction(duty), command_peak)
 
 
 def _validate_frequency_modulation_carrier(carrier: str, mode: str) -> None:

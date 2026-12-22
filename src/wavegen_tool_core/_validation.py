@@ -13,7 +13,54 @@ from wavegen_tool_core._limits import (
     TRIGGER_DELAY_STEP_NS,
     VPP_LEVEL_LIMITS_BY_LOAD,
 )
-from wavegen_tool_core.errors import WaveformParameterError
+from wavegen_tool_core.capabilities import WavegenCapabilities, capabilities_for_model_id
+from wavegen_tool_core.errors import UnsupportedInstrumentError, WaveformParameterError
+from wavegen_tool_core.identity import InstrumentIdentity, ModelInfo, model_info_for_model_id
+
+
+def _validate_channel(
+    channel: object,
+    capabilities: WavegenCapabilities | None = None,
+    model_name: str | None = None,
+) -> int:
+    if isinstance(channel, bool) or not isinstance(channel, int):
+        raise WaveformParameterError("channel must be 1 or 2.")
+    if channel not in (1, 2):
+        raise WaveformParameterError("channel must be 1 or 2.")
+    if capabilities is not None and channel > capabilities.channel_count:
+        label = f"Keysight {model_name}" if model_name else "this model"
+        raise WaveformParameterError(
+            f"Channel {channel} is not supported on {label}."
+        )
+    return channel
+
+
+def _require_capabilities_for_model_id(model_id: str) -> WavegenCapabilities:
+    capabilities = capabilities_for_model_id(model_id)
+    if capabilities is None:
+        raise RuntimeError(f"missing capability profile for model ID {model_id!r}")
+    return capabilities
+
+
+def _capabilities_for_identity(
+    identity: InstrumentIdentity,
+) -> WavegenCapabilities:
+    if identity.canonical_model_id is None:
+        raise RuntimeError("resolved identity is missing its canonical model ID")
+    return _require_capabilities_for_model_id(identity.canonical_model_id)
+
+
+def _require_hardware_free_model(
+    model: object,
+    waveform: str,
+) -> tuple[ModelInfo, WavegenCapabilities]:
+    model_info = model_info_for_model_id(model) if isinstance(model, str) else None
+    if model_info is None:
+        raise UnsupportedInstrumentError(
+            f"Unsupported {waveform} dry-run model; "
+            "expected an exact registered model ID."
+        )
+    return model_info, _require_capabilities_for_model_id(model_info.model_id)
 
 
 def _channelize_commands(commands: tuple[str, ...], channel: int) -> tuple[str, ...]:
