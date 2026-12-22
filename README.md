@@ -177,6 +177,10 @@ Product Live control. See [resource listing](docs/cli/README.md#visa-resource-li
 
 ### Windows Desktop
 
+On [GitHub Releases](https://github.com/tom758258/wavegen-tool/releases),
+choose a release and download `wavegen-tool-<version>-windows-x64.zip` from
+**Assets**. Use `checksums.txt` from the same release to verify the ZIP's SHA-256.
+
 Extract the whole Windows x64 ZIP to one folder and open **Wavegen Tool.exe**.
 Windows needs neither Python nor Node.js to run the extracted application.
 See the [WebUI / Desktop README](docs/webui/README.md#windows-desktop) for the

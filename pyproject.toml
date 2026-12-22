@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wavegen-tool"
-version = "0.1.0"
-description = "Safe identification tooling for explicitly supported waveform generators."
+version = "1.0.0"
+description = "Waveform generator control and automation toolkit with VISA communication, CLI, Worker, WebUI, and desktop interfaces."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

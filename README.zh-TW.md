@@ -170,6 +170,10 @@ uv run wavegen-tool list-resources --backend system
 
 ### Windows Desktop
 
+前往 [GitHub Releases](https://github.com/tom758258/wavegen-tool/releases)，
+選擇所需版本，從 **Assets** 下載 `wavegen-tool-<version>-windows-x64.zip`。
+使用同一版本的 `checksums.txt` 核對 ZIP 的 SHA-256。
+
 將 Windows x64 ZIP 完整解壓縮至同一個資料夾，再開啟 **Wavegen Tool.exe**。
 解壓縮後的程式可直接在 Windows 執行，無需另裝 Python 或 Node.js。
 隨附程式、連接埠設定與工作階段行為請見

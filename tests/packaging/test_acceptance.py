@@ -1,6 +1,7 @@
 """Focused hardware-free acceptance gate and versioned archive contracts."""
 
 from contextlib import nullcontext
+from importlib.metadata import version as distribution_version
 import io
 import json
 import os
@@ -24,6 +25,11 @@ from packaging_acceptance import (  # noqa: E402
 import windows_artifact_smoke as smoke  # noqa: E402
 from windows_artifact_smoke import fake_idn_resource  # noqa: E402
 from wavegen_tool_core.visa import identify_instrument  # noqa: E402
+
+# Cases that reach the real version records must follow the installed
+# distribution instead of a fixed release number; isolated fixtures below
+# keep their own simulated version.
+APP_VERSION = distribution_version("wavegen-tool")
 
 
 @pytest.mark.parametrize(("version", "root"), [(None, "wavegen-tool"), ("0.1.0", "wavegen-tool-0.1.0")])
@@ -374,7 +380,7 @@ def test_acceptance_runs_tests_once_before_single_build(tmp_path, monkeypatch, o
     monkeypatch.setattr(acceptance, "WORK", work)
     monkeypatch.setattr(acceptance, "need_windows", lambda: None)
     monkeypatch.setattr(acceptance, "clean_head", lambda: commit)
-    monkeypatch.setattr(acceptance, "verify_locked_environment", lambda: "0.1.0")
+    monkeypatch.setattr(acceptance, "verify_locked_environment", lambda: APP_VERSION)
     monkeypatch.setattr(acceptance, "run", lambda *args, **kwargs: None)
 
     def tests(directory, checks, results):
@@ -400,7 +406,7 @@ def test_acceptance_runs_tests_once_before_single_build(tmp_path, monkeypatch, o
         assert source.name == "source" and work.name == "build-work"
         if outcome == "build_fail":
             raise RuntimeError("fixture build failure")
-        make_release(folder)
+        make_release(folder, version=APP_VERSION)
 
     def stage(name):
         def operation(*args, **kwargs):
@@ -437,7 +443,7 @@ def test_acceptance_runs_tests_once_before_single_build(tmp_path, monkeypatch, o
     run_dir, = output.glob("run-*")
     report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
     assert report["status"] == ("passed" if outcome == "pass" else "failed")
-    assert report["commit"] == commit and report["version"] == "0.1.0"
+    assert report["commit"] == commit and report["version"] == APP_VERSION
     assert report["hardware_touched"] is False and report["visa_io_performed"] is False
     assert "test_evidence" not in report and "test_mode" not in report
     stages = {stage["name"]: stage for stage in report["stages"]}
@@ -457,13 +463,13 @@ def test_acceptance_runs_tests_once_before_single_build(tmp_path, monkeypatch, o
             assert stages[name]["status"] == "not_run"
             assert stages[name]["duration_seconds"] is None
     summary = (run_dir / "summary.md").read_text(encoding="utf-8")
-    assert commit in summary and "0.1.0" in summary
+    assert commit in summary and APP_VERSION in summary
     if outcome == "pass":
-        folder = run_dir / "release" / "0.1.0"
+        folder = run_dir / "release" / APP_VERSION
         assert set(report["artifacts"]) == {
-            "wavegen-tool-0.1.0-windows-x64.zip",
-            "wavegen_tool-0.1.0-py3-none-any.whl",
-            "wavegen_tool-0.1.0.tar.gz", "checksums.txt",
+            f"wavegen-tool-{APP_VERSION}-windows-x64.zip",
+            f"wavegen_tool-{APP_VERSION}-py3-none-any.whl",
+            f"wavegen_tool-{APP_VERSION}.tar.gz", "checksums.txt",
         }
         for name, digest in report["artifacts"].items():
             assert digest == acceptance.hash_file(folder / name)
@@ -479,57 +485,57 @@ def test_verify_accepted_rejects_wrong_commit_failed_missing_and_tampered(
         tmp_path, monkeypatch):
     work = tmp_path / ".tmp_tests"
     work.mkdir()
-    folder = make_release(tmp_path / "release")
+    folder = make_release(tmp_path / "release", version=APP_VERSION)
     monkeypatch.setattr(acceptance, "WORK", work)
     monkeypatch.setattr(acceptance, "clean_head", lambda: "a" * 40)
-    artifacts = acceptance.verify_release(folder, "0.1.0")
-    report = passed_report(artifacts=artifacts)
+    artifacts = acceptance.verify_release(folder, APP_VERSION)
+    report = passed_report(version=APP_VERSION, artifacts=artifacts)
     report["test_results"]["desktop_node"] = dict(
         tests=2, fail=0, cancelled=0, skipped=0, todo=0, **{"pass": 2})
     report_path = tmp_path / "report.json"
     report_path.write_text(json.dumps(report), encoding="utf-8")
     acceptance.verify_accepted(folder, report_path)
 
-    for mutate in (
-        lambda r: r.update(commit="b" * 40),
-        lambda r: r.update(status="failed"),
-        lambda r: r["checks"].update(tests="not_run"),
-        lambda r: r["local_test_checks"].update(pytest="not_run"),
-        lambda r: r["test_results"]["pytest"].update(skipped=1, passed=9),
+    for reason, mutate in (
+        ("report does not pass", lambda r: r.update(commit="b" * 40)),
+        ("report does not pass", lambda r: r.update(status="failed")),
+        ("report does not pass", lambda r: r.update(version="9.9.9")),
+        ("checks are incomplete", lambda r: r["checks"].update(tests="not_run")),
+        ("tests did not both pass", lambda r: r["local_test_checks"].update(pytest="not_run")),
+        ("pytest result", lambda r: r["test_results"]["pytest"].update(skipped=1, passed=9)),
         # Malformed types must not pass by equality: bool is an int
         # subclass, 2.0 == 2, and an infinite duration is not a duration.
-        lambda r: r["test_results"]["pytest"].update(tests=True, passed=True),
-        lambda r: r["test_results"]["pytest"].update(failures=False),
-        lambda r: r["test_results"]["desktop_node"].update(
-            tests=2.0, **{"pass": 2.0}),
-        lambda r: r["stages"][0].update(duration_seconds=float("inf")),
-        lambda r: r.update(version="9.9.9"),
+        ("pytest result", lambda r: r["test_results"]["pytest"].update(tests=True, passed=True)),
+        ("pytest result", lambda r: r["test_results"]["pytest"].update(failures=False)),
+        ("Desktop Node result", lambda r: r["test_results"]["desktop_node"].update(
+            tests=2.0, **{"pass": 2.0})),
+        ("stages are incomplete", lambda r: r["stages"][0].update(duration_seconds=float("inf"))),
     ):
         candidate = json.loads(json.dumps(report))
         mutate(candidate)
         report_path.write_text(json.dumps(candidate), encoding="utf-8")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match=reason):
             acceptance.verify_accepted(folder, report_path)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match=reason):
             acceptance.stage_accepted(folder, report_path, work / "staging-x")
         assert not (work / "staging-x").exists()
     report_path.write_text(json.dumps(report), encoding="utf-8")
 
-    wheel = folder / "wavegen_tool-0.1.0-py3-none-any.whl"
+    wheel = folder / f"wavegen_tool-{APP_VERSION}-py3-none-any.whl"
     original = wheel.read_bytes()
     wheel.write_bytes(b"tampered")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="checksums did not match"):
         acceptance.verify_accepted(folder, report_path)
     wheel.write_bytes(original)
     checksums = (folder / "checksums.txt").read_bytes()
     (folder / "checksums.txt").unlink()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="artifact is missing"):
         acceptance.verify_accepted(folder, report_path)
     (folder / "checksums.txt").write_bytes(checksums)
     staging = work / "staging"
     acceptance.stage_accepted(folder, report_path, staging)
     (staging / "checksums.txt").write_text("tampered\n", encoding="ascii")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="checksums did not match"):
         acceptance.verify_accepted(folder, report_path, staging=staging)
     with pytest.raises(RuntimeError, match="fresh"):
         acceptance.stage_accepted(folder, report_path, staging)
@@ -549,7 +555,7 @@ def test_distribution_metadata(tmp_path, kwargs):
 
 
 def test_install_distributions_uses_two_fresh_environments(tmp_path, monkeypatch):
-    folder = make_release(tmp_path / "release")
+    folder = make_release(tmp_path / "release", version=APP_VERSION)
     work = tmp_path / "work"
     work.mkdir()
     commands, smokes = [], []
@@ -560,10 +566,11 @@ def test_install_distributions_uses_two_fresh_environments(tmp_path, monkeypatch
     acceptance.install_distributions(folder, work)
     installs = [args for args in commands if args[:3] == ("uv", "pip", "install")]
     assert [Path(args[-1]).name for args in installs] == [
-        "wavegen_tool-0.1.0-py3-none-any.whl", "wavegen_tool-0.1.0.tar.gz"]
+        f"wavegen_tool-{APP_VERSION}-py3-none-any.whl",
+        f"wavegen_tool-{APP_VERSION}.tar.gz"]
     venvs = [args[-1] for args in commands if args[:2] == ("uv", "venv")]
     assert len(set(venvs)) == 2
-    assert smokes == [("installed 1", "0.1.0"), ("installed 2", "0.1.0")]
+    assert smokes == [("installed 1", APP_VERSION), ("installed 2", APP_VERSION)]
 
 
 def test_manifest_smoke_validates_packaged_cli(tmp_path, monkeypatch):
@@ -667,7 +674,7 @@ def test_linked_ancestor_cannot_delete_or_stage_outside(tmp_path, monkeypatch):
     make_link(link, outside)
     monkeypatch.setattr(acceptance, "WORK", work)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="outside its allowed root|traverse a link"):
         acceptance.remove_owned_tree(link / "sentinel.txt", work)
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
@@ -680,15 +687,15 @@ def test_linked_ancestor_cannot_delete_or_stage_outside(tmp_path, monkeypatch):
     assert not tree.exists()
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
-    folder = make_release(tmp_path / "release")
-    artifacts = acceptance.verify_release(folder, "0.1.0")
-    report = passed_report(artifacts=artifacts)
+    folder = make_release(tmp_path / "release", version=APP_VERSION)
+    artifacts = acceptance.verify_release(folder, APP_VERSION)
+    report = passed_report(version=APP_VERSION, artifacts=artifacts)
     report["test_results"]["desktop_node"] = dict(
         tests=2, fail=0, cancelled=0, skipped=0, todo=0, **{"pass": 2})
     report_path = tmp_path / "report.json"
     report_path.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setattr(acceptance, "clean_head", lambda: "a" * 40)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="outside its allowed root|traverse a link"):
         acceptance.stage_accepted(folder, report_path, link / "staging")
     assert sentinel.read_text(encoding="utf-8") == "keep"
     assert not (outside / "staging").exists()
@@ -711,7 +718,7 @@ def test_build_release_refuses_existing_and_linked_output(tmp_path, monkeypatch)
     sentinel.write_text("keep", encoding="utf-8")
     linked_parent = tmp_path / "linked-release"
     make_link(linked_parent, outside)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="traverse a link"):
         acceptance.build_release(linked_parent / "0.1.0")
     assert sentinel.read_text(encoding="utf-8") == "keep"
     assert not (outside / "0.1.0").exists()
@@ -721,29 +728,32 @@ def test_version_info_requires_all_records_to_agree(tmp_path):
     source = tmp_path / "source"
     (source / "desktop").mkdir(parents=True)
     (source / "pyproject.toml").write_text(
-        '[project]\nname = "wavegen-tool"\nversion = "0.1.0"\n', encoding="utf-8")
+        f'[project]\nname = "wavegen-tool"\nversion = "{APP_VERSION}"\n',
+        encoding="utf-8")
     (source / "uv.lock").write_text(
-        '[[package]]\nname = "wavegen-tool"\nversion = "0.1.0"\n', encoding="utf-8")
+        f'[[package]]\nname = "wavegen-tool"\nversion = "{APP_VERSION}"\n',
+        encoding="utf-8")
     (source / "desktop/package.json").write_text(
-        json.dumps({"version": "0.1.0"}), encoding="utf-8")
+        json.dumps({"version": APP_VERSION}), encoding="utf-8")
     (source / "desktop/package-lock.json").write_text(json.dumps(
-        {"version": "0.1.0", "packages": {"": {"version": "0.1.0"}}}), encoding="utf-8")
-    assert acceptance.version_info(source) == "0.1.0"
-    assert acceptance.version_info(source, strict_lock=True) == "0.1.0"
+        {"version": APP_VERSION, "packages": {"": {"version": APP_VERSION}}}),
+        encoding="utf-8")
+    assert acceptance.version_info(source) == APP_VERSION
+    assert acceptance.version_info(source, strict_lock=True) == APP_VERSION
     # Daily/ordinary paths keep the original installed/Desktop check: a
     # lockfile version mismatch is rejected only by the strict form that
     # formal acceptance and handover explicitly enable.
     (source / "uv.lock").write_text(
         '[[package]]\nname = "wavegen-tool"\nversion = "9.9.9"\n',
         encoding="utf-8")
-    assert acceptance.version_info(source) == "0.1.0"
+    assert acceptance.version_info(source) == APP_VERSION
     with pytest.raises(RuntimeError, match="lockfile package versions differ"):
         acceptance.version_info(source, strict_lock=True)
     # The default form must not need the TOML records (Python 3.10 floor
     # has no tomllib).
     (source / "pyproject.toml").unlink()
     (source / "uv.lock").unlink()
-    assert acceptance.version_info(source) == "0.1.0"
+    assert acceptance.version_info(source) == APP_VERSION
     (source / "desktop/package.json").write_text(
         json.dumps({"version": "9.9.9"}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="versions differ"):
