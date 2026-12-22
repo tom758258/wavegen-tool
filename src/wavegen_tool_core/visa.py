@@ -178,6 +178,8 @@ from wavegen_tool_core._waveforms import (
     _prepare_sine,
     _prepare_square,
     _prepare_triangle,
+    _validate_pulse_timing,
+    _validate_square_duty,
 )
 from wavegen_tool_core.backends import (
     PYVISA_PY_BACKEND,
@@ -195,6 +197,7 @@ from wavegen_tool_core.errors import (
     ErrorQueueQueryError,
     IdnQueryError,
     MalformedIdnError,
+    OperationInterrupted,
     ResourceDiscoveryError,
     ResourceManagerError,
     ResourceOpenError,
@@ -3883,6 +3886,22 @@ def _resolve_runtime_identity(
     return identity
 
 
+def _validate_modulated_square_duty(
+    frequency: float, duty: float, fm: FMConfig | None, fsk: FSKConfig | None,
+) -> None:
+    """Check both the requested peak and the peak of the transmitted operands."""
+    if fm is not None:
+        peak = frequency + fm.deviation_hz
+        command_peak = _command_fraction(frequency) + _command_fraction(fm.deviation_hz)
+    elif fsk is not None:
+        peak = max(frequency, fsk.hop_frequency_hz)
+        command_peak = _command_fraction(peak)
+    else:
+        return
+    _validate_square_duty(duty, peak)
+    _validate_square_duty(_command_fraction(duty), command_peak)
+
+
 def configure_square(
     resource: str,
     frequency_hz: object,
@@ -3942,26 +3961,7 @@ def configure_square(
             sum,
             capabilities=capabilities,
         )
-        if normalized_fm is not None or normalized_fsk is not None:
-            duty_cycle_validation_frequency = prepared[0]
-            if normalized_fm is not None:
-                duty_cycle_validation_frequency = (
-                    prepared[0] + normalized_fm.deviation_hz
-                )
-            if normalized_fsk is not None:
-                duty_cycle_validation_frequency = max(
-                    prepared[0], normalized_fsk.hop_frequency_hz
-                )
-            prepared = _prepare_square(
-                frequency_hz,
-                amplitude_vpp,
-                offset_v,
-                duty_cycle_percent,
-                load,
-                phase_deg,
-                capabilities=capabilities,
-                duty_cycle_validation_frequency_hz=duty_cycle_validation_frequency,
-            )
+        _validate_modulated_square_duty(prepared[0], prepared[3], normalized_fm, normalized_fsk)
         normalized_am, am_commands = _prepare_am(
             "square",
             am,
@@ -4111,32 +4111,7 @@ def dry_run_square(
         capabilities=capabilities,
     )
     normalized_bpsk, bpsk_commands = _prepare_bpsk("square", bpsk)
-    if normalized_fm is not None or normalized_fsk is not None:
-        duty_cycle_validation_frequency = frequency
-        if normalized_fm is not None:
-            duty_cycle_validation_frequency = frequency + normalized_fm.deviation_hz
-        if normalized_fsk is not None:
-            duty_cycle_validation_frequency = max(
-                frequency, normalized_fsk.hop_frequency_hz
-            )
-        (
-            frequency,
-            amplitude,
-            offset,
-            duty_cycle,
-            normalized_load,
-            phase,
-            commands,
-        ) = _prepare_square(
-            frequency_hz,
-            amplitude_vpp,
-            offset_v,
-            duty_cycle_percent,
-            load,
-            phase_deg,
-            capabilities=capabilities,
-            duty_cycle_validation_frequency_hz=duty_cycle_validation_frequency,
-        )
+    _validate_modulated_square_duty(frequency, duty_cycle, normalized_fm, normalized_fsk)
     normalized_am, am_commands = _prepare_am(
         "square",
         am,
@@ -4938,45 +4913,25 @@ def configure_pulse(
             _parse_status_function,
             output_state=output_state,
         )
-        readback_frequency = _query_pulse_verification(
-            session,
-            f"{source_prefix}:FREQuency?",
-            "frequency",
-            _readback._parse_pulse_timing,
-            output_state=output_state,
-        )
-        readback_width = _query_pulse_verification(
-            session,
-            f"{source_prefix}:FUNCtion:PULSe:WIDTh?",
-            "pulse width",
-            _readback._parse_pulse_timing,
-            output_state=output_state,
-        )
-        if edge_time is not None:
-            readback_edge = _query_pulse_verification(
-                session,
-                f"{source_prefix}:FUNCtion:PULSe:TRANsition?",
-                "BOTH edge",
-                _readback._parse_pulse_timing,
-                output_state=output_state,
-            )
-            readback_leading = readback_edge
-            readback_trailing = readback_edge
-        else:
-            readback_leading = _query_pulse_verification(
-                session,
-                f"{source_prefix}:FUNCtion:PULSe:TRANsition:LEADing?",
-                "leading edge",
-                _readback._parse_pulse_timing,
-                output_state=output_state,
-            )
-            readback_trailing = _query_pulse_verification(
-                session,
-                f"{source_prefix}:FUNCtion:PULSe:TRANsition:TRAiling?",
-                "trailing edge",
-                _readback._parse_pulse_timing,
-                output_state=output_state,
-            )
+
+        def read_timing(*, both: bool) -> tuple[Fraction, Fraction, Fraction, Fraction]:
+            def read(suffix, field):
+                return _query_pulse_verification(
+                    session, f"{source_prefix}:{suffix}?", field, _readback._parse_pulse_timing,
+                    output_state=output_state,
+                )
+
+            rate = read("FREQuency", "frequency")
+            width = read("FUNCtion:PULSe:WIDTh", "pulse width")
+            transition = "FUNCtion:PULSe:TRANsition"
+            if both:
+                first = last = read(transition, "BOTH edge")
+            else:
+                first = read(transition + ":LEADing", "leading edge")
+                last = read(transition + ":TRAiling", "trailing edge")
+            return rate, width, first, last
+
+        pulse_timing = read_timing(both=edge_time is not None)
         readback_phase = _query_pulse_verification(
             session,
             f"{source_prefix}:PHASe?",
@@ -5001,48 +4956,29 @@ def configure_pulse(
                 identity=context.identity,
                 output_state="off",
             )
-        _verify_pulse_readback(
-            "frequency",
-            frequency,
-            readback_frequency,
-            rel_tolerance=0.0,
-            abs_tolerance=PULSE_FREQUENCY_ABS_TOLERANCE_HZ,
-            context=context,
-        )
-        _verify_pulse_readback(
-            "pulse width",
-            pulse_width,
-            readback_width,
-            rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-            abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-            context=context,
-        )
-        if edge_time is not None:
+
+        def check_timing(timing):
+            rate, width, first, last = timing
             _verify_pulse_readback(
-                "BOTH edge",
-                edge_time,
-                readback_leading,
-                rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-                abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-                context=context,
+                "frequency", frequency, rate, rel_tolerance=0.0,
+                abs_tolerance=PULSE_FREQUENCY_ABS_TOLERANCE_HZ, context=context,
             )
-        else:
-            _verify_pulse_readback(
-                "leading edge",
-                leading_edge,
-                readback_leading,
-                rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-                abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-                context=context,
-            )
-            _verify_pulse_readback(
-                "trailing edge",
-                trailing_edge,
-                readback_trailing,
-                rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-                abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-                context=context,
-            )
+            for label, requested, actual in (
+                ("pulse width", pulse_width, width),
+                ("leading edge", leading_edge, first),
+                ("trailing edge", trailing_edge, last),
+            ):
+                _verify_pulse_readback(
+                    label, requested, actual, rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
+                    abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S, context=context,
+                )
+
+        check_timing(pulse_timing)
+        if other or verify_readback:
+            try:
+                _validate_pulse_timing(*pulse_timing, capabilities=capabilities)
+            except WaveformParameterError as exc:
+                raise WaveformVerificationError(str(exc), output_state=output_state) from exc
         _verify_pulse_readback(
             "phase",
             phase,
@@ -5056,7 +4992,12 @@ def configure_pulse(
         _check_trigger_delay_configuration(
             session, advanced_commands, before_writes=False, output_state=output_state,
         )
-        pulse_timing = (readback_frequency, readback_width, readback_leading, readback_trailing)
+        if (other or verify_readback) and (pwm_commands or burst_commands):
+            # Enabling a mode can change the carrier. Check both edges independently
+            # even when one command programmed the same value for both.
+            pulse_timing = read_timing(both=False)
+            check_timing(pulse_timing)
+        readback_frequency, readback_width, readback_leading, readback_trailing = pulse_timing
         if other:
             _verify_other_channel_modulation(
                 session, context, (*carrier_plan, *advanced_commands), selected_channel,
@@ -5842,21 +5783,24 @@ def configure_output(
                 )
         channel_commands = _channelize_commands(commands, selected)
         limits_off_attempted = False
-        for command in channel_commands:
-            # A failed write may already have reached the instrument. Never
-            # restore limits automatically over a partially updated range.
-            if command == limit_state + " OFF":
-                limits_off_attempted = True
-            try:
+        try:
+            for command in channel_commands:
+                # Even a failed write may already have reached the instrument.
+                # Do not restore limits over a partially updated range.
+                if command == limit_state + " OFF":
+                    limits_off_attempted = True
                 session.write(command)
-            except Exception as exc:
-                if not limits_off_attempted:
-                    raise
-                raise VisaWriteError(
-                    f"Channel {selected} output update failed. The voltage limits may be OFF. "
-                    "Read back and confirm the load, both bounds and limit state before enabling output.",
-                    internal_reason="output_limits_unconfirmed",
-                ) from exc
+        except (Exception, KeyboardInterrupt) as exc:
+            if not limits_off_attempted:
+                raise
+            interrupted = isinstance(exc, KeyboardInterrupt)
+            error = OperationInterrupted if interrupted else VisaWriteError
+            outcome = "interrupted" if interrupted else "failed"
+            raise error(
+                f"Channel {selected} output update {outcome}. The voltage limits may be OFF. "
+                "Read back and confirm the load, both bounds and limit state before enabling output.",
+                internal_reason="output_limits_unconfirmed",
+            ) from exc
         return channel_commands
 
     context, channel_commands = _run_on_supported_instrument(
@@ -6438,10 +6382,7 @@ def _read_advanced_mode_session(
 
     def number(
         header: str, *, minimum: float | None = None, maximum: float | None = None,
-    ) -> float:
-        return _parse_status_number(raw(header), header + "?", minimum=minimum, maximum=maximum)
-
-    def timing(header: str, *, minimum: float, maximum: float) -> float | Fraction:
+    ) -> float | Fraction:
         value = _parse_status_decimal(raw(header), header + "?", minimum=minimum, maximum=maximum)
         return Fraction(value) if exact_timing else float(value)
 
@@ -6536,15 +6477,15 @@ def _read_advanced_mode_session(
                 frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
             )
             fields["trigger_source"] = trigger
-            fields["trigger_delay_s"] = timing(
+            fields["trigger_delay_s"] = number(
                 f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
             )
             if trigger == "immediate":
-                fields["period_s"] = timing(
+                fields["period_s"] = number(
                     prefix + "BURSt:INTernal:PERiod", minimum=BURST_MIN_PERIOD_S, maximum=BURST_MAX_PERIOD_S,
                 )
             elif trigger == "timer":
-                fields["trigger_timer_s"] = timing(
+                fields["trigger_timer_s"] = number(
                     f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
                 )
             elif trigger == "external":
@@ -6569,17 +6510,17 @@ def _read_advanced_mode_session(
             prefix + "SWEep:SPACing",
             frozenset({"LINEAR", "LOGARITHMIC"}),
         )
-        fields["sweep_time_s"] = timing(
+        fields["sweep_time_s"] = number(
             prefix + "SWEep:TIME", minimum=SINE_SWEEP_MIN_TIME_S,
             maximum=_maximum_sweep_time(fields["spacing"]),
         )
-        fields["hold_time_s"] = timing(
+        fields["hold_time_s"] = number(
             prefix + "SWEep:HTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
         )
-        fields["return_time_s"] = timing(
+        fields["return_time_s"] = number(
             prefix + "SWEep:RTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
         )
-        fields["trigger_delay_s"] = timing(
+        fields["trigger_delay_s"] = number(
             f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
         )
     elif active == "LIST":
@@ -6587,11 +6528,12 @@ def _read_advanced_mode_session(
         points = response.split(",", FREQUENCY_LIST_MAX_POINTS)
         if len(points) > FREQUENCY_LIST_MAX_POINTS:
             raise StatusQueryError("Advanced Mode LIST has too many frequencies.")
+        parse_rate = Fraction if exact_timing else float
         fields["frequencies_hz"] = [
-            _parse_status_number(
+            parse_rate(_parse_status_decimal(
                 point, "LIST frequency", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
                 maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
-            )
+            ))
             for point in points
         ]
         fields["dwell_s"] = number(prefix + "LIST:DWELl")
@@ -6614,7 +6556,7 @@ def _read_advanced_mode_session(
     ):
         raise StatusQueryError("Invalid List Sweep dwell time.")
     if trigger == "timer":
-        fields["trigger_timer_s"] = timing(
+        fields["trigger_timer_s"] = number(
             f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
         )
     elif trigger == "external":
@@ -6843,7 +6785,7 @@ def _write_to_supported_instrument(
 
 def _other_channel_pm_source_frequency(session, context, source, *, frequency_hz=None):
     """Use the source's configured frequency range, not just a nominal carrier."""
-    from .dual_channel import _function_name, _numeric, _query
+    from .dual_channel import _function_name, _read_fraction, _query
 
     def positive(value):
         if not math.isfinite(value) or value <= 0:
@@ -6855,15 +6797,15 @@ def _other_channel_pm_source_frequency(session, context, source, *, frequency_hz
     if waveform == "dc":
         return 0.0
     if waveform == "noise":
-        return positive(_numeric(session, prefix + "FUNCtion:NOISe:BANDwidth?"))
+        return positive(_read_fraction(session, prefix + "FUNCtion:NOISe:BANDwidth?"))
     if waveform == "prbs":
-        return positive(_numeric(session, prefix + "FUNCtion:PRBS:BRATe?"))
+        return positive(_read_fraction(session, prefix + "FUNCtion:PRBS:BRATe?"))
     if waveform == "arbitrary":
-        return positive(_numeric(session, prefix + "FUNCtion:ARBitrary:FREQuency?"))
+        return positive(_read_fraction(session, prefix + "FUNCtion:ARBitrary:FREQuency?"))
     frequency = positive(
-        _numeric(session, prefix + "FREQuency?") if frequency_hz is None else frequency_hz
+        _read_fraction(session, prefix + "FREQuency?") if frequency_hz is None else frequency_hz
     )
-    _, mode, settings = _read_advanced_mode_session(session, context, source)
+    _, mode, settings = _read_advanced_mode_session(session, context, source, exact_timing=True)
     if mode == "SWEEP":
         return max(positive(settings["start_frequency_hz"]), positive(settings["stop_frequency_hz"]))
     if mode == "LIST":
@@ -6880,9 +6822,9 @@ def _other_channel_pm_source_frequency(session, context, source, *, frequency_hz
 
 
 def _verify_other_channel_pm_frequency(session, context, channel, *, carrier_hz=None):
-    from .dual_channel import _numeric
+    from .dual_channel import _read_fraction
 
-    frequency = _numeric(session, f"SOURce{channel}:FREQuency?") if carrier_hz is None else carrier_hz
+    frequency = _read_fraction(session, f"SOURce{channel}:FREQuency?") if carrier_hz is None else carrier_hz
     mod_frequency = _other_channel_pm_source_frequency(session, context, 3-channel)
     if frequency <= 20 * mod_frequency:
         raise WaveformParameterError("PM carrier frequency must be greater than 20 times the source frequency.")
@@ -6926,7 +6868,7 @@ def _other_channel_modulation_precheck(session, commands, channel, context):
     prefix = f"SOURce{channel}:"
     if mode == "PM":
         _verify_other_channel_pm_frequency(
-            session, context, channel, carrier_hz=float(settings[prefix + "FREQuency"])
+            session, context, channel, carrier_hz=Fraction(settings[prefix + "FREQuency"])
         )
     if mode in {"AM", "SUM"}:
         amp = float(settings[prefix + "VOLTage"])
@@ -6961,8 +6903,9 @@ def _verify_other_channel_modulation(
     _equal(_function_name(_query(session, function + "?")),
            _function_name(settings[function].upper()), "Other-channel carrier function")
     load = f"OUTPut{selected_channel}:LOAD"
-    expected_load = "high-z" if settings[load] == "INF" else _format_scpi_number(float(settings[load]))
-    _equal(_parse_status_load(_query(session, load + "?")), expected_load, "Other-channel carrier load")
+    if load not in verified:
+        expected_load = "high-z" if settings[load] == "INF" else _format_scpi_number(float(settings[load]))
+        _equal(_parse_status_load(_query(session, load + "?")), expected_load, "Other-channel carrier load")
     fields = {
         prefix + suffix: settings[prefix + suffix]
         for suffix in ("FREQuency", "VOLTage:UNIT", "VOLTage", "VOLTage:OFFSet",

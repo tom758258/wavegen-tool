@@ -323,7 +323,7 @@ def public_error_reason(exc: WavegenError) -> str | None:
     if (isinstance(exc, WaveformVerificationError)
             and exc.internal_reason in _PUBLIC_GUARD_REASONS):
         return exc.internal_reason
-    if exc.code == "visa_write_error" and exc.internal_reason == "output_limits_unconfirmed":
+    if exc.code in {"visa_write_error", "interrupted"} and exc.internal_reason == "output_limits_unconfirmed":
         return exc.internal_reason
     if isinstance(exc, WaveformParameterError) and exc.internal_reason in {"output_limits_pair", "output_load_limits"}:
         return exc.internal_reason

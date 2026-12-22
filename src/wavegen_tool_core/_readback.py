@@ -20,6 +20,11 @@ from wavegen_tool_core._modulation import (
 )
 from wavegen_tool_core._modulation_shapes import MODULATION_SHAPE_SCPI
 from wavegen_tool_core._validation import _command_fraction, _normalize_output_load, _validate_vpp_levels
+from wavegen_tool_core._waveforms import (
+    _validate_prbs_timing,
+    _validate_pulse_timing,
+    _validate_square_duty,
+)
 from wavegen_tool_core.errors import StatusQueryError, WaveformParameterError
 
 if TYPE_CHECKING:
@@ -231,13 +236,18 @@ def _advanced_mode_readback_fields(
             selected[header] = expected
     # Include the carrier values needed to check joint limits. Pulse timing
     # already has dedicated verification and is passed through by its caller.
-    dependencies = ()
+    dependencies = set()
     if active == "FM" or source + "PM:INTernal:FREQuency" in selected:
-        dependencies = (source + "FREQuency",)
-    elif source + "BURSt:NCYCles" in selected and source + "FUNCtion PULSe" not in commands:
-        dependencies = (source + "FREQuency", source + "FUNCtion:PRBS:BRATe")
-    elif active == "SUM":
-        dependencies = (source + "VOLTage", source + "VOLTage:OFFSet")
+        dependencies.add(source + "FREQuency")
+    if source + "BURSt:NCYCles" in selected and source + "FUNCtion PULSe" not in commands:
+        dependencies.add(source + "FREQuency")
+    if active == "BURSt" and source + "FUNCtion PRBS" in commands:
+        dependencies.update({source + "FUNCtion:PRBS:BRATe", source + "FUNCtion:PRBS:TRANsition:BOTH"})
+    if active in {"FM", "FSKey", "BURSt"} and source + "FUNCtion SQUare" in commands:
+        dependencies.update({source + "FREQuency", source + "FUNCtion:SQUare:DCYCle"})
+    if active == "SUM":
+        dependencies.update({source + "VOLTage", source + "VOLTage:OFFSet",
+                             source + "VOLTage:UNIT", f"OUTPut{channel}:LOAD"})
     if dependencies:
         for command in commands:
             header, _, value = command.partition(" ")
@@ -318,6 +328,19 @@ def _validate_advanced_readback(
         return number(source + "FREQuency", limits.MODULATION_MIN_FREQUENCY_HZ,
                       _modulation_max_frequency(carrier, capabilities))
 
+    if pulse_timing is not None:
+        _validate_pulse_timing(*pulse_timing, capabilities=capabilities)
+    if carrier == "prbs" and source + "FUNCtion:PRBS:BRATe" in replies:
+        _validate_prbs_timing(carrier_rate(), number(source + "FUNCtion:PRBS:TRANsition:BOTH"))
+    duty = source + "FUNCtion:SQUare:DCYCle"
+    if duty in replies:
+        peak = carrier_rate()
+        if mode == "FM":
+            peak += number(prefix + "DEViation")
+        elif mode == "FSKey":
+            peak = max(peak, number(prefix + "FREQuency"))
+        _validate_square_duty(number(duty), peak)
+
     internal = prefix + "INTernal:FREQuency"
     if internal in replies:
         shape = _MODULATION_SHAPE_READBACK[plan[prefix + "INTernal:FUNCtion"].upper()]
@@ -345,9 +368,11 @@ def _validate_advanced_readback(
         _validate_pwm_deviation(*pulse_timing, number(prefix + "DEViation"))
     elif mode == "SUM":
         percent = number(prefix + "AMPLitude", 0, limits.SUM_MAX_AMPLITUDE_PERCENT)
-        load = "50" if plan[f"OUTPut{channel}:LOAD"] == "50" else "high-z"
-        _validate_vpp_levels(number(source + "VOLTage") * (1 + percent / 100),
-                             number(source + "VOLTage:OFFSet"), load, "Sum")
+        load = _parse_status_load(replies[f"OUTPut{channel}:LOAD"])
+        amplitude = number(source + "VOLTage")
+        offset = number(source + "VOLTage:OFFSet")
+        _validate_vpp_levels(amplitude, offset, load, "Carrier")
+        _validate_vpp_levels(amplitude * (1 + percent / 100), offset, load, "Sum")
     elif mode == "BURSt" and prefix + "NCYCles" in replies:
         rate = carrier_rate()
         count = number(prefix + "NCYCles")
@@ -365,13 +390,19 @@ def _validate_advanced_readback(
 
 
 def _trigger_delay_matches(actual: Fraction, expected: Fraction) -> bool:
-    return abs(actual - expected) <= Fraction(1, 1_000_000_000)
+    return (0 <= actual <= limits.TRIGGER_DELAY_MAX_S
+            and abs(actual - expected) <= Fraction(1, 1_000_000_000))
 
 
 def _configuration_readback_matches(header: str, expected: str, response: str) -> bool:
     actual = response.strip()
     if not actual:
         return False
+    if header.endswith(":LOAD"):
+        try:
+            return _parse_status_load(actual) == ("high-z" if expected == "INF" else expected)
+        except StatusQueryError:
+            return False
     if header.endswith(":LIST:FREQuency"):
         try:
             expected_points = tuple(float(item.strip()) for item in expected.split(","))

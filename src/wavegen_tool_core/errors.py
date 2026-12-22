@@ -154,10 +154,14 @@ class ErrorQueueQueryError(WavegenError):
     code = "error_queue_query_error"
 
 
-class SoftwareSequenceInterrupted(WavegenError):
-    """An operator interrupted a software sequence."""
+class OperationInterrupted(WavegenError):
+    """An operator interrupted an operation that needs a structured diagnostic."""
 
     code = "interrupted"
+
+
+class SoftwareSequenceInterrupted(OperationInterrupted):
+    """An operator interrupted a software sequence."""
 
 
 class SoftwareSequenceCancelled(WavegenError):

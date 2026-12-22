@@ -1019,9 +1019,10 @@ request. `ONCE` autorange is not supported.
 
 If a load change omits `--voltage-limits`, execution must confirm that limits
 are OFF on the selected channel before writing. A dry run cannot check that
-state. If an update fails after attempting to disable limits, read back and
-confirm the load, both bounds and the limit state before enabling output.
-The tool does not automatically re-enable limits after a failed write.
+state. If an update fails or is interrupted after attempting to disable
+limits, use `readback-output` to confirm the load, both bounds and the limit
+state before enabling output. The tool does not automatically re-enable
+limits after a partial update.
 
 ### `output`
 

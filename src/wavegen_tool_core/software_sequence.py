@@ -28,6 +28,7 @@ from .arbitrary import (
     run_arbitrary,
 )
 from .errors import (
+    OperationInterrupted,
     SoftwareSequenceCancelled,
     SoftwareSequenceInterrupted,
     StatusQueryError,
@@ -950,13 +951,14 @@ def run_software_sequence(
     details["results"] = results
     step_error = _step_failure(details, *failure) if failure is not None else None
     if cleanup_interrupted and (
-        step_error is None or not isinstance(step_error.cause, SoftwareSequenceInterrupted)
+        step_error is None or not isinstance(step_error.cause, OperationInterrupted)
     ):
         message = "Software sequence interrupted during output cleanup."
         if step_error is None:
             raise SoftwareSequenceError(SoftwareSequenceInterrupted(message), details)
         cause = SoftwareSequenceInterrupted(
-            f"{message} {step_error}", backend=step_error.backend, transport=step_error.transport
+            f"{message} {step_error}", backend=step_error.backend, transport=step_error.transport,
+            internal_reason=step_error.cause.internal_reason,
         ).attach_cleanup_errors(step_error.cleanup_errors)
         raise SoftwareSequenceError(cause, step_error.details) from step_error
     if step_error is not None:

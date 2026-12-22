@@ -83,6 +83,79 @@ def test_frequency_coupling_ratio_offset_and_independent_guard(joint):
     assert state.ch1.frequency_hz == 3000 and state.ch2.frequency_hz == 1000
 
 
+@pytest.mark.parametrize("mode, frequency", [
+    ("pwm", 2500), ("pm", 1000.0000000000001), ("fm", 19999999.999999996),
+])
+def test_coupling_rejects_invalid_command_before_frequency_write(joint, mode, frequency):
+    state, options, run = joint
+    if mode == "pwm":
+        visa.configure_pulse(frequency_hz=2000, amplitude_vpp=0.1, pulse_width_s=0.0003,
+                             edge_time_s=1e-8, pwm=visa.PWMConfig(10, 0.000099984), **options)
+    elif mode == "pm":
+        visa.configure_sine(frequency_hz=2000, amplitude_vpp=0.1, pm=visa.PMConfig(50, 5), **options)
+    else:
+        visa.configure_sine(frequency_hz=1e7, amplitude_vpp=0.1,
+                            fm=visa.FMConfig(10, 100000.000000003), **options)
+    run("configure-frequency-coupling", state="on", mode="ratio", ratio=1)
+    before = state.ch1.frequency_hz
+    with pytest.raises(WaveformParameterError):
+        run("update-coupled-frequency", channel=1, frequency_hz=frequency)
+    assert state.ch1.frequency_hz == state.ch2.frequency_hz == before
+    if mode == "pwm":
+        assert run("update-coupled-frequency", channel=1, frequency_hz=2499.99)["readback_verified"]
+
+
+def test_coupling_uses_transmitted_ratio_and_checks_observed_rate(joint, monkeypatch):
+    state, options, run = joint
+    visa.configure_sine(frequency_hz=3, amplitude_vpp=0.1, **options)
+    visa.configure_sine(frequency_hz=1, amplitude_vpp=0.1, channel=2,
+                        burst=visa.CountedBurstConfig(1, 1.000001), **options)
+    with pytest.raises(WaveformParameterError):
+        run("configure-frequency-coupling", state="on", mode="ratio", ratio=1/3)
+    assert not state.frequency_coupling
+    query = SimulatedResource.query
+
+    def drift(session, command):
+        if command == "SOURce2:FREQuency?" and state.frequency_coupling:
+            return "0.99999999999999999999"
+        return query(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", drift)
+    with pytest.raises(WaveformVerificationError):
+        run("configure-frequency-coupling", state="on", mode="ratio", ratio=0.333333333333334)
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
+@pytest.mark.parametrize("mode, field, value", [
+    ("pwm", "pwm_deviation_s", 0.000099984),
+    ("burst", "burst_period_s", 0.001000999),
+    ("sum", "sum_amplitude_percent", 100.00001),
+])
+def test_tracking_copy_must_stay_within_limits(joint, monkeypatch, mode, field, value):
+    state, _, run = joint
+    if mode == "pwm":
+        state.ch2.active_function = "PULS"
+        state.ch2.pwm_deviation_s = 0.00009998395
+    elif mode == "burst":
+        state.ch2.burst_count = 1
+        state.ch2.burst_period_s = 0.001001
+    else:
+        state.ch2.sum_amplitude_percent = 100
+    setattr(state.ch2, mode + "_enabled", True)
+    write = SimulatedResource.write
+
+    def drift(session, command):
+        result = write(session, command)
+        if command == "SOURce2:TRACk ON":
+            setattr(state.ch1, field, value)
+        return result
+
+    monkeypatch.setattr(SimulatedResource, "write", drift)
+    with pytest.raises(WaveformVerificationError):
+        run("configure-tracking", mode="on", reference_channel=2)
+    assert not state.ch1.output_enabled and not state.ch2.output_enabled
+
+
 def test_voltage_coupling_group_off_and_tracking(joint):
     state, options, run = joint
     run("configure-voltage-coupling", state="on")
@@ -815,6 +888,23 @@ def test_coupled_frequency_validates_internal_modulation_shape(joint, monkeypatc
         assert not state.ch1.output_enabled and not state.ch2.output_enabled
     run("update-coupled-frequency", channel=1, frequency_hz=carrier + 1)
     run("output", channel="all", enabled=True)
+    run("output", channel="all", enabled=False)
+
+
+def test_other_channel_pm_preserves_source_precision_until_group_output(joint, monkeypatch):
+    state, options, run = joint
+    query = SimulatedResource.query
+
+    def source_rate(session, command):
+        if command == "SOURce2:FREQuency?":
+            return "49.9999999999999999999"
+        return query(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", source_rate)
+    visa.configure_sine(frequency_hz=1000, amplitude_vpp=0.1,
+                        pm=visa.PMConfig(deviation_deg=5, source="ch2"), **options)
+    run("output", channel="all", enabled=True)
+    assert state.ch1.output_enabled and state.ch2.output_enabled
     run("output", channel="all", enabled=False)
 
 

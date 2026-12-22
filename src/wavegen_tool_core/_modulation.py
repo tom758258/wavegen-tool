@@ -214,7 +214,6 @@ def _prepare_fm(
     config: FMConfig | None,
     *,
     capabilities: WavegenCapabilities,
-    readback: bool = False,
 ) -> tuple[FMConfig | None, tuple[str, ...]]:
     if config is None:
         return None, ()
@@ -234,10 +233,9 @@ def _prepare_fm(
         waveform="FM",
     )
     _validate_fm_deviation(carrier, carrier_frequency, deviation, capabilities)
-    if not readback:
-        _validate_fm_deviation(
-            carrier, _command_fraction(carrier_frequency), _command_fraction(deviation), capabilities,
-        )
+    _validate_fm_deviation(
+        carrier, _command_fraction(carrier_frequency), _command_fraction(deviation), capabilities,
+    )
 
     normalized = FMConfig(
         modulation_frequency_hz=modulation_frequency,
@@ -274,7 +272,6 @@ def _prepare_pm(
     config: PMConfig | None,
     *,
     capabilities: WavegenCapabilities,
-    readback: bool = False,
 ) -> tuple[PMConfig | None, tuple[str, ...]]:
     if config is None:
         return None, ()
@@ -296,8 +293,7 @@ def _prepare_pm(
     _validate_pm_deviation(deviation)
     if modulation_frequency is not None:
         _validate_pm_frequency(carrier_frequency, modulation_frequency)
-        if not readback:
-            _validate_pm_frequency(_command_fraction(carrier_frequency), _command_fraction(modulation_frequency))
+        _validate_pm_frequency(_command_fraction(carrier_frequency), _command_fraction(modulation_frequency))
 
     normalized = PMConfig(
         modulation_frequency_hz=modulation_frequency,
@@ -315,14 +311,16 @@ def _prepare_pm(
 
 
 def _validate_fsk_hop_frequency(
-    carrier: str, hop_frequency: float, capabilities: WavegenCapabilities,
+    carrier: str, hop_frequency: float | Fraction, capabilities: WavegenCapabilities,
 ) -> None:
     maximum_frequency = (
         capabilities.max_sine_square_pulse_noise_frequency_hz
         if carrier not in {"ramp", "triangle"}
         else RAMP_TRIANGLE_MAX_FREQUENCY_HZ
     )
-    if not MODULATION_MIN_FREQUENCY_HZ <= hop_frequency <= maximum_frequency:
+    minimum = (_command_fraction(MODULATION_MIN_FREQUENCY_HZ)
+               if isinstance(hop_frequency, Fraction) else MODULATION_MIN_FREQUENCY_HZ)
+    if not minimum <= hop_frequency <= maximum_frequency:
         raise WaveformParameterError(
             "FSK hop frequency must be between 0.000001 Hz and "
             f"{_format_scpi_number(maximum_frequency)} Hz."
@@ -430,7 +428,6 @@ def _prepare_pwm(
     config: PWMConfig | None,
     *,
     capabilities: WavegenCapabilities,
-    readback: bool = False,
 ) -> tuple[PWMConfig | None, tuple[str, ...]]:
     if config is None:
         return None, ()
@@ -446,12 +443,11 @@ def _prepare_pwm(
     _validate_pwm_deviation(
         carrier_frequency_hz, pulse_width_s, leading_edge_s, trailing_edge_s, deviation,
     )
-    if not readback:
-        _validate_pwm_deviation(
-            _command_fraction(carrier_frequency_hz), _command_fraction(pulse_width_s),
-            _command_fraction(leading_edge_s), _command_fraction(trailing_edge_s),
-            _command_fraction(deviation),
-        )
+    _validate_pwm_deviation(
+        _command_fraction(carrier_frequency_hz), _command_fraction(pulse_width_s),
+        _command_fraction(leading_edge_s), _command_fraction(trailing_edge_s),
+        _command_fraction(deviation),
+    )
 
     normalized = PWMConfig(
         modulation_frequency_hz=modulation_frequency,
