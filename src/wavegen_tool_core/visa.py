@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
-import csv
+import csv as csv
 from dataclasses import dataclass, replace
-from decimal import Decimal, InvalidOperation as InvalidOperation
+from decimal import Decimal as Decimal, InvalidOperation as InvalidOperation
 from fractions import Fraction
-from io import StringIO
+from io import StringIO as StringIO
 import math
 from time import monotonic
 from typing import Protocol
@@ -32,18 +32,41 @@ from wavegen_tool_core._configs import (
     SumConfig as SumConfig,
     SyncConfig as SyncConfig,
 )
+from wavegen_tool_core._dry_run import (
+    dry_run_dc as dry_run_dc,
+    dry_run_noise as dry_run_noise,
+    dry_run_output as dry_run_output,
+    dry_run_prbs as dry_run_prbs,
+    dry_run_pulse as dry_run_pulse,
+    dry_run_ramp as dry_run_ramp,
+    dry_run_ramp_list_sweep as dry_run_ramp_list_sweep,
+    dry_run_ramp_sweep as dry_run_ramp_sweep,
+    dry_run_sine as dry_run_sine,
+    dry_run_sine_list_sweep as dry_run_sine_list_sweep,
+    dry_run_sine_sweep as dry_run_sine_sweep,
+    dry_run_square as dry_run_square,
+    dry_run_square_list_sweep as dry_run_square_list_sweep,
+    dry_run_square_sweep as dry_run_square_sweep,
+    dry_run_sync as dry_run_sync,
+    dry_run_triangle as dry_run_triangle,
+    dry_run_triangle_list_sweep as dry_run_triangle_list_sweep,
+    dry_run_triangle_sweep as dry_run_triangle_sweep,
+)
 from wavegen_tool_core._limits import (
     AM_MAX_CONFIG_DEPTH_PERCENT as AM_MAX_CONFIG_DEPTH_PERCENT,
+    AM_MAX_READBACK_DEPTH_PERCENT as AM_MAX_READBACK_DEPTH_PERCENT,
     BPSK_MAX_RATE_HZ as BPSK_MAX_RATE_HZ,
     BPSK_MIN_RATE_HZ as BPSK_MIN_RATE_HZ,
-    BURST_MAX_COUNT,
-    BURST_MAX_PERIOD_S,
+    BURST_MAX_COUNT as BURST_MAX_COUNT,
+    BURST_MAX_PERIOD_S as BURST_MAX_PERIOD_S,
     BURST_MAX_SINE_SQUARE_FREQUENCY_HZ as BURST_MAX_SINE_SQUARE_FREQUENCY_HZ,
     BURST_MIN_CARRIER_RATE_HZ as BURST_MIN_CARRIER_RATE_HZ,
-    BURST_MIN_COUNT,
-    BURST_MIN_PERIOD_S,
+    BURST_MIN_COUNT as BURST_MIN_COUNT,
+    BURST_MIN_PERIOD_S as BURST_MIN_PERIOD_S,
     BURST_PERIOD_MARGIN_S as BURST_PERIOD_MARGIN_S,
     EDGE_TIME_RANGE_S,
+    ERROR_QUEUE_MAX_READS_MAX as ERROR_QUEUE_MAX_READS_MAX,
+    ERROR_QUEUE_MAX_READS_MIN as ERROR_QUEUE_MAX_READS_MIN,
     FM_MAX_DEVIATION_HZ as FM_MAX_DEVIATION_HZ,
     FM_UPPER_FREQUENCY_MARGIN_HZ as FM_UPPER_FREQUENCY_MARGIN_HZ,
     FREQUENCY_LIST_MAX_DWELL_S as FREQUENCY_LIST_MAX_DWELL_S,
@@ -59,6 +82,8 @@ from wavegen_tool_core._limits import (
     PRBS_BIT_RATE_RANGE_BPS,
     PRBS_PATTERNS,
     PULSE_MIN_WIDTH_S,
+    PULSE_TIMING_ABS_TOLERANCE_S as PULSE_TIMING_ABS_TOLERANCE_S,
+    PULSE_TIMING_REL_TOLERANCE as PULSE_TIMING_REL_TOLERANCE,
     PWM_MAX_DEVIATION_S as PWM_MAX_DEVIATION_S,
     RAMP_SYMMETRY_RANGE_PERCENT,
     RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
@@ -91,6 +116,7 @@ from wavegen_tool_core._modulation import (
     _validate_fm_deviation as _validate_fm_deviation,
     _validate_frequency_modulation_carrier as _validate_frequency_modulation_carrier,
     _validate_fsk_hop_frequency as _validate_fsk_hop_frequency,
+    _validate_modulated_square_duty as _validate_modulated_square_duty,
     _validate_modulation_exclusive,
     _validate_pm_deviation as _validate_pm_deviation,
     _validate_pwm_deviation as _validate_pwm_deviation,
@@ -107,12 +133,14 @@ from wavegen_tool_core._output import (
     _sync_configuration_commands,
 )
 from wavegen_tool_core._readback import (
-    _ADVANCED_MODULATION_PREFIXES,
-    _MODULATION_SHAPE_READBACK,
+    _ADVANCED_MODULATION_PREFIXES as _ADVANCED_MODULATION_PREFIXES,
+    _MODULATION_SHAPE_READBACK as _MODULATION_SHAPE_READBACK,
     _READBACK_ENUM_ALIASES as _READBACK_ENUM_ALIASES,
     _advanced_mode_readback_fields,
-    _canonical_readback_enum,
-    _configuration_readback_matches,
+    _canonical_readback_enum as _canonical_readback_enum,
+    _configuration_readback_matches as _configuration_readback_matches,
+    _normalize_error_queue_max_reads as _normalize_error_queue_max_reads,
+    _parse_error_queue_entry as _parse_error_queue_entry,
     _parse_phase_verification_number,
     _parse_pulse_verification_number,
     _parse_status_decimal,
@@ -122,17 +150,77 @@ from wavegen_tool_core._readback import (
     _parse_status_output,
     _parse_status_text as _parse_status_text,
     _parse_status_unit,
+    _query_pulse_verification as _query_pulse_verification,
+    _read_advanced_mode_session as _read_advanced_mode_session,
     _read_main_output_state,
     _readback_choice,
     _readback_number,
     _readback_phase,
     _readback_query,
+    _select_active_advanced_mode as _select_active_advanced_mode,
+    _validate_pulse_edge_maximum as _validate_pulse_edge_maximum,
+    _verify_advanced_mode_configuration as _verify_advanced_mode_configuration,
+    _verify_configuration_readback as _verify_configuration_readback,
+    _verify_pulse_readback as _verify_pulse_readback,
+    _verify_waveform_configuration as _verify_waveform_configuration,
+)
+from wavegen_tool_core._results import (
+    AdvancedModeReadbackResult as AdvancedModeReadbackResult,
+    ArbitraryStatusResult as ArbitraryStatusResult,
+    BusTriggerResult as BusTriggerResult,
+    DcConfigurationResult as DcConfigurationResult,
+    DcDryRunResult as DcDryRunResult,
+    ErrorQueueResult as ErrorQueueResult,
+    IdentificationResult as IdentificationResult,
+    NoiseConfigurationResult as NoiseConfigurationResult,
+    NoiseDryRunResult as NoiseDryRunResult,
+    OutputConfigurationResult as OutputConfigurationResult,
+    OutputDryRunResult as OutputDryRunResult,
+    OutputResult as OutputResult,
+    OutputSettingsResult as OutputSettingsResult,
+    PrbsConfigurationResult as PrbsConfigurationResult,
+    PrbsDryRunResult as PrbsDryRunResult,
+    PulseConfigurationResult as PulseConfigurationResult,
+    PulseDryRunResult as PulseDryRunResult,
+    RampConfigurationResult as RampConfigurationResult,
+    RampDryRunResult as RampDryRunResult,
+    RampListSweepConfigurationResult as RampListSweepConfigurationResult,
+    RampListSweepDryRunResult as RampListSweepDryRunResult,
+    RampSweepConfigurationResult as RampSweepConfigurationResult,
+    RampSweepDryRunResult as RampSweepDryRunResult,
+    ResourceListEntry as ResourceListEntry,
+    ResourceListResult as ResourceListResult,
+    SineConfigurationResult as SineConfigurationResult,
+    SineDryRunResult as SineDryRunResult,
+    SineListSweepConfigurationResult as SineListSweepConfigurationResult,
+    SineListSweepDryRunResult as SineListSweepDryRunResult,
+    SineSweepConfigurationResult as SineSweepConfigurationResult,
+    SineSweepDryRunResult as SineSweepDryRunResult,
+    SquareConfigurationResult as SquareConfigurationResult,
+    SquareDryRunResult as SquareDryRunResult,
+    SquareListSweepConfigurationResult as SquareListSweepConfigurationResult,
+    SquareListSweepDryRunResult as SquareListSweepDryRunResult,
+    SquareSweepConfigurationResult as SquareSweepConfigurationResult,
+    SquareSweepDryRunResult as SquareSweepDryRunResult,
+    StatusResult as StatusResult,
+    SyncConfigurationResult as SyncConfigurationResult,
+    SyncDryRunResult as SyncDryRunResult,
+    SyncOutputResult as SyncOutputResult,
+    SyncSettingsResult as SyncSettingsResult,
+    SystemErrorEntry as SystemErrorEntry,
+    TriangleConfigurationResult as TriangleConfigurationResult,
+    TriangleDryRunResult as TriangleDryRunResult,
+    TriangleListSweepConfigurationResult as TriangleListSweepConfigurationResult,
+    TriangleListSweepDryRunResult as TriangleListSweepDryRunResult,
+    TriangleSweepConfigurationResult as TriangleSweepConfigurationResult,
+    TriangleSweepDryRunResult as TriangleSweepDryRunResult,
+    WaveformSettingsResult as WaveformSettingsResult,
 )
 from wavegen_tool_core._sweep import (
     _build_list_sweep_commands as _build_list_sweep_commands,
     _build_sweep_tail as _build_sweep_tail,
     _build_trigger_commands as _build_trigger_commands,
-    _maximum_sweep_time,
+    _maximum_sweep_time as _maximum_sweep_time,
     _normalize_frequency_list,
     _normalize_list_dwell as _normalize_list_dwell,
     _normalize_sine_sweep_spacing as _normalize_sine_sweep_spacing,
@@ -153,6 +241,7 @@ from wavegen_tool_core._sweep import (
     _trigger_delay_commands as _trigger_delay_commands,
 )
 from wavegen_tool_core._validation import (
+    _capabilities_for_identity as _capabilities_for_identity,
     _channelize_commands,
     _command_fraction as _command_fraction,
     _format_scpi_number,
@@ -165,6 +254,9 @@ from wavegen_tool_core._validation import (
     _normalize_phase_deg as _normalize_phase_deg,
     _normalize_pulse_edges as _normalize_pulse_edges,
     _normalize_trigger_delay as _normalize_trigger_delay,
+    _require_capabilities_for_model_id as _require_capabilities_for_model_id,
+    _require_hardware_free_model as _require_hardware_free_model,
+    _validate_channel as _validate_channel,
     _validate_pulse_edge_range as _validate_pulse_edge_range,
     _validate_vpp_levels,
     resolve_voltage_inputs as resolve_voltage_inputs,
@@ -179,7 +271,7 @@ from wavegen_tool_core._waveforms import (
     _prepare_square,
     _prepare_triangle,
     _validate_pulse_timing,
-    _validate_square_duty,
+    _validate_square_duty as _validate_square_duty,
 )
 from wavegen_tool_core.backends import (
     PYVISA_PY_BACKEND,
@@ -191,7 +283,7 @@ from wavegen_tool_core.backends import (
 )
 from wavegen_tool_core.capabilities import (
     WavegenCapabilities,
-    capabilities_for_model_id,
+    capabilities_for_model_id as capabilities_for_model_id,
 )
 from wavegen_tool_core.errors import (
     ErrorQueueQueryError,
@@ -214,7 +306,7 @@ from wavegen_tool_core.errors import (
 )
 from wavegen_tool_core.identity import (
     InstrumentIdentity,
-    ModelInfo,
+    ModelInfo as ModelInfo,
     SUPPORT_POLICY_MODE_PRODUCT,
     SUPPORT_POLICY_MODE_VALIDATION,
     classify_discovered_identity,
@@ -240,10 +332,7 @@ from wavegen_tool_core.transport import (
 IDN_QUERY = "*IDN?"
 SYSTEM_ERROR_QUERY = "SYSTem:ERRor?"
 DEFAULT_ERROR_QUEUE_MAX_READS = 20
-ERROR_QUEUE_MAX_READS_MIN = 1
-ERROR_QUEUE_MAX_READS_MAX = 100
 ERROR_QUEUE_NO_ERROR_CODE = 0
-AM_MAX_READBACK_DEPTH_PERCENT = 120.0
 STATUS_QUERIES = (
     "OUTPut1?",
     "SOURce1:FUNCtion?",
@@ -266,22 +355,6 @@ STATUS_PRBS_QUERIES = (
     "SOURce1:VOLTage:UNIT?",
     "SOURce1:VOLTage?",
 )
-
-def _validate_channel(
-    channel: object,
-    capabilities: WavegenCapabilities | None = None,
-    model_name: str | None = None,
-) -> int:
-    if isinstance(channel, bool) or not isinstance(channel, int):
-        raise WaveformParameterError("channel must be 1 or 2.")
-    if channel not in (1, 2):
-        raise WaveformParameterError("channel must be 1 or 2.")
-    if capabilities is not None and channel > capabilities.channel_count:
-        label = f"Keysight {model_name}" if model_name else "this model"
-        raise WaveformParameterError(
-            f"Channel {channel} is not supported on {label}."
-        )
-    return channel
 
 
 def _check_independent_channel_guard(
@@ -391,8 +464,6 @@ def _check_cross_channel_dependencies(session, recover_modulation_receiver=None)
 
 _PHASE_READBACK_HEADERS = ("SOURce1:PHASe",)
 
-PULSE_TIMING_REL_TOLERANCE = 0.0
-PULSE_TIMING_ABS_TOLERANCE_S = 100e-12
 PULSE_FREQUENCY_ABS_TOLERANCE_HZ = 1e-6
 DEFAULT_TIMEOUT_MS = 5000
 LIVE_VERIFY_TIMEOUT_MS = 1000
@@ -510,893 +581,6 @@ def _record_main_output(
         except Exception:
             # Like workflow progress, observation cannot interrupt instrument control.
             pass
-
-
-@dataclass(frozen=True)
-class IdentificationResult:
-    """A successful recognized-model identification."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-
-
-@dataclass(frozen=True)
-class StatusResult:
-    """A successful read-only status readback."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    output_state: str
-    function: str
-    frequency_hz: float | None
-    amplitude: float | None
-    amplitude_unit: str | None
-    bandwidth_hz: float | None
-    offset_v: float
-    load: str
-    channel: int = 1
-    bit_rate_bps: float | None = None
-
-
-@dataclass(frozen=True)
-class ArbitraryStatusResult(StatusResult):
-    """Status of an arbitrary waveform or sequence."""
-
-    sample_rate_hz: float | None = None
-
-
-@dataclass(frozen=True)
-class SineConfigurationResult:
-    """A successful sine configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    load: str
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class SineDryRunResult:
-    """A hardware-free preview of a sine configuration."""
-
-    model: str
-    canonical_model_id: str
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class SineSweepConfigurationResult:
-    """A successful selected-channel sine frequency sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class SineSweepDryRunResult:
-    """A hardware-free preview of a selected-channel sine frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class SquareSweepConfigurationResult:
-    """A successful selected-channel square frequency sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    duty_cycle_percent: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class SquareSweepDryRunResult:
-    """A hardware-free preview of a selected-channel square frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    duty_cycle_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class RampSweepConfigurationResult:
-    """A successful selected-channel ramp frequency sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    symmetry_percent: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class RampSweepDryRunResult:
-    """A hardware-free preview of a selected-channel ramp frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    symmetry_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class TriangleSweepConfigurationResult:
-    """A successful selected-channel triangle frequency sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class TriangleSweepDryRunResult:
-    """A hardware-free preview of a selected-channel triangle frequency sweep."""
-
-    model: str
-    canonical_model_id: str
-    start_frequency_hz: float
-    stop_frequency_hz: float
-    spacing: str
-    sweep_time_s: float
-    hold_time_s: float
-    return_time_s: float
-    trigger_source: str
-    trigger_timer_s: float | None
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-    trigger_slope: str | None = None
-    trigger_delay_s: float | None = None
-
-
-@dataclass(frozen=True)
-class SquareConfigurationResult:
-    """A successful square configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    duty_cycle_percent: float
-    load: str
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class SquareDryRunResult:
-    """A hardware-free preview of a square configuration."""
-
-    model: str
-    canonical_model_id: str
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    duty_cycle_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class RampConfigurationResult:
-    """A successful ramp configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    symmetry_percent: float
-    load: str
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class RampDryRunResult:
-    """A hardware-free preview of a ramp configuration."""
-
-    model: str
-    canonical_model_id: str
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    symmetry_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class TriangleConfigurationResult:
-    """A successful triangle configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    load: str
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class TriangleDryRunResult:
-    """A hardware-free preview of a triangle configuration."""
-
-    model: str
-    canonical_model_id: str
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    channel: int = 1
-    am: AMConfig | None = None
-    fm: FMConfig | None = None
-    pm: PMConfig | None = None
-    fsk: FSKConfig | None = None
-    bpsk: BPSKConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class PulseConfigurationResult:
-    """A successful pulse configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    pulse_width_s: float
-    edge_time_s: float | None
-    load: str
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    leading_edge_s: float | None = None
-    trailing_edge_s: float | None = None
-    channel: int = 1
-    am: AMConfig | None = None
-    pwm: PWMConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class PulseDryRunResult:
-    """A hardware-free preview of a pulse configuration."""
-
-    model: str
-    canonical_model_id: str
-    frequency_hz: float
-    amplitude_vpp: float
-    offset_v: float
-    pulse_width_s: float
-    edge_time_s: float | None
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    phase_deg: float = 0.0
-    leading_edge_s: float | None = None
-    trailing_edge_s: float | None = None
-    channel: int = 1
-    am: AMConfig | None = None
-    pwm: PWMConfig | None = None
-    burst: BurstConfig | None = None
-    sum: SumConfig | None = None
-
-
-@dataclass(frozen=True)
-class DcConfigurationResult:
-    """A successful DC voltage configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    voltage_v: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class DcDryRunResult:
-    """A hardware-free preview of a DC configuration."""
-
-    model: str
-    canonical_model_id: str
-    voltage_v: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class NoiseConfigurationResult:
-    """A successful noise configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    amplitude_vpp: float
-    offset_v: float
-    bandwidth_hz: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class NoiseDryRunResult:
-    """A hardware-free preview of a noise configuration."""
-
-    model: str
-    canonical_model_id: str
-    amplitude_vpp: float
-    offset_v: float
-    bandwidth_hz: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class PrbsConfigurationResult:
-    """A successful PRBS configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    bit_rate_bps: float
-    amplitude_vpp: float
-    pattern: str
-    offset_v: float
-    edge_time_s: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-    burst: BurstConfig | None = None
-
-
-@dataclass(frozen=True)
-class PrbsDryRunResult:
-    """A hardware-free preview of a PRBS configuration."""
-
-    model: str
-    canonical_model_id: str
-    bit_rate_bps: float
-    amplitude_vpp: float
-    pattern: str
-    offset_v: float
-    edge_time_s: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-    burst: BurstConfig | None = None
-
-
-@dataclass(frozen=True)
-class OutputResult:
-    """A successful explicit output-state change."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    output_state: str
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class OutputConfigurationResult:
-    """Successful selected-channel output configuration (partial update)."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    channel: int = 1
-    output_state: str = "off"
-    load: str | None = None
-    polarity: str | None = None
-    voltage_limit_low: float | None = None
-    voltage_limit_high: float | None = None
-    voltage_limits_enabled: bool | None = None
-    autorange_enabled: bool | None = None
-    commands: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class OutputDryRunResult:
-    """Hardware-free preview of selected-channel output configuration."""
-
-    model: str
-    canonical_model_id: str
-    channel: int = 1
-    output_state: str = "off"
-    executed: bool = False
-    commands: tuple[str, ...] = ()
-    load: str | None = None
-    polarity: str | None = None
-    voltage_limit_low: float | None = None
-    voltage_limit_high: float | None = None
-    voltage_limits_enabled: bool | None = None
-    autorange_enabled: bool | None = None
-
-
-@dataclass(frozen=True)
-class SyncOutputResult:
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    sync_state: str
-    commands: tuple[str, ...]
-    readback_verified: bool
-
-
-@dataclass(frozen=True)
-class SyncConfigurationResult(SyncOutputResult):
-    source_channel: int
-    sync_mode: str
-    polarity: str
-
-
-@dataclass(frozen=True)
-class SyncDryRunResult:
-    model: str
-    canonical_model_id: str
-    source_channel: int
-    sync_mode: str
-    polarity: str
-    commands: tuple[str, ...]
-    sync_state: str = "off"
-    executed: bool = False
-
-
-@dataclass(frozen=True)
-class SineListSweepConfigurationResult:
-    """A successful selected-channel sine frequency List Sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class SineListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel sine frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class SquareListSweepConfigurationResult:
-    """A successful selected-channel square frequency List Sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    duty_cycle_percent: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class SquareListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel square frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    duty_cycle_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class RampListSweepConfigurationResult:
-    """A successful selected-channel ramp frequency List Sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    symmetry_percent: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class RampListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel ramp frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    symmetry_percent: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class TriangleListSweepConfigurationResult:
-    """A successful selected-channel triangle frequency List Sweep configuration."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class TriangleListSweepDryRunResult:
-    """A hardware-free preview of a selected-channel triangle frequency List Sweep."""
-
-    model: str
-    canonical_model_id: str
-    frequencies_hz: tuple[float, ...]
-    dwell_s: float | None
-    trigger_source: str
-    amplitude_vpp: float
-    offset_v: float
-    phase_deg: float
-    load: str
-    commands: tuple[str, ...]
-    executed: bool = False
-    output_state: str = "off"
-    channel: int = 1
-
-
-@dataclass(frozen=True)
-class BusTriggerResult:
-    """A successful one-shot instrument-wide bus trigger."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-
-
-@dataclass(frozen=True)
-class ResourceListEntry:
-    """One raw resource with an optional parsed identity summary."""
-
-    resource: str
-    manufacturer: str | None = None
-    model: str | None = None
-    model_id: str | None = None
-    model_support_status: str | None = None
-
-
-@dataclass(frozen=True)
-class ResourceListResult:
-    """A successful resource listing from one selected VISA backend."""
-
-    backend: str
-    resources: tuple[ResourceListEntry, ...]
-
-
-@dataclass(frozen=True)
-class SystemErrorEntry:
-    """One parsed System Error queue entry."""
-
-    code: int
-    message: str
-    raw_response: str
-
-    @property
-    def is_no_error(self) -> bool:
-        """Return True for the Keysight `+0,"No error"` sentinel."""
-
-        return self.code == 0
-
-
-@dataclass(frozen=True)
-class ErrorQueueResult:
-    """A bounded SYSTem:ERRor? drain of an exactly recognized supported instrument."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    errors: tuple[SystemErrorEntry, ...]
-    read_count: int
-    max_reads: int
-    empty_confirmed: bool
-    limit_reached: bool
 
 
 def normalize_serial_baud_rate(value: int | str) -> int:
@@ -2137,114 +1321,6 @@ def configure_sine(
     )
 
 
-def dry_run_sine(
-    model: str,
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    channel: int = 1,
-    am: AMConfig | None = None,
-    fm: FMConfig | None = None,
-    pm: PMConfig | None = None,
-    fsk: FSKConfig | None = None,
-    bpsk: BPSKConfig | None = None,
-    burst: BurstConfig | None = None,
-    sum: SumConfig | None = None,
-) -> SineDryRunResult:
-    """Preview a validated Channel 1 sine configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "sine")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-
-    _validate_modulation_exclusive(am, fm, pm, fsk, bpsk, sum_config=sum)
-    frequency, amplitude, offset, normalized_load, phase, commands = _prepare_sine(
-        frequency_hz,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-    )
-    normalized_am, am_commands = _prepare_am(
-        "sine",
-        am,
-        capabilities=capabilities,
-    )
-    normalized_fm, fm_commands = _prepare_fm(
-        "sine",
-        frequency,
-        fm,
-        capabilities=capabilities,
-    )
-    normalized_pm, pm_commands = _prepare_pm(
-        "sine",
-        frequency,
-        pm,
-        capabilities=capabilities,
-    )
-    normalized_fsk, fsk_commands = _prepare_fsk(
-        "sine",
-        fsk,
-        capabilities=capabilities,
-    )
-    normalized_bpsk, bpsk_commands = _prepare_bpsk("sine", bpsk)
-    normalized_sum, sum_commands = _prepare_sum(
-        "sine",
-        amplitude,
-        offset,
-        normalized_load,
-        sum,
-        capabilities=capabilities,
-    )
-    normalized_burst, burst_commands = _prepare_counted_burst(
-        "sine",
-        frequency,
-        burst,
-        am,
-        fm,
-        pm,
-        fsk,
-        bpsk,
-        sum,
-        ordinary_phase_deg=phase,
-    )
-    return SineDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequency_hz=frequency,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        load=normalized_load,
-        phase_deg=phase,
-        commands=_channelize_commands(
-            (
-                *commands,
-                *am_commands,
-                *fm_commands,
-                *pm_commands,
-                *fsk_commands,
-                *bpsk_commands,
-                *sum_commands,
-                *burst_commands,
-            ),
-            selected_channel,
-        ),
-        channel=selected_channel,
-        am=normalized_am,
-        fm=normalized_fm,
-        pm=normalized_pm,
-        fsk=normalized_fsk,
-        bpsk=normalized_bpsk,
-        burst=normalized_burst,
-        sum=normalized_sum,
-    )
-
-
 def configure_sine_sweep(
     resource: str,
     start_frequency_hz: object,
@@ -2344,86 +1420,6 @@ def configure_sine_sweep(
         phase_deg=phase,
         load=normalized_load,
         channel=channel,
-    )
-
-
-def dry_run_sine_sweep(
-    model: str,
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    hold_time_s: object = 0,
-    return_time_s: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-    channel: int = 1,
-) -> SineSweepDryRunResult:
-    """Preview a validated selected-channel sine sweep without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "sine sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    ) = _prepare_sine_sweep(
-        start_frequency_hz,
-        stop_frequency_hz,
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-        capabilities=capabilities,
-    )
-    return SineSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        start_frequency_hz=start_frequency,
-        stop_frequency_hz=stop_frequency,
-        spacing=normalized_spacing,
-        sweep_time_s=sweep_time,
-        hold_time_s=hold_time,
-        return_time_s=return_time,
-        trigger_source=normalized_trigger_source,
-        trigger_timer_s=normalized_trigger_timer,
-        trigger_slope=normalized_trigger_slope,
-        trigger_delay_s=normalized_trigger_delay,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
     )
 
 
@@ -2537,90 +1533,6 @@ def configure_square_sweep(
     )
 
 
-def dry_run_square_sweep(
-    model: str,
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    hold_time_s: object = 0,
-    return_time_s: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    duty_cycle_percent: object = 50,
-    *,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-    channel: int = 1,
-) -> SquareSweepDryRunResult:
-    """Preview a validated selected-channel square sweep without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "square sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        duty_cycle,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    ) = _prepare_square_sweep(
-        start_frequency_hz,
-        stop_frequency_hz,
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        amplitude_vpp,
-        offset_v,
-        duty_cycle_percent,
-        load,
-        phase_deg,
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-        capabilities=capabilities,
-    )
-    return SquareSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        start_frequency_hz=start_frequency,
-        stop_frequency_hz=stop_frequency,
-        spacing=normalized_spacing,
-        sweep_time_s=sweep_time,
-        hold_time_s=hold_time,
-        return_time_s=return_time,
-        trigger_source=normalized_trigger_source,
-        trigger_timer_s=normalized_trigger_timer,
-        trigger_slope=normalized_trigger_slope,
-        trigger_delay_s=normalized_trigger_delay,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        duty_cycle_percent=duty_cycle,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
-    )
-
-
 def configure_ramp_sweep(
     resource: str,
     start_frequency_hz: object,
@@ -2725,89 +1637,6 @@ def configure_ramp_sweep(
     )
 
 
-def dry_run_ramp_sweep(
-    model: str,
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    hold_time_s: object = 0,
-    return_time_s: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    symmetry_percent: object = 100,
-    *,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-    channel: int = 1,
-) -> RampSweepDryRunResult:
-    """Preview a validated selected-channel ramp sweep without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "ramp sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        symmetry,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    ) = _prepare_ramp_sweep(
-        start_frequency_hz,
-        stop_frequency_hz,
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        amplitude_vpp,
-        offset_v,
-        symmetry_percent,
-        load,
-        phase_deg,
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-    )
-    return RampSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        start_frequency_hz=start_frequency,
-        stop_frequency_hz=stop_frequency,
-        spacing=normalized_spacing,
-        sweep_time_s=sweep_time,
-        hold_time_s=hold_time,
-        return_time_s=return_time,
-        trigger_source=normalized_trigger_source,
-        trigger_timer_s=normalized_trigger_timer,
-        trigger_slope=normalized_trigger_slope,
-        trigger_delay_s=normalized_trigger_delay,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        symmetry_percent=symmetry,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
-    )
-
-
 def configure_triangle_sweep(
     resource: str,
     start_frequency_hz: object,
@@ -2904,85 +1733,6 @@ def configure_triangle_sweep(
     )
 
 
-def dry_run_triangle_sweep(
-    model: str,
-    start_frequency_hz: object,
-    stop_frequency_hz: object,
-    spacing: object,
-    sweep_time_s: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    hold_time_s: object = 0,
-    return_time_s: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    trigger_source: object = "immediate",
-    trigger_timer_s: object = None,
-    trigger_slope: object = None,
-    trigger_delay_s: object = None,
-    channel: int = 1,
-) -> TriangleSweepDryRunResult:
-    """Preview a validated selected-channel triangle sweep without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "triangle sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        start_frequency,
-        stop_frequency,
-        normalized_spacing,
-        sweep_time,
-        hold_time,
-        return_time,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        normalized_trigger_source,
-        normalized_trigger_timer,
-        normalized_trigger_slope,
-        normalized_trigger_delay,
-        commands,
-    ) = _prepare_triangle_sweep(
-        start_frequency_hz,
-        stop_frequency_hz,
-        spacing,
-        sweep_time_s,
-        hold_time_s,
-        return_time_s,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        trigger_source,
-        trigger_timer_s,
-        trigger_slope,
-        trigger_delay_s,
-    )
-    return TriangleSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        start_frequency_hz=start_frequency,
-        stop_frequency_hz=stop_frequency,
-        spacing=normalized_spacing,
-        sweep_time_s=sweep_time,
-        hold_time_s=hold_time,
-        return_time_s=return_time,
-        trigger_source=normalized_trigger_source,
-        trigger_timer_s=normalized_trigger_timer,
-        trigger_slope=normalized_trigger_slope,
-        trigger_delay_s=normalized_trigger_delay,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
-    )
-
-
 def configure_sine_list_sweep(
     resource: str,
     frequencies_hz: object,
@@ -3055,58 +1805,6 @@ def configure_sine_list_sweep(
         phase_deg=phase,
         load=normalized_load,
         channel=channel,
-    )
-
-
-def dry_run_sine_list_sweep(
-    model: str,
-    frequencies_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    dwell_s: object = None,
-    trigger_source: object = "immediate",
-    channel: int = 1,
-) -> SineListSweepDryRunResult:
-    """Preview a validated selected-channel sine frequency List Sweep."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "sine List Sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        commands,
-    ) = _prepare_sine_list_sweep(
-        frequencies_hz,
-        dwell_s,
-        trigger_source,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-    )
-    return SineListSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequencies_hz=frequencies,
-        dwell_s=dwell,
-        trigger_source=normalized_trigger_source,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
     )
 
 
@@ -3463,62 +2161,6 @@ def configure_square_list_sweep(
     )
 
 
-def dry_run_square_list_sweep(
-    model: str,
-    frequencies_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    duty_cycle_percent: object = 50,
-    *,
-    dwell_s: object = None,
-    trigger_source: object = "immediate",
-    channel: int = 1,
-) -> SquareListSweepDryRunResult:
-    """Preview a validated selected-channel square frequency List Sweep."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "square List Sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        duty_cycle,
-        normalized_load,
-        phase,
-        commands,
-    ) = _prepare_square_list_sweep(
-        frequencies_hz,
-        dwell_s,
-        trigger_source,
-        amplitude_vpp,
-        offset_v,
-        duty_cycle_percent,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-    )
-    return SquareListSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequencies_hz=frequencies,
-        dwell_s=dwell,
-        trigger_source=normalized_trigger_source,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        duty_cycle_percent=duty_cycle,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
-    )
-
-
 def configure_ramp_list_sweep(
     resource: str,
     frequencies_hz: object,
@@ -3598,61 +2240,6 @@ def configure_ramp_list_sweep(
     )
 
 
-def dry_run_ramp_list_sweep(
-    model: str,
-    frequencies_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    symmetry_percent: object = 100,
-    *,
-    dwell_s: object = None,
-    trigger_source: object = "immediate",
-    channel: int = 1,
-) -> RampListSweepDryRunResult:
-    """Preview a validated selected-channel ramp frequency List Sweep."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "ramp List Sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        symmetry,
-        normalized_load,
-        phase,
-        commands,
-    ) = _prepare_ramp_list_sweep(
-        frequencies_hz,
-        dwell_s,
-        trigger_source,
-        amplitude_vpp,
-        offset_v,
-        symmetry_percent,
-        load,
-        phase_deg,
-    )
-    return RampListSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequencies_hz=frequencies,
-        dwell_s=dwell,
-        trigger_source=normalized_trigger_source,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        symmetry_percent=symmetry,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
-    )
-
-
 def configure_triangle_list_sweep(
     resource: str,
     frequencies_hz: object,
@@ -3728,64 +2315,6 @@ def configure_triangle_list_sweep(
     )
 
 
-def dry_run_triangle_list_sweep(
-    model: str,
-    frequencies_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    dwell_s: object = None,
-    trigger_source: object = "immediate",
-    channel: int = 1,
-) -> TriangleListSweepDryRunResult:
-    """Preview a validated selected-channel triangle frequency List Sweep."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "triangle List Sweep")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        frequencies,
-        dwell,
-        normalized_trigger_source,
-        amplitude,
-        offset,
-        normalized_load,
-        phase,
-        commands,
-    ) = _prepare_triangle_list_sweep(
-        frequencies_hz,
-        dwell_s,
-        trigger_source,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-    )
-    return TriangleListSweepDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequencies_hz=frequencies,
-        dwell_s=dwell,
-        trigger_source=normalized_trigger_source,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        phase_deg=phase,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
-    )
-
-
-def _require_capabilities_for_model_id(model_id: str) -> WavegenCapabilities:
-    capabilities = capabilities_for_model_id(model_id)
-    if capabilities is None:
-        raise RuntimeError(f"missing capability profile for model ID {model_id!r}")
-    return capabilities
-
-
 def _preflight_capabilities_for_configuration(
     resource_manager_factory: ResourceManagerFactory | None,
 ) -> WavegenCapabilities:
@@ -3799,27 +2328,6 @@ def _preflight_capabilities_for_configuration(
         for model_id in registered_model_ids()
     )
     return WavegenCapabilities(maximum_frequency_hz, channel_count=2)
-
-
-def _capabilities_for_identity(
-    identity: InstrumentIdentity,
-) -> WavegenCapabilities:
-    if identity.canonical_model_id is None:
-        raise RuntimeError("resolved identity is missing its canonical model ID")
-    return _require_capabilities_for_model_id(identity.canonical_model_id)
-
-
-def _require_hardware_free_model(
-    model: object,
-    waveform: str,
-) -> tuple[ModelInfo, WavegenCapabilities]:
-    model_info = model_info_for_model_id(model) if isinstance(model, str) else None
-    if model_info is None:
-        raise UnsupportedInstrumentError(
-            f"Unsupported {waveform} dry-run model; "
-            "expected an exact registered model ID."
-        )
-    return model_info, _require_capabilities_for_model_id(model_info.model_id)
 
 
 def _resolve_runtime_identity(
@@ -3884,22 +2392,6 @@ def _resolve_runtime_identity(
         except WavegenError as exc:
             raise exc.attach_context(identity=identity) from None
     return identity
-
-
-def _validate_modulated_square_duty(
-    frequency: float, duty: float, fm: FMConfig | None, fsk: FSKConfig | None,
-) -> None:
-    """Check both the requested peak and the peak of the transmitted operands."""
-    if fm is not None:
-        peak = frequency + fm.deviation_hz
-        command_peak = _command_fraction(frequency) + _command_fraction(fm.deviation_hz)
-    elif fsk is not None:
-        peak = max(frequency, fsk.hop_frequency_hz)
-        command_peak = _command_fraction(peak)
-    else:
-        return
-    _validate_square_duty(duty, peak)
-    _validate_square_duty(_command_fraction(duty), command_peak)
 
 
 def configure_square(
@@ -4047,125 +2539,6 @@ def configure_square(
         load=normalized_load,
         phase_deg=phase,
         channel=channel,
-        am=normalized_am,
-        fm=normalized_fm,
-        pm=normalized_pm,
-        fsk=normalized_fsk,
-        bpsk=normalized_bpsk,
-        burst=normalized_burst,
-        sum=normalized_sum,
-    )
-
-
-def dry_run_square(
-    model: str,
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    duty_cycle_percent: object = 50,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    channel: int = 1,
-    am: AMConfig | None = None,
-    fm: FMConfig | None = None,
-    pm: PMConfig | None = None,
-    fsk: FSKConfig | None = None,
-    bpsk: BPSKConfig | None = None,
-    burst: BurstConfig | None = None,
-    sum: SumConfig | None = None,
-) -> SquareDryRunResult:
-    """Preview a validated Channel 1 square configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "square")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    _validate_modulation_exclusive(am, fm, pm, fsk, bpsk, sum_config=sum)
-    (
-        frequency,
-        amplitude,
-        offset,
-        duty_cycle,
-        normalized_load,
-        phase,
-        commands,
-    ) = _prepare_square(
-        frequency_hz,
-        amplitude_vpp,
-        offset_v,
-        duty_cycle_percent,
-        load,
-        phase_deg,
-        capabilities=capabilities,
-    )
-    normalized_fm, fm_commands = _prepare_fm(
-        "square",
-        frequency,
-        fm,
-        capabilities=capabilities,
-    )
-    normalized_fsk, fsk_commands = _prepare_fsk(
-        "square",
-        fsk,
-        capabilities=capabilities,
-    )
-    normalized_bpsk, bpsk_commands = _prepare_bpsk("square", bpsk)
-    _validate_modulated_square_duty(frequency, duty_cycle, normalized_fm, normalized_fsk)
-    normalized_am, am_commands = _prepare_am(
-        "square",
-        am,
-        capabilities=capabilities,
-    )
-    normalized_pm, pm_commands = _prepare_pm(
-        "square",
-        frequency,
-        pm,
-        capabilities=capabilities,
-    )
-    normalized_sum, sum_commands = _prepare_sum(
-        "square",
-        amplitude,
-        offset,
-        normalized_load,
-        sum,
-        capabilities=capabilities,
-    )
-    normalized_burst, burst_commands = _prepare_counted_burst(
-        "square",
-        frequency,
-        burst,
-        am,
-        fm,
-        pm,
-        fsk,
-        bpsk,
-        sum,
-        ordinary_phase_deg=phase,
-    )
-    return SquareDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequency_hz=frequency,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        duty_cycle_percent=duty_cycle,
-        load=normalized_load,
-        phase_deg=phase,
-        commands=_channelize_commands(
-            (
-                *commands,
-                *am_commands,
-                *fm_commands,
-                *pm_commands,
-                *fsk_commands,
-                *bpsk_commands,
-                *sum_commands,
-                *burst_commands,
-            ),
-            selected_channel,
-        ),
-        channel=selected_channel,
         am=normalized_am,
         fm=normalized_fm,
         pm=normalized_pm,
@@ -4328,123 +2701,6 @@ def configure_ramp(
     )
 
 
-def dry_run_ramp(
-    model: str,
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    symmetry_percent: object = 100,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    channel: int = 1,
-    am: AMConfig | None = None,
-    fm: FMConfig | None = None,
-    pm: PMConfig | None = None,
-    fsk: FSKConfig | None = None,
-    bpsk: BPSKConfig | None = None,
-    burst: BurstConfig | None = None,
-    sum: SumConfig | None = None,
-) -> RampDryRunResult:
-    """Preview a validated Channel 1 ramp configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "ramp")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    _validate_modulation_exclusive(am, fm, pm, fsk, bpsk, sum_config=sum)
-    (
-        frequency,
-        amplitude,
-        offset,
-        symmetry,
-        normalized_load,
-        phase,
-        commands,
-    ) = _prepare_ramp(
-        frequency_hz,
-        amplitude_vpp,
-        offset_v,
-        symmetry_percent,
-        load,
-        phase_deg,
-    )
-    normalized_am, am_commands = _prepare_am(
-        "ramp",
-        am,
-        capabilities=capabilities,
-    )
-    normalized_fm, fm_commands = _prepare_fm(
-        "ramp",
-        frequency,
-        fm,
-        capabilities=capabilities,
-    )
-    normalized_pm, pm_commands = _prepare_pm(
-        "ramp",
-        frequency,
-        pm,
-        capabilities=capabilities,
-    )
-    normalized_fsk, fsk_commands = _prepare_fsk(
-        "ramp",
-        fsk,
-        capabilities=capabilities,
-    )
-    normalized_bpsk, bpsk_commands = _prepare_bpsk("ramp", bpsk)
-    normalized_sum, sum_commands = _prepare_sum(
-        "ramp",
-        amplitude,
-        offset,
-        normalized_load,
-        sum,
-        capabilities=capabilities,
-    )
-    normalized_burst, burst_commands = _prepare_counted_burst(
-        "ramp",
-        frequency,
-        burst,
-        am,
-        fm,
-        pm,
-        fsk,
-        bpsk,
-        sum,
-        ordinary_phase_deg=phase,
-    )
-    return RampDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequency_hz=frequency,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        symmetry_percent=symmetry,
-        load=normalized_load,
-        phase_deg=phase,
-        commands=_channelize_commands(
-            (
-                *commands,
-                *am_commands,
-                *fm_commands,
-                *pm_commands,
-                *fsk_commands,
-                *bpsk_commands,
-                *sum_commands,
-                *burst_commands,
-            ),
-            selected_channel,
-        ),
-        channel=selected_channel,
-        am=normalized_am,
-        fm=normalized_fm,
-        pm=normalized_pm,
-        fsk=normalized_fsk,
-        bpsk=normalized_bpsk,
-        burst=normalized_burst,
-        sum=normalized_sum,
-    )
-
-
 def configure_triangle(
     resource: str,
     frequency_hz: object,
@@ -4583,112 +2839,6 @@ def configure_triangle(
         load=normalized_load,
         phase_deg=phase,
         channel=channel,
-        am=normalized_am,
-        fm=normalized_fm,
-        pm=normalized_pm,
-        fsk=normalized_fsk,
-        bpsk=normalized_bpsk,
-        burst=normalized_burst,
-        sum=normalized_sum,
-    )
-
-
-def dry_run_triangle(
-    model: str,
-    frequency_hz: object,
-    amplitude_vpp: object,
-    offset_v: object = 0,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    *,
-    channel: int = 1,
-    am: AMConfig | None = None,
-    fm: FMConfig | None = None,
-    pm: PMConfig | None = None,
-    fsk: FSKConfig | None = None,
-    bpsk: BPSKConfig | None = None,
-    burst: BurstConfig | None = None,
-    sum: SumConfig | None = None,
-) -> TriangleDryRunResult:
-    """Preview a validated Channel 1 triangle configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "triangle")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    _validate_modulation_exclusive(am, fm, pm, fsk, bpsk, sum_config=sum)
-    frequency, amplitude, offset, normalized_load, phase, commands = _prepare_triangle(
-        frequency_hz,
-        amplitude_vpp,
-        offset_v,
-        load,
-        phase_deg,
-    )
-    normalized_am, am_commands = _prepare_am(
-        "triangle",
-        am,
-        capabilities=capabilities,
-    )
-    normalized_fm, fm_commands = _prepare_fm(
-        "triangle",
-        frequency,
-        fm,
-        capabilities=capabilities,
-    )
-    normalized_pm, pm_commands = _prepare_pm(
-        "triangle",
-        frequency,
-        pm,
-        capabilities=capabilities,
-    )
-    normalized_fsk, fsk_commands = _prepare_fsk(
-        "triangle",
-        fsk,
-        capabilities=capabilities,
-    )
-    normalized_bpsk, bpsk_commands = _prepare_bpsk("triangle", bpsk)
-    normalized_sum, sum_commands = _prepare_sum(
-        "triangle",
-        amplitude,
-        offset,
-        normalized_load,
-        sum,
-        capabilities=capabilities,
-    )
-    normalized_burst, burst_commands = _prepare_counted_burst(
-        "triangle",
-        frequency,
-        burst,
-        am,
-        fm,
-        pm,
-        fsk,
-        bpsk,
-        sum,
-        ordinary_phase_deg=phase,
-    )
-    return TriangleDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequency_hz=frequency,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        load=normalized_load,
-        phase_deg=phase,
-        commands=_channelize_commands(
-            (
-                *commands,
-                *am_commands,
-                *fm_commands,
-                *pm_commands,
-                *fsk_commands,
-                *bpsk_commands,
-                *sum_commands,
-                *burst_commands,
-            ),
-            selected_channel,
-        ),
-        channel=selected_channel,
         am=normalized_am,
         fm=normalized_fm,
         pm=normalized_pm,
@@ -5073,114 +3223,6 @@ def configure_pulse(
     )
 
 
-def dry_run_pulse(
-    model: str,
-    frequency_hz: object,
-    amplitude_vpp: object,
-    pulse_width_s: object,
-    offset_v: object = 0,
-    edge_time_s: object = None,
-    load: object = 50,
-    phase_deg: object = 0.0,
-    leading_edge_s: object = None,
-    trailing_edge_s: object = None,
-    *,
-    channel: int = 1,
-    am: AMConfig | None = None,
-    pwm: PWMConfig | None = None,
-    burst: BurstConfig | None = None,
-    sum: SumConfig | None = None,
-) -> PulseDryRunResult:
-    """Preview a validated Channel 1 pulse configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "pulse")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    _validate_modulation_exclusive(am, None, None, None, None, pwm, sum)
-    (
-        frequency,
-        amplitude,
-        offset,
-        pulse_width,
-        edge_time,
-        leading_edge,
-        trailing_edge,
-        normalized_load,
-        phase,
-        commands,
-    ) = _prepare_pulse(
-        frequency_hz,
-        amplitude_vpp,
-        pulse_width_s,
-        offset_v,
-        edge_time_s,
-        load,
-        phase_deg,
-        leading_edge_s,
-        trailing_edge_s,
-        capabilities=capabilities,
-    )
-    normalized_am, am_commands = _prepare_am(
-        "pulse",
-        am,
-        capabilities=capabilities,
-    )
-    normalized_pwm, pwm_commands = _prepare_pwm(
-        frequency,
-        pulse_width,
-        leading_edge,
-        trailing_edge,
-        pwm,
-        capabilities=capabilities,
-    )
-    normalized_sum, sum_commands = _prepare_sum(
-        "pulse",
-        amplitude,
-        offset,
-        normalized_load,
-        sum,
-        capabilities=capabilities,
-    )
-    normalized_burst, burst_commands = _prepare_counted_burst(
-        "pulse",
-        frequency,
-        burst,
-        am,
-        pwm,
-        sum,
-        ordinary_phase_deg=phase,
-    )
-    return PulseDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        frequency_hz=frequency,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        pulse_width_s=pulse_width,
-        edge_time_s=edge_time,
-        load=normalized_load,
-        phase_deg=phase,
-        leading_edge_s=leading_edge,
-        trailing_edge_s=trailing_edge,
-        commands=_channelize_commands(
-            (
-                *commands,
-                *am_commands,
-                *pwm_commands,
-                *sum_commands,
-                *burst_commands,
-            ),
-            selected_channel,
-        ),
-        channel=selected_channel,
-        am=normalized_am,
-        pwm=normalized_pwm,
-        burst=normalized_burst,
-        sum=normalized_sum,
-    )
-
-
 def configure_dc(
     resource: str,
     voltage_v: object,
@@ -5213,30 +3255,6 @@ def configure_dc(
         voltage_v=voltage,
         load=normalized_load,
         channel=channel,
-    )
-
-
-def dry_run_dc(
-    model: str,
-    voltage_v: object,
-    load: object = 50,
-    *,
-    channel: int = 1,
-) -> DcDryRunResult:
-    """Preview a validated Channel 1 DC configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "DC")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    voltage, normalized_load, commands = _prepare_dc(voltage_v, load)
-    return DcDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        voltage_v=voltage,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
     )
 
 
@@ -5288,46 +3306,6 @@ def configure_noise(
         bandwidth_hz=bandwidth,
         load=normalized_load,
         channel=channel,
-    )
-
-
-def dry_run_noise(
-    model: str,
-    amplitude_vpp: object,
-    bandwidth_hz: object,
-    offset_v: object = 0,
-    load: object = 50,
-    *,
-    channel: int = 1,
-) -> NoiseDryRunResult:
-    """Preview a validated Channel 1 noise configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "noise")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        amplitude,
-        offset,
-        bandwidth,
-        normalized_load,
-        commands,
-    ) = _prepare_noise(
-        amplitude_vpp,
-        bandwidth_hz,
-        offset_v,
-        load,
-        capabilities=capabilities,
-    )
-    return NoiseDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        amplitude_vpp=amplitude,
-        offset_v=offset,
-        bandwidth_hz=bandwidth,
-        load=normalized_load,
-        commands=_channelize_commands(commands, selected_channel),
-        channel=selected_channel,
     )
 
 
@@ -5398,58 +3376,6 @@ def configure_prbs(
         edge_time_s=edge_time,
         load=normalized_load,
         channel=channel,
-        burst=normalized_burst,
-    )
-
-
-def dry_run_prbs(
-    model: str,
-    bit_rate_bps: object,
-    amplitude_vpp: object,
-    pattern: object = "PN7",
-    offset_v: object = 0,
-    edge_time_s: object = 8.4e-9,
-    load: object = 50,
-    *,
-    channel: int = 1,
-    burst: BurstConfig | None = None,
-) -> PrbsDryRunResult:
-    """Preview a validated Channel 1 PRBS configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "PRBS")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    (
-        bit_rate,
-        amplitude,
-        normalized_pattern,
-        offset,
-        edge_time,
-        normalized_load,
-        commands,
-    ) = _prepare_prbs(
-        bit_rate_bps,
-        amplitude_vpp,
-        pattern,
-        offset_v,
-        edge_time_s,
-        load,
-    )
-    normalized_burst, burst_commands = _prepare_counted_burst(
-        "prbs", bit_rate, burst
-    )
-    return PrbsDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        bit_rate_bps=bit_rate,
-        amplitude_vpp=amplitude,
-        pattern=normalized_pattern,
-        offset_v=offset,
-        edge_time_s=edge_time,
-        load=normalized_load,
-        commands=_channelize_commands((*commands, *burst_commands), selected_channel),
-        channel=selected_channel,
         burst=normalized_burst,
     )
 
@@ -5633,22 +3559,6 @@ def _attempt_sync_off(session: VisaSession, error: WavegenError | KeyboardInterr
     return failure is None
 
 
-def dry_run_sync(model: str, config: SyncConfig) -> SyncDryRunResult:
-    """Plan Sync configuration without opening a VISA session."""
-
-    commands = _sync_configuration_commands(config)
-    model_info, capabilities = _require_hardware_free_model(model, "Sync")
-    _validate_channel(config.source_channel, capabilities, model_info.canonical_model)
-    return SyncDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        source_channel=config.source_channel,
-        sync_mode=config.mode,
-        polarity=config.polarity,
-        commands=commands,
-    )
-
-
 def configure_sync(
     resource: str,
     config: SyncConfig,
@@ -5828,108 +3738,6 @@ def configure_output(
     )
 
 
-def dry_run_output(
-    model: str,
-    config: OutputConfig,
-    *,
-    channel: int = 1,
-) -> OutputDryRunResult:
-    """Preview selected-channel output configuration without VISA I/O."""
-
-    model_info, capabilities = _require_hardware_free_model(model, "output")
-    selected_channel = _validate_channel(
-        channel, capabilities, model_info.canonical_model
-    )
-    load, polarity, low, high, limits_enabled, autorange, commands = _prepare_output(config)
-    return OutputDryRunResult(
-        model=model_info.canonical_model,
-        canonical_model_id=model_info.model_id,
-        channel=selected_channel,
-        output_state="off",
-        executed=False,
-        commands=_channelize_commands(commands, selected_channel),
-        load=load,
-        polarity=polarity,
-        voltage_limit_low=low,
-        voltage_limit_high=high,
-        voltage_limits_enabled=limits_enabled,
-        autorange_enabled=autorange,
-    )
-
-
-def _query_pulse_verification(
-    session: VisaSession,
-    command: str,
-    field: str,
-    parser: Callable[[object], object],
-    *,
-    output_state: str | None = None,
-) -> object:
-    try:
-        response = session.query(command)
-    except Exception as exc:
-        raise WaveformVerificationError(
-            f"Pulse verification query {command} failed or timed out.",
-            output_state=output_state,
-        ) from exc
-    try:
-        return parser(response)
-    except Exception as exc:
-        raise WaveformVerificationError(
-            f"Malformed Pulse verification response for {field}.",
-            output_state=output_state,
-        ) from exc
-
-
-def _validate_pulse_edge_maximum(
-    requested: float,
-    maximum: float,
-    label: str,
-    context: IdentificationResult,
-) -> None:
-    if requested <= maximum or math.isclose(
-        requested,
-        maximum,
-        rel_tol=PULSE_TIMING_REL_TOLERANCE,
-        abs_tol=PULSE_TIMING_ABS_TOLERANCE_S,
-    ):
-        return
-    raise WaveformVerificationError(
-        f"Requested {label} edge time "
-        f"{_format_scpi_number(requested)} s exceeds instrument maximum "
-        f"{_format_scpi_number(maximum)} s.",
-        backend=context.backend,
-        transport=context.transport,
-        identity=context.identity,
-    )
-
-
-def _verify_pulse_readback(
-    field: str,
-    requested: float,
-    actual: float | Fraction,
-    *,
-    rel_tolerance: float,
-    abs_tolerance: float,
-    context: IdentificationResult,
-) -> None:
-    if math.isclose(
-        requested,
-        actual,
-        rel_tol=rel_tolerance,
-        abs_tol=abs_tolerance,
-    ):
-        return
-    raise WaveformVerificationError(
-        f"Pulse readback mismatch for {field}: requested "
-        f"{_format_scpi_number(requested)}, actual {_format_scpi_number(float(actual))}.",
-        backend=context.backend,
-        transport=context.transport,
-        identity=context.identity,
-        output_state="off",
-    )
-
-
 def _run_on_supported_instrument(
     resource: str,
     backend: str | None,
@@ -6066,45 +3874,6 @@ def _run_on_supported_instrument(
     if context is None or not operation_completed:  # pragma: no cover - defensive invariant
         raise RuntimeError("instrument control completed without an identity or error")
     return context, operation_result
-
-
-
-
-@dataclass(frozen=True)
-class WaveformSettingsResult:
-    """Independently queried settings of the active basic waveform."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    channel: int
-    function: str
-    settings: dict[str, object]
-
-
-@dataclass(frozen=True)
-class OutputSettingsResult:
-    """Independently queried selected-channel output settings."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    channel: int
-    settings: dict[str, object]
-
-
-@dataclass(frozen=True)
-class SyncSettingsResult:
-    """Independently queried instrument-wide Sync settings."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    source_channel: int
-    settings: dict[str, object]
 
 
 def _maximum_waveform_frequency(function: str, capabilities: WavegenCapabilities) -> float:
@@ -6314,259 +4083,6 @@ def query_sync_settings(
     )
 
 
-@dataclass(frozen=True)
-class AdvancedModeReadbackResult:
-    """Current effective Advanced Mode settings, independently queried."""
-
-    resource: str
-    backend: str
-    transport: str
-    identity: InstrumentIdentity
-    channel: int
-    advanced_mode: str
-    settings: dict[str, object]
-
-
-def _select_active_advanced_mode(choice, prefix: str) -> str:
-    """Read mutually exclusive mode flags using the caller's strict enum reader."""
-    modes = [
-        name for name in _ADVANCED_MODULATION_PREFIXES
-        if choice(prefix + name + ":STATe", frozenset({"ON", "OFF"})) == "on"
-    ]
-    frequency_mode = choice(prefix + "FREQuency:MODE", frozenset({"CW", "LIST", "SWEEP"}))
-    if len(modes) > 1 or (modes and frequency_mode != "cw"):
-        raise WaveformVerificationError("Advanced Mode instrument state is ambiguous.")
-    return modes[0] if modes else frequency_mode.upper()
-
-
-def _read_advanced_mode_session(
-    session: VisaSession, context: IdentificationResult, channel: int, *, exact_timing: bool = False,
-) -> tuple[int, str, dict[str, object]]:
-    capabilities = _capabilities_for_identity(context.identity)
-    selected = _validate_channel(
-        channel, capabilities, context.identity.model
-    )
-    prefix = f"SOURce{selected}:"
-    fields: dict[str, object] = {}
-
-    def raw(header: str) -> str:
-        command = f"{header}?"
-        try:
-            response = session.query(command)
-        except Exception as exc:
-            raise StatusQueryError(
-                f"Advanced Mode query {command} failed or timed out.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-            ) from exc
-        if not isinstance(response, str) or not response.strip():
-            raise StatusQueryError(
-                f"Advanced Mode query {command} returned an invalid response.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-            )
-        return response.strip()
-
-    def choice(header: str, allowed: frozenset[str]) -> str:
-        value = _canonical_readback_enum(raw(header))
-        if value not in allowed:
-            raise StatusQueryError(
-                f"Advanced Mode query {header}? returned an unknown value.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-            )
-        return value.lower()
-
-    def number(
-        header: str, *, minimum: float | None = None, maximum: float | None = None,
-    ) -> float | Fraction:
-        value = _parse_status_decimal(raw(header), header + "?", minimum=minimum, maximum=maximum)
-        return Fraction(value) if exact_timing else float(value)
-
-    try:
-        active = _select_active_advanced_mode(choice, prefix)
-    except WaveformVerificationError as exc:
-        raise StatusQueryError(
-            str(exc), backend=context.backend, transport=context.transport,
-            identity=context.identity,
-        ) from exc
-    if active == "CW":
-        return selected, "CW", fields
-
-    if active in {"AM", "FM", "PM", "FSKey", "BPSK", "PWM", "SUM"}:
-        source_values = frozenset({"INTERNAL", "EXTERNAL"})
-        if capabilities.channel_count == 2 and active in {"AM", "FM", "PM", "PWM", "SUM"}:
-            source_values |= {f"CH{3-selected}"}
-        source = choice(prefix + active + ":SOURce", source_values)
-        fields["source"] = source
-        if source == "internal":
-            if active not in {"FSKey", "BPSK"}:
-                internal_function = choice(
-                    prefix + active + ":INTernal:FUNCtion",
-                    frozenset({
-                        "SINUSOID", "SQUARE", "TRIANGLE", "RAMP",
-                        "NOISE", "PRBS", "ARB", "NRAMP", "UPRAMP", "DOWNRAMP",
-                    }),
-                )
-                fields["internal_function"] = internal_function
-                shape = _MODULATION_SHAPE_READBACK.get(internal_function.upper())
-                if shape is not None:
-                    fields["shape"] = shape
-                # The legacy field is Hz except for PRBS (bit/s). Keep the
-                # field name for compatibility; the contract and metadata
-                # describe the unit according to internal_function.
-                fields["internal_frequency_hz"] = number(
-                    prefix + active + ":INTernal:FREQuency", minimum=0.0,
-                )
-            else:
-                fields["rate_hz"] = number(
-                    prefix + active + ":INTernal:RATE"
-                )
-        specific = {
-            "AM": ("depth_percent", "DEPTh"),
-            "FM": ("deviation_hz", "DEViation"),
-            "PM": ("deviation_deg", "DEViation"),
-            "FSKey": ("hop_frequency_hz", "FREQuency"),
-            "BPSK": ("phase_shift_deg", "PHASe"),
-            "PWM": ("deviation_s", "DEViation"),
-            "SUM": ("amplitude_percent", "AMPLitude"),
-        }
-        field, suffix = specific[active]
-        # Readback is not limited to our narrower configuration admission.
-        # Trueform AM can report a valid depth above 100%, up to 120%.
-        fields[field] = number(
-            prefix + active + ":" + suffix, minimum=0.0,
-            maximum=AM_MAX_READBACK_DEPTH_PERCENT if active == "AM" else None,
-        )
-        if active == "AM":
-            dssc = choice(prefix + "AM:DSSC", frozenset({"ON", "OFF"}))
-            return selected, "AM-DSSC" if dssc == "on" else "AM", fields
-        return selected, "FSK" if active == "FSKey" else active, fields
-
-    if active == "BURSt":
-        burst_mode = choice(
-            prefix + "BURSt:MODE", frozenset({"TRIGGERED", "GATED"})
-        )
-        fields["burst_mode"] = "counted" if burst_mode == "triggered" else "gated"
-        # Noise gated Burst has no effective start phase. Do not query or
-        # expose a retained phase setting as an active parameter.
-        if burst_mode != "gated" or _canonical_readback_enum(raw(prefix + "FUNCtion")) != "NOISE":
-            fields["phase_deg"], _ = _readback_phase(session, prefix + "BURSt:PHASe?")
-        if burst_mode == "gated":
-            fields["gate_polarity"] = choice(
-                prefix + "BURSt:GATE:POLarity",
-                frozenset({"NORMAL", "INVERTED"}),
-            )
-        else:
-            count_reply = raw(prefix + "BURSt:NCYCles")
-            if count_reply.upper() in {"INF", "INFINITY", "+INF", "+INFINITY"}:
-                fields["count"] = "infinite"
-            else:
-                count = _parse_status_decimal(count_reply, "Burst cycle count", allow_infinity=True)
-                if count == _readback._SCPI_INFINITY:
-                    fields["count"] = "infinite"
-                elif BURST_MIN_COUNT <= count <= BURST_MAX_COUNT and count == count.to_integral_value():
-                    fields["count"] = int(count)
-                else:
-                    raise StatusQueryError("Advanced Mode Burst cycle count is invalid.")
-            trigger = choice(
-                f"TRIGger{selected}:SOURce",
-                frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
-            )
-            fields["trigger_source"] = trigger
-            fields["trigger_delay_s"] = number(
-                f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
-            )
-            if trigger == "immediate":
-                fields["period_s"] = number(
-                    prefix + "BURSt:INTernal:PERiod", minimum=BURST_MIN_PERIOD_S, maximum=BURST_MAX_PERIOD_S,
-                )
-            elif trigger == "timer":
-                fields["trigger_timer_s"] = number(
-                    f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
-                )
-            elif trigger == "external":
-                fields["trigger_slope"] = choice(
-                    f"TRIGger{selected}:SLOPe",
-                    frozenset({"POSITIVE", "NEGATIVE"}),
-                )
-        return selected, "BURST", fields
-
-    if active == "SWEEP":
-        fields["start_frequency_hz"] = number(
-            prefix + "FREQuency:STARt", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
-            maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
-        )
-        fields["stop_frequency_hz"] = number(
-            prefix + "FREQuency:STOP", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
-            maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
-        )
-        if fields["start_frequency_hz"] == fields["stop_frequency_hz"]:
-            raise StatusQueryError("Sweep start and stop frequencies must be distinct.")
-        fields["spacing"] = choice(
-            prefix + "SWEep:SPACing",
-            frozenset({"LINEAR", "LOGARITHMIC"}),
-        )
-        fields["sweep_time_s"] = number(
-            prefix + "SWEep:TIME", minimum=SINE_SWEEP_MIN_TIME_S,
-            maximum=_maximum_sweep_time(fields["spacing"]),
-        )
-        fields["hold_time_s"] = number(
-            prefix + "SWEep:HTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
-        )
-        fields["return_time_s"] = number(
-            prefix + "SWEep:RTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
-        )
-        fields["trigger_delay_s"] = number(
-            f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
-        )
-    elif active == "LIST":
-        response = raw(prefix + "LIST:FREQuency")
-        points = response.split(",", FREQUENCY_LIST_MAX_POINTS)
-        if len(points) > FREQUENCY_LIST_MAX_POINTS:
-            raise StatusQueryError("Advanced Mode LIST has too many frequencies.")
-        parse_rate = Fraction if exact_timing else float
-        fields["frequencies_hz"] = [
-            parse_rate(_parse_status_decimal(
-                point, "LIST frequency", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
-                maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
-            ))
-            for point in points
-        ]
-        fields["dwell_s"] = number(prefix + "LIST:DWELl")
-    else:
-        raise StatusQueryError(
-            "Advanced Mode frequency mode is unsupported.",
-            backend=context.backend,
-            transport=context.transport,
-            identity=context.identity,
-        )
-    trigger = choice(
-        f"TRIGger{selected}:SOURce",
-        frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
-    )
-    fields["trigger_source"] = trigger
-    # Bus retains a dwell setting but does not use it.
-    if (
-        active == "LIST" and trigger == "immediate"
-        and not FREQUENCY_LIST_MIN_DWELL_S <= fields["dwell_s"] <= FREQUENCY_LIST_MAX_DWELL_S
-    ):
-        raise StatusQueryError("Invalid List Sweep dwell time.")
-    if trigger == "timer":
-        fields["trigger_timer_s"] = number(
-            f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
-        )
-    elif trigger == "external":
-        fields["trigger_slope"] = choice(
-            f"TRIGger{selected}:SLOPe",
-            frozenset({"POSITIVE", "NEGATIVE"}),
-        )
-    return selected, active, fields
-
-
 def query_advanced_mode(
     resource: str,
     backend: str | None = None,
@@ -6601,101 +4117,6 @@ def query_advanced_mode(
         advanced_mode=mode,
         settings=settings,
     )
-
-
-def _verify_advanced_mode_configuration(
-    session: VisaSession,
-    context: IdentificationResult,
-    commands: tuple[str, ...],
-    *,
-    selected_channel: int,
-    output_state: str | None = None,
-    pulse_timing: tuple[Fraction, Fraction, Fraction, Fraction] | None = None,
-) -> dict[str, str]:
-    """Independently compare active mode settings without changing output state."""
-
-    plan = _channelize_commands(commands, selected_channel)
-    fields = _advanced_mode_readback_fields(plan, channel=selected_channel)
-    replies = _verify_configuration_readback(
-        session, context, fields, label="Advanced Mode", output_state=output_state,
-    )
-    try:
-        _readback._validate_advanced_readback(
-            plan, replies, _capabilities_for_identity(context.identity), selected_channel, pulse_timing,
-        )
-    except WaveformParameterError as exc:
-        raise WaveformVerificationError(
-            f"Channel {selected_channel} Advanced Mode readback is invalid. {exc}",
-            output_state=output_state,
-        ) from exc
-    return replies
-
-
-def _verify_waveform_configuration(
-    session: VisaSession,
-    context: IdentificationResult,
-    commands: tuple[str, ...],
-    headers: tuple[str, ...],
-    selected_channel: int,
-) -> None:
-    settings = {
-        header: value
-        for header, _, value in (command.partition(" ") for command in commands)
-    }
-    channel_headers = _channelize_commands(headers, selected_channel)
-    fields = {
-        channel_header: settings[header]
-        for header, channel_header in zip(headers, channel_headers, strict=True)
-    }
-    _verify_configuration_readback(session, context, fields, label="Waveform setting")
-
-
-def _verify_configuration_readback(
-    session: VisaSession, context: IdentificationResult, fields: dict[str, str], *,
-    label: str, output_state: str | None = None,
-) -> dict[str, str]:
-    replies = {}
-    # Fields describe one channel. A successful OFF write alone is not an observation.
-    sweep_endpoint = None
-    for header, expected in fields.items():
-        query = f"{header}?"
-        checking_output = header in {"OUTPut1", "OUTPut2"}
-        try:
-            actual = session.query(query)
-        except Exception as exc:
-            raise WaveformVerificationError(
-                f"{label} readback failed for {query}: query error or timeout.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-                output_state=None if checking_output else output_state,
-            ) from exc
-        if checking_output:
-            reply = _canonical_readback_enum(actual) if isinstance(actual, str) else ""
-            output_state = {"ON": "on", "OFF": "off"}.get(reply)
-        if not isinstance(actual, str) or not _configuration_readback_matches(
-            header, expected, actual
-        ):
-            actual_label = repr(actual)[:120]
-            raise WaveformVerificationError(
-                f"{label} readback mismatch for {query}: "
-                f"expected {expected!r}, actual {actual_label}.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-                output_state=output_state,
-            )
-        if header.endswith((":FREQuency:STARt", ":FREQuency:STOP")):
-            endpoint = Decimal(actual.strip())
-            if sweep_endpoint == endpoint:
-                raise WaveformVerificationError(
-                    "Sweep start and stop readbacks must be distinct.",
-                    backend=context.backend, transport=context.transport,
-                    identity=context.identity, output_state=output_state,
-                )
-            sweep_endpoint = endpoint
-        replies[header] = actual
-    return replies
 
 
 def _check_trigger_delay_configuration(
@@ -6997,56 +4418,6 @@ def _prepare_and_write_to_supported_instrument(
     if not isinstance(values, tuple):  # pragma: no cover - defensive invariant
         raise RuntimeError("configuration completed without prepared values")
     return context, values
-
-
-def _normalize_error_queue_max_reads(value: object) -> int:
-    """Return a validated 1..100 SYSTem:ERRor? read cap."""
-
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError("max_reads must be an integer between 1 and 100.")
-    if not ERROR_QUEUE_MAX_READS_MIN <= value <= ERROR_QUEUE_MAX_READS_MAX:
-        raise ValueError("max_reads must be an integer between 1 and 100.")
-    return int(value)
-
-
-def _parse_error_queue_entry(raw_response: str) -> SystemErrorEntry:
-    """Parse one SYSTem:ERRor? response into code and message."""
-
-    if not isinstance(raw_response, str) or not raw_response.strip():
-        raise ErrorQueueQueryError(
-            "SYSTem:ERRor? returned an empty response."
-        )
-
-    try:
-        rows = list(csv.reader(StringIO(raw_response), strict=True))
-    except csv.Error as exc:
-        raise ErrorQueueQueryError(
-            "Malformed SYSTem:ERRor? response: invalid CSV."
-        ) from exc
-    if len(rows) != 1 or len(rows[0]) != 2:
-        raise ErrorQueueQueryError(
-            "Malformed SYSTem:ERRor? response: expected code and message."
-        )
-
-    code_field, message = rows[0]
-    code_field = code_field.strip()
-    sign = code_field[:1]
-    digits = code_field[1:] if sign in {"+", "-"} else code_field
-    if not digits or not digits.isascii() or not digits.isdecimal():
-        raise ErrorQueueQueryError(
-            "Malformed SYSTem:ERRor? response: missing numeric code."
-        )
-    try:
-        code = int(code_field)
-    except ValueError as exc:
-        raise ErrorQueueQueryError(
-            "Malformed SYSTem:ERRor? response: non-integer code."
-        ) from exc
-    return SystemErrorEntry(
-        code=code,
-        message=message,
-        raw_response=raw_response,
-    )
 
 
 def read_error_queue(
