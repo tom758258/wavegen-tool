@@ -175,6 +175,63 @@ Product Live control. See [resource listing](docs/cli/README.md#visa-resource-li
 - Worker Live and live validation scripts require explicit resource arguments.
 - Signal configuration stays OFF until a separate `output --state on` command.
 
+### WebUI Launcher
+
+Start the local WebUI in your default browser from the repository root:
+
+```powershell
+uv run --locked --extra webui wavegen-tool-webui-launcher
+```
+
+The Launcher needs Tk, manages its own loopback Host (searching from port
+8030 by default), verifies that Host before opening the browser, and keeps a
+small control window. Closing the browser does not close the Launcher. See
+the [WebUI / Desktop README](docs/webui/README.md) for lifecycle details.
+
+### WebUI Server
+
+Run the server directly, without Tk:
+
+```powershell
+uv run --locked --extra webui wavegen-tool-webui --port 8030
+```
+
+The direct server binds only to `127.0.0.1`, does not search for another port
+when the selected port is occupied, and is managed by the operator; the
+Launcher does not adopt it.
+
+### Desktop Development
+
+After installing the Python environment, start the Electron Desktop from the
+repository root:
+
+```powershell
+Set-Location .\desktop
+npm ci
+npm start
+```
+
+`npm ci` installs the Desktop dependencies from the lockfile and `npm start`
+starts Electron, which uses the existing WebUI with its own private Host; the
+WebUI itself needs no separate npm frontend build. Desktop uses the project
+`.venv` Python by default, or set `WAVEGEN_DESKTOP_PYTHON` to another
+interpreter with this checkout and the `webui` extra installed. Append
+`-- --port 8031` to `npm start` for a fixed port. Return to the repository
+root before running later root-level commands. Desktop development uses the
+project's Node.js 22.x, at least 22.12, environment baseline.
+
+| Interface | Python | Node.js / npm | Other requirements |
+| --- | --- | --- | --- |
+| CLI from source | Required | Not required | CLI dependencies |
+| WebUI Server | Required | Not required | `webui` extra |
+| WebUI Launcher | Required | Not required | `webui` extra, Tk |
+| Desktop from source | Required | Required | WebUI environment and Electron |
+| Windows Desktop release | Not installed separately | Not installed separately | Fully extracted ZIP |
+
+Python 3.10 or later runs the project; the 64-bit Python 3.13 with Tcl/Tk
+requirement below applies to Windows release builds, not to general use.
+Live VISA backends follow the backend table above.
+
 ### Windows Desktop
 
 On [GitHub Releases](https://github.com/tom758258/wavegen-tool/releases),
@@ -204,10 +261,9 @@ Artifacts are written to `dist/`. This uses the root `pyproject.toml` and its
 On Windows x64, install 64-bit Python 3.13 with Tcl/Tk, Node.js 22.12 or later
 in the 22 series, and uv. From the repository root,
 `uv sync --python 3.13 --all-extras --locked --link-mode=copy` and
-`npm --prefix desktop ci` prepare the environment; `npm --prefix desktop start`
-runs the source desktop (Python resolves from `.venv`, or set
-`WAVEGEN_DESKTOP_PYTHON` to another interpreter with this checkout and the
-`webui` extra installed; append `-- --port 8031` for a specific source port).
+`npm --prefix desktop ci` prepare the release environment. Starting the
+Desktop from source for development is covered in
+[Desktop Development](#desktop-development) above.
 
 | Command from the repository root | Output |
 | --- | --- |
