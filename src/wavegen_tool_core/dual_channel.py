@@ -9,7 +9,9 @@ import math
 
 from . import visa
 from ._keysight_builtin import BUILTIN_ARBITRARY_PATHS
+from ._modulation import _modulation_max_frequency, _validate_pm_frequency
 from ._readback import _trigger_delay_matches
+from ._waveforms import _validate_prbs_timing, _validate_pulse_timing, _validate_square_duty
 from .errors import (
     VisaCleanupError, VisaWriteError,
     WaveformParameterError, WaveformVerificationError, WavegenError,
@@ -195,13 +197,12 @@ def _query(session, command):
         raise WaveformVerificationError(f"Could not confirm {command}.") from exc
 
 
-def _numeric(session, command):
-    return visa._parse_status_number(_query(session, command), command)
+def _numeric(session, command, **limits):
+    return visa._parse_status_number(_query(session, command), command, **limits)
 
 
-def _read_rate(session, command, *, exact=True, **limits):
-    rate = visa._parse_status_decimal(_query(session, command), command, **limits)
-    return Fraction(rate) if exact else float(rate)
+def _read_fraction(session, command, **limits) -> Fraction:
+    return Fraction(visa._parse_status_decimal(_query(session, command), command, **limits))
 
 
 def _state(session, command):
@@ -268,7 +269,7 @@ def _modulation_source(session, channel, mode):
     return value
 
 
-def _active_other_source(session, channel):
+def _active_other_source(session, channel, *, group_on=False):
     def choice(header, allowed):
         value = visa._canonical_readback_enum(_query(session, header + "?"))
         if value not in allowed:
@@ -278,9 +279,13 @@ def _active_other_source(session, channel):
     mode = visa._select_active_advanced_mode(choice, _source(channel) + ":")
     if mode in {"FSKey", "BPSK"}:
         choice(f"SOURce{channel}:{mode}:SOURce", frozenset({"INTERNAL", "EXTERNAL"}))
-    return mode in {"AM", "FM", "PM", "PWM", "SUM"} and (
-        _modulation_source(session, channel, mode) == f"CH{3-channel}"
-    )
+    if mode not in {"AM", "FM", "PM", "PWM", "SUM"}:
+        return False
+    source = _modulation_source(session, channel, mode)
+    if group_on and source == "INTERNAL" and mode in {"AM", "SUM"}:
+        # Panel settings can include functions outside configuration admission.
+        _read_fraction(session, f"SOURce{channel}:{mode}:INTernal:FREQuency?", minimum=0)
+    return source == f"CH{3-channel}"
 
 
 def _tracking_state(tracking, model_id):
@@ -306,7 +311,7 @@ def _tracking_state(tracking, model_id):
     return None, None
 
 
-def _check_topology(session, topology, model_id):
+def _check_topology(session, topology, model_id, *, group_on=False):
     frequency, voltage, tracking, combine = topology
     mode, _reference = _tracking_state(tracking, model_id)
     if mode is None or (
@@ -316,7 +321,7 @@ def _check_topology(session, topology, model_id):
         )
     ) or all(source != "NONE" for source in combine):
         raise WaveformVerificationError("Inconsistent or conflicting dual channel topology.")
-    other_sources = [_active_other_source(session, ch) for ch in (1, 2)]
+    other_sources = [_active_other_source(session, ch, group_on=group_on) for ch in (1, 2)]
     if all(other_sources) or (mode != "OFF" and any(other_sources)):
         raise WaveformVerificationError("Conflicting other-channel modulation routes.")
 
@@ -374,19 +379,35 @@ def _frequency_limit(session, ch, value, caps):
         raise WaveformParameterError("Selected waveform does not support frequency coupling.")
     maximum = (visa.RAMP_TRIANGLE_MAX_FREQUENCY_HZ if carrier in {"ramp", "triangle"}
                else caps.max_sine_square_pulse_noise_frequency_hz)
-    low, high = (_numeric(session, f"{prefix} {bound}") for bound in ("MINimum", "MAXimum"))
-    if not 1e-6 <= value <= maximum or not low <= value <= high:
+    low, high = (_read_fraction(session, f"{prefix} {bound}") for bound in ("MINimum", "MAXimum"))
+    minimum = visa._command_fraction(visa.FREQUENCY_LIST_MIN_FREQUENCY_HZ)
+    if not minimum <= value <= maximum or not low <= value <= high:
         raise WaveformParameterError(f"Frequency exceeds Channel {ch} limits.")
 
 
-def _coupled_modulation_shape(session, prefix, mode, source):
+def _checked_rate(session, command, minimum, maximum):
+    rate = _read_fraction(session, command)
+    if not visa._command_fraction(minimum) <= rate <= maximum:
+        raise WaveformParameterError(f"{command} is outside the supported rate range.")
+    return rate
+
+
+def _modulation_rate(session, ch, mode, caps, *, current):
+    """Keep existing settings at readback precision, including panel-set values."""
+    source = _modulation_source(session, ch, mode)
+    if source == "EXTERNAL" and not current:
+        raise WaveformParameterError("Cannot validate externally modulated coupled frequency.")
     if source != "INTERNAL":
-        return None
-    function = visa._canonical_readback_enum(_query(session, f"{prefix}:{mode}:INTernal:FUNCtion?"))
+        return source, None
+    prefix = f"SOURce{ch}:{mode}:INTernal:"
+    function = visa._canonical_readback_enum(_query(session, prefix + "FUNCtion?"))
     shape = visa._MODULATION_SHAPE_READBACK.get(function)
     if shape is None:
         raise WaveformVerificationError("Unknown or unsupported internal modulation shape.")
-    return shape
+    return source, _checked_rate(
+        session, prefix + "FREQuency?", minimum=visa.MODULATION_MIN_FREQUENCY_HZ,
+        maximum=_modulation_max_frequency(shape, caps),
+    )
 
 
 def _checked_trigger_delay(delay: Fraction, *, label: str) -> float:
@@ -419,7 +440,7 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                     raise WaveformParameterError("Group output trigger timer is too short for the sweep.")
                 _checked_trigger_delay(settings["trigger_delay_s"], label="Sweep")
             elif active == "LIST":
-                points = visa._normalize_frequency_list(settings["frequencies_hz"], waveform="Group output")
+                points = settings["frequencies_hz"]
                 if settings["trigger_source"] == "immediate":
                     visa._normalize_list_dwell(settings["dwell_s"], waveform="Group output")
                 elif settings["trigger_source"] == "timer":
@@ -435,115 +456,59 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                 _frequency_limit(session, ch, point, caps)
         else:
             if current:
-                frequency = _read_rate(session, prefix + ":FREQuency?")
-            _frequency_limit(session, ch, float(frequency), caps)
-        burst_rate = frequency
-        frequency = float(frequency)
+                frequency = _read_fraction(session, prefix + ":FREQuency?")
+            _frequency_limit(session, ch, frequency, caps)
+        # New operands have already been formatted as SCPI. Never round an
+        # existing setting to command precision or pass it through float.
         duty_frequency = frequency
         if _state(session, prefix + ":FM:STATe?"):
-            source = _modulation_source(session, ch, "FM")
-            if source == "EXTERNAL":
-                if not current:
-                    raise WaveformParameterError("Cannot validate externally modulated coupled frequency.")
-                visa._validate_frequency_modulation_carrier(carrier, "FM")
-                deviation = _numeric(session, prefix + ":FM:DEViation?")
-                visa._validate_fm_deviation(carrier, frequency, deviation, caps)
-                duty_frequency = frequency + deviation
-            else:
-                config = visa.FMConfig(
-                    modulation_frequency_hz=(
-                        _numeric(session, prefix + ":FM:INTernal:FREQuency?") if source == "INTERNAL" else None
-                    ),
-                    deviation_hz=_numeric(session, prefix + ":FM:DEViation?"),
-                    shape=_coupled_modulation_shape(session, prefix, "FM", source),
-                    source="internal" if source == "INTERNAL" else source.lower(),
-                )
-                visa._prepare_fm(carrier, frequency, config, capabilities=caps)
-                duty_frequency = frequency + config.deviation_hz
+            visa._validate_frequency_modulation_carrier(carrier, "FM")
+            _modulation_rate(session, ch, "FM", caps, current=current)
+            deviation = _read_fraction(session, prefix + ":FM:DEViation?")
+            visa._validate_fm_deviation(carrier, frequency, deviation, caps)
+            duty_frequency = frequency + deviation
         if _state(session, prefix + ":PM:STATe?"):
-            source = _modulation_source(session, ch, "PM")
-            if source == "EXTERNAL":
-                if not current:
-                    raise WaveformParameterError("Cannot validate externally modulated coupled frequency.")
-                visa._validate_frequency_modulation_carrier(carrier, "PM")
-                visa._validate_pm_deviation(_numeric(session, prefix + ":PM:DEViation?"))
-            else:
-                config = visa.PMConfig(
-                    modulation_frequency_hz=(
-                        _numeric(session, prefix + ":PM:INTernal:FREQuency?") if source == "INTERNAL" else None
-                    ),
-                    deviation_deg=_numeric(session, prefix + ":PM:DEViation?"),
-                    shape=_coupled_modulation_shape(session, prefix, "PM", source),
-                    source="internal" if source == "INTERNAL" else source.lower(),
+            visa._validate_frequency_modulation_carrier(carrier, "PM")
+            source, modulation = _modulation_rate(session, ch, "PM", caps, current=current)
+            visa._validate_pm_deviation(_read_fraction(session, prefix + ":PM:DEViation?"))
+            if source == f"CH{3-ch}":
+                modulation = visa._other_channel_pm_source_frequency(
+                    session, context, 3-ch, frequency_hz=values.get(3-ch)
                 )
-                visa._prepare_pm(carrier, frequency, config, capabilities=caps)
-                if source != "INTERNAL":
-                    modulation_frequency = visa._other_channel_pm_source_frequency(
-                        session, context, 3-ch, frequency_hz=values.get(3-ch)
-                    )
-                    if frequency <= 20 * modulation_frequency:
-                        raise WaveformParameterError("PM carrier frequency must be greater than 20 times the modulation frequency.")
+            if modulation is not None:
+                _validate_pm_frequency(frequency, modulation)
         if _state(session, prefix + ":FSKey:STATe?"):
-            hop = _numeric(session, prefix + ":FSKey:FREQuency?")
+            visa._validate_frequency_modulation_carrier(carrier, "FSK")
+            hop = _read_fraction(session, prefix + ":FSKey:FREQuency?")
+            visa._validate_fsk_hop_frequency(carrier, hop, caps)
             if _modulation_source(session, ch, "FSKey") == "INTERNAL":
-                visa._prepare_fsk(
-                    carrier, visa.FSKConfig(hop_frequency_hz=hop,
-                                           rate_hz=_numeric(session, prefix + ":FSKey:INTernal:RATE?")),
-                    capabilities=caps,
-                )
-            else:
-                # External FSK still uses the programmed hop, not the internal rate.
-                visa._validate_frequency_modulation_carrier(carrier, "FSK")
-                visa._validate_fsk_hop_frequency(carrier, hop, caps)
+                _checked_rate(session, prefix + ":FSKey:INTernal:RATE?",
+                              minimum=visa.FSK_MIN_RATE_HZ, maximum=visa.FSK_MAX_RATE_HZ)
             duty_frequency = max(duty_frequency, hop)
         if _state(session, prefix + ":BPSK:STATe?"):
-            phase = _numeric(session, prefix + ":BPSK:PHASe?")
+            visa._validate_frequency_modulation_carrier(carrier, "BPSK")
+            visa._validate_bpsk_phase_shift(_read_fraction(session, prefix + ":BPSK:PHASe?"))
             if _modulation_source(session, ch, "BPSK") == "INTERNAL":
-                visa._prepare_bpsk(
-                    carrier, visa.BPSKConfig(
-                        phase_shift_deg=phase,
-                        rate_hz=_numeric(session, prefix + ":BPSK:INTernal:RATE?"),
-                    ),
-                )
-            else:
-                # The external trigger selects the programmed alternate phase.
-                visa._validate_frequency_modulation_carrier(carrier, "BPSK")
-                visa._validate_bpsk_phase_shift(phase)
+                _checked_rate(session, prefix + ":BPSK:INTernal:RATE?",
+                              minimum=visa.BPSK_MIN_RATE_HZ, maximum=visa.BPSK_MAX_RATE_HZ)
         if carrier == "square":
-            visa._prepare_square(
-                frequency, 0.1, 0, _numeric(session, prefix + ":FUNCtion:SQUare:DCYCle?"),
-                50, 0, capabilities=caps, duty_cycle_validation_frequency_hz=duty_frequency,
-            )
+            duty = _read_fraction(session, prefix + ":FUNCtion:SQUare:DCYCle?")
+            _validate_square_duty(duty, duty_frequency)
         pwm_enabled = _state(session, prefix + ":PWM:STATe?")
         if pwm_enabled and carrier != "pulse":
             raise WaveformParameterError("PWM requires a Pulse carrier.")
         if carrier == "pulse":
             pulse = prefix + ":FUNCtion:PULSe:"
-            width = _numeric(session, pulse + "WIDTh?")
-            leading = _numeric(session, pulse + "TRANsition:LEADing?")
-            trailing = _numeric(session, pulse + "TRANsition:TRAiling?")
-            visa._prepare_pulse(frequency, 0.1, width, 0, None, 50, 0,
-                                leading, trailing, capabilities=caps)
+            width = _read_fraction(session, pulse + "WIDTh?")
+            leading = _read_fraction(session, pulse + "TRANsition:LEADing?")
+            trailing = _read_fraction(session, pulse + "TRANsition:TRAiling?")
+            _validate_pulse_timing(frequency, width, leading, trailing, capabilities=caps)
             if pwm_enabled:
-                source = _modulation_source(session, ch, "PWM")
-                if source == "EXTERNAL":
-                    if not current:
-                        raise WaveformParameterError("Cannot validate externally modulated coupled frequency.")
-                    visa._validate_pwm_deviation(
-                        frequency, width, leading, trailing,
-                        _numeric(session, prefix + ":PWM:DEViation?"),
-                    )
-                else:
-                    config = visa.PWMConfig(
-                        modulation_frequency_hz=(
-                            _numeric(session, prefix + ":PWM:INTernal:FREQuency?") if source == "INTERNAL" else None
-                        ),
-                        deviation_s=_numeric(session, prefix + ":PWM:DEViation?"),
-                        shape=_coupled_modulation_shape(session, prefix, "PWM", source),
-                        source="internal" if source == "INTERNAL" else source.lower(),
-                    )
-                    visa._prepare_pwm(frequency, width, leading, trailing, config, capabilities=caps)
-        _check_burst_settings(session, context, ch, carrier, burst_rate)
+                _modulation_rate(session, ch, "PWM", caps, current=current)
+                visa._validate_pwm_deviation(
+                    frequency, width, leading, trailing, _read_fraction(session, prefix + ":PWM:DEViation?"),
+                )
+        _check_burst_settings(session, context, ch, carrier, frequency)
 
 
 def _check_burst_settings(session, context, ch, carrier, rate):
@@ -577,9 +542,6 @@ def _check_burst_settings(session, context, ch, carrier, rate):
             trigger_slope=settings.get("trigger_slope"),
             start_phase_deg=phase, trigger_delay_s=rounded_delay,
         )
-    # For coupling updates the rate may come from the proposed command.
-    if not isinstance(rate, Fraction):
-        rate = visa._command_fraction(rate)
     visa._prepare_counted_burst(carrier, rate, config, readback=True)
 
 
@@ -620,11 +582,10 @@ def _check_current_frequency_settings(session, context, ch):
         )
         _check_burst_settings(session, context, ch, carrier, bandwidth)
     elif carrier == "prbs":
-        rate = _read_rate(session, prefix + ":FUNCtion:PRBS:BRATe?")
-        visa._prepare_prbs(
-            rate, 0.1, _query(session, prefix + ":FUNCtion:PRBS:DATA?"), 0,
-            _numeric(session, prefix + ":FUNCtion:PRBS:TRANsition:BOTH?"), 50,
-        )
+        rate = _read_fraction(session, prefix + ":FUNCtion:PRBS:BRATe?")
+        if _query(session, prefix + ":FUNCtion:PRBS:DATA?") not in visa.PRBS_PATTERNS:
+            raise WaveformParameterError("Invalid PRBS pattern readback.")
+        _validate_prbs_timing(rate, _read_fraction(session, prefix + ":FUNCtion:PRBS:TRANsition:BOTH?"))
         _check_burst_settings(session, context, ch, carrier, rate)
     else:
         _check_coupled_frequencies(session, {ch: None}, context, current=True)
@@ -639,7 +600,7 @@ def _check_other_channel_frequency(session, context, ch):
         if _modulation_source(session, ch, mode) != f"CH{3-ch}":
             continue
         # Reuse the current/proposed frequency, modulation and timing checks.
-        _check_coupled_frequencies(session, {ch: _read_rate(session, prefix + ":FREQuency?")}, context)
+        _check_coupled_frequencies(session, {ch: _read_fraction(session, prefix + ":FREQuency?")}, context)
 
 
 def _voltage_readback(session, ch):
@@ -647,8 +608,8 @@ def _voltage_readback(session, ch):
     offset = _numeric(session, f"{source}:VOLTage:OFFSet?")
     if _function_name(_query(session, f"{source}:FUNCtion?")) == "dc":
         return offset, offset, offset
-    low = _numeric(session, f"{source}:VOLTage:LOW?")
-    high = _numeric(session, f"{source}:VOLTage:HIGH?")
+    low = _read_fraction(session, f"{source}:VOLTage:LOW?")
+    high = _read_fraction(session, f"{source}:VOLTage:HIGH?")
     span = high - low
     if not math.isfinite(span) or span <= 0:
         raise WaveformVerificationError("Invalid voltage range readback.")
@@ -656,12 +617,10 @@ def _voltage_readback(session, ch):
     # nominal terminations. Do not assume an undocumented minimum for other loads.
     load = visa._parse_status_load(session.query(f"OUTPut{ch}:LOAD?"))
     minimum = {"50": 0.001, "high-z": 0.002}.get(load)
-    if minimum is not None and span < minimum and not math.isclose(
-        span, minimum, rel_tol=1e-5, abs_tol=1e-9
-    ):
+    if minimum is not None and span < visa._command_fraction(minimum):
         raise WaveformVerificationError("Voltage range readback is below the minimum amplitude.")
-    _equal(low + span / 2, offset, "Voltage range offset")
-    return low, high, offset
+    _equal(float(low + span / 2), offset, "Voltage range offset")
+    return float(low), float(high), offset
 
 
 def _levels(session, ch):
@@ -716,7 +675,7 @@ def _signal_levels(session, ch, levels=None):
         depth /= 100
         factor = depth if _state(session, f"{prefix}:AM:DSSC?") else 1 + depth
     if summation:
-        percent = _numeric(session, f"{prefix}:SUM:AMPLitude?")
+        percent = _read_fraction(session, f"{prefix}:SUM:AMPLitude?")
         if not 0 <= percent <= 100:
             raise WaveformVerificationError("Invalid Sum amplitude readback.")
         factor = 1 + percent / 100
@@ -746,6 +705,8 @@ def _status(session, context, *, exact_frequency=False):
     mode = _query(session, f"SOURce1:{_FREQ}:MODE?")
     if mode not in {"RAT", "RATIO", "OFFS", "OFFSET"}:
         raise WaveformVerificationError("Unknown frequency coupling mode.")
+    read_frequency = _read_fraction if exact_frequency else _numeric
+    read_setting = _read_fraction if exact_frequency and frequency else _numeric
     channels = {}
     for ch in (1, 2):
         prefix = _source(ch)
@@ -755,8 +716,8 @@ def _status(session, context, *, exact_frequency=False):
         channels[str(ch)] = {
             "output_state": _outputs(session, (ch,))[str(ch)],
             "function": function,
-            "frequency_hz": _read_rate(
-                session, prefix + ":FREQuency?", exact=exact_frequency,
+            "frequency_hz": read_frequency(
+                session, prefix + ":FREQuency?",
                 minimum=visa.FREQUENCY_LIST_MIN_FREQUENCY_HZ,
                 maximum=visa._maximum_waveform_frequency(function, caps),
             ) if periodic else None,
@@ -772,8 +733,8 @@ def _status(session, context, *, exact_frequency=False):
         }
     return {
         "frequency_coupling": {"enabled": frequency, "mode": "ratio" if mode.startswith("RAT") else "offset",
-                               "ratio": _numeric(session, f"SOURce1:{_FREQ}:RATio?"),
-                               "offset_hz": _numeric(session, f"SOURce1:{_FREQ}:OFFSet?")},
+                               "ratio": read_setting(session, f"SOURce1:{_FREQ}:RATio?"),
+                               "offset_hz": read_setting(session, f"SOURce1:{_FREQ}:OFFSet?")},
         "voltage_coupling": voltage, "channel_status": channels,
     }
 
@@ -826,15 +787,15 @@ def _require_status_off(status, channels):
 def _read_frequency_coupling_setting(session, channel=1):
     mode = _query(session, f"SOURce1:{_FREQ}:MODE?")
     if mode in {"RAT", "RATIO"}:
-        return "ratio", _numeric(session, f"SOURce{channel}:{_FREQ}:RATio?")
+        return "ratio", _read_fraction(session, f"SOURce{channel}:{_FREQ}:RATio?")
     if mode in {"OFFS", "OFFSET"}:
-        return "offset", _numeric(session, f"SOURce{channel}:{_FREQ}:OFFSet?")
+        return "offset", _read_fraction(session, f"SOURce{channel}:{_FREQ}:OFFSet?")
     raise WaveformVerificationError("Unknown frequency coupling mode.")
 
 
 def _check_frequency_setting(mode, value, context):
     if mode == "ratio":
-        if not _RATIO_MIN <= value <= _RATIO_MAX:
+        if not visa._command_fraction(_RATIO_MIN) <= value <= _RATIO_MAX:
             raise WaveformVerificationError("Invalid frequency coupling ratio readback.")
     else:
         caps = visa._capabilities_for_identity(context.identity)
@@ -851,7 +812,7 @@ def _check_frequency_relation(status, context):
     value = settings["ratio"] if mode == "ratio" else settings["offset_hz"]
     _check_frequency_setting(mode, value, context)
     expected = values[1] * value if mode == "ratio" else values[1] + value
-    _equal(float(values[2]), expected, "Coupled frequency relation")
+    _equal(float(values[2]), float(expected), "Coupled frequency relation")
     return values
 
 
@@ -1016,7 +977,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
             return {"output_states": actual, "output_state": "off"}
         _require_off(session, channels)
         topology = _topology(session)
-        _check_topology(session, topology, context.identity.canonical_model_id)
+        _check_topology(session, topology, context.identity.canonical_model_id, group_on=True)
         frequency, voltage, tracking, combined = topology
         tracking_mode, _reference = _tracking_state(
             tracking, context.identity.canonical_model_id)
@@ -1096,9 +1057,9 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         if tracked or frequency:
             raise WaveformParameterError("Disable tracking or existing frequency coupling first.")
         ref = plan["reference_channel"]
-        original = _read_rate(session, f"SOURce{ref}:FREQuency?")
+        original = _read_fraction(session, f"SOURce{ref}:FREQuency?")
         mode = plan["coupling_mode"]
-        value = plan["ratio"] if mode == "ratio" else plan["offset_hz"]
+        value = visa._command_fraction(plan["ratio"] if mode == "ratio" else plan["offset_hz"])
         other = original * value if mode == "ratio" else original + value
         expected_frequency = {ref: original, 3-ref: other}
         expected_coupling = (mode, value if ref == 1 else (1 / value if mode == "ratio" else -value))
@@ -1106,7 +1067,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         if not frequency or tracked:
             raise WaveformParameterError("Frequency coupling must be active without tracking.")
         ch = plan["channel"]
-        val = plan["frequency_hz"]
+        val = visa._command_fraction(plan["frequency_hz"])
         mode, value = _read_frequency_coupling_setting(session, ch)
         _check_frequency_setting(mode, value, context)
         other = val * value if mode == "ratio" else val + value
@@ -1198,7 +1159,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         selected = plan["channel"]
         original = tuple(command.replace(f"SOURce{selected}:", "SOURce1:").replace(
             f"TRIGger{selected}:", "TRIGger1:"
-        ) for command in commands)
+        ).replace(f"OUTPut{selected}:", "OUTPut1:") for command in commands)
         # Reuse the independent configuration's explicit-delay pre-write gate.
         # The existing joint error check below still checks the queue after writes.
         visa._check_trigger_delay_configuration(session, original, before_writes=True)
@@ -1229,7 +1190,7 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
         )
     _error_free(session)
     _require_off(session, channels)
-    result = _status(session, context)
+    result = _status(session, context, exact_frequency=bool(expected_frequency) or plan.get("waveform") == "pulse")
     _require_status_off(result, channels)
     actual_topology = _status_topology(result)
     _verify_topology_transition((frequency, voltage, tracking, combine), actual_topology,
@@ -1237,16 +1198,34 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
     if not releasing:
         _check_topology(session, actual_topology, context.identity.canonical_model_id)
         if actual_topology[0]:
-            _check_frequency_relation(result, context)
+            observed = _check_frequency_relation(result, context)
+            if expected_frequency:
+                # The instrument can quantize either carrier after applying the relation.
+                try:
+                    _check_coupled_frequencies(session, observed, context)
+                except WaveformParameterError as exc:
+                    raise WaveformVerificationError(f"Invalid coupled frequency readback. {exc}") from exc
+                for ch, rate in observed.items():
+                    result["channel_status"][str(ch)]["frequency_hz"] = float(rate)
+                for key in ("ratio", "offset_hz"):
+                    result["frequency_coupling"][key] = float(result["frequency_coupling"][key])
         if actual_topology[1]:
             _check_voltage_relation(result)
     if expected_coupling is not None:
         mode, value = expected_coupling
         settings = result["frequency_coupling"]
         _equal(settings["mode"], mode, "Coupling mode")
-        _equal(settings["ratio" if mode == "ratio" else "offset_hz"], value, "Coupling setting")
+        _equal(settings["ratio" if mode == "ratio" else "offset_hz"], float(value), "Coupling setting")
     if action == "configure-tracking" and plan["tracking"] != "off":
         settings = _verify_tracking_pair(session, context, result, plan["tracking"] == "invert")
+        # Pair equality is tolerant. Both the copied settings and the
+        # reference must still be valid after the native operation.
+        try:
+            for ch in (1, 2):
+                _check_current_frequency_settings(session, context, ch)
+                _check_levels(session, ch, *_signal_levels(session, ch))
+        except WaveformParameterError as exc:
+            raise WaveformVerificationError(f"Invalid tracking readback. {exc}") from exc
         _verify_tracking_settings(settings[plan["reference_channel"]], tracking_reference_settings, context)
         reference = result["channel_status"][str(plan["reference_channel"])]
         _equal(_function_name(reference["function"]), _function_name(tracking_reference["function"]),
@@ -1266,6 +1245,14 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
     elif action == "configure-tracked-waveform":
         tracking_mode, _reference = _tracking_state(
             tracking, context.identity.canonical_model_id)
+        # Keep the unrounded Pulse rates for PWM and Burst limits. The
+        # tracking comparison and public channel status use floats.
+        pulse_rates = {}
+        if plan["waveform"] == "pulse":
+            for key, status in result["channel_status"].items():
+                if status["frequency_hz"] is not None:
+                    pulse_rates[key] = status["frequency_hz"]
+                    status["frequency_hz"] = float(status["frequency_hz"])
         settings = _verify_tracking_pair(session, context, result, tracking_mode == "INV")
         wave = _tracked_plan(context.identity.canonical_model_id, arguments)
         for ch in (1, 2):
@@ -1307,7 +1294,18 @@ def _apply(session, plan, arguments, context, mark_configuration_write, mark_out
                     {key.replace(f"SOURce{selected}:", f"SOURce{ch}:"): value for key, value in fields.items()},
                     label="Tracked waveform")
             if has_advanced:
-                visa._verify_advanced_mode_configuration(session, context, original, selected_channel=ch)
+                pulse_timing = None
+                if plan["waveform"] == "pulse":
+                    pulse = settings[ch][0]
+                    pulse_timing = (
+                        pulse_rates[str(ch)],
+                        Fraction(pulse["PULSe:WIDTh"]),
+                        Fraction(pulse["PULSe:TRANsition:LEADing"]),
+                        Fraction(pulse["PULSe:TRANsition:TRAiling"]),
+                    )
+                visa._verify_advanced_mode_configuration(
+                    session, context, original, selected_channel=ch, pulse_timing=pulse_timing,
+                )
             for command in original:
                 if command.endswith(":STATe OFF"):
                     header = command.split(" ", 1)[0]

@@ -18,17 +18,48 @@ from pyvisa.constants import RENLineOperation
 
 # Re-export the extracted helpers and limits for existing imports from visa.
 from wavegen_tool_core import _readback
+from wavegen_tool_core._configs import (
+    AMConfig as AMConfig,
+    BPSKConfig as BPSKConfig,
+    BurstConfig as BurstConfig,
+    CountedBurstConfig as CountedBurstConfig,
+    FMConfig as FMConfig,
+    FSKConfig as FSKConfig,
+    GatedBurstConfig as GatedBurstConfig,
+    OutputConfig as OutputConfig,
+    PMConfig as PMConfig,
+    PWMConfig as PWMConfig,
+    SumConfig as SumConfig,
+    SyncConfig as SyncConfig,
+)
 from wavegen_tool_core._limits import (
+    AM_MAX_CONFIG_DEPTH_PERCENT as AM_MAX_CONFIG_DEPTH_PERCENT,
+    BPSK_MAX_RATE_HZ as BPSK_MAX_RATE_HZ,
+    BPSK_MIN_RATE_HZ as BPSK_MIN_RATE_HZ,
+    BURST_MAX_COUNT,
+    BURST_MAX_PERIOD_S,
+    BURST_MAX_SINE_SQUARE_FREQUENCY_HZ as BURST_MAX_SINE_SQUARE_FREQUENCY_HZ,
+    BURST_MIN_CARRIER_RATE_HZ as BURST_MIN_CARRIER_RATE_HZ,
+    BURST_MIN_COUNT,
+    BURST_MIN_PERIOD_S,
+    BURST_PERIOD_MARGIN_S as BURST_PERIOD_MARGIN_S,
     EDGE_TIME_RANGE_S,
+    FM_MAX_DEVIATION_HZ as FM_MAX_DEVIATION_HZ,
+    FM_UPPER_FREQUENCY_MARGIN_HZ as FM_UPPER_FREQUENCY_MARGIN_HZ,
     FREQUENCY_LIST_MAX_DWELL_S as FREQUENCY_LIST_MAX_DWELL_S,
     FREQUENCY_LIST_MAX_POINTS as FREQUENCY_LIST_MAX_POINTS,
     FREQUENCY_LIST_MIN_DWELL_S as FREQUENCY_LIST_MIN_DWELL_S,
     FREQUENCY_LIST_MIN_FREQUENCY_HZ,
     FREQUENCY_LIST_MIN_POINTS as FREQUENCY_LIST_MIN_POINTS,
+    FSK_MAX_RATE_HZ as FSK_MAX_RATE_HZ,
+    FSK_MIN_RATE_HZ as FSK_MIN_RATE_HZ,
+    MODULATION_MIN_FREQUENCY_HZ as MODULATION_MIN_FREQUENCY_HZ,
     PHASE_MAX_ABS_DEG as PHASE_MAX_ABS_DEG,
+    PHASE_MODULATION_MAX_DEG as PHASE_MODULATION_MAX_DEG,
     PRBS_BIT_RATE_RANGE_BPS,
     PRBS_PATTERNS,
     PULSE_MIN_WIDTH_S,
+    PWM_MAX_DEVIATION_S as PWM_MAX_DEVIATION_S,
     RAMP_SYMMETRY_RANGE_PERCENT,
     RAMP_TRIANGLE_MAX_FREQUENCY_HZ,
     SINE_SWEEP_HOLD_RETURN_MAX_TIME_S as SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
@@ -36,13 +67,45 @@ from wavegen_tool_core._limits import (
     SINE_SWEEP_LOGARITHMIC_MAX_TIME_S as SINE_SWEEP_LOGARITHMIC_MAX_TIME_S,
     SINE_SWEEP_MIN_TIME_S as SINE_SWEEP_MIN_TIME_S,
     SQUARE_DUTY_RANGE_PERCENT,
+    SUM_MAX_AMPLITUDE_PERCENT as SUM_MAX_AMPLITUDE_PERCENT,
     TRIGGER_DELAY_MAX_S as TRIGGER_DELAY_MAX_S,
     TRIGGER_DELAY_STEP_NS as TRIGGER_DELAY_STEP_NS,
     TRIGGER_MAX_TIMER_S as TRIGGER_MAX_TIMER_S,
     TRIGGER_MIN_TIMER_S as TRIGGER_MIN_TIMER_S,
     VPP_LEVEL_LIMITS_BY_LOAD as VPP_LEVEL_LIMITS_BY_LOAD,
 )
-from wavegen_tool_core._modulation_shapes import MODULATION_SHAPES, MODULATION_SHAPE_SCPI
+from wavegen_tool_core._modulation import (
+    _modulation_inputs as _modulation_inputs,
+    _modulation_internal_commands as _modulation_internal_commands,
+    _modulation_source_token as _modulation_source_token,
+    _normalize_modulation_shape_and_frequency as _normalize_modulation_shape_and_frequency,
+    _prepare_am,
+    _prepare_bpsk,
+    _prepare_counted_burst,
+    _prepare_fm,
+    _prepare_fsk,
+    _prepare_pm,
+    _prepare_pwm,
+    _prepare_sum,
+    _validate_bpsk_phase_shift as _validate_bpsk_phase_shift,
+    _validate_fm_deviation as _validate_fm_deviation,
+    _validate_frequency_modulation_carrier as _validate_frequency_modulation_carrier,
+    _validate_fsk_hop_frequency as _validate_fsk_hop_frequency,
+    _validate_modulation_exclusive,
+    _validate_pm_deviation as _validate_pm_deviation,
+    _validate_pwm_deviation as _validate_pwm_deviation,
+)
+from wavegen_tool_core._modulation_shapes import (
+    MODULATION_SHAPES as MODULATION_SHAPES,
+    MODULATION_SHAPE_SCPI as MODULATION_SHAPE_SCPI,
+)
+from wavegen_tool_core._output import (
+    _SYNC_MODES as _SYNC_MODES,
+    _SYNC_OFF,
+    _SYNC_POLARITIES as _SYNC_POLARITIES,
+    _prepare_output,
+    _sync_configuration_commands,
+)
 from wavegen_tool_core._readback import (
     _ADVANCED_MODULATION_PREFIXES,
     _MODULATION_SHAPE_READBACK,
@@ -68,7 +131,7 @@ from wavegen_tool_core._readback import (
 from wavegen_tool_core._sweep import (
     _build_list_sweep_commands as _build_list_sweep_commands,
     _build_sweep_tail as _build_sweep_tail,
-    _build_trigger_commands,
+    _build_trigger_commands as _build_trigger_commands,
     _maximum_sweep_time,
     _normalize_frequency_list,
     _normalize_list_dwell as _normalize_list_dwell,
@@ -86,22 +149,22 @@ from wavegen_tool_core._sweep import (
     _prepare_sweep_trigger as _prepare_sweep_trigger,
     _prepare_triangle_list_sweep,
     _prepare_triangle_sweep,
-    _prepare_trigger,
-    _trigger_delay_commands,
+    _prepare_trigger as _prepare_trigger,
+    _trigger_delay_commands as _trigger_delay_commands,
 )
 from wavegen_tool_core._validation import (
     _channelize_commands,
-    _command_fraction,
+    _command_fraction as _command_fraction,
     _format_scpi_number,
-    _normalize_burst_start_phase,
+    _normalize_burst_start_phase as _normalize_burst_start_phase,
     _normalize_finite_number,
     _normalize_load,
-    _normalize_output_bool,
-    _normalize_output_load,
-    _normalize_output_polarity,
+    _normalize_output_bool as _normalize_output_bool,
+    _normalize_output_load as _normalize_output_load,
+    _normalize_output_polarity as _normalize_output_polarity,
     _normalize_phase_deg as _normalize_phase_deg,
     _normalize_pulse_edges as _normalize_pulse_edges,
-    _normalize_trigger_delay,
+    _normalize_trigger_delay as _normalize_trigger_delay,
     _validate_pulse_edge_range as _validate_pulse_edge_range,
     _validate_vpp_levels,
     resolve_voltage_inputs as resolve_voltage_inputs,
@@ -115,6 +178,8 @@ from wavegen_tool_core._waveforms import (
     _prepare_sine,
     _prepare_square,
     _prepare_triangle,
+    _validate_pulse_timing,
+    _validate_square_duty,
 )
 from wavegen_tool_core.backends import (
     PYVISA_PY_BACKEND,
@@ -132,6 +197,7 @@ from wavegen_tool_core.errors import (
     ErrorQueueQueryError,
     IdnQueryError,
     MalformedIdnError,
+    OperationInterrupted,
     ResourceDiscoveryError,
     ResourceManagerError,
     ResourceOpenError,
@@ -177,27 +243,7 @@ DEFAULT_ERROR_QUEUE_MAX_READS = 20
 ERROR_QUEUE_MAX_READS_MIN = 1
 ERROR_QUEUE_MAX_READS_MAX = 100
 ERROR_QUEUE_NO_ERROR_CODE = 0
-FM_MAX_DEVIATION_HZ = 15_000_000.0
-FM_UPPER_FREQUENCY_MARGIN_HZ = 100_000.0
-AM_MAX_CONFIG_DEPTH_PERCENT = 100.0
 AM_MAX_READBACK_DEPTH_PERCENT = 120.0
-PHASE_MODULATION_MAX_DEG = 360.0
-SUM_MAX_AMPLITUDE_PERCENT = 100.0
-MODULATION_MIN_FREQUENCY_HZ = 0.000001
-FSK_MIN_RATE_HZ = 0.000125
-FSK_MAX_RATE_HZ = 1_000_000.0
-BPSK_MIN_RATE_HZ = 0.001
-BPSK_MAX_RATE_HZ = 1_000_000.0
-PWM_MAX_DEVIATION_S = 500_000.0
-BURST_MIN_COUNT = 1
-BURST_MAX_COUNT = 100_000_000
-BURST_MIN_PERIOD_S = 1e-6
-BURST_MAX_PERIOD_S = 8000.0
-# Deliberately follows the SCPI Programming Reference BURSt subsystem (page 225),
-# rather than the 126 uHz value elsewhere in Operating Information, to fail closed.
-BURST_MIN_CARRIER_RATE_HZ = 0.002001
-BURST_MAX_SINE_SQUARE_FREQUENCY_HZ = 6_000_000.0
-BURST_PERIOD_MARGIN_S = 1e-6
 STATUS_QUERIES = (
     "OUTPut1?",
     "SOURce1:FUNCtion?",
@@ -501,97 +547,6 @@ class ArbitraryStatusResult(StatusResult):
     """Status of an arbitrary waveform or sequence."""
 
     sample_rate_hz: float | None = None
-
-
-@dataclass(frozen=True)
-class AMConfig:
-    """Internal amplitude-modulation settings."""
-
-    modulation_frequency_hz: object = None
-    depth_percent: object = None
-    am_type: object = "normal"
-    shape: object = "sine"
-    source: object = "internal"
-
-
-@dataclass(frozen=True)
-class FMConfig:
-    """Internal frequency-modulation settings."""
-
-    modulation_frequency_hz: object = None
-    deviation_hz: object = None
-    shape: object = "sine"
-    source: object = "internal"
-
-
-@dataclass(frozen=True)
-class PMConfig:
-    """Internal phase-modulation settings."""
-
-    modulation_frequency_hz: object = None
-    deviation_deg: object = None
-    shape: object = "sine"
-    source: object = "internal"
-
-
-@dataclass(frozen=True)
-class FSKConfig:
-    """Internal frequency-shift-keying settings."""
-
-    hop_frequency_hz: object
-    rate_hz: object
-
-
-@dataclass(frozen=True)
-class BPSKConfig:
-    """Internal binary phase-shift-keying settings."""
-
-    phase_shift_deg: object
-    rate_hz: object
-
-
-@dataclass(frozen=True)
-class PWMConfig:
-    """Internal pulse-width-modulation settings."""
-
-    modulation_frequency_hz: object = None
-    deviation_s: object = None
-    shape: object = "sine"
-    source: object = "internal"
-
-
-@dataclass(frozen=True)
-class SumConfig:
-    """Internal summing-waveform settings."""
-
-    modulation_frequency_hz: object = None
-    amplitude_percent: object = None
-    shape: object = "sine"
-    source: object = "internal"
-
-
-@dataclass(frozen=True)
-class CountedBurstConfig:
-    """Triggered counted-burst settings."""
-
-    count: object
-    period_s: object = None
-    trigger_source: object = "immediate"
-    trigger_timer_s: object = None
-    trigger_slope: object = None
-    start_phase_deg: object = 0.0
-    trigger_delay_s: object = None
-
-
-@dataclass(frozen=True)
-class GatedBurstConfig:
-    """Gated-burst settings."""
-
-    polarity: object = "normal"
-    start_phase_deg: object = 0.0
-
-
-BurstConfig = CountedBurstConfig | GatedBurstConfig
 
 
 @dataclass(frozen=True)
@@ -1151,18 +1106,6 @@ class PrbsDryRunResult:
 
 
 @dataclass(frozen=True)
-class OutputConfig:
-    """Selected-channel output configuration (partial update)."""
-
-    load: object = None
-    polarity: object = None
-    voltage_limit_low: object = None
-    voltage_limit_high: object = None
-    voltage_limits_enabled: object = None
-    autorange_enabled: object = None
-
-
-@dataclass(frozen=True)
 class OutputResult:
     """A successful explicit output-state change."""
 
@@ -1209,23 +1152,6 @@ class OutputDryRunResult:
     voltage_limit_high: float | None = None
     voltage_limits_enabled: bool | None = None
     autorange_enabled: bool | None = None
-
-
-@dataclass(frozen=True)
-class SyncConfig:
-    """Settings for the instrument-wide Sync connector's selected source."""
-
-    source_channel: int
-    mode: str
-    polarity: str
-
-    def __post_init__(self) -> None:
-        if type(self.source_channel) is not int or self.source_channel not in (1, 2):
-            raise WaveformParameterError("Sync source_channel must be 1 or 2.")
-        if not isinstance(self.mode, str) or self.mode not in ("normal", "carrier"):
-            raise WaveformParameterError("Sync mode must be normal or carrier.")
-        if not isinstance(self.polarity, str) or self.polarity not in ("normal", "inverted"):
-            raise WaveformParameterError("Sync polarity must be normal or inverted.")
 
 
 @dataclass(frozen=True)
@@ -3960,642 +3886,20 @@ def _resolve_runtime_identity(
     return identity
 
 
-def _normalize_modulation_shape_and_frequency(
-    shape: object,
-    value: object,
-    *,
-    modulation: str,
-    capabilities: WavegenCapabilities,
-) -> tuple[str, float]:
-    if not isinstance(shape, str) or shape not in MODULATION_SHAPE_SCPI:
-        raise WaveformParameterError(
-            f"{modulation} shape must be one of: {', '.join(MODULATION_SHAPES)}."
-        )
-    frequency = _normalize_finite_number(
-        value,
-        "modulation frequency",
-        waveform=modulation,
-    )
-    maximum_frequency = (
-        capabilities.max_sine_square_pulse_noise_frequency_hz
-        if shape in {"sine", "square"}
-        else RAMP_TRIANGLE_MAX_FREQUENCY_HZ
-    )
-    if not MODULATION_MIN_FREQUENCY_HZ <= frequency <= maximum_frequency:
-        raise WaveformParameterError(
-            f"{modulation} modulation frequency must be between 0.000001 Hz and "
-            f"{_format_scpi_number(maximum_frequency)} Hz."
-        )
-    return shape, frequency
-
-
-def _validate_modulation_exclusive(
-    am: AMConfig | None,
-    fm: FMConfig | None,
-    pm: PMConfig | None,
-    fsk: FSKConfig | None,
-    bpsk: BPSKConfig | None,
-    pwm: PWMConfig | None = None,
-    sum_config: SumConfig | None = None,
+def _validate_modulated_square_duty(
+    frequency: float, duty: float, fm: FMConfig | None, fsk: FSKConfig | None,
 ) -> None:
-    if sum(
-        config is not None
-        for config in (am, fm, pm, fsk, bpsk, pwm, sum_config)
-    ) > 1:
-        raise WaveformParameterError(
-            "AM, FM, PM, FSK, BPSK, PWM, and Sum cannot be configured at the same time."
-        )
-
-
-def _prepare_counted_burst(
-    carrier: str,
-    carrier_rate_hz: float | Fraction,
-    config: BurstConfig | None,
-    *modulations: object,
-    ordinary_phase_deg: float | None = None,
-    readback: bool = False,
-) -> tuple[BurstConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, (CountedBurstConfig, GatedBurstConfig)):
-        raise WaveformParameterError(
-            "Burst configuration must use CountedBurstConfig or GatedBurstConfig."
-        )
-    if any(modulation is not None for modulation in modulations):
-        raise WaveformParameterError(
-            "Burst cannot be configured with AM, FM, PM, FSK, BPSK, PWM, or Sum."
-        )
-    if ordinary_phase_deg is not None and ordinary_phase_deg != 0.0:
-        raise WaveformParameterError(
-            "Waveform phase must be 0 degrees when Burst is enabled."
-        )
-    start_phase = _normalize_burst_start_phase(config.start_phase_deg)
-    phase_command = f"SOURce1:BURSt:PHASe {_format_scpi_number(start_phase)}"
-    # PRBS has no ordinary phase setting, so its carrier plan omits angle units.
-    # Zero is independent of the current unit and retains the existing plan.
-    angle_unit_commands = (
-        ("UNIT:ANGLe DEGree",) if carrier == "prbs" and start_phase != 0.0 else ()
-    )
-    if isinstance(config, GatedBurstConfig):
-        if not isinstance(config.polarity, str):
-            raise WaveformParameterError(
-                "Gated Burst polarity must be normal or inverted."
-            )
-        polarity = config.polarity.strip().casefold()
-        if polarity not in {"normal", "inverted"}:
-            raise WaveformParameterError(
-                "Gated Burst polarity must be normal or inverted."
-            )
-        normalized = GatedBurstConfig(polarity=polarity, start_phase_deg=start_phase)
-        return normalized, (
-            *angle_unit_commands,
-            "SOURce1:BURSt:MODE GATed",
-            f"SOURce1:BURSt:GATE:POLarity {'NORMal' if polarity == 'normal' else 'INVerted'}",
-            phase_command,
-            "SOURce1:BURSt:STATe ON",
-        )
-    if isinstance(config.count, bool) or not isinstance(config.count, int):
-        raise WaveformParameterError(
-            "Burst count must be an integer between 1 and 100000000."
-        )
-    if not BURST_MIN_COUNT <= config.count <= BURST_MAX_COUNT:
-        raise WaveformParameterError(
-            "Burst count must be an integer between 1 and 100000000."
-        )
-    if not isinstance(config.trigger_source, str):
-        raise WaveformParameterError(
-            "Burst trigger source must be immediate, bus, timer, or external."
-        )
-    trigger_source = config.trigger_source.strip().casefold()
-    if trigger_source not in {"immediate", "bus", "timer", "external"}:
-        raise WaveformParameterError(
-            "Burst trigger source must be immediate, bus, timer, or external."
-        )
-    if trigger_source in {"immediate", "timer"}:
-        # Existing rates and times are exact readbacks. Only new settings
-        # are subject to the precision of the outgoing command.
-        minimum_rate = _command_fraction(BURST_MIN_CARRIER_RATE_HZ) if readback else BURST_MIN_CARRIER_RATE_HZ
-        if carrier_rate_hz < minimum_rate:
-            raise WaveformParameterError(
-                "Burst carrier frequency or PRBS bit rate must be at least 0.002001 Hz."
-            )
-        rate = carrier_rate_hz if readback else _command_fraction(carrier_rate_hz)
-        minimum_period = config.count / rate + _command_fraction(BURST_PERIOD_MARGIN_S)
-    if (
-        carrier in {"sine", "square"}
-        and carrier_rate_hz > BURST_MAX_SINE_SQUARE_FREQUENCY_HZ
-    ):
-        raise WaveformParameterError(
-            "Burst Sine and Square carrier frequency must not exceed 6000000 Hz."
-        )
-    trigger_slope: str | None = None
-    if config.trigger_slope is not None:
-        if not isinstance(config.trigger_slope, str):
-            raise WaveformParameterError(
-                "Burst trigger slope must be positive or negative and is only valid for external trigger source."
-            )
-        trigger_slope = config.trigger_slope.strip().casefold()
-        if trigger_slope not in {"positive", "negative"}:
-            raise WaveformParameterError(
-                "Burst trigger slope must be positive or negative and is only valid for external trigger source."
-            )
-        if trigger_source != "external":
-            raise WaveformParameterError(
-                "Burst trigger slope is only valid for external trigger source."
-            )
-    period: float | None = None
-    trigger_timer: float | None = None
-    if trigger_source == "immediate":
-        if config.period_s is None:
-            raise WaveformParameterError(
-                "Burst period is required for immediate trigger source."
-            )
-        period = _normalize_finite_number(
-            config.period_s,
-            "period",
-            waveform="Burst",
-        )
-        if not BURST_MIN_PERIOD_S <= period <= BURST_MAX_PERIOD_S:
-            raise WaveformParameterError(
-                "Burst period must be between 0.000001 s and 8000 s."
-            )
-        duration = config.period_s if readback else _command_fraction(period)
-        if duration < minimum_period:
-            raise WaveformParameterError(
-                "Burst period must be at least count divided by carrier frequency or "
-                "PRBS bit rate plus 0.000001 s."
-            )
-        if config.trigger_timer_s is not None:
-            raise WaveformParameterError(
-                "Burst trigger timer must be omitted for immediate trigger source."
-            )
-    elif trigger_source == "bus":
-        if config.period_s is not None or config.trigger_timer_s is not None:
-            raise WaveformParameterError(
-                "Burst period and trigger timer must be omitted for bus trigger source."
-            )
-    elif trigger_source == "timer":
-        if config.period_s is not None:
-            raise WaveformParameterError(
-                "Burst period must be omitted for timer trigger source."
-            )
-        _, trigger_timer = _prepare_trigger(
-            trigger_source,
-            config.trigger_timer_s,
-            waveform="Burst",
-        )
-        duration = config.trigger_timer_s if readback else _command_fraction(trigger_timer)
-        if duration < minimum_period:
-            raise WaveformParameterError("Burst trigger timer is too short for the configured operation.")
+    """Check both the requested peak and the peak of the transmitted operands."""
+    if fm is not None:
+        peak = frequency + fm.deviation_hz
+        command_peak = _command_fraction(frequency) + _command_fraction(fm.deviation_hz)
+    elif fsk is not None:
+        peak = max(frequency, fsk.hop_frequency_hz)
+        command_peak = _command_fraction(peak)
     else:
-        if config.period_s is not None:
-            raise WaveformParameterError(
-                "Burst period must be omitted for external trigger source."
-            )
-        if config.trigger_timer_s is not None:
-            raise WaveformParameterError(
-                "Burst trigger timer must be omitted for external trigger source."
-            )
-        trigger_slope = trigger_slope or "positive"
-    trigger_delay = _normalize_trigger_delay(config.trigger_delay_s, waveform="Burst")
-    normalized = CountedBurstConfig(
-        count=config.count,
-        period_s=period,
-        trigger_source=trigger_source,
-        trigger_timer_s=trigger_timer,
-        trigger_slope=trigger_slope,
-        start_phase_deg=start_phase,
-        trigger_delay_s=trigger_delay,
-    )
-    period_commands = (
-        (f"SOURce1:BURSt:INTernal:PERiod {_format_scpi_number(period)}",)
-        if period is not None
-        else ()
-    )
-    commands = (
-        *angle_unit_commands,
-        "SOURce1:BURSt:MODE TRIGgered",
-        f"SOURce1:BURSt:NCYCles {config.count}",
-        *period_commands,
-        *(
-            (f"TRIGger1:TIMer {_format_scpi_number(trigger_timer)}",)
-            if trigger_timer is not None
-            else ()
-        ),
-        phase_command,
-        *_trigger_delay_commands(trigger_delay),
-        (
-            "TRIGger1:SOURce EXTernal"
-            if trigger_source == "external"
-            else _build_trigger_commands(trigger_source, None)[0]
-        ),
-        *(
-            (
-                f"TRIGger1:SLOPe {'POSitive' if trigger_slope == 'positive' else 'NEGative'}",
-            )
-            if trigger_source == "external"
-            else ()
-        ),
-        "SOURce1:BURSt:STATe ON",
-    )
-    return normalized, commands
-
-
-def _modulation_inputs(config, mode, capabilities):
-    source = config.source
-    if not isinstance(source, str) or source not in {"internal", "ch1", "ch2"}:
-        raise WaveformParameterError(f"{mode} source must be internal, ch1 or ch2.")
-    if source == "internal":
-        shape, frequency = _normalize_modulation_shape_and_frequency(
-            config.shape, config.modulation_frequency_hz, modulation=mode, capabilities=capabilities
-        )
-        return source, shape, frequency
-    if capabilities.channel_count != 2:
-        raise WaveformParameterError("Other channel modulation requires a two-channel model.")
-    if config.modulation_frequency_hz is not None or config.shape not in (None, "sine"):
-        raise WaveformParameterError("Omit internal modulation frequency and shape for other-channel source.")
-    return source, None, None
-
-
-def _modulation_source_token(source):
-    return "INTernal" if source == "internal" else source.upper()
-
-
-def _modulation_internal_commands(mode, source, shape, frequency):
-    if source != "internal":
-        return ()
-    return (
-        f"SOURce1:{mode}:INTernal:FUNCtion {MODULATION_SHAPE_SCPI[shape]}",
-        f"SOURce1:{mode}:INTernal:FREQuency {_format_scpi_number(frequency)}",
-    )
-
-
-def _prepare_am(
-    carrier: str,
-    config: AMConfig | None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[AMConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, AMConfig):
-        raise WaveformParameterError("AM configuration must use AMConfig.")
-    if carrier not in {"sine", "square", "ramp", "triangle", "pulse"}:
-        raise WaveformParameterError(
-            f"{carrier.upper()} carrier is not supported for AM configuration."
-        )
-
-    source, shape, frequency = _modulation_inputs(config, "AM", capabilities)
-    depth = _normalize_finite_number(
-        config.depth_percent,
-        "depth",
-        waveform="AM",
-    )
-    if not isinstance(config.am_type, str):
-        raise WaveformParameterError("AM type must be normal or dssc.")
-    am_type = config.am_type.strip().casefold()
-    if am_type not in {"normal", "dssc"}:
-        raise WaveformParameterError("AM type must be normal or dssc.")
-
-    if not 0 <= depth <= AM_MAX_CONFIG_DEPTH_PERCENT:
-        raise WaveformParameterError("AM depth must be between 0% and 100%.")
-
-    normalized = AMConfig(
-        modulation_frequency_hz=frequency,
-        shape=shape,
-        source=source,
-        depth_percent=depth,
-        am_type=am_type,
-    )
-    commands = (
-        f"SOURce1:AM:SOURce {_modulation_source_token(source)}",
-        f"SOURce1:AM:DSSC {'ON' if am_type == 'dssc' else 'OFF'}",
-        *_modulation_internal_commands("AM", source, shape, frequency),
-        f"SOURce1:AM:DEPTh {_format_scpi_number(depth)}",
-        "SOURce1:AM:STATe ON",
-    )
-    return normalized, commands
-
-
-def _validate_frequency_modulation_carrier(carrier: str, mode: str) -> None:
-    if carrier not in {"sine", "square", "ramp", "triangle"}:
-        raise WaveformParameterError(
-            f"{carrier.upper()} carrier is not supported for {mode} configuration."
-        )
-
-
-def _validate_fm_deviation(
-    carrier: str, carrier_frequency: float, deviation: float,
-    capabilities: WavegenCapabilities,
-) -> None:
-    function_maximum = (
-        capabilities.max_sine_square_pulse_noise_frequency_hz
-        if carrier in {"sine", "square"}
-        else RAMP_TRIANGLE_MAX_FREQUENCY_HZ
-    )
-    maximum_deviation = min(
-        FM_MAX_DEVIATION_HZ,
-        carrier_frequency,
-        function_maximum + FM_UPPER_FREQUENCY_MARGIN_HZ - carrier_frequency,
-    )
-    if not MODULATION_MIN_FREQUENCY_HZ <= deviation <= maximum_deviation:
-        raise WaveformParameterError(
-            "FM deviation must be at least 0.000001 Hz and no more "
-            "than the minimum of 15000000 Hz, the carrier frequency, and the "
-            "selected function maximum plus 100000 Hz minus the carrier frequency."
-        )
-
-
-def _prepare_fm(
-    carrier: str,
-    carrier_frequency_hz: object,
-    config: FMConfig | None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[FMConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, FMConfig):
-        raise WaveformParameterError("FM configuration must use FMConfig.")
-    _validate_frequency_modulation_carrier(carrier, "FM")
-
-    carrier_frequency = _normalize_finite_number(
-        carrier_frequency_hz,
-        "carrier frequency",
-        waveform="FM",
-    )
-    source, shape, modulation_frequency = _modulation_inputs(config, "FM", capabilities)
-    deviation = _normalize_finite_number(
-        config.deviation_hz,
-        "deviation",
-        waveform="FM",
-    )
-    _validate_fm_deviation(carrier, carrier_frequency, deviation, capabilities)
-
-    normalized = FMConfig(
-        modulation_frequency_hz=modulation_frequency,
-        shape=shape,
-        source=source,
-        deviation_hz=deviation,
-    )
-    commands = (
-        f"SOURce1:FM:SOURce {_modulation_source_token(source)}",
-        *_modulation_internal_commands("FM", source, shape, modulation_frequency),
-        f"SOURce1:FM:DEViation {_format_scpi_number(deviation)}",
-        "SOURce1:FM:STATe ON",
-    )
-    return normalized, commands
-
-
-def _validate_pm_deviation(deviation: float) -> None:
-    if not 0 <= deviation <= PHASE_MODULATION_MAX_DEG:
-        raise WaveformParameterError(
-            "PM deviation must be between 0 and 360 degrees."
-        )
-
-
-def _prepare_pm(
-    carrier: str,
-    carrier_frequency_hz: object,
-    config: PMConfig | None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[PMConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, PMConfig):
-        raise WaveformParameterError("PM configuration must use PMConfig.")
-    _validate_frequency_modulation_carrier(carrier, "PM")
-
-    carrier_frequency = _normalize_finite_number(
-        carrier_frequency_hz,
-        "carrier frequency",
-        waveform="PM",
-    )
-    source, shape, modulation_frequency = _modulation_inputs(config, "PM", capabilities)
-    deviation = _normalize_finite_number(
-        config.deviation_deg,
-        "deviation",
-        waveform="PM",
-    )
-    _validate_pm_deviation(deviation)
-    if modulation_frequency is not None and carrier_frequency <= 20 * modulation_frequency:
-        raise WaveformParameterError(
-            "PM carrier frequency must be greater than 20 times the modulation frequency."
-        )
-
-    normalized = PMConfig(
-        modulation_frequency_hz=modulation_frequency,
-        shape=shape,
-        source=source,
-        deviation_deg=deviation,
-    )
-    commands = (
-        f"SOURce1:PM:SOURce {_modulation_source_token(source)}",
-        *_modulation_internal_commands("PM", source, shape, modulation_frequency),
-        f"SOURce1:PM:DEViation {_format_scpi_number(deviation)}",
-        "SOURce1:PM:STATe ON",
-    )
-    return normalized, commands
-
-
-def _validate_fsk_hop_frequency(
-    carrier: str, hop_frequency: float, capabilities: WavegenCapabilities,
-) -> None:
-    maximum_frequency = (
-        capabilities.max_sine_square_pulse_noise_frequency_hz
-        if carrier not in {"ramp", "triangle"}
-        else RAMP_TRIANGLE_MAX_FREQUENCY_HZ
-    )
-    if not MODULATION_MIN_FREQUENCY_HZ <= hop_frequency <= maximum_frequency:
-        raise WaveformParameterError(
-            "FSK hop frequency must be between 0.000001 Hz and "
-            f"{_format_scpi_number(maximum_frequency)} Hz."
-        )
-
-
-def _prepare_fsk(
-    carrier: str,
-    config: FSKConfig | None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[FSKConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, FSKConfig):
-        raise WaveformParameterError("FSK configuration must use FSKConfig.")
-    _validate_frequency_modulation_carrier(carrier, "FSK")
-
-    hop_frequency = _normalize_finite_number(
-        config.hop_frequency_hz,
-        "hop frequency",
-        waveform="FSK",
-    )
-    rate = _normalize_finite_number(config.rate_hz, "rate", waveform="FSK")
-    _validate_fsk_hop_frequency(carrier, hop_frequency, capabilities)
-    if not FSK_MIN_RATE_HZ <= rate <= FSK_MAX_RATE_HZ:
-        raise WaveformParameterError(
-            "FSK rate must be between 0.000125 Hz and 1000000 Hz."
-        )
-
-    normalized = FSKConfig(hop_frequency_hz=hop_frequency, rate_hz=rate)
-    commands = (
-        "SOURce1:FSKey:SOURce INTernal",
-        f"SOURce1:FSKey:FREQuency {_format_scpi_number(hop_frequency)}",
-        f"SOURce1:FSKey:INTernal:RATE {_format_scpi_number(rate)}",
-        "SOURce1:FSKey:STATe ON",
-    )
-    return normalized, commands
-
-
-def _validate_bpsk_phase_shift(phase_shift: float) -> None:
-    if not 0 <= phase_shift <= PHASE_MODULATION_MAX_DEG:
-        raise WaveformParameterError(
-            "BPSK phase shift must be between 0 and 360 degrees."
-        )
-
-
-def _prepare_bpsk(
-    carrier: str,
-    config: BPSKConfig | None,
-) -> tuple[BPSKConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, BPSKConfig):
-        raise WaveformParameterError("BPSK configuration must use BPSKConfig.")
-    _validate_frequency_modulation_carrier(carrier, "BPSK")
-
-    phase_shift = _normalize_finite_number(
-        config.phase_shift_deg,
-        "phase shift",
-        waveform="BPSK",
-    )
-    rate = _normalize_finite_number(config.rate_hz, "rate", waveform="BPSK")
-    _validate_bpsk_phase_shift(phase_shift)
-    if not BPSK_MIN_RATE_HZ <= rate <= BPSK_MAX_RATE_HZ:
-        raise WaveformParameterError(
-            "BPSK rate must be between 0.001 Hz and 1000000 Hz."
-        )
-
-    normalized = BPSKConfig(phase_shift_deg=phase_shift, rate_hz=rate)
-    commands = (
-        "SOURce1:BPSK:SOURce INTernal",
-        f"SOURce1:BPSK:PHASe {_format_scpi_number(phase_shift)}",
-        f"SOURce1:BPSK:INTernal:RATE {_format_scpi_number(rate)}",
-        "SOURce1:BPSK:STATe ON",
-    )
-    return normalized, commands
-
-
-def _validate_pwm_deviation(
-    carrier_frequency_hz: float, pulse_width_s: float,
-    leading_edge_s: float, trailing_edge_s: float, deviation: float,
-) -> None:
-    if not 0 <= deviation <= PWM_MAX_DEVIATION_S:
-        raise WaveformParameterError(
-            "PWM width deviation must be between 0 and 500000 seconds."
-        )
-
-    period = 1 / carrier_frequency_hz
-    edge_allowance = 0.8 * leading_edge_s + 0.8 * trailing_edge_s
-    maximum_deviation = min(
-        pulse_width_s - PULSE_MIN_WIDTH_S,
-        period - pulse_width_s - PULSE_MIN_WIDTH_S,
-        pulse_width_s - edge_allowance,
-        period - pulse_width_s - edge_allowance,
-    )
-    if maximum_deviation <= 0 or deviation >= maximum_deviation:
-        raise WaveformParameterError(
-            "PWM width deviation must be strictly less than the available "
-            "pulse width, period, and edge-time margin."
-        )
-
-
-def _prepare_pwm(
-    carrier_frequency_hz: float,
-    pulse_width_s: float,
-    leading_edge_s: float,
-    trailing_edge_s: float,
-    config: PWMConfig | None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[PWMConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, PWMConfig):
-        raise WaveformParameterError("PWM configuration must use PWMConfig.")
-
-    source, shape, modulation_frequency = _modulation_inputs(config, "PWM", capabilities)
-    deviation = _normalize_finite_number(
-        config.deviation_s,
-        "width deviation",
-        waveform="PWM",
-    )
-    _validate_pwm_deviation(
-        carrier_frequency_hz, pulse_width_s, leading_edge_s, trailing_edge_s, deviation,
-    )
-
-    normalized = PWMConfig(
-        modulation_frequency_hz=modulation_frequency,
-        shape=shape,
-        source=source,
-        deviation_s=deviation,
-    )
-    commands = (
-        f"SOURce1:PWM:SOURce {_modulation_source_token(source)}",
-        *_modulation_internal_commands("PWM", source, shape, modulation_frequency),
-        f"SOURce1:PWM:DEViation {_format_scpi_number(deviation)}",
-        "SOURce1:PWM:STATe ON",
-    )
-    return normalized, commands
-
-
-def _prepare_sum(
-    carrier: str,
-    amplitude_vpp: float,
-    offset_v: float,
-    load: str,
-    config: SumConfig | None,
-    *,
-    capabilities: WavegenCapabilities,
-) -> tuple[SumConfig | None, tuple[str, ...]]:
-    if config is None:
-        return None, ()
-    if not isinstance(config, SumConfig):
-        raise WaveformParameterError("Sum configuration must use SumConfig.")
-    if carrier not in {"sine", "square", "ramp", "triangle", "pulse"}:
-        raise WaveformParameterError(
-            f"{carrier.upper()} carrier is not supported for Sum configuration."
-        )
-
-    source, shape, frequency = _modulation_inputs(config, "Sum", capabilities)
-    amplitude_percent = _normalize_finite_number(
-        config.amplitude_percent,
-        "amplitude percent",
-        waveform="Sum",
-    )
-    if not 0 <= amplitude_percent <= SUM_MAX_AMPLITUDE_PERCENT:
-        raise WaveformParameterError(
-            "Sum amplitude must be between 0% and 100%."
-        )
-
-    effective_vpp = amplitude_vpp * (1 + amplitude_percent / 100)
-    _validate_vpp_levels(effective_vpp, offset_v, load, f"{carrier.title()} Sum")
-
-    normalized = SumConfig(
-        modulation_frequency_hz=frequency,
-        shape=shape,
-        source=source,
-        amplitude_percent=amplitude_percent,
-    )
-    commands = (
-        f"SOURce1:SUM:SOURce {_modulation_source_token(source)}",
-        *_modulation_internal_commands("SUM", source, shape, frequency),
-        "SOURce1:SUM:AMPLitude "
-        f"{_format_scpi_number(amplitude_percent)}",
-        "SOURce1:SUM:STATe ON",
-    )
-    return normalized, commands
+        return
+    _validate_square_duty(duty, peak)
+    _validate_square_duty(_command_fraction(duty), command_peak)
 
 
 def configure_square(
@@ -4657,26 +3961,7 @@ def configure_square(
             sum,
             capabilities=capabilities,
         )
-        if normalized_fm is not None or normalized_fsk is not None:
-            duty_cycle_validation_frequency = prepared[0]
-            if normalized_fm is not None:
-                duty_cycle_validation_frequency = (
-                    prepared[0] + normalized_fm.deviation_hz
-                )
-            if normalized_fsk is not None:
-                duty_cycle_validation_frequency = max(
-                    prepared[0], normalized_fsk.hop_frequency_hz
-                )
-            prepared = _prepare_square(
-                frequency_hz,
-                amplitude_vpp,
-                offset_v,
-                duty_cycle_percent,
-                load,
-                phase_deg,
-                capabilities=capabilities,
-                duty_cycle_validation_frequency_hz=duty_cycle_validation_frequency,
-            )
+        _validate_modulated_square_duty(prepared[0], prepared[3], normalized_fm, normalized_fsk)
         normalized_am, am_commands = _prepare_am(
             "square",
             am,
@@ -4826,32 +4111,7 @@ def dry_run_square(
         capabilities=capabilities,
     )
     normalized_bpsk, bpsk_commands = _prepare_bpsk("square", bpsk)
-    if normalized_fm is not None or normalized_fsk is not None:
-        duty_cycle_validation_frequency = frequency
-        if normalized_fm is not None:
-            duty_cycle_validation_frequency = frequency + normalized_fm.deviation_hz
-        if normalized_fsk is not None:
-            duty_cycle_validation_frequency = max(
-                frequency, normalized_fsk.hop_frequency_hz
-            )
-        (
-            frequency,
-            amplitude,
-            offset,
-            duty_cycle,
-            normalized_load,
-            phase,
-            commands,
-        ) = _prepare_square(
-            frequency_hz,
-            amplitude_vpp,
-            offset_v,
-            duty_cycle_percent,
-            load,
-            phase_deg,
-            capabilities=capabilities,
-            duty_cycle_validation_frequency_hz=duty_cycle_validation_frequency,
-        )
+    _validate_modulated_square_duty(frequency, duty_cycle, normalized_fm, normalized_fsk)
     normalized_am, am_commands = _prepare_am(
         "square",
         am,
@@ -5561,7 +4821,7 @@ def configure_pulse(
             trailing_edge,
             normalized_load,
             phase,
-            commands,
+            carrier_plan,
             normalized_am,
             am_commands,
             normalized_pwm,
@@ -5571,7 +4831,7 @@ def configure_pulse(
             normalized_burst,
             burst_commands,
         ) = prepare_configuration(capabilities)
-        commands = _channelize_commands(commands, selected_channel)
+        commands = _channelize_commands(carrier_plan, selected_channel)
         advanced_commands = (*am_commands, *pwm_commands, *sum_commands, *burst_commands)
         channel_advanced = _channelize_commands(advanced_commands, selected_channel)
         other = _other_channel_modulation_precheck(session, (*commands, *channel_advanced), selected_channel, context)
@@ -5653,45 +4913,25 @@ def configure_pulse(
             _parse_status_function,
             output_state=output_state,
         )
-        readback_frequency = _query_pulse_verification(
-            session,
-            f"{source_prefix}:FREQuency?",
-            "frequency",
-            _parse_pulse_verification_number,
-            output_state=output_state,
-        )
-        readback_width = _query_pulse_verification(
-            session,
-            f"{source_prefix}:FUNCtion:PULSe:WIDTh?",
-            "pulse width",
-            _parse_pulse_verification_number,
-            output_state=output_state,
-        )
-        if edge_time is not None:
-            readback_edge = _query_pulse_verification(
-                session,
-                f"{source_prefix}:FUNCtion:PULSe:TRANsition?",
-                "BOTH edge",
-                _parse_pulse_verification_number,
-                output_state=output_state,
-            )
-            readback_leading = readback_edge
-            readback_trailing = readback_edge
-        else:
-            readback_leading = _query_pulse_verification(
-                session,
-                f"{source_prefix}:FUNCtion:PULSe:TRANsition:LEADing?",
-                "leading edge",
-                _parse_pulse_verification_number,
-                output_state=output_state,
-            )
-            readback_trailing = _query_pulse_verification(
-                session,
-                f"{source_prefix}:FUNCtion:PULSe:TRANsition:TRAiling?",
-                "trailing edge",
-                _parse_pulse_verification_number,
-                output_state=output_state,
-            )
+
+        def read_timing(*, both: bool) -> tuple[Fraction, Fraction, Fraction, Fraction]:
+            def read(suffix, field):
+                return _query_pulse_verification(
+                    session, f"{source_prefix}:{suffix}?", field, _readback._parse_pulse_timing,
+                    output_state=output_state,
+                )
+
+            rate = read("FREQuency", "frequency")
+            width = read("FUNCtion:PULSe:WIDTh", "pulse width")
+            transition = "FUNCtion:PULSe:TRANsition"
+            if both:
+                first = last = read(transition, "BOTH edge")
+            else:
+                first = read(transition + ":LEADing", "leading edge")
+                last = read(transition + ":TRAiling", "trailing edge")
+            return rate, width, first, last
+
+        pulse_timing = read_timing(both=edge_time is not None)
         readback_phase = _query_pulse_verification(
             session,
             f"{source_prefix}:PHASe?",
@@ -5716,48 +4956,29 @@ def configure_pulse(
                 identity=context.identity,
                 output_state="off",
             )
-        _verify_pulse_readback(
-            "frequency",
-            frequency,
-            readback_frequency,
-            rel_tolerance=0.0,
-            abs_tolerance=PULSE_FREQUENCY_ABS_TOLERANCE_HZ,
-            context=context,
-        )
-        _verify_pulse_readback(
-            "pulse width",
-            pulse_width,
-            readback_width,
-            rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-            abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-            context=context,
-        )
-        if edge_time is not None:
+
+        def check_timing(timing):
+            rate, width, first, last = timing
             _verify_pulse_readback(
-                "BOTH edge",
-                edge_time,
-                readback_leading,
-                rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-                abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-                context=context,
+                "frequency", frequency, rate, rel_tolerance=0.0,
+                abs_tolerance=PULSE_FREQUENCY_ABS_TOLERANCE_HZ, context=context,
             )
-        else:
-            _verify_pulse_readback(
-                "leading edge",
-                leading_edge,
-                readback_leading,
-                rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-                abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-                context=context,
-            )
-            _verify_pulse_readback(
-                "trailing edge",
-                trailing_edge,
-                readback_trailing,
-                rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
-                abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S,
-                context=context,
-            )
+            for label, requested, actual in (
+                ("pulse width", pulse_width, width),
+                ("leading edge", leading_edge, first),
+                ("trailing edge", trailing_edge, last),
+            ):
+                _verify_pulse_readback(
+                    label, requested, actual, rel_tolerance=PULSE_TIMING_REL_TOLERANCE,
+                    abs_tolerance=PULSE_TIMING_ABS_TOLERANCE_S, context=context,
+                )
+
+        check_timing(pulse_timing)
+        if other or verify_readback:
+            try:
+                _validate_pulse_timing(*pulse_timing, capabilities=capabilities)
+            except WaveformParameterError as exc:
+                raise WaveformVerificationError(str(exc), output_state=output_state) from exc
         _verify_pulse_readback(
             "phase",
             phase,
@@ -5771,16 +4992,21 @@ def configure_pulse(
         _check_trigger_delay_configuration(
             session, advanced_commands, before_writes=False, output_state=output_state,
         )
+        if (other or verify_readback) and (pwm_commands or burst_commands):
+            # Enabling a mode can change the carrier. Check both edges independently
+            # even when one command programmed the same value for both.
+            pulse_timing = read_timing(both=False)
+            check_timing(pulse_timing)
+        readback_frequency, readback_width, readback_leading, readback_trailing = pulse_timing
         if other:
             _verify_other_channel_modulation(
-                session, context, advanced_commands, selected_channel, carrier_commands=commands
+                session, context, (*carrier_plan, *advanced_commands), selected_channel,
+                pulse_timing=pulse_timing,
             )
         elif verify_readback:
             _verify_advanced_mode_configuration(
-                session,
-                context,
-                advanced_commands,
-                selected_channel=selected_channel, output_state=output_state,
+                session, context, (*carrier_plan, *advanced_commands),
+                selected_channel=selected_channel, output_state=output_state, pulse_timing=pulse_timing,
             )
         if recovering and not other:
             _verify_other_channel_release(session, selected_channel)
@@ -5789,10 +5015,10 @@ def configure_pulse(
             offset,
             edge_time,
             normalized_load,
-            readback_frequency,
-            readback_width,
-            readback_leading,
-            readback_trailing,
+            float(readback_frequency),
+            float(readback_width),
+            float(readback_leading),
+            float(readback_trailing),
             readback_phase,
             normalized_am,
             normalized_pwm,
@@ -6358,25 +5584,10 @@ def update_sine_amplitude(
     return result
 
 
-_SYNC_OFF = "OUTPut:SYNC OFF"
 _SYNC_STATE_QUERY = "OUTPut:SYNC?"
 _SYNC_STATE_REPLIES = {"0": "off", "1": "on", "OFF": "off", "ON": "on"}
-_SYNC_MODES = {"normal": "NORMal", "carrier": "CARRier"}
-_SYNC_POLARITIES = {"normal": "NORMal", "inverted": "INVerted"}
 _SYNC_MODE_REPLIES = {"NORM": "normal", "NORMAL": "normal", "CARR": "carrier", "CARRIER": "carrier"}
 _SYNC_POLARITY_REPLIES = {"NORM": "normal", "NORMAL": "normal", "INV": "inverted", "INVERTED": "inverted"}
-
-
-def _sync_configuration_commands(config: SyncConfig) -> tuple[str, ...]:
-    if not isinstance(config, SyncConfig):
-        raise WaveformParameterError("Sync configuration must be a SyncConfig.")
-    return (
-        _SYNC_OFF,
-        f"OUTPut:SYNC:SOURce CH{config.source_channel}",
-        f"OUTPut{config.source_channel}:SYNC:MODE {_SYNC_MODES[config.mode]}",
-        f"OUTPut{config.source_channel}:SYNC:POLarity {_SYNC_POLARITIES[config.polarity]}",
-        _SYNC_OFF,
-    )
 
 
 def _write_sync(session: VisaSession, command: str) -> None:
@@ -6417,6 +5628,7 @@ def _attempt_sync_off(session: VisaSession, error: WavegenError | KeyboardInterr
         if isinstance(error, WavegenError):
             error.attach_cleanup_errors(error.cleanup_errors + (failure,))
         else:
+            error.cleanup_errors = (*getattr(error, "cleanup_errors", ()), failure)
             error.args = (f"{error} {failure}".strip(),)
     return failure is None
 
@@ -6543,112 +5755,6 @@ def _reset_and_wait(session: VisaSession) -> None:
         raise WaveformVerificationError("Instrument reset did not complete.")
 
 
-def _prepare_output(config: OutputConfig) -> tuple[
-    str | None,
-    str | None,
-    float | None,
-    float | None,
-    bool | None,
-    bool | None,
-    tuple[str, ...],
-]:
-    if not isinstance(config, OutputConfig):
-        raise WaveformParameterError("Output configuration must use OutputConfig.")
-    has_load = config.load is not None
-    has_polarity = config.polarity is not None
-    has_low = config.voltage_limit_low is not None
-    has_high = config.voltage_limit_high is not None
-    has_limits_enabled = config.voltage_limits_enabled is not None
-    has_autorange = config.autorange_enabled is not None
-
-    if not any((has_load, has_polarity, has_low, has_high, has_limits_enabled, has_autorange)):
-        raise WaveformParameterError(
-            "At least one output configuration field must be provided."
-        )
-
-    normalized_load: str | None = None
-    normalized_polarity: str | None = None
-    normalized_low: float | None = None
-    normalized_high: float | None = None
-    normalized_limits_enabled: bool | None = None
-    normalized_autorange: bool | None = None
-
-    if has_load:
-        normalized_load = _normalize_output_load(config.load)
-    if has_polarity:
-        normalized_polarity = _normalize_output_polarity(config.polarity)
-    if has_low or has_high:
-        if has_low != has_high:
-            raise WaveformParameterError(
-                "Output voltage limits require both low and high values."
-            )
-        normalized_low = _normalize_finite_number(
-            config.voltage_limit_low, "voltage limit low", waveform="Output"
-        )
-        normalized_high = _normalize_finite_number(
-            config.voltage_limit_high, "voltage limit high", waveform="Output"
-        )
-        gap = normalized_high - normalized_low
-        if gap < 0.001 and not math.isclose(
-            gap,
-            0.001,
-            rel_tol=0.0,
-            abs_tol=1e-12,
-        ):
-            raise WaveformParameterError(
-                "Output voltage limit high must be at least 0.001 V above low."
-            )
-    if has_limits_enabled:
-        normalized_limits_enabled = _normalize_output_bool(
-            config.voltage_limits_enabled, "Output voltage limits"
-        )
-    if has_autorange:
-        normalized_autorange = _normalize_output_bool(
-            config.autorange_enabled, "Output autorange"
-        )
-
-    # Cross-field rules
-    if has_load and normalized_limits_enabled is True and not (has_low and has_high):
-        raise WaveformParameterError(
-            "Output load and voltage limits cannot be enabled without a complete low/high pair."
-        )
-    if has_load and (has_low or has_high) and normalized_limits_enabled is None:
-        raise WaveformParameterError(
-            "Output load and voltage limits require explicit voltage-limits state when adjusting limits together."
-        )
-
-    # Build ordered SCPI plan (request-dependent)
-    commands: list[str] = []
-    commands.append("OUTPut1 OFF")
-    if has_load and has_limits_enabled:
-        commands.append("SOURce1:VOLTage:LIMit:STATe OFF")
-    if normalized_load is not None:
-        load_cmd = "INF" if normalized_load == "high-z" else normalized_load
-        commands.append(f"OUTPut1:LOAD {load_cmd}")
-    if normalized_polarity is not None:
-        pol = "NORMal" if normalized_polarity == "normal" else "INVerted"
-        commands.append(f"OUTPut1:POLarity {pol}")
-    if normalized_low is not None and normalized_high is not None:
-        commands.append(f"SOURce1:VOLTage:LIMit:LOW {_format_scpi_number(normalized_low)}")
-        commands.append(f"SOURce1:VOLTage:LIMit:HIGH {_format_scpi_number(normalized_high)}")
-    if normalized_autorange is not None:
-        auto_cmd = "ON" if normalized_autorange else "OFF"
-        commands.append(f"SOURce1:VOLTage:RANGe:AUTO {auto_cmd}")
-    if normalized_limits_enabled is not None:
-        lim_cmd = "ON" if normalized_limits_enabled else "OFF"
-        commands.append(f"SOURce1:VOLTage:LIMit:STATe {lim_cmd}")
-    commands.append("OUTPut1 OFF")
-    return (
-        normalized_load,
-        normalized_polarity,
-        normalized_low,
-        normalized_high,
-        normalized_limits_enabled,
-        normalized_autorange,
-        tuple(commands),
-    )
-
-
 def configure_output(
     resource: str,
     config: OutputConfig,
@@ -6661,30 +5767,50 @@ def configure_output(
 ) -> OutputConfigurationResult:
     """Validate and configure selected-channel output load/polarity/limits/autorange."""
 
-    def prepare_configuration(
-        capabilities: WavegenCapabilities,
-    ) -> tuple[tuple[object, ...], tuple[str, ...]]:
-        values = _prepare_output(config)
-        return values[:-1], values[-1]
+    load, polarity, low, high, limits_enabled, autorange_enabled, commands = _prepare_output(config)
 
-    context, prepared = _prepare_and_write_to_supported_instrument(
+    def apply_output(session: VisaSession, context: IdentificationResult) -> tuple[str, ...]:
+        capabilities = _capabilities_for_identity(context.identity)
+        selected = _validate_channel(channel, capabilities, context.identity.model)
+        _check_independent_channel_guard(session, capabilities, context)
+        limit_state = f"SOURce{selected}:VOLTage:LIMit:STATe"
+        if load is not None and limits_enabled is None:
+            if _readback_choice(session, limit_state + "?", _SYNC_STATE_REPLIES) == "on":
+                raise WaveformParameterError(
+                    "To change load with voltage limits enabled, explicitly disable limits "
+                    "or enable them with a complete low/high pair.",
+                    internal_reason="output_load_limits",
+                )
+        channel_commands = _channelize_commands(commands, selected)
+        limits_off_attempted = False
+        try:
+            for command in channel_commands:
+                # Even a failed write may already have reached the instrument.
+                # Do not restore limits over a partially updated range.
+                if command == limit_state + " OFF":
+                    limits_off_attempted = True
+                session.write(command)
+        except (Exception, KeyboardInterrupt) as exc:
+            if not limits_off_attempted:
+                raise
+            interrupted = isinstance(exc, KeyboardInterrupt)
+            error = OperationInterrupted if interrupted else VisaWriteError
+            outcome = "interrupted" if interrupted else "failed"
+            raise error(
+                f"Channel {selected} output update {outcome}. The voltage limits may be OFF. "
+                "Read back and confirm the load, both bounds and limit state before enabling output.",
+                internal_reason="output_limits_unconfirmed",
+            ) from exc
+        return channel_commands
+
+    context, channel_commands = _run_on_supported_instrument(
         resource,
         backend,
-        prepare_configuration,
-        channel=channel,
-        independent_channel_guard=True,
+        apply_output,
         resource_manager_factory=resource_manager_factory,
         support_policy_mode=support_policy_mode,
         expected_model_id=expected_model_id,
     )
-    (
-        load,
-        polarity,
-        low,
-        high,
-        limits_enabled,
-        autorange_enabled,
-    ) = prepared
     return OutputConfigurationResult(
         resource=context.resource,
         backend=context.backend,
@@ -6698,7 +5824,7 @@ def configure_output(
         voltage_limit_high=high,
         voltage_limits_enabled=limits_enabled,
         autorange_enabled=autorange_enabled,
-        commands=_channelize_commands(_prepare_output(config)[-1], channel),
+        commands=channel_commands,
     )
 
 
@@ -6781,7 +5907,7 @@ def _validate_pulse_edge_maximum(
 def _verify_pulse_readback(
     field: str,
     requested: float,
-    actual: float,
+    actual: float | Fraction,
     *,
     rel_tolerance: float,
     abs_tolerance: float,
@@ -6796,7 +5922,7 @@ def _verify_pulse_readback(
         return
     raise WaveformVerificationError(
         f"Pulse readback mismatch for {field}: requested "
-        f"{_format_scpi_number(requested)}, actual {_format_scpi_number(actual)}.",
+        f"{_format_scpi_number(requested)}, actual {_format_scpi_number(float(actual))}.",
         backend=context.backend,
         transport=context.transport,
         identity=context.identity,
@@ -7256,10 +6382,7 @@ def _read_advanced_mode_session(
 
     def number(
         header: str, *, minimum: float | None = None, maximum: float | None = None,
-    ) -> float:
-        return _parse_status_number(raw(header), header + "?", minimum=minimum, maximum=maximum)
-
-    def timing(header: str, *, minimum: float, maximum: float) -> float | Fraction:
+    ) -> float | Fraction:
         value = _parse_status_decimal(raw(header), header + "?", minimum=minimum, maximum=maximum)
         return Fraction(value) if exact_timing else float(value)
 
@@ -7354,15 +6477,15 @@ def _read_advanced_mode_session(
                 frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
             )
             fields["trigger_source"] = trigger
-            fields["trigger_delay_s"] = timing(
+            fields["trigger_delay_s"] = number(
                 f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
             )
             if trigger == "immediate":
-                fields["period_s"] = timing(
+                fields["period_s"] = number(
                     prefix + "BURSt:INTernal:PERiod", minimum=BURST_MIN_PERIOD_S, maximum=BURST_MAX_PERIOD_S,
                 )
             elif trigger == "timer":
-                fields["trigger_timer_s"] = timing(
+                fields["trigger_timer_s"] = number(
                     f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
                 )
             elif trigger == "external":
@@ -7387,17 +6510,17 @@ def _read_advanced_mode_session(
             prefix + "SWEep:SPACing",
             frozenset({"LINEAR", "LOGARITHMIC"}),
         )
-        fields["sweep_time_s"] = timing(
+        fields["sweep_time_s"] = number(
             prefix + "SWEep:TIME", minimum=SINE_SWEEP_MIN_TIME_S,
             maximum=_maximum_sweep_time(fields["spacing"]),
         )
-        fields["hold_time_s"] = timing(
+        fields["hold_time_s"] = number(
             prefix + "SWEep:HTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
         )
-        fields["return_time_s"] = timing(
+        fields["return_time_s"] = number(
             prefix + "SWEep:RTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
         )
-        fields["trigger_delay_s"] = timing(
+        fields["trigger_delay_s"] = number(
             f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
         )
     elif active == "LIST":
@@ -7405,11 +6528,12 @@ def _read_advanced_mode_session(
         points = response.split(",", FREQUENCY_LIST_MAX_POINTS)
         if len(points) > FREQUENCY_LIST_MAX_POINTS:
             raise StatusQueryError("Advanced Mode LIST has too many frequencies.")
+        parse_rate = Fraction if exact_timing else float
         fields["frequencies_hz"] = [
-            _parse_status_number(
+            parse_rate(_parse_status_decimal(
                 point, "LIST frequency", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
                 maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
-            )
+            ))
             for point in points
         ]
         fields["dwell_s"] = number(prefix + "LIST:DWELl")
@@ -7432,7 +6556,7 @@ def _read_advanced_mode_session(
     ):
         raise StatusQueryError("Invalid List Sweep dwell time.")
     if trigger == "timer":
-        fields["trigger_timer_s"] = timing(
+        fields["trigger_timer_s"] = number(
             f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
         )
     elif trigger == "external":
@@ -7486,15 +6610,25 @@ def _verify_advanced_mode_configuration(
     *,
     selected_channel: int,
     output_state: str | None = None,
-) -> None:
+    pulse_timing: tuple[Fraction, Fraction, Fraction, Fraction] | None = None,
+) -> dict[str, str]:
     """Independently compare active mode settings without changing output state."""
 
-    fields = _advanced_mode_readback_fields(commands, channel=1)
-    _verify_configuration_readback(
-        session, context,
-        dict(zip(_channelize_commands(tuple(fields), selected_channel), fields.values())),
-        label="Advanced Mode", output_state=output_state,
+    plan = _channelize_commands(commands, selected_channel)
+    fields = _advanced_mode_readback_fields(plan, channel=selected_channel)
+    replies = _verify_configuration_readback(
+        session, context, fields, label="Advanced Mode", output_state=output_state,
     )
+    try:
+        _readback._validate_advanced_readback(
+            plan, replies, _capabilities_for_identity(context.identity), selected_channel, pulse_timing,
+        )
+    except WaveformParameterError as exc:
+        raise WaveformVerificationError(
+            f"Channel {selected_channel} Advanced Mode readback is invalid. {exc}",
+            output_state=output_state,
+        ) from exc
+    return replies
 
 
 def _verify_waveform_configuration(
@@ -7519,7 +6653,8 @@ def _verify_waveform_configuration(
 def _verify_configuration_readback(
     session: VisaSession, context: IdentificationResult, fields: dict[str, str], *,
     label: str, output_state: str | None = None,
-) -> None:
+) -> dict[str, str]:
+    replies = {}
     # Fields describe one channel. A successful OFF write alone is not an observation.
     sweep_endpoint = None
     for header, expected in fields.items():
@@ -7559,6 +6694,8 @@ def _verify_configuration_readback(
                     identity=context.identity, output_state=output_state,
                 )
             sweep_endpoint = endpoint
+        replies[header] = actual
+    return replies
 
 
 def _check_trigger_delay_configuration(
@@ -7648,7 +6785,7 @@ def _write_to_supported_instrument(
 
 def _other_channel_pm_source_frequency(session, context, source, *, frequency_hz=None):
     """Use the source's configured frequency range, not just a nominal carrier."""
-    from .dual_channel import _function_name, _numeric, _query
+    from .dual_channel import _function_name, _read_fraction, _query
 
     def positive(value):
         if not math.isfinite(value) or value <= 0:
@@ -7660,15 +6797,15 @@ def _other_channel_pm_source_frequency(session, context, source, *, frequency_hz
     if waveform == "dc":
         return 0.0
     if waveform == "noise":
-        return positive(_numeric(session, prefix + "FUNCtion:NOISe:BANDwidth?"))
+        return positive(_read_fraction(session, prefix + "FUNCtion:NOISe:BANDwidth?"))
     if waveform == "prbs":
-        return positive(_numeric(session, prefix + "FUNCtion:PRBS:BRATe?"))
+        return positive(_read_fraction(session, prefix + "FUNCtion:PRBS:BRATe?"))
     if waveform == "arbitrary":
-        return positive(_numeric(session, prefix + "FUNCtion:ARBitrary:FREQuency?"))
+        return positive(_read_fraction(session, prefix + "FUNCtion:ARBitrary:FREQuency?"))
     frequency = positive(
-        _numeric(session, prefix + "FREQuency?") if frequency_hz is None else frequency_hz
+        _read_fraction(session, prefix + "FREQuency?") if frequency_hz is None else frequency_hz
     )
-    _, mode, settings = _read_advanced_mode_session(session, context, source)
+    _, mode, settings = _read_advanced_mode_session(session, context, source, exact_timing=True)
     if mode == "SWEEP":
         return max(positive(settings["start_frequency_hz"]), positive(settings["stop_frequency_hz"]))
     if mode == "LIST":
@@ -7685,9 +6822,9 @@ def _other_channel_pm_source_frequency(session, context, source, *, frequency_hz
 
 
 def _verify_other_channel_pm_frequency(session, context, channel, *, carrier_hz=None):
-    from .dual_channel import _numeric
+    from .dual_channel import _read_fraction
 
-    frequency = _numeric(session, f"SOURce{channel}:FREQuency?") if carrier_hz is None else carrier_hz
+    frequency = _read_fraction(session, f"SOURce{channel}:FREQuency?") if carrier_hz is None else carrier_hz
     mod_frequency = _other_channel_pm_source_frequency(session, context, 3-channel)
     if frequency <= 20 * mod_frequency:
         raise WaveformParameterError("PM carrier frequency must be greater than 20 times the source frequency.")
@@ -7731,7 +6868,7 @@ def _other_channel_modulation_precheck(session, commands, channel, context):
     prefix = f"SOURce{channel}:"
     if mode == "PM":
         _verify_other_channel_pm_frequency(
-            session, context, channel, carrier_hz=float(settings[prefix + "FREQuency"])
+            session, context, channel, carrier_hz=Fraction(settings[prefix + "FREQuency"])
         )
     if mode in {"AM", "SUM"}:
         amp = float(settings[prefix + "VOLTage"])
@@ -7745,7 +6882,7 @@ def _other_channel_modulation_precheck(session, commands, channel, context):
 
 
 def _verify_other_channel_modulation(
-    session, context, commands, selected_channel, *, carrier_commands=None
+    session, context, commands, selected_channel, *, pulse_timing=None
 ):
     from .dual_channel import (
         _check_levels, _check_other_channel_frequency, _equal, _error_free,
@@ -7753,27 +6890,28 @@ def _verify_other_channel_modulation(
     )
 
     _error_free(session)
-    _verify_advanced_mode_configuration(session, context, commands, selected_channel=selected_channel)
+    verified = _verify_advanced_mode_configuration(
+        session, context, commands, selected_channel=selected_channel, pulse_timing=pulse_timing,
+    )
     _require_off(session, (1, 2))
     # A successful modulation readback is not sufficient if a carrier write
-    # was ignored or clipped. Pulse already checks timing before enabling its
-    # advanced mode; use its separate, channelized carrier plan here too.
-    if carrier_commands is None:
-        carrier_commands = _channelize_commands(commands, selected_channel)
+    # was ignored or clipped. Check the remaining carrier fields once.
+    carrier_commands = _channelize_commands(commands, selected_channel)
     settings = dict(command.split(" ", 1) for command in carrier_commands if " " in command)
     prefix = f"SOURce{selected_channel}:"
     function = prefix + "FUNCtion"
     _equal(_function_name(_query(session, function + "?")),
            _function_name(settings[function].upper()), "Other-channel carrier function")
     load = f"OUTPut{selected_channel}:LOAD"
-    expected_load = "high-z" if settings[load] == "INF" else _format_scpi_number(float(settings[load]))
-    _equal(_parse_status_load(_query(session, load + "?")), expected_load, "Other-channel carrier load")
+    if load not in verified:
+        expected_load = "high-z" if settings[load] == "INF" else _format_scpi_number(float(settings[load]))
+        _equal(_parse_status_load(_query(session, load + "?")), expected_load, "Other-channel carrier load")
     fields = {
         prefix + suffix: settings[prefix + suffix]
         for suffix in ("FREQuency", "VOLTage:UNIT", "VOLTage", "VOLTage:OFFSet",
                        "PHASe", "FUNCtion:SQUare:DCYCle", "FUNCtion:RAMP:SYMMetry",
                        "FUNCtion:PULSe:WIDTh")
-        if prefix + suffix in settings
+        if prefix + suffix in settings and prefix + suffix not in verified
     }
     _verify_configuration_readback(session, context, fields, label="Other-channel carrier", output_state="off")
     _check_other_channel_frequency(session, context, selected_channel)

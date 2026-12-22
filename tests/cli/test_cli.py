@@ -1269,6 +1269,26 @@ def test_pyvisa_bt_json_error_is_one_object(monkeypatch, capsys):
     assert captured.err == ""
 
 
+def test_configure_output_interrupted_limit_update_keeps_json_warning(monkeypatch, capsys):
+    write = SimulatedResource.write
+
+    def interrupt(session, command):
+        if command == "SOURce2:VOLTage:LIMit:HIGH 1":
+            raise KeyboardInterrupt
+        return write(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "write", interrupt)
+    code = main([
+        "configure-output", "--simulate", "--model", "keysight-33512b", "--channel", "2",
+        "--load", "1000", "--voltage-limit-low", "-1", "--voltage-limit-high", "1",
+        "--voltage-limits", "on", "--json",
+    ])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == ExitCode.INTERRUPTED
+    assert not payload["success"] and payload["error"].startswith("interrupted:")
+    assert "voltage limits" in payload["error"]
+
+
 def test_configure_output_simulator_high_z_representative(capsys):
     exit_code = main(
         [

@@ -312,8 +312,12 @@ indicator. An absent output state is not evidence of OFF; an operation-reported
 state is not an independent physical observation. Raw exception and identity
 text are not returned. Known parameter or verification failures may include an
 optional allowlisted diagnostic `reason` identifier for localized presentation,
-including file inspection failures. The existing error code, HTTP status and
-operation outcome remain authoritative; unmatched diagnostics omit `reason`.
+including file inspection failures. If a `configure-output` update fails or
+is interrupted after an attempt to disable voltage limits, the error can
+include `output_limits_unconfirmed`.
+Check the load, both bounds and limit state before enabling output.
+The error code, HTTP status and operation outcome remain authoritative.
+Unmatched diagnostics omit `reason`.
 
 
 ## Dual channel and Arbitrary operations

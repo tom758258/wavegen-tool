@@ -251,7 +251,10 @@ validates and plans the configuration only.
 
 `configure-output` accepts partial updates to `load`, `polarity`,
 `voltage_limit_low`, `voltage_limit_high`, `voltage_limits_enabled`,
-and `autorange_enabled`. The last two are booleans.
+and `autorange_enabled`. The last two are booleans. Enabling voltage limits
+requires both bounds. When a load change omits `voltage_limits_enabled`,
+execution must confirm limits are OFF before writing. A dry run cannot
+confirm the current state.
 
 `configure-sync` requires integer `source_channel` (1 or 2, subject to model
 support), `mode` (`"normal"` or `"carrier"`), and `polarity` (`"normal"` or

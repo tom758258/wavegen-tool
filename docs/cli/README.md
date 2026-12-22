@@ -1017,6 +1017,13 @@ high must be at least 0.001 V above low. Changing load while limits are enabled
 requires explicitly disabling or fully reconfiguring the limits in the same
 request. `ONCE` autorange is not supported.
 
+If a load change omits `--voltage-limits`, execution must confirm that limits
+are OFF on the selected channel before writing. A dry run cannot check that
+state. If an update fails or is interrupted after attempting to disable
+limits, use `readback-output` to confirm the load, both bounds and the limit
+state before enabling output. The tool does not automatically re-enable
+limits after a partial update.
+
 ### `output`
 
 Set only the selected output state:
@@ -1195,6 +1202,11 @@ JSON and `Advanced Mode readback: PASS` to text output. A mismatch, malformed
 response, or failed query returns a waveform verification error (exit code 29),
 with expected and actual values where available. Verification queries Trigger
 Delay only when this configuration explicitly sets it.
+
+Modulation and Burst readbacks must also satisfy their limits, even when
+they are within comparison tolerance. Verification uses the carrier settings
+needed for each check, such as the actual frequency or PRBS bit rate for
+the minimum Burst period. Burst start phase must match the programmed value.
 
 An explicit delay also checks the instrument error queue before and after
 configuration, even without `--verify-readback`. Each check reads at most one

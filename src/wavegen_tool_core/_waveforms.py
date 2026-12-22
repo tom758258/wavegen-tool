@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import math
 
 from wavegen_tool_core._limits import (
@@ -13,6 +14,7 @@ from wavegen_tool_core._limits import (
     SQUARE_DUTY_RANGE_PERCENT,
 )
 from wavegen_tool_core._validation import (
+    _command_fraction,
     _format_scpi_number,
     _normalize_finite_number,
     _normalize_load,
@@ -80,6 +82,25 @@ def _prepare_sine(
     return frequency, amplitude, offset, normalized_load, phase, commands
 
 
+def _validate_square_duty(duty_cycle: float | Fraction, duty_frequency: float | Fraction) -> None:
+    # Readbacks use exact decimal values. Only input floats need rounding tolerance.
+    exact = isinstance(duty_frequency, Fraction)
+    width = _command_fraction(PULSE_MIN_WIDTH_S) if exact else PULSE_MIN_WIDTH_S
+    low, high = SQUARE_DUTY_RANGE_PERCENT
+    minimum = max(_command_fraction(low) if exact else low, 100 * width * duty_frequency)
+    maximum = min(_command_fraction(high) if exact else high, 100 * (1 - width * duty_frequency))
+    if minimum <= duty_cycle <= maximum:
+        return
+    if not exact and min(abs(duty_cycle - minimum), abs(duty_cycle - maximum)) <= 1e-12:
+        return
+    raise WaveformParameterError(
+        "Square duty cycle must be between "
+        f"{_format_scpi_number(float(minimum))}% and "
+        f"{_format_scpi_number(float(maximum))}% at "
+        f"{_format_scpi_number(float(duty_frequency))} Hz."
+    )
+
+
 def _prepare_square(
     frequency_hz: object,
     amplitude_vpp: object,
@@ -124,27 +145,8 @@ def _prepare_square(
         if duty_cycle_validation_frequency_hz is None
         else duty_cycle_validation_frequency_hz
     )
-    minimum_duty = max(SQUARE_DUTY_RANGE_PERCENT[0], 100 * PULSE_MIN_WIDTH_S * duty_frequency)
-    maximum_duty = min(SQUARE_DUTY_RANGE_PERCENT[1], 100 * (1 - PULSE_MIN_WIDTH_S * duty_frequency))
-    below_minimum = duty_cycle < minimum_duty and not math.isclose(
-        duty_cycle,
-        minimum_duty,
-        rel_tol=0.0,
-        abs_tol=1e-12,
-    )
-    above_maximum = duty_cycle > maximum_duty and not math.isclose(
-        duty_cycle,
-        maximum_duty,
-        rel_tol=0.0,
-        abs_tol=1e-12,
-    )
-    if below_minimum or above_maximum:
-        raise WaveformParameterError(
-            "Square duty cycle must be between "
-            f"{_format_scpi_number(minimum_duty)}% and "
-            f"{_format_scpi_number(maximum_duty)}% at "
-            f"{_format_scpi_number(duty_frequency)} Hz."
-        )
+    _validate_square_duty(duty_cycle, duty_frequency)
+    _validate_square_duty(_command_fraction(duty_cycle), _command_fraction(duty_frequency))
 
     load_command = "50" if normalized_load == "50" else "INF"
     static_recovery_commands = (
@@ -329,6 +331,21 @@ def _prepare_triangle(
     return frequency, amplitude, offset, normalized_load, phase, commands
 
 
+def _validate_pulse_timing(
+    frequency: Fraction, width: Fraction, leading: Fraction, trailing: Fraction,
+    *, capabilities: WavegenCapabilities,
+) -> None:
+    """Enforce exact limits on transmitted or observed carrier timing."""
+    if not Fraction(1, 1_000_000) <= frequency <= capabilities.max_sine_square_pulse_noise_frequency_hz:
+        raise WaveformParameterError("Pulse frequency is outside the supported range.")
+    low, high = map(_command_fraction, EDGE_TIME_RANGE_S)
+    if not (low <= leading <= high and low <= trailing <= high):
+        raise WaveformParameterError("Pulse edge time is outside the supported range.")
+    margin = max(_command_fraction(PULSE_MIN_WIDTH_S), Fraction(5, 8) * (leading + trailing))
+    if not margin <= width <= 1 / frequency - margin:
+        raise WaveformParameterError("Pulse width does not fit the frequency and edge times.")
+
+
 def _prepare_pulse(
     frequency_hz: object,
     amplitude_vpp: object,
@@ -422,6 +439,11 @@ def _prepare_pulse(
             f"{_format_scpi_number(frequency)} Hz."
         )
 
+    _validate_pulse_timing(
+        _command_fraction(frequency), _command_fraction(pulse_width),
+        _command_fraction(leading_edge), _command_fraction(trailing_edge),
+        capabilities=capabilities,
+    )
     load_command = "50" if normalized_load == "50" else "INF"
     edge_commands = (
         (
@@ -564,6 +586,17 @@ def _prepare_noise(
     )
 
 
+def _validate_prbs_timing(bit_rate: Fraction, edge_time: Fraction) -> None:
+    minimum, maximum = map(_command_fraction, PRBS_BIT_RATE_RANGE_BPS)
+    if not minimum <= bit_rate <= maximum:
+        raise WaveformParameterError("PRBS bit rate is outside the supported range.")
+    minimum, maximum = map(_command_fraction, EDGE_TIME_RANGE_S)
+    if not minimum <= edge_time <= maximum:
+        raise WaveformParameterError("PRBS edge time is outside the supported range.")
+    if edge_time > 1 / bit_rate:
+        raise WaveformParameterError("PRBS edge time must fit within the selected bit period.")
+
+
 def _prepare_prbs(
     bit_rate_bps: object,
     amplitude_vpp: object,
@@ -611,6 +644,7 @@ def _prepare_prbs(
         raise WaveformParameterError(
             "PRBS edge time must fit within the selected bit period."
         )
+    _validate_prbs_timing(_command_fraction(bit_rate), _command_fraction(edge_time))
     _validate_vpp_levels(amplitude, offset, normalized_load, "PRBS")
 
     load_command = "50" if normalized_load == "50" else "INF"

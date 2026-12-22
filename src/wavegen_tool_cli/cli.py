@@ -13,6 +13,7 @@ from enum import IntEnum
 from typing import Any, Sequence
 
 from wavegen_tool_core.action_arguments import SETTINGS_READBACK_COMMANDS
+from wavegen_tool_core.errors import OperationInterrupted
 from wavegen_tool_core.dual_channel import DUAL_CHANNEL_COMMANDS, run_dual_channel
 from wavegen_tool_core.basic_workflows import (
     BASIC_WORKFLOW_COMMANDS,
@@ -5886,7 +5887,7 @@ def _error_message(error: WavegenError) -> str:
 def _exit_code_for_error(error: WavegenError) -> ExitCode:
     if isinstance(error, SoftwareSequenceError):
         error = error.cause
-    if isinstance(error, SoftwareSequenceInterrupted):
+    if isinstance(error, OperationInterrupted):
         return ExitCode.INTERRUPTED
     for error_type, exit_code in _ERROR_EXIT_CODES:
         if isinstance(error, error_type):
