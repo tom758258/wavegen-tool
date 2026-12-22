@@ -68,8 +68,10 @@ does not expand Product Live support. Unknown context fields are rejected.
 All domain commands accepted by `POST /command` are `async_job` commands
 under `common.async_jobs` contract version 1. Manifest declares
 `execution.model="multi_job"` and `execution.context_binding="per_command"`,
-with these Common features and no duplicate commands table. `GET /status`,
-`POST /stop`, and `POST /cancel` are lifecycle HTTP endpoints.
+with these Common features, and its top-level `commands` object declares
+every supported Worker domain command below as `{"kind": "async_job"}`.
+`GET /status`, `POST /stop`, and `POST /cancel` are lifecycle HTTP
+endpoints and are not entries in the Manifest commands table.
 
 Supported commands are:
 

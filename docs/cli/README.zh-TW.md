@@ -176,7 +176,7 @@ uv run wavegen-tool user-guide --lang zh-TW
 
 ### `manifest`
 
-不啟動 Worker 或執行 VISA I/O，印出靜態工具身分及 Worker Protocol 相容性。JSON 形式使用 Schema 版本 2；未加 `--json` 時改印簡短文字摘要（工具名稱／版本與 Worker Protocol Schema 版本）：
+不啟動 Worker 或執行 VISA I/O，印出靜態工具身分及 Worker Protocol 相容性。JSON 形式使用 Schema 版本 2，頂層 `commands` 物件列出全部支援的 Worker 領域命令與其類型（`async_job`），供調度器離線檢查；未加 `--json` 時改印簡短文字摘要（工具名稱／版本與 Worker Protocol Schema 版本）：
 
 ```powershell
 uv run wavegen-tool manifest --json

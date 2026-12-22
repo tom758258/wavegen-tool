@@ -34,9 +34,14 @@ The Worker has one active job slot. Orchestrators must handle `busy` and
 
 Manifest uses schema 2, declares Worker `v3-only` with `schema_versions=[3]`,
 `execution.model="multi_job"`, `execution.context_binding="per_command"`, and
-`common.async_jobs` and `common.job_cancel` contract version 1. Domain commands are explicitly
-`async_job` in the Worker contract; no Manifest commands table is duplicated.
-Runtime features are fixed and match this declaration.
+`common.async_jobs` and `common.job_cancel` contract version 1. Its top-level
+`commands` object lists every supported Worker domain command with
+`{"kind": "async_job"}`, so an external orchestrator can check command names
+and kinds offline before starting a Worker. The table declares names and
+kinds only; model, backend, transport, channel, parameter, output
+authorization, and safety state still follow the existing flows below, and
+HTTP lifecycle endpoints are not command entries. Runtime features are fixed
+and match this declaration.
 
 The four lifecycle clients keep outer JSON schema 2 and retain the complete
 Worker v3 HTTP object under `worker_response`. Outer client errors and request

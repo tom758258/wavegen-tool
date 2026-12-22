@@ -36,6 +36,11 @@ Result families add fields appropriate to the command:
 
 - `manifest` emits `event: "tool_manifest"`, exact integer
   `schema_version: 2`, tool identity, and Worker protocol compatibility.
+  Its top-level `commands` field is an object whose keys are the supported
+  Worker domain command names; each `commands.<name>` value is a command
+  descriptor object whose `kind` field is a string, currently `"async_job"`
+  for every entry. CLI-only commands and HTTP lifecycle endpoints are not
+  entries.
 - `capabilities` emits `event: "capabilities"`, exact integer
   `schema_version: 2`, the requested/registered model identity, and Core
   capabilities without opening a VISA session. The `model` object contains
