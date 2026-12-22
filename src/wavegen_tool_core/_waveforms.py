@@ -375,7 +375,7 @@ def _prepare_pulse(
         trailing_edge_s,
     )
     normalized_load = _normalize_load(load, waveform="Pulse")
-    phase = _normalize_phase_deg(phase_deg, waveform="Pulse")
+    phase_command = _format_scpi_number(_normalize_phase_deg(phase_deg, waveform="Pulse"))
 
     maximum_frequency = capabilities.max_sine_square_pulse_noise_frequency_hz
     if not 0.000001 <= frequency <= maximum_frequency:
@@ -460,7 +460,7 @@ def _prepare_pulse(
         f"SOURce1:VOLTage {_format_scpi_number(amplitude)}",
         f"SOURce1:VOLTage:OFFSet {_format_scpi_number(offset)}",
         "UNIT:ANGLe DEGree",
-        f"SOURce1:PHASe {_format_scpi_number(phase)}",
+        f"SOURce1:PHASe {phase_command}",
     )
     return (
         frequency,
@@ -471,7 +471,7 @@ def _prepare_pulse(
         leading_edge,
         trailing_edge,
         normalized_load,
-        phase,
+        float(phase_command),
         commands,
     )
 

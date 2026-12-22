@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 import math
+import re
 from typing import TYPE_CHECKING
 
 from wavegen_tool_core._limits import PHASE_MAX_ABS_DEG
@@ -38,15 +40,41 @@ def _parse_status_function(response: object) -> str:
     return _parse_status_text(response, "function").upper()
 
 
-def _parse_status_number(response: object, field: str) -> float:
-    value = _parse_status_text(response, field)
+_SCPI_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
+_SCPI_INFINITY = Decimal("9.9e37")
+
+
+def _parse_scpi_decimal(response: object, *, allow_infinity: bool = False) -> Decimal:
+    """Keep discrete values exact and reject Python-only syntax and SCPI special replies."""
+    if not isinstance(response, str) or not _SCPI_NUMBER.fullmatch(response.strip()):
+        raise ValueError("Invalid SCPI number.")
     try:
-        number = float(value)
-    except (ValueError, OverflowError) as exc:
+        value = Decimal(response.strip())
+    except InvalidOperation as exc:
+        raise ValueError("Invalid SCPI number.") from exc
+    if allow_infinity and value == _SCPI_INFINITY:
+        return value
+    number = float(value)
+    if abs(number) >= float(_SCPI_INFINITY) or (value and number == 0):
+        raise ValueError("SCPI number is out of range.")
+    return value
+
+
+def _parse_status_decimal(response: object, field: str, *, allow_infinity: bool = False) -> Decimal:
+    try:
+        return _parse_scpi_decimal(response, allow_infinity=allow_infinity)
+    except ValueError as exc:
         raise StatusQueryError(f"Malformed status response for {field}.") from exc
-    if not math.isfinite(number):
-        raise StatusQueryError(f"Malformed status response for {field}.")
-    return number
+
+
+def _parse_status_number(
+    response: object, field: str, *,
+    minimum: float | None = None, maximum: float | None = None,
+) -> float:
+    value = float(_parse_status_decimal(response, field))
+    if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+        raise StatusQueryError(f"Invalid number for {field}.")
+    return value
 
 
 def _parse_status_unit(response: object) -> str:
@@ -57,37 +85,24 @@ def _parse_status_unit(response: object) -> str:
 
 
 def _parse_status_load(response: object) -> str:
-    load = _parse_status_number(response, "output-load setting")
-    if load == 9.9e37:
+    load = _parse_status_decimal(response, "output-load setting", allow_infinity=True)
+    if load == _SCPI_INFINITY:
         return "high-z"
     try:
-        return _normalize_output_load(load)
+        return _normalize_output_load(float(load))
     except WaveformParameterError as exc:
         raise StatusQueryError("Malformed status response for output-load setting.") from exc
 
 
 def _parse_pulse_verification_number(response: object) -> float:
-    if not isinstance(response, str) or not response.strip():
-        raise ValueError("response must be a non-empty string")
-    try:
-        value = float(response.strip())
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("response must be numeric") from exc
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError("response must be a finite positive number")
+    value = float(_parse_scpi_decimal(response))
+    if value <= 0:
+        raise ValueError("response must be a positive number")
     return value
 
 
 def _parse_phase_verification_number(response: object) -> float:
-    if not isinstance(response, str) or not response.strip():
-        raise ValueError("response must be a non-empty string")
-    try:
-        value = float(response.strip())
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("response must be numeric") from exc
-    if not math.isfinite(value):
-        raise ValueError("response must be a finite number")
-    return value
+    return float(_parse_scpi_decimal(response))
 
 
 def _readback_query(session: VisaSession, command: str) -> str:
@@ -110,16 +125,9 @@ def _readback_number(
     session: VisaSession, command: str, *,
     minimum: float | None = None, maximum: float | None = None,
 ) -> float:
-    value = _parse_status_number(_readback_query(session, command), command)
-    # SCPI special numeric replies are not ordinary settings. Load and
-    # infinite Burst count have their own explicit sentinel handling.
-    if (
-        abs(value) >= 9.9e37
-        or (minimum is not None and value < minimum)
-        or (maximum is not None and value > maximum)
-    ):
-        raise StatusQueryError(f"Settings query {command} returned an invalid number.")
-    return value
+    return _parse_status_number(
+        _readback_query(session, command), command, minimum=minimum, maximum=maximum,
+    )
 
 
 def _readback_phase(session: VisaSession, command: str) -> tuple[float, str]:
@@ -248,14 +256,13 @@ def _configuration_readback_matches(header: str, expected: str, response: str) -
     if header.endswith(":LIST:FREQuency"):
         try:
             expected_points = tuple(float(item.strip()) for item in expected.split(","))
-            actual_points = tuple(float(item.strip()) for item in actual.split(","))
+            actual_points = tuple(float(_parse_scpi_decimal(item)) for item in actual.split(","))
         except (ValueError, OverflowError):
             return False
         return (
             len(expected_points) == len(actual_points)
             and all(
-                math.isfinite(value)
-                and math.isclose(
+                math.isclose(
                     request,
                     value,
                     rel_tol=1e-4,
@@ -275,16 +282,16 @@ def _configuration_readback_matches(header: str, expected: str, response: str) -
             actual_enum = _MODULATION_SHAPE_READBACK.get(actual_enum, actual_enum)
         return expected_enum == actual_enum
     try:
-        actual_number = float(actual)
-    except (ValueError, OverflowError):
+        exact = _parse_scpi_decimal(actual)
+    except ValueError:
         return False
-    if not math.isfinite(actual_number):
-        return False
-    # Burst cycle count is discrete; a one-cycle difference must not pass.
     if header.endswith((":BURSt:NCYCles", ":COUNt")):
-        return expected_number == actual_number
+        return exact == Decimal(expected) and exact == exact.to_integral_value()
     if header.startswith("TRIGger") and header.endswith(":DELay"):
-        return math.isclose(expected_number, actual_number, rel_tol=0.0, abs_tol=1e-9)
+        delay = Decimal(expected)
+        tolerance = Decimal("1e-9")
+        return delay - tolerance <= exact <= delay + tolerance
+    actual_number = float(exact)
     return math.isclose(
         expected_number, actual_number, rel_tol=1e-4, abs_tol=1e-12
     )

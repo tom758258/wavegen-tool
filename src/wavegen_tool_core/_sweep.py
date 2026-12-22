@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from decimal import Decimal
+from itertools import islice
 
 from wavegen_tool_core._limits import (
     FREQUENCY_LIST_MAX_DWELL_S,
@@ -19,6 +21,7 @@ from wavegen_tool_core._limits import (
     TRIGGER_MIN_TIMER_S,
 )
 from wavegen_tool_core._validation import (
+    _command_decimal,
     _format_scpi_number,
     _normalize_finite_number,
     _normalize_trigger_delay,
@@ -45,7 +48,7 @@ def _normalize_frequency_list(
         )
     normalized = tuple(
         _normalize_finite_number(value, "frequency", waveform=waveform)
-        for value in values
+        for value in islice(values, FREQUENCY_LIST_MAX_POINTS + 1)
     )
     if not FREQUENCY_LIST_MIN_POINTS <= len(normalized) <= FREQUENCY_LIST_MAX_POINTS:
         raise WaveformParameterError(
@@ -388,6 +391,10 @@ def _prepare_triangle_list_sweep(
     )
 
 
+def _sweep_duration(sweep: float, hold: float, return_time: float) -> Decimal:
+    return _command_decimal(sweep) + _command_decimal(hold) + _command_decimal(return_time)
+
+
 def _prepare_sweep_timing(
     spacing: object,
     sweep_time_s: object,
@@ -432,7 +439,7 @@ def _prepare_sweep_timing(
         raise WaveformParameterError(
             f"{waveform} return time must be between 0 s and 3600 s."
         )
-    total_time_s = sweep_time + hold_time + return_time
+    total_time_s = _sweep_duration(sweep_time, hold_time, return_time)
     if total_time_s > maximum_sweep_time:
         raise WaveformParameterError(
             f"{waveform} total time must not exceed "
@@ -502,7 +509,7 @@ def _prepare_trigger(
     trigger_timer_s: object = None,
     *,
     waveform: str,
-    minimum_timer_s: float | None = None,
+    minimum_timer_s: Decimal | None = None,
     allow_external: bool = False,
 ) -> tuple[str, float | None]:
     source = _normalize_trigger_source(
@@ -527,7 +534,7 @@ def _prepare_trigger(
         raise WaveformParameterError(
             f"{waveform} trigger timer must be between 0.000001 s and 8000 s."
         )
-    if minimum_timer_s is not None and timer < minimum_timer_s:
+    if minimum_timer_s is not None and _command_decimal(timer) < minimum_timer_s:
         raise WaveformParameterError(
             f"{waveform} trigger timer is too short for the configured operation."
         )
@@ -541,7 +548,7 @@ def _prepare_sweep_trigger(
     trigger_delay_s: object,
     *,
     waveform: str,
-    minimum_timer_s: float,
+    minimum_timer_s: Decimal,
 ) -> tuple[str, float | None, str | None, float | None]:
     source, timer = _prepare_trigger(
         trigger_source,
@@ -650,7 +657,7 @@ def _prepare_square_sweep(
             "0.000001 Hz and "
             f"{_format_scpi_number(maximum_supported_frequency)} Hz."
         )
-    if start_frequency == stop_frequency:
+    if _format_scpi_number(start_frequency) == _format_scpi_number(stop_frequency):
         raise WaveformParameterError(
             "Square sweep start and stop frequencies must not be equal."
         )
@@ -699,7 +706,7 @@ def _prepare_square_sweep(
         trigger_slope,
         trigger_delay_s,
         waveform="Square sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
+        minimum_timer_s=_sweep_duration(sweep_time, hold_time, return_time),
     )
     commands = (
         base_commands[0],
@@ -799,7 +806,7 @@ def _prepare_ramp_sweep(
             "Ramp sweep stop frequency must be between "
             "0.000001 Hz and 200000 Hz."
         )
-    if start_frequency == stop_frequency:
+    if _format_scpi_number(start_frequency) == _format_scpi_number(stop_frequency):
         raise WaveformParameterError(
             "Ramp sweep start and stop frequencies must not be equal."
         )
@@ -845,7 +852,7 @@ def _prepare_ramp_sweep(
         trigger_slope,
         trigger_delay_s,
         waveform="Ramp sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
+        minimum_timer_s=_sweep_duration(sweep_time, hold_time, return_time),
     )
     commands = (
         base_commands[0],
@@ -943,7 +950,7 @@ def _prepare_triangle_sweep(
             "Triangle sweep stop frequency must be between "
             "0.000001 Hz and 200000 Hz."
         )
-    if start_frequency == stop_frequency:
+    if _format_scpi_number(start_frequency) == _format_scpi_number(stop_frequency):
         raise WaveformParameterError(
             "Triangle sweep start and stop frequencies must not be equal."
         )
@@ -987,7 +994,7 @@ def _prepare_triangle_sweep(
         trigger_slope,
         trigger_delay_s,
         waveform="Triangle sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
+        minimum_timer_s=_sweep_duration(sweep_time, hold_time, return_time),
     )
     commands = (
         base_commands[0],
@@ -1096,7 +1103,7 @@ def _prepare_sine_sweep(
             "0.000001 Hz and "
             f"{_format_scpi_number(maximum_supported_frequency)} Hz."
         )
-    if start_frequency == stop_frequency:
+    if _format_scpi_number(start_frequency) == _format_scpi_number(stop_frequency):
         raise WaveformParameterError(
             "Sine sweep start and stop frequencies must not be equal."
         )
@@ -1125,7 +1132,7 @@ def _prepare_sine_sweep(
         trigger_slope,
         trigger_delay_s,
         waveform="Sine sweep",
-        minimum_timer_s=sweep_time + hold_time + return_time,
+        minimum_timer_s=_sweep_duration(sweep_time, hold_time, return_time),
     )
     commands = (
         base_commands[0],

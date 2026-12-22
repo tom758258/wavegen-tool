@@ -16,6 +16,7 @@ from typing import Protocol
 from pyvisa.constants import RENLineOperation
 
 # Re-export the extracted helpers and limits for existing imports from visa.
+from wavegen_tool_core import _readback
 from wavegen_tool_core._limits import (
     EDGE_TIME_RANGE_S,
     FREQUENCY_LIST_MAX_DWELL_S as FREQUENCY_LIST_MAX_DWELL_S,
@@ -50,6 +51,7 @@ from wavegen_tool_core._readback import (
     _configuration_readback_matches,
     _parse_phase_verification_number,
     _parse_pulse_verification_number,
+    _parse_status_decimal,
     _parse_status_function,
     _parse_status_load,
     _parse_status_number,
@@ -87,6 +89,7 @@ from wavegen_tool_core._sweep import (
 )
 from wavegen_tool_core._validation import (
     _channelize_commands,
+    _command_decimal,
     _format_scpi_number,
     _normalize_burst_start_phase,
     _normalize_finite_number,
@@ -376,6 +379,10 @@ class VisaSession(Protocol):
 
     def close(self) -> None:
         """Close the session."""
+
+
+# Resolve deferred readback annotations without importing visa from _readback.
+_readback.VisaSession = VisaSession
 
 
 class VisaResourceManager(Protocol):
@@ -1537,7 +1544,7 @@ def list_resources(
         raise error from exc
 
     result: ResourceListResult | None = None
-    primary_error: ResourceDiscoveryError | None = None
+    primary_error: ResourceDiscoveryError | KeyboardInterrupt | None = None
     primary_cause: Exception | None = None
     session_cleanup_errors: tuple[str, ...] = ()
     try:
@@ -1569,8 +1576,13 @@ def list_resources(
                 backend=backend_selection.name,
                 resources=resources,
             )
+    except KeyboardInterrupt as exc:
+        primary_error = exc
+        raise
     finally:
-        cleanup_errors = session_cleanup_errors + _close_resource_manager(manager)
+        cleanup_errors = _close_resource_manager(
+            manager, primary_error=primary_error, prior_errors=session_cleanup_errors,
+        )
 
     if primary_error is not None:
         primary_error.attach_cleanup_errors(cleanup_errors)
@@ -1597,7 +1609,7 @@ def _filter_live_resources(
     serial_write_termination_provided: bool,
 ) -> tuple[tuple[ResourceListEntry, ...], tuple[str, ...]]:
     live_resources: list[ResourceListEntry] = []
-    cleanup_errors: list[str] = []
+    cleanup_errors: tuple[str, ...] = ()
 
     for resource in resources:
         try:
@@ -1608,6 +1620,7 @@ def _filter_live_resources(
             continue
 
         session: VisaSession | None = None
+        interrupted = None
         try:
             if transport == ASRL_TRANSPORT:
                 session = manager.open_resource(
@@ -1650,18 +1663,21 @@ def _filter_live_resources(
                     )
         except Exception:
             continue
+        except KeyboardInterrupt as exc:
+            interrupted = exc
+            raise
         finally:
-            cleanup_errors.extend(
-                _close_visa_resources(
-                    session,
-                    manager,
-                    backend=backend_selection.name,
-                    transport=transport,
-                    close_manager=False,
-                )
+            cleanup_errors = _close_visa_resources(
+                session,
+                manager,
+                backend=backend_selection.name,
+                transport=transport,
+                close_manager=False,
+                primary_error=interrupted,
+                prior_errors=cleanup_errors,
             )
 
-    return tuple(live_resources), tuple(cleanup_errors)
+    return tuple(live_resources), cleanup_errors
 
 
 def _is_live_discovery_candidate(
@@ -1707,7 +1723,7 @@ def identify_instrument(
 
     session: VisaSession | None = None
     result: IdentificationResult | None = None
-    primary_error: WavegenError | None = None
+    primary_error: WavegenError | KeyboardInterrupt | None = None
     primary_cause: Exception | None = None
 
     try:
@@ -1753,12 +1769,16 @@ def identify_instrument(
                         transport=transport,
                         identity=identity,
                     )
+    except KeyboardInterrupt as exc:
+        primary_error = exc
+        raise
     finally:
         cleanup_errors = _close_visa_resources(
             session,
             manager,
             backend=backend_selection.name,
             transport=transport,
+            primary_error=primary_error,
         )
 
     if primary_error is not None:
@@ -1810,7 +1830,7 @@ def query_status(
     session: VisaSession | None = None
     identity: InstrumentIdentity | None = None
     result: StatusResult | None = None
-    primary_error: WavegenError | None = None
+    primary_error: WavegenError | KeyboardInterrupt | None = None
     primary_cause: Exception | None = None
     try:
         try:
@@ -1939,6 +1959,8 @@ def query_status(
                                     _parse_status_number(
                                         responses[frequency_query],
                                         "frequency",
+                                        minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+                                        maximum=_maximum_waveform_frequency(function, capabilities),
                                     )
                                     if frequency_query in responses
                                     else None
@@ -1952,6 +1974,8 @@ def query_status(
                                     _parse_status_number(
                                         responses[amplitude_query],
                                         "amplitude",
+                                        minimum=None if amplitude_unit == "DBM" else 0.0,
+                                        maximum=None if amplitude_unit == "DBM" else 20.0,
                                     )
                                     if amplitude_query in responses
                                     else None
@@ -1959,7 +1983,8 @@ def query_status(
                                 bandwidth_hz = (
                                     _parse_status_number(
                                         responses[bandwidth_query],
-                                        "noise bandwidth",
+                                        "noise bandwidth", minimum=0.001,
+                                        maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
                                     )
                                     if bandwidth_query in responses
                                     else None
@@ -1967,7 +1992,8 @@ def query_status(
                                 bit_rate_bps = (
                                     _parse_status_number(
                                         responses[bit_rate_query],
-                                        "PRBS bit rate",
+                                        "PRBS bit rate", minimum=PRBS_BIT_RATE_RANGE_BPS[0],
+                                        maximum=PRBS_BIT_RATE_RANGE_BPS[1],
                                     )
                                     if bit_rate_query in responses
                                     else None
@@ -1978,7 +2004,8 @@ def query_status(
                                     status_type = ArbitraryStatusResult
                                     specific_fields["sample_rate_hz"] = _parse_status_number(
                                         responses[f"SOURce{selected_channel}:FUNCtion:ARBitrary:SRATe?"],
-                                        "sample rate",
+                                        "sample rate", minimum=1e-6,
+                                        maximum=capabilities.max_arbitrary_sample_rate_hz,
                                     )
                                 result = status_type(
                                     resource=resource_name,
@@ -2008,12 +2035,16 @@ def query_status(
                                     transport=transport,
                                     identity=identity,
                                 )
+    except KeyboardInterrupt as exc:
+        primary_error = exc
+        raise
     finally:
         cleanup_errors = _close_visa_resources(
             session,
             manager,
             backend=backend_selection.name,
             transport=transport,
+            primary_error=primary_error,
         )
 
     if primary_error is not None:
@@ -3315,9 +3346,12 @@ def _run_sine_list_sweep_once(
         # Restore these selected-channel trigger settings after the workflow.
         continuous, count, delay = plan.trigger_settings()
         saved_continuous = _parse_status_output(session.query(f"{continuous}?"))
-        saved_count = _parse_status_number(session.query(f"{count}?"), "trigger count")
+        saved_count = _parse_status_decimal(session.query(f"{count}?"), "trigger count")
         saved_delay = _parse_status_number(session.query(f"{delay}?"), "trigger delay")
-        if not saved_count.is_integer() or not 1 <= saved_count <= 1_000_000 or not 0 <= saved_delay <= 1000:
+        if (
+            not 1 <= saved_count <= 1_000_000 or saved_count != saved_count.to_integral_value()
+            or not 0 <= saved_delay <= TRIGGER_DELAY_MAX_S
+        ):
             raise StatusQueryError("Invalid Frequency Step trigger settings.")
 
         primary_error = None
@@ -3400,7 +3434,10 @@ def _run_sine_list_sweep_once(
                     interrupted.attach_cleanup_errors(primary_error.cleanup_errors)
                 primary_cause = primary_error or cleanup_interrupt
                 primary_error = interrupted
-            if output_off and primary_error is not None:
+            # A later cleanup confirmation must not replace missing or contrary readback evidence.
+            if output_off and primary_error is not None and not isinstance(
+                primary_error, WaveformVerificationError
+            ):
                 primary_error.attach_context(output_state="off")
             if cleanup_errors:
                 if primary_error is None:
@@ -4044,7 +4081,7 @@ def _prepare_counted_burst(
             "Burst Sine and Square carrier frequency must not exceed 6000000 Hz."
         )
     minimum_period = (
-        config.count / carrier_rate_hz + BURST_PERIOD_MARGIN_S
+        config.count / _command_decimal(carrier_rate_hz) + _command_decimal(BURST_PERIOD_MARGIN_S)
         if trigger_source in {"immediate", "timer"}
         else None
     )
@@ -4079,7 +4116,7 @@ def _prepare_counted_burst(
             raise WaveformParameterError(
                 "Burst period must be between 0.000001 s and 8000 s."
             )
-        if period < minimum_period:
+        if _command_decimal(period) < minimum_period:
             raise WaveformParameterError(
                 "Burst period must be at least count divided by carrier frequency or "
                 "PRBS bit rate plus 0.000001 s."
@@ -5547,9 +5584,9 @@ def configure_pulse(
         _check_trigger_delay_configuration(session, advanced_commands, before_writes=True)
         if other or recovering:
             mark_joint_write()
-        write_pulse_command(commands[0], None)
-        for command in commands[1:18]:
-            write_pulse_command(command, "off")
+        # An OFF write alone does not confirm the output state.
+        for command in commands[:18]:
+            write_pulse_command(command, None)
 
         if edge_time is not None:
             maximum = _query_pulse_verification(
@@ -5578,7 +5615,7 @@ def configure_pulse(
                 "leading",
                 context,
             )
-            write_pulse_command(commands[18], "off")
+            write_pulse_command(commands[18], None)
 
             trailing_maximum = _query_pulse_verification(
                 session,
@@ -5595,7 +5632,7 @@ def configure_pulse(
             remaining_commands = commands[19:]
 
         for command in remaining_commands:
-            write_pulse_command(command, "off")
+            write_pulse_command(command, None)
 
         output_state = _query_pulse_verification(
             session,
@@ -5608,18 +5645,21 @@ def configure_pulse(
             f"{source_prefix}:FUNCtion?",
             "function",
             _parse_status_function,
+            output_state=output_state,
         )
         readback_frequency = _query_pulse_verification(
             session,
             f"{source_prefix}:FREQuency?",
             "frequency",
             _parse_pulse_verification_number,
+            output_state=output_state,
         )
         readback_width = _query_pulse_verification(
             session,
             f"{source_prefix}:FUNCtion:PULSe:WIDTh?",
             "pulse width",
             _parse_pulse_verification_number,
+            output_state=output_state,
         )
         if edge_time is not None:
             readback_edge = _query_pulse_verification(
@@ -5627,6 +5667,7 @@ def configure_pulse(
                 f"{source_prefix}:FUNCtion:PULSe:TRANsition?",
                 "BOTH edge",
                 _parse_pulse_verification_number,
+                output_state=output_state,
             )
             readback_leading = readback_edge
             readback_trailing = readback_edge
@@ -5636,18 +5677,21 @@ def configure_pulse(
                 f"{source_prefix}:FUNCtion:PULSe:TRANsition:LEADing?",
                 "leading edge",
                 _parse_pulse_verification_number,
+                output_state=output_state,
             )
             readback_trailing = _query_pulse_verification(
                 session,
                 f"{source_prefix}:FUNCtion:PULSe:TRANsition:TRAiling?",
                 "trailing edge",
                 _parse_pulse_verification_number,
+                output_state=output_state,
             )
         readback_phase = _query_pulse_verification(
             session,
             f"{source_prefix}:PHASe?",
             "phase",
             _parse_phase_verification_number,
+            output_state=output_state,
         )
 
         if output_state != "off":
@@ -6685,20 +6729,22 @@ def _query_pulse_verification(
     command: str,
     field: str,
     parser: Callable[[object], object],
+    *,
+    output_state: str | None = None,
 ) -> object:
     try:
         response = session.query(command)
     except Exception as exc:
         raise WaveformVerificationError(
             f"Pulse verification query {command} failed or timed out.",
-            output_state="off",
+            output_state=output_state,
         ) from exc
     try:
         return parser(response)
     except Exception as exc:
         raise WaveformVerificationError(
             f"Malformed Pulse verification response for {field}.",
-            output_state="off",
+            output_state=output_state,
         ) from exc
 
 
@@ -6722,7 +6768,6 @@ def _validate_pulse_edge_maximum(
         backend=context.backend,
         transport=context.transport,
         identity=context.identity,
-        output_state="off",
     )
 
 
@@ -6786,7 +6831,7 @@ def _run_on_supported_instrument(
     context: IdentificationResult | None = None
     operation_result: object | None = None
     operation_completed = False
-    primary_error: WavegenError | None = None
+    primary_error: WavegenError | KeyboardInterrupt | None = None
     primary_cause: Exception | None = None
     try:
         try:
@@ -6849,20 +6894,19 @@ def _run_on_supported_instrument(
                             identity=identity,
                         )
                         primary_cause = exc
+    except KeyboardInterrupt as exc:
+        primary_error = exc
+        raise
     finally:
-        recover_sync_off = sync_enabled_after_operation and operation_completed
-        try:
-            cleanup_errors = _close_visa_resources(
-                session,
-                manager,
-                backend=backend_selection.name,
-                transport=transport,
-                recover_sync_off=recover_sync_off,
-            )
-        except KeyboardInterrupt as error:
-            if recover_sync_off and session is not None:
-                _attempt_sync_off(session, error)
-            raise
+        cleanup_errors = _close_visa_resources(
+            session,
+            manager,
+            backend=backend_selection.name,
+            transport=transport,
+            recover_sync_off=sync_enabled_after_operation and operation_completed,
+            primary_error=primary_error,
+            output_state=output_state_after_operation if operation_completed else None,
+        )
 
     if primary_error is not None:
         primary_error.attach_cleanup_errors(primary_error.cleanup_errors + cleanup_errors)
@@ -6930,6 +6974,12 @@ class SyncSettingsResult:
     settings: dict[str, object]
 
 
+def _maximum_waveform_frequency(function: str, capabilities: WavegenCapabilities) -> float:
+    if function in {"RAMP", "TRI", "TRIANGLE"}:
+        return RAMP_TRIANGLE_MAX_FREQUENCY_HZ
+    return capabilities.max_sine_square_pulse_noise_frequency_hz
+
+
 def _readback_main_output(session: VisaSession, channel: int) -> str:
     _record_main_output(channel, None)
     state = _readback_choice(session, f"OUTPut{channel}?", _SYNC_STATE_REPLIES)
@@ -6985,9 +7035,8 @@ def query_waveform_settings(
             if settings["high_level_v"] < settings["low_level_v"]:
                 raise StatusQueryError("Waveform high level is below low level.")
         if function in {"SIN", "SQU", "RAMP", "TRI", "PULS"}:
-            maximum_frequency = (
-                RAMP_TRIANGLE_MAX_FREQUENCY_HZ if function in {"RAMP", "TRI"}
-                else _capabilities_for_identity(context.identity).max_sine_square_pulse_noise_frequency_hz
+            maximum_frequency = _maximum_waveform_frequency(
+                function, _capabilities_for_identity(context.identity)
             )
             settings["frequency_hz"] = _readback_number(
                 session, source + ":FREQuency?",
@@ -7201,32 +7250,7 @@ def _read_advanced_mode_session(
     def number(
         header: str, *, minimum: float | None = None, maximum: float | None = None,
     ) -> float:
-        try:
-            value = float(raw(header))
-        except ValueError as exc:
-            raise StatusQueryError(
-                f"Advanced Mode query {header}? returned an invalid number.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-            ) from exc
-        if not math.isfinite(value):
-            raise StatusQueryError(
-                f"Advanced Mode query {header}? returned a non-finite number.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-            )
-        if (
-            abs(value) >= 9.9e37
-            or (minimum is not None and value < minimum)
-            or (maximum is not None and value > maximum)
-        ):
-            raise StatusQueryError(
-                f"Advanced Mode query {header}? returned an invalid number.",
-                backend=context.backend, transport=context.transport, identity=context.identity,
-            )
-        return value
+        return _parse_status_number(raw(header), header + "?", minimum=minimum, maximum=maximum)
 
     try:
         active = _select_active_advanced_mode(choice, prefix)
@@ -7307,10 +7331,10 @@ def _read_advanced_mode_session(
             if count_reply.upper() in {"INF", "INFINITY", "+INF", "+INFINITY"}:
                 fields["count"] = "infinite"
             else:
-                count = _parse_status_number(count_reply, "Burst cycle count")
-                if count == 9.9e37:
+                count = _parse_status_decimal(count_reply, "Burst cycle count", allow_infinity=True)
+                if count == _readback._SCPI_INFINITY:
                     fields["count"] = "infinite"
-                elif BURST_MIN_COUNT <= count <= BURST_MAX_COUNT and count.is_integer():
+                elif BURST_MIN_COUNT <= count <= BURST_MAX_COUNT and count == count.to_integral_value():
                     fields["count"] = int(count)
                 else:
                     raise StatusQueryError("Advanced Mode Burst cycle count is invalid.")
@@ -7319,11 +7343,17 @@ def _read_advanced_mode_session(
                 frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
             )
             fields["trigger_source"] = trigger
-            fields["trigger_delay_s"] = number(f"TRIGger{selected}:DELay")
+            fields["trigger_delay_s"] = number(
+                f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
+            )
             if trigger == "immediate":
-                fields["period_s"] = number(prefix + "BURSt:INTernal:PERiod")
+                fields["period_s"] = number(
+                    prefix + "BURSt:INTernal:PERiod", minimum=BURST_MIN_PERIOD_S, maximum=BURST_MAX_PERIOD_S,
+                )
             elif trigger == "timer":
-                fields["trigger_timer_s"] = number(f"TRIGger{selected}:TIMer")
+                fields["trigger_timer_s"] = number(
+                    f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
+                )
             elif trigger == "external":
                 fields["trigger_slope"] = choice(
                     f"TRIGger{selected}:SLOPe",
@@ -7332,35 +7362,44 @@ def _read_advanced_mode_session(
         return selected, "BURST", fields
 
     if active == "SWEEP":
-        fields["start_frequency_hz"] = number(prefix + "FREQuency:STARt")
-        fields["stop_frequency_hz"] = number(prefix + "FREQuency:STOP")
+        fields["start_frequency_hz"] = number(
+            prefix + "FREQuency:STARt", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+            maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
+        )
+        fields["stop_frequency_hz"] = number(
+            prefix + "FREQuency:STOP", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+            maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
+        )
         fields["spacing"] = choice(
             prefix + "SWEep:SPACing",
             frozenset({"LINEAR", "LOGARITHMIC"}),
         )
-        fields["sweep_time_s"] = number(prefix + "SWEep:TIME")
-        fields["hold_time_s"] = number(prefix + "SWEep:HTIMe")
-        fields["return_time_s"] = number(prefix + "SWEep:RTIMe")
-        fields["trigger_delay_s"] = number(f"TRIGger{selected}:DELay")
+        fields["sweep_time_s"] = number(
+            prefix + "SWEep:TIME", minimum=SINE_SWEEP_MIN_TIME_S,
+            maximum=(SINE_SWEEP_LINEAR_MAX_TIME_S if fields["spacing"] == "linear"
+                     else SINE_SWEEP_LOGARITHMIC_MAX_TIME_S),
+        )
+        fields["hold_time_s"] = number(
+            prefix + "SWEep:HTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
+        )
+        fields["return_time_s"] = number(
+            prefix + "SWEep:RTIMe", minimum=0, maximum=SINE_SWEEP_HOLD_RETURN_MAX_TIME_S,
+        )
+        fields["trigger_delay_s"] = number(
+            f"TRIGger{selected}:DELay", minimum=0, maximum=TRIGGER_DELAY_MAX_S,
+        )
     elif active == "LIST":
         response = raw(prefix + "LIST:FREQuency")
-        try:
-            values = [float(part.strip()) for part in response.split(",")]
-        except ValueError as exc:
-            raise StatusQueryError(
-                "Advanced Mode LIST frequencies are invalid.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
-            ) from exc
-        if not values or not all(math.isfinite(x) and 0 < x < 9.9e37 for x in values):
-            raise StatusQueryError(
-                "Advanced Mode LIST frequencies are invalid.",
-                backend=context.backend,
-                transport=context.transport,
-                identity=context.identity,
+        points = response.split(",", FREQUENCY_LIST_MAX_POINTS)
+        if len(points) > FREQUENCY_LIST_MAX_POINTS:
+            raise StatusQueryError("Advanced Mode LIST has too many frequencies.")
+        fields["frequencies_hz"] = [
+            _parse_status_number(
+                point, "LIST frequency", minimum=FREQUENCY_LIST_MIN_FREQUENCY_HZ,
+                maximum=capabilities.max_sine_square_pulse_noise_frequency_hz,
             )
-        fields["frequencies_hz"] = values
+            for point in points
+        ]
         fields["dwell_s"] = number(prefix + "LIST:DWELl")
     else:
         raise StatusQueryError(
@@ -7374,8 +7413,16 @@ def _read_advanced_mode_session(
         frozenset({"IMMEDIATE", "BUS", "TIMER", "EXTERNAL"}),
     )
     fields["trigger_source"] = trigger
+    # Bus retains a dwell setting but does not use it.
+    if (
+        active == "LIST" and trigger == "immediate"
+        and not FREQUENCY_LIST_MIN_DWELL_S <= fields["dwell_s"] <= FREQUENCY_LIST_MAX_DWELL_S
+    ):
+        raise StatusQueryError("Invalid List Sweep dwell time.")
     if trigger == "timer":
-        fields["trigger_timer_s"] = number(f"TRIGger{selected}:TIMer")
+        fields["trigger_timer_s"] = number(
+            f"TRIGger{selected}:TIMer", minimum=TRIGGER_MIN_TIMER_S, maximum=TRIGGER_MAX_TIMER_S,
+        )
     elif trigger == "external":
         fields["trigger_slope"] = choice(
             f"TRIGger{selected}:SLOPe",
@@ -7461,6 +7508,7 @@ def _verify_configuration_readback(
 ) -> None:
     for header, expected in fields.items():
         query = f"{header}?"
+        checking_output = header in {"OUTPut1", "OUTPut2"}
         try:
             actual = session.query(query)
         except Exception as exc:
@@ -7469,19 +7517,23 @@ def _verify_configuration_readback(
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
-                output_state="off",
+                output_state=None if checking_output else "off",
             ) from exc
         if not isinstance(actual, str) or not _configuration_readback_matches(
             header, expected, actual
         ):
             actual_label = repr(actual)[:120]
+            state = "off"
+            if checking_output:
+                reply = _canonical_readback_enum(actual) if isinstance(actual, str) else ""
+                state = {"ON": "on", "OFF": "off"}.get(reply)
             raise WaveformVerificationError(
                 f"{label} readback mismatch for {query}: "
                 f"expected {expected!r}, actual {actual_label}.",
                 backend=context.backend,
                 transport=context.transport,
                 identity=context.identity,
-                output_state="off",
+                output_state=state,
             )
 
 
@@ -7869,7 +7921,7 @@ def read_error_queue(
     session: VisaSession | None = None
     identity: InstrumentIdentity | None = None
     result: ErrorQueueResult | None = None
-    primary_error: WavegenError | None = None
+    primary_error: WavegenError | KeyboardInterrupt | None = None
     primary_cause: Exception | None = None
     current_command = "status"
     try:
@@ -7951,12 +8003,16 @@ def read_error_queue(
                             empty_confirmed=empty_confirmed,
                             limit_reached=limit_reached,
                         )
+    except KeyboardInterrupt as exc:
+        primary_error = exc
+        raise
     finally:
         cleanup_errors = _close_visa_resources(
             session,
             manager,
             backend=backend_selection.name,
             transport=transport,
+            primary_error=primary_error,
         )
 
     if primary_error is not None:
@@ -7980,43 +8036,68 @@ def _close_visa_resources(
     session: VisaSession | None,
     manager: VisaResourceManager,
     *,
-    backend: str,
-    transport: str,
+    backend: str | None = None,
+    transport: str | None = None,
     close_manager: bool = True,
     recover_sync_off: bool = False,
+    primary_error: WavegenError | KeyboardInterrupt | None = None,
+    output_state: str | None = None,
+    prior_errors: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
-    errors: list[str] = []
-    sync_recovery: str | None = None
+    errors = list(prior_errors)
+    interruption = primary_error if isinstance(primary_error, KeyboardInterrupt) else None
+
+    def attempt(label: str, operation: Callable[[], None]) -> bool:
+        nonlocal interruption
+        try:
+            operation()
+            return True
+        except KeyboardInterrupt as exc:
+            interruption = interruption or exc
+            errors.append(f"{label} interrupted")
+        except Exception:
+            errors.append(f"{label} failed")
+        return False
+
+    sync_recovery = None
     if session is not None:
         if (
             backend == SYSTEM_BACKEND
             and transport == USB_TRANSPORT
             and not isinstance(manager, SimulatedResourceManager)
         ):
-            # USB return-to-local needs the open session. A failed request
-            # must still allow both handles to close and report their errors.
-            try:
-                session.control_ren(RENLineOperation.address_gtl)
-            except Exception:
-                errors.append("return to local failed")
-                if recover_sync_off:
-                    sync_recovery = _sync_off_failure(session) or "Sync OFF was confirmed"
-        try:
-            session.close()
-        except Exception:
-            errors.append("session close failed")
-            if recover_sync_off and sync_recovery is None:
+            # Return to local and any Sync recovery need the open session.
+            local = attempt("return to local", lambda: session.control_ren(RENLineOperation.address_gtl))
+            if not local and recover_sync_off:
                 sync_recovery = _sync_off_failure(session) or "Sync OFF was confirmed"
+        closed = attempt("session close", lambda: session.close())
+        if not closed and recover_sync_off and sync_recovery is None:
+            sync_recovery = _sync_off_failure(session) or "Sync OFF was confirmed"
     if close_manager:
-        errors.extend(_close_resource_manager(manager))
+        attempt("ResourceManager close", lambda: manager.close())
     if errors and recover_sync_off:
         errors.append(sync_recovery or "Sync OFF was not confirmed. Sync may remain ON")
+
+    # The operation error and its original cause take precedence. If Ctrl+C
+    # came first, preserve that interruption and append all cleanup evidence.
+    if interruption is not None and not isinstance(primary_error, WavegenError):
+        if errors:
+            interruption.cleanup_errors = (*getattr(interruption, "cleanup_errors", ()), *errors)
+            if output_state == "on":
+                interruption.output_state = "on"
+                warning = "Selected output may remain on. "
+            else:
+                warning = ""
+            diagnostics = "; ".join(errors)
+            interruption.args = (f"{interruption} {warning}VISA cleanup: {diagnostics}.".strip(),)
+        if primary_error is None:
+            raise interruption
     return tuple(errors)
 
 
-def _close_resource_manager(manager: VisaResourceManager) -> tuple[str, ...]:
-    try:
-        manager.close()
-    except Exception:
-        return ("ResourceManager close failed",)
-    return ()
+def _close_resource_manager(
+    manager: VisaResourceManager, *,
+    primary_error: WavegenError | KeyboardInterrupt | None = None,
+    prior_errors: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    return _close_visa_resources(None, manager, primary_error=primary_error, prior_errors=prior_errors)

@@ -101,7 +101,7 @@ def test_voltage_coupling_group_off_and_tracking(joint):
     assert state.ch1.output_polarity != state.ch2.output_polarity
     result = run("configure-tracked-waveform", waveform="pulse", arguments={
         "channel": 2, "frequency_hz": 2000, "amplitude_vpp": 0.3,
-        "pulse_width_s": 0.0001, "edge_time_s": 20e-9,
+        "pulse_width_s": 0.0001, "edge_time_s": 20e-9, "phase_deg": 0.1 + 0.2,
     })
     assert result["readback_verified"]
     assert state.ch1.pulse_width_s == state.ch2.pulse_width_s == 0.0001
@@ -1213,6 +1213,25 @@ def test_group_output_readback_failure_cleans_both_outputs(enabled):
                          resource_manager_factory=lambda _: FaultyManager(state))
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
+
+
+@pytest.mark.parametrize("query,reply", [
+    ("SOURce1:VOLTage:LIMit:HIGH?", "9.91e37"),
+    ("SOURce2:VOLTage:LIMit:LOW?", "-9.9e37"),
+    ("SOURce1:VOLTage:LIMit:HIGH?", "1_000"),
+])
+def test_group_on_rejects_invalid_limits_before_any_write(joint, monkeypatch, query, reply):
+    state, _, run = joint
+    state.ch1.voltage_limit_enabled = state.ch2.voltage_limit_enabled = True
+    original = SimulatedResource.query
+
+    def invalid_limit(session, command):
+        return reply if command == query else original(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", invalid_limit)
+    monkeypatch.setattr(SimulatedResource, "write", lambda *_: pytest.fail("Unexpected write"))
+    with pytest.raises(visa.StatusQueryError):
+        run("output", channel="all", enabled=True)
 
 
 def test_tracking_rejects_modulated_envelope_above_other_channel_limit(joint):

@@ -8,6 +8,7 @@ import math
 
 from . import visa
 from ._keysight_builtin import BUILTIN_ARBITRARY_PATHS
+from ._sweep import _sweep_duration
 from .errors import (
     VisaCleanupError, VisaWriteError,
     WaveformParameterError, WaveformVerificationError, WavegenError,
@@ -415,7 +416,8 @@ def _check_coupled_frequencies(session, values, context, *, current=False):
                     settings["trigger_source"], settings.get("trigger_timer_s"),
                     settings.get("trigger_slope"),
                     _checked_trigger_delay(ch, settings["trigger_delay_s"], label="Sweep"),
-                    waveform="Group output", minimum_timer_s=sweep_time + hold_time + return_time,
+                    waveform="Group output",
+                    minimum_timer_s=_sweep_duration(sweep_time, hold_time, return_time),
                 )
             elif active == "LIST":
                 points = visa._normalize_frequency_list(settings["frequencies_hz"], waveform="Group output")

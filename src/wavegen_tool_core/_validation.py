@@ -224,37 +224,17 @@ def _normalize_load(value: object, *, waveform: str = "Sine") -> str:
 
 
 def _normalize_output_load(value: object) -> str:
-    if isinstance(value, bool):
+    if isinstance(value, str) and value.strip().casefold() == "high-z":
+        return "high-z"
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise WaveformParameterError("Output load must be high-z or between 1 and 10000.")
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            raise WaveformParameterError("Output load must be high-z or between 1 and 10000.")
-        if stripped.casefold() == "high-z":
-            return "high-z"
-        try:
-            numeric = float(stripped)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise WaveformParameterError(
-                "Output load must be high-z or between 1 and 10000."
-            ) from exc
-        if not math.isfinite(numeric):
-            raise WaveformParameterError(
-                "Output load must be high-z or between 1 and 10000."
-            )
-        if not 1 <= numeric <= 10000:
-            raise WaveformParameterError("Output load must be between 1 and 10000.")
-        return _format_scpi_number(numeric)
-    if isinstance(value, (int, float)):
+    try:
         numeric = float(value)
-        if not math.isfinite(numeric):
-            raise WaveformParameterError(
-                "Output load must be high-z or between 1 and 10000."
-            )
-        if not 1 <= numeric <= 10000:
-            raise WaveformParameterError("Output load must be between 1 and 10000.")
-        return _format_scpi_number(numeric)
-    raise WaveformParameterError("Output load must be high-z or between 1 and 10000.")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise WaveformParameterError("Output load must be high-z or between 1 and 10000.") from exc
+    if not 1 <= numeric <= 10000:
+        raise WaveformParameterError("Output load must be between 1 and 10000.")
+    return _format_scpi_number(numeric)
 
 
 def _normalize_output_polarity(value: object) -> str:
@@ -295,3 +275,8 @@ def _validate_vpp_levels(
 
 def _format_scpi_number(value: float) -> str:
     return format(value, ".15g")
+
+
+def _command_decimal(value: float) -> Decimal:
+    """Use the same significant digits for timing checks as for the command."""
+    return Decimal(_format_scpi_number(value))

@@ -1468,6 +1468,26 @@ def _burst_phase_request(phase_token: str, *, mode: str) -> str:
     return json.dumps(payload).replace('"PHASE_TOKEN"', phase_token)
 
 
+def test_worker_rejects_overflowing_output_load_before_starting_job():
+    runtime = WorkerRuntime(_worker_config())
+    runtime.start()
+    try:
+        code, rejected = _request(
+            runtime, "POST", "/command", _payload("configure-output", {"load": 10**400}),
+        )
+        assert code == 400
+        assert rejected["error"]["code"] == "invalid_arguments"
+        assert rejected["worker_job_id"] is None and runtime.simulator_state is None
+        code, accepted = _request(
+            runtime, "POST", "/command", _payload("configure-output", {"load": 50}),
+        )
+        assert code == 202
+        _wait_for_job(runtime, accepted["worker_job_id"], "succeeded")
+    finally:
+        runtime.request_stop()
+        assert runtime.wait(timeout=2.0)
+
+
 def test_worker_simulate_validates_burst_start_phase_from_http_numbers():
     runtime = WorkerRuntime(_worker_config())
     runtime.start()

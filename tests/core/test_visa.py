@@ -834,6 +834,46 @@ def test_gtl_failure_does_not_hide_primary_operation_error():
     assert manager.close_calls == 1
 
 
+@pytest.mark.parametrize("step", ["return to local", "session close", "ResourceManager close"])
+def test_cleanup_interrupt_preserves_timeout_and_attempts_both_closes(step):
+    interrupt = KeyboardInterrupt()
+    session = FakeSession(
+        query_error=TimeoutError(),
+        control_ren_error=interrupt if step == "return to local" else None,
+        close_error=interrupt if step == "session close" else None,
+    )
+    manager = FakeManager(session, close_error=interrupt if step == "ResourceManager close" else None)
+    with pytest.raises(IdnQueryError) as error:
+        identify_instrument(USB_RESOURCE, resource_manager_factory=RecordingFactory(manager))
+    assert isinstance(error.value.__cause__, TimeoutError)
+    assert error.value.cleanup_errors == (f"{step} interrupted",)
+    assert session.close_calls == manager.close_calls == 1
+
+
+def test_primary_interrupt_retains_all_cleanup_failures():
+    interrupt = KeyboardInterrupt()
+    session = FakeSession(query_error=interrupt, control_ren_error=OSError(), close_error=OSError())
+    manager = FakeManager(session, close_error=OSError())
+    with pytest.raises(KeyboardInterrupt) as error:
+        query_status(USB_RESOURCE, resource_manager_factory=RecordingFactory(manager))
+    assert error.value is interrupt
+    assert interrupt.cleanup_errors == (
+        "return to local failed", "session close failed", "ResourceManager close failed",
+    )
+    assert session.close_calls == manager.close_calls == 1
+
+
+def test_output_on_cleanup_interrupt_warns_and_closes_both_handles():
+    session = FakeSession(control_ren_error=KeyboardInterrupt())
+    manager = FakeManager(session)
+    with pytest.raises(KeyboardInterrupt) as error:
+        set_output(USB_RESOURCE, "on", resource_manager_factory=RecordingFactory(manager))
+    assert error.value.output_state == "on"
+    assert "may remain on" in str(error.value)
+    assert session.writes == ["OUTPut1 ON"]
+    assert session.close_calls == manager.close_calls == 1
+
+
 def test_system_backend_accepts_tcpip():
     manager = FakeManager()
     factory = RecordingFactory(manager)
@@ -2271,6 +2311,24 @@ def test_invalid_ramp_parameters_fail_before_visa_io(
     assert manager.session.writes == []
 
 
+@pytest.mark.parametrize("reply,timeout,state", [
+    ("1", "SOURce1:FUNCtion?", "on"),
+    ("0", "SOURce1:FUNCtion?", "off"),
+    ("?", None, None),
+    ("0", "OUTPut1?", None),
+])
+def test_pulse_verification_error_preserves_output_evidence(reply, timeout, state):
+    session = FakeSession(
+        responses_by_command={**PULSE_RESPONSES, "OUTPut1?": reply},
+        query_errors_by_command={timeout: TimeoutError()} if timeout else {},
+    )
+    with pytest.raises(WaveformVerificationError) as error:
+        configure_pulse(USB_RESOURCE, 1000, 0.1, 100e-6,
+                        resource_manager_factory=RecordingFactory(FakeManager(session)))
+    assert error.value.output_state == state
+    assert "OUTPut1 ON" not in session.writes
+
+
 def test_configure_pulse_identifies_then_writes_safe_channel_one_sequence():
     session = FakeSession(
         responses_by_command={
@@ -2485,7 +2543,7 @@ def test_configure_pulse_supports_independent_edges_and_hardware_free_preview():
             30e-9,
             False,
             "exceeds instrument maximum",
-            "off",
+            None,  # The dynamic limit is queried before the output is read back.
             "3e-08",
         ),
         (
@@ -3060,6 +3118,17 @@ def test_non_internal_counted_burst_accepts_normal_low_frequency(source) -> None
 def test_internal_counted_burst_rejects_below_minimum_carrier_rate(burst) -> None:
     with pytest.raises(WaveformParameterError, match="0.002001"):
         dry_run_sine("keysight-33521b", 0.002, 0.1, burst=burst)
+
+
+@pytest.mark.parametrize("source,field", [("timer", "trigger_timer_s"), ("immediate", "period_s")])
+def test_counted_burst_minimum_duration_is_inclusive(source, field):
+    def plan(seconds):
+        burst = CountedBurstConfig(1, trigger_source=source, **{field: seconds})
+        return dry_run_sine("keysight-33521b", 100_000, 0.1, burst=burst)
+
+    assert getattr(plan(11e-6).burst, field) == 11e-6
+    with pytest.raises(WaveformParameterError):
+        plan(10.999e-6)
 
 
 def test_counted_burst_timer_reuses_minimum_duration_validation() -> None:
@@ -3688,6 +3757,9 @@ def test_status_validation_policy_accepts_matching_33512b():
     ("query", "response", "query_error"),
     [
         ("SOURce1:FREQuency?", "not-a-number", None),
+        ("SOURce1:FREQuency?", "1_000", None),
+        ("SOURce1:FREQuency?", "-1", None),
+        ("SOURce1:VOLTage:OFFSet?", "-9.9e37", None),
         ("SOURce1:FREQuency?", "1000", TimeoutError("private status timeout")),
         ("OUTPut1:LOAD?", "-100", None),
         ("OUTPut1:LOAD?", "0", None),
@@ -4670,7 +4742,7 @@ def test_advanced_mode_verification_rejects_ordinary_sine_without_writes():
 
 @pytest.mark.parametrize(
     ("reported_count", "should_fail"),
-    [("100000.0", False), ("100001", True)],
+    [("100000.0", False), ("100001", True), ("100000.000000000001", True)],
 )
 def test_advanced_mode_burst_count_readback_is_exact(reported_count, should_fail):
     session = EchoAdvancedReadbackSession(
@@ -4887,12 +4959,14 @@ def test_product_live_admits_explicit_zero_trigger_delay(configure, args, option
     assert "OUTPut1 ON" not in session.writes
 
 
-@pytest.mark.parametrize("outcome", ["success", "one-step-mismatch", "timeout", "coupled"])
+@pytest.mark.parametrize("outcome", ["success", "at-tolerance", "one-step-mismatch", "timeout", "coupled"])
 def test_contributor_trigger_delay_checks_readback_and_instrument_safety(outcome):
     query = "TRIGger2:DELay?"
     responses = {"SYSTem:ERRor?": '+0,"No error"'}
     query_errors = {}
-    if outcome == "one-step-mismatch":
+    if outcome == "at-tolerance":
+        responses[query] = "0.099999999"
+    elif outcome == "one-step-mismatch":
         responses[query] = "0.100000004"
     elif outcome == "timeout":
         query_errors[query] = TimeoutError()
@@ -4922,7 +4996,7 @@ def test_contributor_trigger_delay_checks_readback_and_instrument_safety(outcome
         assert query not in session.queries
         assert "SYSTem:ERRor?" not in session.queries
     else:
-        if outcome == "success":
+        if outcome in {"success", "at-tolerance"}:
             assert configure().trigger_delay_s == 0.1
         else:
             with pytest.raises(WaveformVerificationError, match=query.removesuffix("?")) as error:
@@ -5070,6 +5144,7 @@ def test_settings_readback_is_admitted_and_read_only_in_product_live(operation, 
 
 @pytest.mark.parametrize("count_reply,expected", [
     ("9.9E37", "infinite"), ("INFinity", "infinite"), ("3", 3), ("-1", None),
+    ("1.0000000000000001", None), ("+1.0E+0", 1),
 ])
 def test_independent_burst_readback_infinite_and_negative_radians(count_reply, expected):
     replies = {

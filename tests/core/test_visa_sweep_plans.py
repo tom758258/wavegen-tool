@@ -120,6 +120,21 @@ def test_sine_sweep_core_and_dry_run_share_ordered_write_plan(
     assert preview.channel == 1
 
 
+@pytest.mark.parametrize("plan", [
+    dry_run_sine_sweep, dry_run_square_sweep, dry_run_ramp_sweep, dry_run_triangle_sweep,
+])
+def test_sweep_checks_duration_and_distinct_endpoints_as_sent(plan):
+    args = dict(start_frequency_hz=100, stop_frequency_hz=5000, amplitude_vpp=0.1,
+                spacing="linear", sweep_time_s=0.1, hold_time_s=0.2, trigger_source="timer")
+    result = plan("keysight-33521b", **args, trigger_timer_s=0.3)
+    assert "TRIGger1:TIMer 0.3" in result.commands
+    with pytest.raises(WaveformParameterError):
+        plan("keysight-33521b", **args, trigger_timer_s=0.299999999999999)
+    args.update(start_frequency_hz=1, stop_frequency_hz=1.0000000000000002)
+    with pytest.raises(WaveformParameterError):
+        plan("keysight-33521b", **args, trigger_timer_s=1)
+
+
 def test_sine_sweep_bus_and_timer_dry_run_plans() -> None:
     bus = dry_run_sine_sweep(
         "keysight-33521b",
@@ -648,6 +663,15 @@ def test_sine_list_sweep_rejects_invalid_frequency_collections(frequencies) -> N
         dry_run_sine_list_sweep(
             "keysight-33521b", frequencies, 0.1, dwell_s=1
         )
+
+
+def test_list_sweep_stops_reading_at_first_excess_point():
+    def frequencies():
+        yield from [1000] * 129
+        pytest.fail("Read past the first excess frequency")
+
+    with pytest.raises(WaveformParameterError):
+        dry_run_sine_list_sweep("keysight-33521b", frequencies(), 0.1, dwell_s=1)
 
 
 @pytest.mark.parametrize("dwell", [0.0000009, 1000.000001])
