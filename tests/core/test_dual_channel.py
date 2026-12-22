@@ -1,5 +1,7 @@
 """Hardware-free behavior and safety checks for explicit dual-channel control."""
 
+from decimal import FloatOperation, Inexact, InvalidOperation, localcontext
+
 import pytest
 
 from wavegen_tool_core import Simulated33521BState, run_dual_channel, visa
@@ -101,7 +103,7 @@ def test_voltage_coupling_group_off_and_tracking(joint):
     assert state.ch1.output_polarity != state.ch2.output_polarity
     result = run("configure-tracked-waveform", waveform="pulse", arguments={
         "channel": 2, "frequency_hz": 2000, "amplitude_vpp": 0.3,
-        "pulse_width_s": 0.0001, "edge_time_s": 20e-9,
+        "pulse_width_s": 0.0001, "edge_time_s": 20e-9, "phase_deg": 0.1 + 0.2,
     })
     assert result["readback_verified"]
     assert state.ch1.pulse_width_s == state.ch2.pulse_width_s == 0.0001
@@ -1213,6 +1215,80 @@ def test_group_output_readback_failure_cleans_both_outputs(enabled):
                          resource_manager_factory=lambda _: FaultyManager(state))
     assert not state.ch1.output_enabled and not state.ch2.output_enabled
 
+
+
+@pytest.mark.parametrize("query,reply", [
+    ("SOURce1:VOLTage:LIMit:HIGH?", "9.91e37"),
+    ("SOURce2:VOLTage:LIMit:LOW?", "-9.9e37"),
+    ("SOURce1:VOLTage:LIMit:HIGH?", "1_000"),
+    ("SOURce1:VOLTage:LIMit:HIGH?", "1e999999999999999999999999999999"),
+])
+def test_group_on_rejects_invalid_limits_before_any_write(joint, monkeypatch, query, reply):
+    state, _, run = joint
+    state.ch1.voltage_limit_enabled = state.ch2.voltage_limit_enabled = True
+    original = SimulatedResource.query
+
+    def invalid_limit(session, command):
+        return reply if command == query else original(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", invalid_limit)
+    monkeypatch.setattr(SimulatedResource, "write", lambda *_: pytest.fail("Unexpected write"))
+    with localcontext() as ctx:
+        ctx.traps[InvalidOperation] = False
+        ctx.clear_flags()
+        with pytest.raises(visa.StatusQueryError):
+            run("output", channel="all", enabled=True)
+        assert not any(ctx.flags.values())
+
+
+@pytest.mark.parametrize("function,rate", [("SIN", -1), ("SQU", 0), ("TRI", 200001)])
+def test_dual_status_rejects_out_of_range_periodic_frequency(joint, function, rate):
+    state, _, run = joint
+    state.ch2.active_function = function
+    state.ch2.frequency_hz = rate
+    with pytest.raises(visa.StatusQueryError):
+        run("dual-channel-status")
+
+
+@pytest.mark.parametrize("operation", ["tracking", "output"])
+@pytest.mark.parametrize("query,reply", [
+    ("SOURce1:SWEep:TIME?", "0.3000000000000004"),
+    ("SOURce1:SWEep:HTIMe?", "0.00000001"),
+    ("TRIGger1:DELay?", "1.00000000100000001"),
+    ("SOURce1:FREQuency:STARt?", "5000"),
+    ("SOURce1:BURSt:INTernal:PERiod?", "0.000010999999999999999"),
+    ("SOURce1:FREQuency?", "99999.999999999999"),
+])
+def test_joint_start_checks_exact_current_timing_before_writes(joint, monkeypatch, operation, query, reply):
+    _, options, run = joint
+    if query in {"SOURce1:FREQuency?", "SOURce1:BURSt:INTernal:PERiod?"}:
+        visa.configure_sine(frequency_hz=100_000, amplitude_vpp=0.1,
+                            burst=visa.CountedBurstConfig(1, 11e-6), **options)
+    else:
+        visa.configure_sine_sweep(start_frequency_hz=100, stop_frequency_hz=5000,
+                                  spacing="linear", sweep_time_s=0.3, amplitude_vpp=0.1,
+                                  trigger_source="timer", trigger_timer_s=0.3, **options)
+    original = SimulatedResource.query
+    observed = []
+
+    def inject(session, command):
+        if command == query:
+            observed.append(command)
+            return reply
+        return original(session, command)
+
+    monkeypatch.setattr(SimulatedResource, "query", inject)
+    monkeypatch.setattr(SimulatedResource, "write", lambda *_: pytest.fail("Unexpected write"))
+    with localcontext() as ctx:
+        ctx.prec = 6
+        ctx.traps[FloatOperation] = ctx.traps[Inexact] = True
+        ctx.clear_flags()
+        with pytest.raises((WaveformParameterError, WaveformVerificationError, visa.StatusQueryError)):
+            if operation == "tracking":
+                run("configure-tracking", mode="on")
+            else:
+                run("output", channel="all", enabled=True)
+        assert observed and not any(ctx.flags.values())
 
 
 def test_tracking_rejects_modulated_envelope_above_other_channel_limit(joint):

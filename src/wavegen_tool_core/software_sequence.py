@@ -538,7 +538,7 @@ def _execute_step(
             # Verify the configuration before a later step overwrites or uses it.
             _verify_static_sequence_step(resource, backend, function, configured, options)
     except (Exception, KeyboardInterrupt):
-        if function is not None:
+        if action in _WAVEFORM_OPERATIONS:
             # A configuration failure can leave output ON, even before an ON step.
             cleanup_channels.add(args["channel"])
         raise
@@ -662,7 +662,9 @@ def _cleanup(
             cause = (
                 exc
                 if isinstance(exc, WavegenError)
-                else VisaCleanupError("Output OFF did not complete.")
+                else VisaCleanupError("Output OFF did not complete.").attach_cleanup_errors(
+                    getattr(exc, "cleanup_errors", ())
+                )
             )
             cleanup["errors"].append({"channel": channel, **_error_summary(cause)})
         # A failed OFF write leaves the state uncertain. Keep its error
@@ -680,7 +682,9 @@ def _cleanup(
             cause = (
                 exc
                 if isinstance(exc, WavegenError)
-                else VisaCleanupError("Output OFF could not be confirmed.")
+                else VisaCleanupError("Output OFF could not be confirmed.").attach_cleanup_errors(
+                    getattr(exc, "cleanup_errors", ())
+                )
             )
             cleanup["errors"].append({"channel": channel, **_error_summary(cause)})
         else:
