@@ -152,4 +152,4 @@ uv run python -m pytest tests/core -q -p no:cacheprovider --basetemp .tmp_tests/
 - [CLI 技術文件](../cli/README.zh-TW.md)
 - [Testing Guidelines](../testing-guidelines.md)
 - [Wavegen Worker 合約](../contracts/wavegen-worker-contract.md)
-- [變更紀錄](../../CHANGELOG.zh-TW.md)
+- [變更紀錄](../../CHANGELOG.md)
