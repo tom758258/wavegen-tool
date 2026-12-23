@@ -104,10 +104,14 @@ test("language, theme and device options do not submit jobs or reopen SSE", asyn
   assert.equal(ui.get("workbench-section").hidden, true);
   ui.get("supported").listeners.get("click")();
   assert.equal(ui.document.activeElement, ui.get("support-system"));
-  assert.ok(ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
+  const content = ui.get("info-content");
+  assert.equal(content.textContent.match(/Keysight/g)?.length, 1);
+  assert.match(content.textContent, /33512BUSB, LAN \/ TCPIP/);
   ui.get("support-py").listeners.get("click")();
-  assert.ok(!ui.get("info-content").textContent.includes("USB / TCPIP (LAN)"));
-  assert.ok(ui.get("info-content").textContent.includes("Not supported on this backend"));
+  assert.match(content.textContent, /33521BLAN \/ TCPIP/);
+  assert.doesNotMatch(content.textContent, /33512B|USB/);
+  assert.equal(ui.requests.length, initialRequests);
+  assert.equal(ui.sources.length, 0);
   assert.equal(ui.context.backend, "system");
   ui.document.listeners.get("keydown")({key:"Escape"});
   assert.equal(ui.get("info").hidden,true);

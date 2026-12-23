@@ -383,7 +383,7 @@ const groupLabels = {
 Object.assign(en, {
   "theme": "Appearance",
   "unofficial": "Unofficial Tool",
-  "supported": "Supported Devices",
+  "supported": "Supported devices",
   "liveResources": "Live Resource",
   "selectResource": "Select a resource",
   "waitingScan": "Waiting Scan",
@@ -403,14 +403,13 @@ Object.assign(en, {
   "identityConfirmed": "Identity confirmed; Core policy applies",
   "noResource": "Not selected",
   "supportStatus": "Support status",
-  "supportedHelp": "Connection display only; this does not select a backend or authorize an operation.",
+  "supportedHelp": "Connection display only; tabs do not change the selected VISA backend.",
   "connection": "Connection",
   "operationScope": "Operation scope",
   "hideCommands": "Hide more commands",
   "results": "Job History",
   "command": "Command",
   "statusHeading": "Status",
-  "modelHeading": "Model",
   "timeHeading": "Time",
   "toolState": "WebUI State",
   "workflowPurpose": "Review the selected workflow and run supported actions.",
@@ -418,7 +417,7 @@ Object.assign(en, {
   "readPurpose": "Read or inspect the selected instrument information.",
   "controlPurpose": "Explicitly execute the selected control when supported.",
   "supportLimits": "Live support depends on the model and connection shown.",
-  "supportUnavailableBackend": "Not supported on this backend",
+  "supportedEmpty": "No supported devices to display.",
   "readbackValue": "Value"
 });
 Object.assign(zh, {
@@ -444,14 +443,13 @@ Object.assign(zh, {
   "identityConfirmed": "身分已確認；仍受 Core 政策限制",
   "noResource": "尚未選取",
   "supportStatus": "支援狀態",
-  "supportedHelp": "僅顯示連線資訊；不會變更後端或授權操作。",
+  "supportedHelp": "僅供連線方式展示；分頁不會變更所選的 VISA 後端。",
   "connection": "連線方式",
   "operationScope": "操作範圍",
   "hideCommands": "隱藏更多指令",
   "results": "工作紀錄",
   "command": "指令",
   "statusHeading": "狀態",
-  "modelHeading": "型號",
   "timeHeading": "時間",
   "toolState": "WebUI 狀態",
   "workflowPurpose": "檢查所選工作流程，僅執行支援的操作。",
@@ -459,7 +457,7 @@ Object.assign(zh, {
   "readPurpose": "讀取或查看所選儀器資訊。",
   "controlPurpose": "在符合條件時明確執行所選控制。",
   "supportLimits": "實機支援依型號與所示連線方式而定。",
-  "supportUnavailableBackend": "此後端不支援實機操作",
+  "supportedEmpty": "沒有可顯示的支援裝置。",
   "readbackValue": "數值"
 });
 Object.assign(en, {

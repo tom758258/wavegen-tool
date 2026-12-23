@@ -236,13 +236,15 @@ function browser({ job = null, complete = null, activeJob = job, detailFailures 
     if (url === "/api/health") payload = { version: "fixture", host_id: context.host_id,
       mutation_epoch: context.mutation_epoch };
     else if (url === "/api/models") payload = [{
-      model_id: "keysight-33521b", display_name: "33521B", product_live: true,
+      model_id: "keysight-33521b", vendor_id: "keysight", canonical_model: "33521B",
+      display_name: "Keysight 33521B", product_live: true,
       product_live_connections: {system:["usb","tcpip"],"@py":["tcpip"]},
       capabilities: { channel_count: 1, max_arbitrary_sample_rate_hz: 250e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",
         "configure-arbitrary-sequence", "upload-arbitrary", "read-errors", "wait", "output", "status", "trigger"],
       settings_metadata: {limits: {am_depth_percent: [0, 100]}},
-    }, { model_id: "keysight-33512b", display_name: "33512B", product_live: true,
+    }, { model_id: "keysight-33512b", vendor_id: "keysight", canonical_model: "33512B",
+      display_name: "Keysight 33512B", product_live: true,
       product_live_connections: {system:["usb","tcpip"],"@py":[]},
       capabilities: { channel_count: 2, max_arbitrary_sample_rate_hz: 160e6 },
       software_sequence_actions: ["configure-sine", "configure-square", "configure-pulse", "configure-arbitrary",

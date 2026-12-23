@@ -5162,31 +5162,29 @@ for (const id of ["cancel", "workspace-stop"]) $(id).addEventListener("click", c
 function renderSupported() {
   $("support-system").setAttribute("aria-pressed", String(supportBackend === "system"));
   $("support-py").setAttribute("aria-pressed", String(supportBackend === "@py"));
-  const table = document.createElement("table");
-  table.className = "supported-devices-table";
-  const head = document.createElement("thead");
-  const header = document.createElement("tr");
-  for (const key of ["modelHeading", "connection", "supportStatus"]) {
-    const cell = document.createElement("th");
-    cell.textContent = t(key);
-    header.append(cell);
-  }
-  head.append(header); table.append(head);
-  const body = document.createElement("tbody");
+  const content = $("info-content");
+  content.replaceChildren();
+  const groups = new Map();
   for (const model of models) {
-    const row = document.createElement("tr");
-    const connections = model.product_live_connections?.[supportBackend] ?? [];
-    for (const value of [model.display_name, connections.map(x => ({usb:"USB",tcpip:"TCPIP (LAN)"}[x] ?? x)).join(" / ") || "—",
-      t(!model.product_live ? "planningOnly" : connections.length ? "liveSupported" : "supportUnavailableBackend")]) {
-      const cell = document.createElement("td");
-      cell.textContent = value; row.append(cell);
+    const connections = model.product_live_connections?.[supportBackend];
+    if (model.product_live !== true || !Array.isArray(connections) || !connections.length) continue;
+
+    let list = groups.get(model.vendor_id);
+    if (!list) {
+      const group = createNode("div", null, "supported-devices-group");
+      const vendor = model.display_name.replace(model.canonical_model, "").trim();
+      list = createNode("ul");
+      group.append(createNode("h4", vendor || model.vendor_id), list);
+      content.append(group);
+      groups.set(model.vendor_id, list);
     }
-    body.append(row);
+    const row = createNode("li");
+    const labels = connections.map(value => ({usb: "USB", tcpip: "LAN / TCPIP"}[value] ?? value));
+    row.append(createNode("span", model.canonical_model),
+      createNode("span", labels.join(language === "zh-TW" ? "、" : ", ")));
+    list.append(row);
   }
-  table.append(body);
-  const note = document.createElement("p");
-  note.className = "muted"; note.textContent = t("supportLimits");
-  $("info-content").replaceChildren(table, note);
+  if (!groups.size) content.append(createNode("p", t("supportedEmpty"), "muted"));
 }
 $("supported").addEventListener("click", () => setSupported($("info").hidden !== false));
 for (const [id, backend] of [["support-system","system"],["support-py","@py"]]) {

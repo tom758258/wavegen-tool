@@ -31,7 +31,7 @@
           <p id="device-summary" class="muted" aria-live="polite"></p>
         </div>
         <div class="row device-resource-actions">
-          <button id="supported" class="secondary" type="button" data-text="supported" aria-controls="info" aria-expanded="false">Supported Devices</button>
+          <button id="supported" class="secondary" type="button" data-text="supported" aria-controls="info" aria-expanded="false">Supported devices</button>
           <button id="device-options" class="icon" type="button" aria-controls="options" aria-expanded="false" aria-label="Device options" data-label="options">⚙</button>
           <button id="device-collapse" class="icon collapse-icon" type="button" aria-controls="device-content" aria-expanded="true" aria-label="Device / Resource" data-label="device">−</button>
           <div class="options device-options-panel" id="options" role="dialog" tabindex="-1" aria-labelledby="options-heading" hidden>
@@ -49,8 +49,8 @@
             <button type="button" id="clear-resource" class="secondary" data-text="clearResource">Clear resource</button>
           </div>
           <div id="info" class="device-options-panel supported-devices-panel" role="dialog" tabindex="-1" aria-labelledby="info-title" hidden>
-            <div class="row supported-devices-header"><h3 id="info-title" data-text="supported">Supported Devices</h3><div class="supported-devices-tabs" role="group" aria-label="VISA backend" data-label="backend"><button id="support-system" type="button" class="secondary" aria-pressed="true">System VISA</button><button id="support-py" type="button" class="secondary" aria-pressed="false">PyVISA-py</button></div></div>
-            <p class="muted" data-text="supportedHelp">Connection display only; this does not select a backend or authorize an operation.</p>
+            <div class="row supported-devices-header"><h3 id="info-title" data-text="supported">Supported devices</h3><div class="supported-devices-tabs" role="group" aria-label="VISA backend" data-label="backend"><button id="support-system" type="button" class="secondary" aria-pressed="true">System VISA</button><button id="support-py" type="button" class="secondary" aria-pressed="false">PyVISA-py</button></div></div>
+            <p class="muted" data-text="supportedHelp">Connection display only; tabs do not change the selected VISA backend.</p>
             <div id="info-content"></div>
           </div>
         </div>
